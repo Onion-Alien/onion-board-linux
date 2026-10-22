@@ -497,7 +497,7 @@ def test_a_closed_guide_ignores_the_mic_being_set_up_later(qapp, app_dir, device
     gone guide (it raised "Internal C++ object already deleted", a crash report)."""
     import sys
 
-    from soundboard.ui.crashdialog import free_dialog
+    from soundboard.ui.kit.crashdialog import free_dialog
     raised = []
     monkeypatch.setattr(sys, "excepthook", lambda *exc: raised.append(exc[1]))
     w = main.MainWindow()
@@ -510,7 +510,7 @@ def test_a_closed_guide_ignores_the_mic_being_set_up_later(qapp, app_dir, device
         assert raised == []
     finally:
         from PySide6.QtCore import QEvent
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         w.close()
         w.deleteLater()
         qapp.sendPostedEvents(None, QEvent.DeferredDelete)

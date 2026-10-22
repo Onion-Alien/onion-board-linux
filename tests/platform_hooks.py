@@ -30,6 +30,80 @@ if sys.platform != "win32":
     REAL["start_install"] = _updates.start_install   # conftest's guard replaces it
 
 WINDOWS_ONLY = {
+    **{f"tests/test_winkeys.py::{name}": "Windows' raw input and its watched keys "
+       "(Linux: X11 grabs, tests/test_linux_keys.py)" for name in (
+        "test_a_shared_key_fires_once_while_held",
+        "test_a_shared_key_needs_its_exact_modifiers",
+        "test_a_watched_key_fires_alone_and_releases",
+        "test_bare_f12_is_watched_not_refused",
+        "test_shared_letters_play_in_the_board_away_from_text_boxes",
+        "test_text_focus_follows_the_cursor",
+        "test_typing_in_the_board_itself_doesnt_play_shared_letters",
+    )},
+    "tests/test_usage.py::test_getting_python_for_an_addon_is_counted":
+        "a Python downloaded for Windows (Linux: the distribution's python3, linux/pyget.py)",
+    "tests/test_voicepanel.py::test_voice_reload_and_install_keep_focus":
+        "Windows' voice installs (hidden on Linux: linux/ui.py patch_speech_panel)",
+    "tests/test_voicepanel.py::test_a_launch_with_the_same_windows_voices_starts_no_speech_helper":
+        "Windows' installed voices (Linux: eSpeak)",
+    "tests/test_voicepanel.py::test_effect_columns_stack_without_holes":
+        "measured with Windows' fonts (Linux's wider one stacks the columns differently)",
+    "tests/test_voicepanel.py::test_voices_switch_is_visible_and_brings_the_same_voice_back":
+        "measured with Windows' fonts (Linux's wider one wraps the bar a frame later)",
+    "tests/test_settings.py::test_tab_moves_from_the_category_list_into_the_page_and_out_again":
+        "the Add-ons page's card: hidden on Linux, no Onion Watch yet (tests/test_linux_ui.py)",
+    "tests/test_tab_switches.py::test_the_onion_watch_nudge_is_hooked_once":
+        "the Triggers tab's nudge: off on Linux, no Onion Watch yet (tests/test_linux_ui.py)",
+    "tests/test_scribebun.py::test_download_bar_in_a_narrow_window_drops_what_it_can":
+        "measured in Windows' own widget style (no theme applied; Linux's Fusion is wider)",
+    "tests/test_offline_hides.py::test_addons_without_one_installed_goes_offline":
+        "the Add-ons card: hidden on Linux, no Onion Watch yet (tests/test_linux_ui.py)",
+    "tests/test_output_rail.py::test_connected_output_is_only_words_then_a_link_again":
+        "measured with Windows' fonts (Linux's is shorter: the block is 93 px, not 109)",
+    "tests/test_font_footer.py::test_footer_icon_capitals_stay_level[Comic Sans]":
+        "Comic Sans MS's metrics (not on Linux: another font stands in)",
+    **{f"tests/test_board_controls.py::{name}": "keys shared with the game (Windows' raw input; "
+       "an X11 grab takes the key: tests/test_linux_keys.py)" for name in (
+        "test_hotkeys_let_the_game_have_the_key_unless_turned_off",
+        "test_the_hotkey_box_warns_about_a_bare_letter_only_when_games_lose_it")},
+    **{f"tests/test_directmic.py::{name}": "the mic effect's endpoints and its admin step's "
+       "exit codes (Linux: tests/test_linux_directmic.py)" for name in (
+        "test_a_bluetooth_mic_on_for_sound_only_names_its_headset",
+        "test_a_cut_short_name_two_mics_share_picks_neither",
+        "test_a_data_folder_that_cant_be_made_safe_stops_the_admin_step",
+        "test_a_set_up_that_raised_counts_where_and_offers_the_cable",
+        "test_a_silent_mic_is_never_called_done",
+        "test_a_status_check_from_before_forget_status_is_dropped",
+        "test_install_failures_before_any_step_have_their_word",
+        "test_install_says_what_happened_to_the_prompt",
+        "test_install_says_why_as_a_fixed_word",
+        "test_no_such_mic_says_why_as_a_fixed_word",
+        "test_the_fix_never_asks_windows_by_itself",
+        "test_unplugged_follows_the_last_status_check",
+        "test_why_a_set_up_failed_is_counted_as_its_word",
+    )},
+    **{f"tests/test_discordtalk.py::{name}": "Discord's settings written under its lock "
+       "(Windows' file locking; Linux leaves them alone)" for name in (
+        "test_a_damaged_database_is_not_touched",
+        "test_a_locked_database_is_not_touched",
+        "test_put_back_by_hand_also_does_a_half_set_discord",
+        "test_saved_talking_settings_win_over_the_defaults",
+        "test_set_up_keeps_talking_settings_already_saved",
+        "test_set_up_saves_how_you_talk_then_clears_what_chops_sounds",
+        "test_sound_mode_is_put_back_to_discords_defaults",
+        "test_studio_is_left_for_custom",
+    )},
+    **{f"tests/test_mainwindow.py::{name}": "measured with Windows' fonts (with Linux's "
+       "narrower one it all fits: nothing stacks, wraps or hides)" for name in (
+        "test_medium_footer_uses_the_width_without_empty_control_gaps",
+        "test_others_hear_it_keeps_its_words_in_the_tightest_levels_strip",
+        "test_setup_two_columns_never_shut_the_rail")},
+    "tests/test_mapped.py::test_warm_and_prefetch_ask_for_minutes_not_the_whole_file":
+        "Windows' PrefetchVirtualMemory (not used on Linux)",
+    "tests/test_midi.py::test_the_hotkey_dialog_takes_bare_f12":
+        "a Windows key event (its virtual-key code; Linux reads X keysyms: "
+        "tests/test_linux_keys.py)",
+    "tests/test_michelper.py": "the mic effect's admin helper (Windows' SYSTEM task)",
     "tests/test_pyget.py::test_the_add_ons_own_copy_comes_first_then_the_pcs_then_a_download":
         "Windows' Python download (Linux: the distribution's python3, tests/test_linux_modules.py)",
     "tests/test_pyget.py::test_an_environment_whose_python_is_gone_is_broken_not_installed":

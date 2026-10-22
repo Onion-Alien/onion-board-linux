@@ -49,6 +49,9 @@ class Hotkeys(QObject):
     fired = Signal(str)
     released = Signal(str)
     failed_changed = Signal(list)
+    # upstream's "games get the key too" (winkeys.Hotkeys.share): a grab takes its key
+    # from every other program, the game too, so it's off here whatever it's set to
+    share = property(lambda self: False, lambda self, on: None)
 
     def __init__(self, midi_in: midi.MidiIn | None = None):
         super().__init__()

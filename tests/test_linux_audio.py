@@ -432,3 +432,19 @@ BLUETOOTH = """Source #80
 """
 
 
+def test_lite_mode_keeps_the_mic_rings_cushion_for_the_sound_server():
+    """Upstream's set_block sized the mic rings for Windows' blocks: Lite mode off put
+    them back to 15 ms, under PipeWire's 21 ms quantum (voice gaps)."""
+    from soundboard.audio.engine import Engine
+    from soundboard.linux import engine as linux_engine
+    e = Engine()
+    try:
+        start = e.ring_main.prefill_s
+        assert start == linux_engine.MIC_PREFILL_S
+        e.set_block(0.02)
+        assert e.ring_main.prefill_s > start
+        e.set_block(0.0)
+        assert e.ring_main.prefill_s == pytest.approx(start)
+        assert e.ring_main.max_s == pytest.approx(linux_engine.MIC_MAX_S)
+    finally:
+        e.shutdown()

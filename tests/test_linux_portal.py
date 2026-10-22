@@ -344,6 +344,7 @@ def test_the_window_says_why_hotkeys_dont_work(qapp):
     import html
     from types import SimpleNamespace
 
+    import soundboard.ui.window.mainwindow  # noqa: F401 - applies the Linux patches
     from soundboard.linux import ui
     from soundboard.ui.window.hotkeycontrol import HotkeyControl
 

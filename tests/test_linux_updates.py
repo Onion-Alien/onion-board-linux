@@ -57,11 +57,11 @@ def running_appimage(tmp_path, monkeypatch):
 
 def test_only_a_copy_started_from_an_appimage_updates_itself(running_appimage, monkeypatch):
     assert updates.can_install() and updates.appimage() == running_appimage
+    access = os.access
     monkeypatch.setattr(os, "access", lambda p, mode: False)   # a folder it can't write
     assert not updates.can_install()
-    monkeypatch.undo()
+    monkeypatch.setattr(os, "access", access)
     monkeypatch.delenv("APPIMAGE", raising=False)
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert not updates.can_install()                          # a folder build
     monkeypatch.setenv("APPIMAGE", str(running_appimage))
     monkeypatch.delattr(sys, "frozen")

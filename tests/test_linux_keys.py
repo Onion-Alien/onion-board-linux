@@ -225,3 +225,11 @@ def test_the_x_server_going_away_doesnt_end_the_app(qapp, tmp_path):
     out = subprocess.run([sys.executable, str(script)], capture_output=True,
                          text=True, timeout=60)
     assert "still here" in out.stdout, out.stderr[-2000:]
+
+
+def test_a_grab_never_shares_its_key():
+    """Upstream's "Games get the key too": an X11 grab takes the key from the game."""
+    from soundboard.control.winkeys import Hotkeys
+    hk = Hotkeys.__new__(Hotkeys)   # (no thread, no display)
+    hk.share = True
+    assert hk.share is False

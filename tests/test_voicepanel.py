@@ -550,6 +550,8 @@ def test_remove_languages_takes_speech_recognition_back_off(panel, qapp, monkeyp
     mod = dataclasses.replace(s.module, path=tmp_path / "live-voice")
     (mod.path / ".venv" / "Scripts").mkdir(parents=True)
     (mod.path / ".venv" / "Scripts" / "python.exe").write_bytes(b"x")
+    (mod.path / ".venv" / "bin").mkdir()   # the Linux layout (linux/modules.py)
+    (mod.path / ".venv" / "bin" / "python").write_bytes(b"x")
     (mod.path / "helper.py").write_text("")
     hub = tmp_path / "hub"
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))

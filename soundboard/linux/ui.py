@@ -429,6 +429,13 @@ def patch_settings(cls):
         """Hotkeys: when the desktop doesn't let them work everywhere, say so on top
         (the status line's note is soon replaced by the next message)."""
         w = orig_hotkeys(self)
+        from PySide6.QtWidgets import QCheckBox
+        for box in w.findChildren(QCheckBox):   # "Keys in games": a grab always takes it
+            if box.text() == "Games get the key too":
+                card = box
+                while card is not None and card.objectName() != "card":
+                    card = card.parentWidget()
+                (card or box).hide()
         words = HOTKEY_WORDS.get(getattr(getattr(self.mw, "hotkeys", None), "why", ""))
         if words:
             from PySide6.QtWidgets import QLabel

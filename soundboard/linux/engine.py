@@ -91,6 +91,24 @@ def patch_engine(cls):
             ring.configure(ring.rate)
 
     cls.__init__ = __init__
+    orig_set_block = cls.set_block
+
+    def set_block(self, seconds: float):
+        """Lite mode's block on or off: upstream sizes the mic rings for Windows' 10 ms
+        blocks (engineparts.MIC_RING_S, MIC_RING_BIG_S); the sound server's quantum
+        needs the same extra here as at start (MIC_PREFILL_S over Windows' 15 ms). Off
+        again, they were Windows' size: the voice gaps came back."""
+        from soundboard.audio import engineparts
+        orig_set_block(self, seconds)
+        plain_prefill, plain_max = engineparts.MIC_RING_S
+        for attr in _MIC_RINGS:
+            ring = getattr(self, attr)
+            ring.prefill_s += MIC_PREFILL_S - plain_prefill
+            ring.max_s += MIC_MAX_S - plain_max
+            ring.grow_to_s = max(ring.grow_to_s, MIC_GROW_TO_S)
+            ring.configure(ring.rate)
+
+    cls.set_block = set_block
     orig = cls.check_streams
 
     for key, setter in _SETTERS:

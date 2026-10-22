@@ -81,6 +81,11 @@ the number move: new work found means the number can go down, and that's fine.
 | direct-mic-safe | The user's own mic back as the default on quit, route change, crash, kill -9 | 2 | done |
 | direct-mic-fedora | Direct mic on Fedora: Default hears pads + mic, the meter never the pads, kill -9 safe | 2 | done |
 | direct-mic-appimage | Direct mic in the CI AppImage on Fedora: frozen pactl + holder, kill -9 safe, 0 drop-outs on the mic route with the window | 1 | done |
+| upstream-263 | 2.6.3 merged: the README's Linux download and *On Linux* answer kept, the hotkey dialog reads Linux keys again | 1 | done |
+| upstream-folders | upstream main after 2.6.3 merged (feature folders, the main window's controllers, Settings' pages): the Linux hooks, tests and build scripts follow; found + fixed: the mic route's one click crashed, outputs opened past the sound server, the usage count failed every send, add-ons wanted a Python downloaded for Windows, the hotkey dialog crashed, 13 rewordings matched nothing | 3 | half |
+| suite-after-folders | The whole suite green on Linux after the folder merge (4 workers) | 2 | half |
+| appimage-after-folders | An AppImage built from the merge (build-linux.sh caught up: translations, voice backgrounds, curl_cffi) and run on a real desktop: mic route, cable, hotkeys, an add-on install | 2 | open |
+| build-distro | The Ubuntu 22.04 build distro (WSL `obl-jammy`) is gone: make it again for CI-style AppImages | 1 | open |
 
 ## After launch (not counted)
 

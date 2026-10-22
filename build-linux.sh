@@ -36,7 +36,10 @@ mkdir -p build
     --add-data "assets/onionboard.ico:." \
     --add-data "assets/art:art" \
     --add-data "assets/radio:radio" \
+    --add-data "assets/backgrounds:backgrounds" \
+    --add-data "assets/lang:lang" \
     --copy-metadata yt-dlp --collect-all yt_dlp_ejs \
+    --collect-all curl_cffi --hidden-import yt_dlp.networking._curlcffi \
     --hidden-import scipy.fft \
     --exclude-module scipy.signal --exclude-module scipy.ndimage \
     --exclude-module scipy.stats --exclude-module scipy.optimize \
@@ -44,6 +47,11 @@ mkdir -p build
     --exclude-module scipy.sparse --exclude-module scipy.spatial \
     --exclude-module readline --exclude-module dbm --exclude-module _dbm \
     --exclude-module _gdbm \
+    --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets \
+    --exclude-module PySide6.QtWebChannel --exclude-module PySide6.QtPdf \
+    --exclude-module pytest --exclude-module _pytest --exclude-module pluggy \
+    --exclude-module iniconfig --exclude-module pygments \
+    --exclude-module setuptools --exclude-module _distutils_hack --exclude-module pkg_resources \
     --paths . \
     main.py 2>&1 | tee build/pyinstaller.log
 

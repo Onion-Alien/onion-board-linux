@@ -366,6 +366,16 @@ unshare -rm sh -c "mount -t tmpfs tmpfs /tmp/.X11-unix && \
   exec unshare -U --map-user=$(id -u) --map-group=$(id -g) -- python -m pytest"
 ```
 
+The whole suite in one go no longer fits a WSL with 8 GB: each worker grows to about
+2 GB over a few thousand tests, and once memory runs out the tests after that fail in
+their set-up. Run it in a few parts instead (upstream's CI splits it into jobs too),
+each part a fresh set of workers:
+
+```
+ls tests/test_*.py | split -n l/8 -d - /tmp/part-
+for f in /tmp/part-*; do python -m pytest -n 3 $(cat $f); done
+```
+
 WSL's mirrored networking drops a connection to a closed loopback port instead of
 refusing it, so tests that expect "connection refused" wait out their timeout there
 (`test_customvoices.py::test_server_errors_say_what_happened` takes 60 s); a real
