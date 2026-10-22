@@ -321,6 +321,7 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         import shutil
         import tempfile
         import multiprocessing
+        request.getfixturevalue("_temp_files_in_the_tests_folder")   # then over it
         short = tempfile.mkdtemp(prefix="obt-", dir="/tmp")
         monkeypatch.setattr(tempfile, "tempdir", short)
         # multiprocessing keeps the first temp folder it made for the whole process
