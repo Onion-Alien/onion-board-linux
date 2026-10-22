@@ -1,0 +1,24 @@
+"""Linux side of soundboard.online.pyget: an add-on's environment is made from the
+distribution's python3 (linux/modules.py's base_python), never from a Python
+downloaded for Windows."""
+from __future__ import annotations
+
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from soundboard.linux import modules as linux_modules
+
+__all__ = ["for_module"]
+
+NO_PYTHON = ("Python 3.12 or newer isn't installed. Install it with your distribution's "
+             "package manager (with venv: python3-venv on Debian and Ubuntu), then press "
+             "Install again.")
+
+
+def for_module(module_dir: Path, on_line: Callable[[str], object]) -> str:
+    """The python3 to make the add-on's environment from. Raises GetError."""
+    py = linux_modules.base_python()
+    if py is None:
+        raise sys.modules["soundboard.online.pyget"].GetError(NO_PYTHON)
+    return py

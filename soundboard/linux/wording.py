@@ -36,23 +36,18 @@ PHRASES: list[tuple[str, str]] = [
     # the data folder (APPDATA is the XDG data folder on Linux: soundboard/linux)
     ("%APPDATA%\\OnionBoard", _data_dir()),
     # already running (singleinstance.py)
-    ("look for its icon in the taskbar tray (the ^ arrow by the clock)",
-     "look for its icon in the system tray"),
+    ("Look for its icon in the taskbar tray (the ^ arrow by the clock)",
+     "Look for its icon in the system tray"),
     ("end “Onion Board” in Task Manager and start it again",
      "end “OnionBoard” in your system monitor and start it again"),
     # devices (mainwindow.py): the cable is made by the app, no restart
-    ("Still no virtual cable. If you just installed it, restart your PC — Windows often "
+    ("Still no virtual cable. If you just installed it, restart your PC, Windows often "
      "only shows it after a restart.",
      "Still no virtual cable: press “Make the virtual cable”."),
     ("Windows' default output", "the system's default output"),
-    # a Bluetooth headset's mic (linux/ui.py: told by its sound server name)
-    ("while it's open, Windows switches the headset to call quality",
-     "while it's open, the headset switches to call quality"),
     # Settings
     ("Couldn't change Windows startup", "Couldn't change starting at sign-in"),
-    ("Translation models (Voice tab), live voice's speech model (Hugging Face) and "
-     "Windows' own voices (Windows Update).",
-     "Translation models (Voice tab) and live voice's speech model (Hugging Face)."),
+    ("(from Hugging Face and Windows Update)", "(from Hugging Face)"),
     # files
     ("re-zip it with Windows (Send to → Compressed folder)",
      "re-zip it with your file manager (Compress)"),
@@ -75,10 +70,6 @@ PHRASES: list[tuple[str, str]] = [
     # name for the mic to pick before the cable is made, and Settings' OBS tip
     ("CABLE Output", "Onion Board Cable Output"),
     ("CABLE Input", "Onion Board Cable Input"),
-    ("A second virtual cable (free: VB-Cable A+B from vb-audio.com) is ideal; then use "
-     "Audio Input Capture → its Output end.",
-     "A device of its own is ideal: pactl load-module module-null-sink sink_name=obs "
-     "makes one (until you log out)."),
     ("install the free virtual cable.", "make the virtual cable (one click, nothing to "
      "download)."),
     # straight into my mic (linux/directmic.py): no admin prompt and no audio
@@ -97,16 +88,19 @@ PHRASES: list[tuple[str, str]] = [
      "default mic: Discord and games on <b>Default</b> hear it, with nothing to set "
      "there."),
     ("set up on another mic</b>", "another mic is the default</b>"),
-    ("<b>Nothing to set.</b> Discord and games keep your normal mic, and your sounds are "
-     "in it.",
-     "<b>Nothing to set</b> for an app on <b>Default</b>: it hears “Onion Board Mic”, "
-     "your voice and your sounds. An app set to your mic by name: pick <b>Default</b> "
-     "or <b>Onion Board Mic</b> there."),
-    ("</b> — your sounds are in it ", "</b> — goes out with your sounds as “Onion Board "
+    # (the Setup tab puts a line break after "Nothing to set." once it's translated)
+    ("Discord and games keep your normal mic, and your sounds are in it.",
+     "An app on <b>Default</b> hears “Onion Board Mic”, your voice and your sounds. An "
+     "app set to your mic by name: pick <b>Default</b> or <b>Onion Board Mic</b> there."),
+    ("</b>, your sounds are in it ", "</b>, goes out with your sounds as “Onion Board "
      "Mic” "),
     # the guide's last page: on Windows apps keep the user's mic (the effect is on
     # it); on Linux an app pinned to that mic by name doesn't hear the sounds
-    ("Last step: nothing to pick", "Last step: Default is all it takes"),
+    ("Your sounds are in <b style='color:", "Your voice from <b style='color:"),
+    ("</b> now, so there's nothing to pick in Discord or your games.",
+     "</b> and your sounds go out as “Onion Board Mic”, your default mic: Discord and "
+     "games on <b>Default</b> hear them. An app set to a mic by name: pick <b>Default</b> "
+     "or <b>Onion Board Mic</b> there."),
     ("Discord and your games keep using the mic they already have:",
      "Discord and games on <b>Default</b> hear “Onion Board Mic”: your voice from"),
     ("Your sounds are in it now, so there's nothing to pick anywhere.",
@@ -121,22 +115,17 @@ PHRASES: list[tuple[str, str]] = [
     ("recording, Voicemeeter, a mixer,", "recording, a mixer,"),
     ("OBS, Voicemeeter, a mixer or a capture card", "OBS, a mixer or a capture card"),
     ("), Voicemeeter, a mixer or a capture card", "), a mixer or a capture card"),
-    ("Use Voicemeeter, a mixer or OBS?", "Use a mixer or OBS?"),
+    ("Voicemeeter, a mixer or OBS?", "A mixer or OBS?"),
+    ("more devices: Voicemeeter, a device OBS captures,", "more devices: a device OBS captures,"),
+    ("(Voicemeeter, another soundboard)", "(another soundboard)"),
     ("Voicemeeter / a mixer?", "a mixer?"),
     ("Voicemeeter or a mixer", "a mixer or a patchbay (qpwgraph)"),
     ("Setting up… click Yes when Windows asks", "Setting up…"),
     ("Onion Board was on your mic but needs a quick repair: <b>one click</b>, and "
      "Windows asks for permission once.",
      "Onion Board's mic isn't there any more: <b>one click</b> makes it again."),
-    ("Windows asks for permission once, and your PC's sound drops out for a second.",
-     "Onion Board makes a mic of its own and makes it your default mic: nothing to "
-     "install, no permission to give."),
     ("On the Setup tab it's one click (Windows asks once); until then nothing changes.",
      "On the Setup tab it's one click; until then nothing changes."),
-    ("some of them skip Windows' sound effects. If nobody hears your sounds, use the "
-     "headset's USB dongle or the virtual cable.",
-     "while it's in use the headset switches to call quality. If that sounds bad, use "
-     "the headset's USB dongle or another mic."),
     # the tray isn't "by the clock" on every desktop
     ("The tray icon (by the clock) opens it again", "The tray icon opens it again"),
     ("right-click its icon by the clock → Exit", "right-click its tray icon → Exit Steam"),
@@ -144,16 +133,141 @@ PHRASES: list[tuple[str, str]] = [
     ("Update now downloads it in the background (about 180 MB)",
      "Update now downloads it in the background (about 210 MB)"),
     ("The installer couldn't be started", "The update couldn't be put in place"),
-    # add-ons (linux/modules.py): the distribution's python3, the install.sh fallback
-    ("Python isn't installed. Get it from python.org (tick \"Add python.exe to PATH\"), "
-     "then press Install again.",
-     "Python 3.12 or newer isn't installed. Install it with your distribution's package "
-     "manager (with venv: python3-venv on Debian and Ubuntu), then press Install again."),
+    # add-ons (linux/modules.py, linux/pyget.py): the distribution's python3, the
+    # install.sh fallback
     ("install.bat", "install.sh"),
-    ("Needs Python 3.12+ from python.org.",
-     "Needs Python 3.12 or newer: your distribution's python3, with venv."),
     # hotkeys (settings.pretty_key): the Windows key is Super on Linux
     ("Windows+", "Super+"),
+    ("Shift or Windows if you like", "Shift or Super if you like"),
+    ("Windows keeps {key} for itself", "Your desktop keeps {key} for itself"),
+    # the setup guide and the Setup tab, straight into my mic (linux/directmic.py)
+    ("when I sign in to Windows (quietly, in the tray)", "when I sign in (quietly, in the tray)"),
+    ("Onion Board adds its audio driver to your mic. Windows asks once: click <b>Yes</b>. "
+     "Your sound drops out for a second while it sets up.",
+     "Onion Board makes a mic of its own, “Onion Board Mic”, with your voice and your "
+     "sounds in it, and makes it your default mic."),
+    ("Onion Board adds its audio driver to your mic. Your sound drops out for a second "
+     "while Windows reloads it.",
+     "Onion Board makes a mic of its own, “Onion Board Mic”, with your voice and your "
+     "sounds in it, and makes it your default mic."),
+    ("One click adds Onion Board's audio driver to this mic, so Discord and games hear "
+     "your sounds too. Windows asks once: click <b>Yes</b>.",
+     "One click makes Onion Board's own mic, with this one's voice and your sounds, your "
+     "default mic, so Discord and games hear your sounds too."),
+    ("Your PC's sound drops out for a second while Windows reloads it.",
+     "Making Onion Board's mic…"),
+    ("Windows is reloading your sound with Onion Board on your mic. This takes a few "
+     "seconds.", "Making Onion Board's mic. This takes a moment."),
+    ("Windows took Onion Board off your mic. It's going back on: your sound drops out for "
+     "a second.", "Onion Board's mic went away (the sound server restarted?). It's being "
+     "made again."),
+    ("Windows took Onion Board off your mic", "Onion Board's mic went away"),
+    ("Windows took it off again", "It went away again"),
+    (", and if Windows asks for permission, click <b>Yes</b>.", "."),
+    ("A driver or Windows update does that. Click <b>Repair</b>, then <b>Yes</b> when "
+     "Windows asks.", "The sound server restarting does that. Click <b>Repair</b>."),
+    ("Windows doesn't know your picked mic any more", "Your picked mic isn't there any more"),
+    ("(Windows' default mic)", "(the system's default mic)"),
+    ("Windows can't find <b>", "Can't find <b>"),
+    (" The virtual cable is a download, and Offline mode is on.", ""),
+    ("A free virtual cable from VB-Audio. It takes about a minute, and Windows asks once "
+     "if that's OK.", "A virtual cable Onion Board makes itself, in a moment: nothing to "
+     "download."),
+    (" It's a separate driver from another company (VB-Audio), and Windows may need a "
+     "restart.", ""),
+    ("• <b>You'd rather Onion Board didn't touch your mic.</b> Putting sounds into your "
+     "mic adds Onion Board's audio driver to it, and Windows asks you to allow that. With "
+     "the cable, Onion Board leaves your mic as it is: the cable is VB-Audio's own free "
+     "driver (its installer asks Windows too).",
+     "• <b>You'd rather keep your own mic as the default.</b> Putting sounds into your "
+     "mic makes Onion Board's own mic your default. With the cable, your default mic "
+     "stays as it is: the cable is a device Onion Board makes for itself."),
+    # Settings → Audio's recovery (the mic helper is Windows': no admin prompt here)
+    ("If anything is found, Windows will ask for permission and audio will briefly stop.",
+     "If anything is found, audio will briefly stop."),
+    ("Windows will ask for permission. Audio will briefly stop, including calls and games.",
+     "Audio will briefly stop, including calls and games."),
+    # the Voice tab
+    (", and Windows may ask to add its voice too.", "."),
+    ("⚠ Windows has no ", "⚠ There's no "),
+    ("Windows' speech voice", "The speech voice"),
+    # the rest
+    ("Windows won't start it", "it won't start"),
+    ("On, waiting for Windows to allow it: answer its prompt.",
+     "On, waiting to be allowed: answer the prompt."),
+    ("On a network Windows calls Public (a café, a hotel), the phone remote doesn't listen "
+     "at all, and it switches itself off if the network turns Public.",
+     "On Windows, on a network it calls Public (a café, a hotel), the phone remote doesn't "
+     "listen at all."),
+    ("or Windows ended it while logging off", "or the system ended it at log-out"),
+    ("probably ended in Task Manager", "probably ended from a system monitor"),
+    ("it was most likely ended in Task Manager", "it was most likely ended from a system "
+     "monitor"),
+    ("Shift or Windows if you like", "Shift or Super if you like"),
+    ("Windows keeps {key} for itself", "Your desktop keeps {key} for itself"),
+    # the setup guide and the Setup tab, straight into my mic (linux/directmic.py)
+    ("when I sign in to Windows (quietly, in the tray)", "when I sign in (quietly, in the tray)"),
+    ("Onion Board adds its audio driver to your mic. Windows asks once: click <b>Yes</b>. "
+     "Your sound drops out for a second while it sets up.",
+     "Onion Board makes a mic of its own, “Onion Board Mic”, with your voice and your "
+     "sounds in it, and makes it your default mic."),
+    ("Onion Board adds its audio driver to your mic. Your sound drops out for a second "
+     "while Windows reloads it.",
+     "Onion Board makes a mic of its own, “Onion Board Mic”, with your voice and your "
+     "sounds in it, and makes it your default mic."),
+    ("One click adds Onion Board's audio driver to this mic, so Discord and games hear "
+     "your sounds too. Windows asks once: click <b>Yes</b>.",
+     "One click makes Onion Board's own mic, with this one's voice and your sounds, your "
+     "default mic, so Discord and games hear your sounds too."),
+    ("Your PC's sound drops out for a second while Windows reloads it.",
+     "Making Onion Board's mic…"),
+    ("Windows is reloading your sound with Onion Board on your mic. This takes a few "
+     "seconds.", "Making Onion Board's mic. This takes a moment."),
+    ("Windows took Onion Board off your mic. It's going back on: your sound drops out for "
+     "a second.", "Onion Board's mic went away (the sound server restarted?). It's being "
+     "made again."),
+    ("Windows took Onion Board off your mic", "Onion Board's mic went away"),
+    ("Windows took it off again", "It went away again"),
+    (", and if Windows asks for permission, click <b>Yes</b>.", "."),
+    ("A driver or Windows update does that. Click <b>Repair</b>, then <b>Yes</b> when "
+     "Windows asks.", "The sound server restarting does that. Click <b>Repair</b>."),
+    ("Windows doesn't know your picked mic any more", "Your picked mic isn't there any more"),
+    ("(Windows' default mic)", "(the system's default mic)"),
+    ("Windows can't find <b>", "Can't find <b>"),
+    (" The virtual cable is a download, and Offline mode is on.", ""),
+    ("A free virtual cable from VB-Audio. It takes about a minute, and Windows asks once "
+     "if that's OK.", "A virtual cable Onion Board makes itself, in a moment: nothing to "
+     "download."),
+    (" It's a separate driver from another company (VB-Audio), and Windows may need a "
+     "restart.", ""),
+    ("• <b>You'd rather Onion Board didn't touch your mic.</b> Putting sounds into your "
+     "mic adds Onion Board's audio driver to it, and Windows asks you to allow that. With "
+     "the cable, Onion Board leaves your mic as it is: the cable is VB-Audio's own free "
+     "driver (its installer asks Windows too).",
+     "• <b>You'd rather keep your own mic as the default.</b> Putting sounds into your "
+     "mic makes Onion Board's own mic your default. With the cable, your default mic "
+     "stays as it is: the cable is a device Onion Board makes for itself."),
+    # Settings → Audio's recovery (the mic helper is Windows': no admin prompt here)
+    ("If anything is found, Windows will ask for permission and audio will briefly stop.",
+     "If anything is found, audio will briefly stop."),
+    ("Windows will ask for permission. Audio will briefly stop, including calls and games.",
+     "Audio will briefly stop, including calls and games."),
+    # the Voice tab
+    (", and Windows may ask to add its voice too.", "."),
+    ("⚠ Windows has no ", "⚠ There's no "),
+    ("Windows' speech voice", "The speech voice"),
+    # the rest
+    ("Windows won't start it", "it won't start"),
+    ("On, waiting for Windows to allow it: answer its prompt.",
+     "On, waiting to be allowed: answer the prompt."),
+    ("On a network Windows calls Public (a café, a hotel), the phone remote doesn't listen "
+     "at all, and it switches itself off if the network turns Public.",
+     "On Windows, on a network it calls Public (a café, a hotel), the phone remote doesn't "
+     "listen at all."),
+    ("or Windows ended it while logging off", "or the system ended it at log-out"),
+    ("probably ended in Task Manager", "probably ended from a system monitor"),
+    ("it was most likely ended in Task Manager", "it was most likely ended from a system "
+     "monitor"),
 ]
 
 
@@ -180,7 +294,8 @@ PHRASES += update_phrases(bool(getattr(sys, "frozen", False)), os.environ.get("A
 
 WHOLE: dict[str, str] = {
     "Windows default": "Default voice",   # the Voice tab's voice list
-    "I've installed it — check again": "Check again",   # the Setup tab: nothing to install
+    "I've installed it: check again": "Check again",   # the Setup tab: nothing to install
+    "Start with Windows": "Start when I sign in",
     # the Setup tab's cable card (_update_flow sets it on every refresh): Linux makes
     # the cable itself (linux/vcable.py), nothing is downloaded or installed
     "Install the free virtual cable": "Make the virtual cable",

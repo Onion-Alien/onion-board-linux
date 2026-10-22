@@ -166,3 +166,15 @@ def test_ai_voices_card_lists_the_voices_once_installed(qapp, tmp_path):
     finally:
         p.shutdown()
         p.deleteLater()
+
+
+def test_an_addon_is_made_from_the_systems_python_never_a_download(monkeypatch, tmp_path):
+    """Upstream gets a Python from nuget.org when the PC has none: a Windows one."""
+    from soundboard.linux import modules as linux_modules
+    from soundboard.online import pyget
+    monkeypatch.setattr(pyget, "get", lambda *a: pytest.fail("downloaded a Python"))
+    monkeypatch.setattr(linux_modules, "base_python", lambda: "/usr/bin/python3")
+    assert pyget.for_module(tmp_path, print) == "/usr/bin/python3"
+    monkeypatch.setattr(linux_modules, "base_python", lambda: None)
+    with pytest.raises(pyget.GetError, match="package manager"):
+        pyget.for_module(tmp_path, print)

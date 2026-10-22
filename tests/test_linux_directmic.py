@@ -230,7 +230,7 @@ def test_the_guides_last_page_says_default_not_your_old_mic(window, pa):  # noqa
         text = wiz.discord_text.text()
         assert "<b>Default</b>" in text and "Onion Board Mic" in text
         assert "keep using the mic" not in text and "nothing to pick anywhere" not in text
-        assert wiz.discord_title.text() == "Last step: Default is all it takes"
+        assert wiz.discord_title.text() == "Last step: check Discord"
         assert "Voicemeeter" not in wiz.btn_other.text()
     finally:
         wiz.done(0)

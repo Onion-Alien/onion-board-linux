@@ -351,7 +351,7 @@ def patch_setup_wizard(cls):
         # nothing is downloaded: the switch for setup downloads doesn't apply
         self.btn_cable.setEnabled(True)
         self.btn_cable.setToolTip("")
-        if self.btn_cable.text().startswith("⬇"):
+        if self.btn_cable.text().startswith("⬇") or self.btn_cable.text() == "Install the cable":
             self.btn_cable.setText(MAKE)
         self.btn_restart.hide()   # never needed on Linux
 
@@ -361,7 +361,7 @@ def patch_setup_wizard(cls):
             self._pick_route("cable")
             return
         if self.win.cfg.route == "mic":
-            self.win.set_route("cable")
+            self.win.routectl.set_route("cable")
         if vcable.install():
             self.recheck_cable(rescan=True)
         else:

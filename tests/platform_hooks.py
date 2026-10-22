@@ -30,6 +30,10 @@ if sys.platform != "win32":
     REAL["start_install"] = _updates.start_install   # conftest's guard replaces it
 
 WINDOWS_ONLY = {
+    "tests/test_pyget.py::test_the_add_ons_own_copy_comes_first_then_the_pcs_then_a_download":
+        "Windows' Python download (Linux: the distribution's python3, tests/test_linux_modules.py)",
+    "tests/test_pyget.py::test_an_environment_whose_python_is_gone_is_broken_not_installed":
+        "a Windows environment's layout (Scripts/python.exe)",
     "tests/test_board_controls.py::test_the_mini_players_full_board_button_brings_the_board_back":
         "measured with Windows' fonts (with Linux's narrower one the whole window fits at 440 px)",
     "tests/test_device_thread.py::"

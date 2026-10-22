@@ -90,36 +90,82 @@ NOT_ON_LINUX = {
     ("soundboard/speech/winvoices.py", ""): "Windows' voice installs",
     ("soundboard/ui/voice/voicepanel.py", ""): "Windows' voice installs (hidden: linux/ui.py)",
     ("soundboard/audio/engine.py", "vb-audio"): "a device-name hint for spotting cables",
-    ("soundboard/online/net.py", " Install VB-Cable yourself"):
+    ("soundboard/online/net.py", "Installing the virtual cable from the app is switched off"):
         "the cable download's switch, hidden on Linux (linux/ui.py): nothing downloads",
     ("soundboard/ui/settings/settings.py", "The setup guide's Install button downloads VB-Cable"):
         "the cable download switch's hint, hidden on Linux (linux/ui.py)",
     # the setup guide's VB-Cable installer: its steps and outcomes (Linux makes its
     # cable: linux/ui.py's install_cable); the rest of the guide does show
+    ("soundboard/ui/setup/setupwizard.py", "Click Yes when Windows asks"): "installer step",
     ("soundboard/ui/setup/setupwizard.py", "Click <b>Yes</b> when Windows asks"): "installer step",
-    ("soundboard/ui/setup/setupwizard.py", "'>The cable installer is missing"): "installer outcome",
-    ("soundboard/ui/setup/setupwizard.py", ").</span> Restart your PC and try again"):
+    ("soundboard/ui/setup/whatsnew.py", "On Windows, on a network it calls Public"):
+        "a past release's note, said to be Windows' (Linux can't tell a Public network)",
+    ("soundboard/ui/setup/setupwizard.py", "<span style='color:{colour}'>The cable installer"):
         "installer outcome",
-    ("soundboard/ui/setup/setupwizard.py", "'>✓ Installed.</b> Windows needs"): "installer outcome",
-    ("soundboard/ui/setup/setupwizard.py", "'>That didn't work.</b> If Windows asked"):
+    ("soundboard/ui/setup/setupwizard.py", "<span style='color:{colour}'>Couldn't start the cable"):
         "installer outcome",
-    ("soundboard/ui/setup/setupwizard.py", "'>It still isn't showing up after the restart"):
+    ("soundboard/ui/setup/setupwizard.py", "<b style='color:{colour}'>✓ Installed.</b>"):
+        "installer outcome",
+    ("soundboard/ui/setup/setupwizard.py", "<b style='color:{colour}'>That didn't work.</b>"):
+        "installer outcome",
+    ("soundboard/ui/setup/setupwizard.py", "<b style='color:{colour}'>It still isn't showing"):
         "installer outcome (no restart on Linux)",
-    ("soundboard/ui/window/mainwindow.py", "A window opened that downloads VB-Cable"):
+    ("soundboard/ui/window/miccontrol.py", "A window opened that downloads VB-Cable"):
         "the VB-Cable installer (linux/ui.py)",
-    ("soundboard/ui/window/mainwindow.py", "Some games just use Windows' main mic"):
+    ("soundboard/ui/window/miccontrol.py", "Windows wouldn't run PowerShell"):
+        "the VB-Cable installer (linux/ui.py)",
+    ("soundboard/ui/window/miccontrol.py", "Some games just use Windows' main mic"):
         "the mic control panel (Linux sets the default mic: linux/ui.py)",
+    ("soundboard/ui/window/miccontrol.py", "You clicked <b>No</b>"):
+        "Windows' admin prompt answered No (Linux asks nothing)",
+    ("soundboard/ui/window/miccontrol.py", "Updating Onion Board's part of your mic"):
+        "the mic effect's update (never 'outdated' here)",
+    # VB-Cable's removal: offered only when its own setup program is on the PC
+    ("soundboard/mic/cableremove.py", ""): "VB-Cable's removal (its setup program: never on Linux)",
+    ("soundboard/ui/window/miccontrol.py", "Removing… click Yes"): "VB-Cable's removal",
+    ("soundboard/ui/window/miccontrol.py", "✓ The virtual cable is removed"): "VB-Cable's removal",
+    ("soundboard/ui/window/windowbuild.py", "Uninstalls VB-Cable"): "VB-Cable's removal",
+    ("soundboard/ui/window/windowbuild.py", "<b>You don't need the virtual cable any more</b>"):
+        "VB-Cable's removal",
+    # Windows-only parts
+    ("soundboard/core/cleanup.py", ""): "OnionBoardCleanup.exe, a Windows tool",
+    ("soundboard/mic/michelper.py", ""): "the mic effect's admin helper",
+    ("soundboard/mic/discordtalk.py", "not on Windows"): "an error for the log (Discord's lock)",
+    ("soundboard/ui/setup/micupdate.py", ""): "the mic effect's update (never 'outdated' here)",
+    ("soundboard/ui/window/statuscontrol.py", "<b style='color:{colour}'>Update your mic part"):
+        "the mic effect's update (never 'outdated' here)",
+    ("soundboard/ui/window/hotkeycontrol.py", "The game runs as admin"):
+        "a game running as admin (Windows' elevation; soundboard/control/adminfront.py)",
+    ("soundboard/control/remote.py", "Windows calls this network Public"):
+        "Windows' network types (soundboard/online/netcategory.py: none off Windows)",
+    ("soundboard/core/errors.py", "Windows won't follow"): "Windows' folder links (error 448)",
+    ("soundboard/core/exitwatch.py", "^"): "patterns read from a crash log",
+    ("soundboard/core/exitwatch.py", "Windows recorded it as crashed"): "Windows' event log",
+    ("soundboard/core/exitwatch.py", "It stopped responding and Windows closed it"):
+        "Windows' event log",
+    ("soundboard/core/exitwatch.py", "Windows log: "): "Windows' event log",
+    ("soundboard/core/usage.py", "taskbar-buttons"): "a usage event's name, never shown",
+    ("soundboard/ui/window/mainwindow.py", "taskbar-buttons"): "a usage event's name, never shown",
+    ("soundboard/ui/window/updatecontrol.py", "Windows: "):
+        "a problem report's label (the value says Linux)",
+    ("soundboard/sounds/thumbs.py", "Mozilla/5.0"): "the web user agent",
+    ("soundboard/win/thumbbar.py", ""): "the taskbar's buttons (Windows only)",
+    # the Voice tab's Windows voice installs (hidden: linux/ui.py patch_speech_panel)
+    ("soundboard/ui/voice/speechinstall.py", "Windows asks for permission once"): "voice installs",
+    ("soundboard/ui/voice/speechinstall.py", "Windows settings"): "voice installs",
+    ("soundboard/ui/voice/speechinstall.py", "⚠ Couldn't install the {language} voice"):
+        "voice installs",
+    ("soundboard/ui/voice/speechinstall.py", "Windows' permission prompt"): "voice installs",
+    ("soundboard/ui/voice/speechinstall.py", "✓ Opened Windows settings"): "voice installs",
+    ("soundboard/ui/voice/speechinstall.py", "Couldn't open Windows settings"): "voice installs",
+    ("soundboard/ui/voice/speechinstall.py", "The {language} voice is installed, but Windows"):
+        "voice installs",
+    ("soundboard/ui/voice/speechpanel.py", "Installing the {language} voice"): "voice installs",
     # "Straight into my mic" (1.9.0): Windows' mic effect (linux/directmic.py is the
     # Linux one); its failures that can't happen here, and its update
     ("soundboard/mic/directmic.py", ""): "the mic effect (linux/directmic.py answers instead)",
-    ("soundboard/ui/window/mainwindow.py", "'>✗ Windows isn't running Onion Board"):
-        "the effect not running on the mic (no effect: installed_on() is [])",
-    ("soundboard/ui/window/mainwindow.py", "Another app may have your mic to itself"):
+    ("soundboard/ui/window/statuscontrol.py", "Another app may have your mic to itself"):
         "the effect not running on the mic (no effect)",
-    ("soundboard/ui/window/mainwindow.py", " A newer version of the mic part is ready"):
-        "the effect's update (never 'outdated' here)",
-    ("soundboard/ui/window/mainwindow.py", "  →  Set as Default Device"):
-        "the mic control panel (Linux sets the default mic: linux/ui.py)",
 }
 
 

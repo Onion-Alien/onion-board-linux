@@ -205,3 +205,7 @@ def for_module(module_dir: Path, on_line: Callable[[str], object]) -> str:
         raise
     usage.used("addon-got-python")
     return exe
+
+
+if sys.platform != "win32":   # Linux: the distribution's python3
+    from soundboard.linux.pyget import *  # noqa: E402,F403
