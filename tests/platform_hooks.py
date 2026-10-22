@@ -315,6 +315,18 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         from soundboard.linux import usage, wording
         monkeypatch.setattr(wording, "active", False)
         monkeypatch.setattr(usage, "active", False)   # (tests/test_linux_usage.py)
+    if request.node.module.__name__.endswith("test_render_progress"):
+        # the render helper's socket is made in the temp folder, and a socket's path
+        # has room for 107 bytes: a worker's test folder is longer than that
+        import shutil
+        import tempfile
+        import multiprocessing
+        short = tempfile.mkdtemp(prefix="obt-", dir="/tmp")
+        monkeypatch.setattr(tempfile, "tempdir", short)
+        # multiprocessing keeps the first temp folder it made for the whole process
+        monkeypatch.delitem(multiprocessing.current_process()._config, "tempdir",
+                            raising=False)
+        request.addfinalizer(lambda: shutil.rmtree(short, ignore_errors=True))
     if request.node.module.__name__.endswith("test_device_thread"):
         # those stall a stream the moment it opens: no START_S grace (PulseAudio's
         # start-up gap, linux/engine.py) for them

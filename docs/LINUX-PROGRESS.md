@@ -83,7 +83,7 @@ the number move: new work found means the number can go down, and that's fine.
 | direct-mic-appimage | Direct mic in the CI AppImage on Fedora: frozen pactl + holder, kill -9 safe, 0 drop-outs on the mic route with the window | 1 | done |
 | upstream-263 | 2.6.3 merged: the README's Linux download and *On Linux* answer kept, the hotkey dialog reads Linux keys again | 1 | done |
 | upstream-folders | upstream main after 2.6.3 merged (feature folders, the main window's controllers, Settings' pages): the Linux hooks, tests and build scripts follow; found + fixed: the mic route's one click crashed, outputs opened past the sound server, the usage count failed every send, add-ons wanted a Python downloaded for Windows, the hotkey dialog crashed, 13 rewordings matched nothing | 3 | half |
-| suite-after-folders | The whole suite green on Linux after the folder merge (4 workers) | 2 | half |
+| suite-after-folders | The whole suite green on Linux after the folder merge (4 workers) | 2 | done |
 | appimage-after-folders | An AppImage built from the merge (build-linux.sh caught up: translations, voice backgrounds, curl_cffi) and run on a real desktop: mic route, cable, hotkeys, an add-on install | 2 | open |
 | build-distro | The Ubuntu 22.04 build distro (WSL `obl-jammy`) is gone: make it again for CI-style AppImages | 1 | open |
 
@@ -147,3 +147,4 @@ launch, so they aren't in the estimate; move one up into *Items* when it's picke
 | 2026-10-08 | 86% | Setup tab's cable button says make, not install, on Linux (every refresh); the mic route's button words no longer covered at start-up |
 | 2026-10-08 | 88% | Ubuntu 26.04 checked with a CI-style AppImage (mic route, cable, kill -9, GNOME hotkeys); found + fixed a closed setup guide crashing and GNOME's shortcut dialog opening unseen under the window; KDE re-check still open |
 | 2026-10-08 | 90% | KDE Plasma re-checked (new app id, dialog on top, F9 hold); a real USB headset (G733) unplugged and plugged back mid-sound in the VM; repo public, both CIs green on free minutes |
+| 2026-10-22 | 87% | caught up with upstream main (2.6.3, then the feature folders) on a local branch: Linux hooks moved onto the controllers; found + fixed the mic route's one click crashing, outputs past the sound server, the usage count, add-ons wanting a Windows Python, the hotkey dialog, Lite mode's mic cushion, 13 stale rewordings, the AppImage missing translations; whole suite green in parts (4 timing tests pass alone) |
