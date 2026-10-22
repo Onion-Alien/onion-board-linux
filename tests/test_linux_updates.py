@@ -9,7 +9,7 @@ import time
 import pytest
 from platform_hooks import REAL
 
-from soundboard import updates
+from soundboard.core import updates
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux self-update")
 

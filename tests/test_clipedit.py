@@ -5,9 +5,9 @@ import threading
 
 import numpy as np
 
-from soundboard import clipedit
-from soundboard.clipedit import BIN, LiveBuffer, Take, bin_peaks
-from soundboard.engine import SR
+from soundboard.sounds import clipedit
+from soundboard.sounds.clipedit import BIN, LiveBuffer, Take, bin_peaks
+from soundboard.audio.engine import SR
 
 
 def ramp_audio(n, start=0):

@@ -18,9 +18,9 @@ import pytest
 import soundfile as sf
 
 from conftest import process_events
-from soundboard import net, ytdl
-from soundboard.engine import SR
-from soundboard.library import Config
+from soundboard.online import net, ytdl
+from soundboard.audio.engine import SR
+from soundboard.sounds.library import Config
 from PySide6.QtWidgets import QLabel, QPushButton
 
 
@@ -374,21 +374,87 @@ def test_auto_update_only_when_enabled_and_due(listed):
 
 def test_a_failed_download_updates_and_retries_once(listed, monkeypatch, tmp_path):
     calls = []
+    monkeypatch.setattr(ytdl, "RETRY_PAUSE_S", 0)
 
-    def dl(url, dest, progress, *_feature):
+    def dl(url, dest, progress, *_feature, again=False):
         calls.append(ytdl.override_version())
-        if len(calls) == 1:
+        if len(calls) <= 2:   # the first try and its second try by itself
             raise ytdl.FetchError("Sign in to confirm you're not a bot")
         return tmp_path / "a.m4a", "Title"
 
     monkeypatch.setattr(ytdl, "_download", dl)
     assert ytdl.download_audio("https://youtu.be/x")[1] == "Title"
-    assert calls == ["", "2099.1.1"]           # retried with the new copy
+    assert calls == ["", "", "2099.1.1"]       # then retried with the new copy
 
     calls.clear()                               # checked just now: no second update
     with pytest.raises(ytdl.FetchError):
         ytdl.download_audio("https://youtu.be/x")
-    assert calls == ["2099.1.1"]
+    assert calls == ["2099.1.1", "2099.1.1"]
+
+
+@pytest.mark.parametrize("raw, again", [
+    ("ERROR: [youtube] abc: Sign in to confirm you're not a bot", True),
+    ("ERROR: unable to download video data: HTTP Error 403: Forbidden", True),
+    ("ERROR: [youtube] abc: Requested format is not available", True),
+    ("The read operation timed out", True),
+    ("HTTP Error 503: Service Unavailable", True),
+    ("ERROR: [youtube] abc: Video unavailable. This video is private", False),
+    ("ERROR: [youtube] abc: Sign in to confirm your age", False),
+    ("ERROR: [youtube] abc: The uploader has not made this video available in your "
+     "country", False),
+])
+def test_a_youtube_refusal_is_tried_once_more_with_other_players(monkeypatch, tmp_path,
+                                                                  raw, again):
+    """Users gave up (and uninstalled) after a YouTube download failed: a refusal or a
+    dropped connection is tried again by itself, asking YouTube as other players
+    (RETRY_CLIENTS), before any error shows. A private or locked video isn't."""
+    monkeypatch.setattr(ytdl, "RETRY_PAUSE_S", 0)
+    counted = []
+    monkeypatch.setattr(ytdl, "_count_used", counted.append)
+    seen = []
+
+    class YDL:
+        def __init__(self, opts):
+            self.opts = opts
+            seen.append(opts.get("extractor_args"))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            if len(seen) == 1:
+                raise Exception(raw)
+            return {"title": "Boom", "duration": 3, "id": "abc", "ext": "m4a"}
+
+        def process_ie_result(self, info, download=True):
+            (tmp_path / "abc.m4a").write_bytes(b"audio")
+            return info
+
+        def prepare_filename(self, info):
+            return str(tmp_path / "abc.m4a")
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=YDL))
+    if again:
+        assert ytdl.download_audio("https://youtu.be/abc", tmp_path, auto_update=False)[1] \
+            == "Boom"
+        assert seen == [None, {"youtube": {"player_client": list(ytdl.RETRY_CLIENTS)}}]
+        assert counted == ["dl-retried-ok"]
+    else:
+        with pytest.raises(ytdl.FetchError):
+            ytdl.download_audio("https://youtu.be/abc", tmp_path, auto_update=False)
+        assert seen == [None] and counted == []
+
+
+def test_no_second_try_over_tor(monkeypatch, tmp_path):
+    """Tor has its own tries with new identities (_over_tor): none on top."""
+    monkeypatch.setattr(ytdl, "RETRY_PAUSE_S", 0)
+    monkeypatch.setattr(ytdl.net, "mode", lambda: ytdl.net.TOR)
+    assert not ytdl._worth_another_try(ytdl.FetchError("HTTP Error 403: Forbidden"))
+    monkeypatch.setattr(ytdl.net, "mode", lambda: ytdl.net.DIRECT)
+    assert ytdl._worth_another_try(ytdl.FetchError("HTTP Error 403: Forbidden"))
 
 
 @pytest.mark.parametrize("spec, ok", [
@@ -570,7 +636,7 @@ def test_a_downloaded_copy_that_doesnt_import_falls_back_and_is_never_fetched_ag
 
 
 def test_link_bar_offers_to_update_the_downloader_and_tries_again(qapp, monkeypatch):
-    from soundboard.ui.linkbar import LinkBar
+    from soundboard.ui.sounds.linkbar import LinkBar
     calls, version = [], ["2026.8.19"]
 
     def fake_download(url, progress=None, auto_update=True):
@@ -599,8 +665,8 @@ def test_link_bar_offers_to_update_the_downloader_and_tries_again(qapp, monkeypa
 
 def test_link_bar_doesnt_offer_an_update_when_its_switched_off_or_a_site_refused(
         qapp, monkeypatch):
-    from soundboard import net
-    from soundboard.ui.linkbar import LinkBar
+    from soundboard.online import net
+    from soundboard.ui.sounds.linkbar import LinkBar
     errors = [ytdl.FetchError("ERROR: Sign in to confirm you're not a bot")]
     monkeypatch.setattr(ytdl, "download_audio", lambda url, progress=None, auto_update=True:
                         (_ for _ in ()).throw(errors[0]))
@@ -634,8 +700,8 @@ from test_mainwindow import window  # noqa: E402,F401  (the real MainWindow fixt
 
 def test_settings_ytdlp_row(qapp, window, monkeypatch):  # noqa: F811
     """Updates > Helper programs: yt-dlp's Update now says how it went on its row."""
-    from soundboard.settings import SettingsDialog
-    from soundboard.ui import busy
+    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.ui.kit import busy
     monkeypatch.setattr(ytdl, "active_version", lambda: ("2026.8.19", False))
     monkeypatch.setattr(ytdl, "update", lambda: "Updated yt-dlp to 2099.1.1.")
     d = SettingsDialog(window, "updates")
@@ -653,8 +719,8 @@ def test_settings_ytdlp_row(qapp, window, monkeypatch):  # noqa: F811
 def test_force_update_warns_first(qapp, window, monkeypatch):  # noqa: F811
     """Force update installs nothing until the warning's Install anyway; Cancel does
     nothing at all."""
-    from soundboard.settings import SettingsDialog
-    from soundboard.ui import busy
+    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.ui.kit import busy
     calls = []
     monkeypatch.setattr(ytdl, "active_version", lambda: ("2026.8.19", False))
     monkeypatch.setattr(ytdl, "force_newest",
@@ -735,7 +801,7 @@ def fake_link_download(monkeypatch, tmp_path):
     """download_audio writes a 1 s tone into a fresh folder; returns the call log."""
     calls = []
 
-    def download(url, dest=None, progress=None, auto_update=True):
+    def download(url, dest=None, progress=None, auto_update=True, **kw):
         calls.append(url)
         folder = tmp_path / f"sb-ytdl-{len(calls)}"   # the link bar only deletes these
         folder.mkdir()
@@ -948,7 +1014,7 @@ def test_enter_searches_youtube_and_a_result_plays_through_the_link_bar(
     ("", False),
 ])
 def test_web_url_lets_only_http_links_through(url, ok):
-    from soundboard import net
+    from soundboard.online import net
     assert bool(net.web_url(url)) is ok
 
 
@@ -969,7 +1035,7 @@ def test_search_thumbnails_obey_the_switch_of_the_site_they_are_on(qapp, window,
                                                                    monkeypatch):
     """A thumbnail goes out under its own server's site switch: with YouTube off (and
     other links on), i.ytimg.com isn't asked, even for a result from another site."""
-    from soundboard import net
+    from soundboard.online import net
     asked = no_thumbnail_fetch(monkeypatch, window)
     yt = ytdl.Result("HEXWRTEbj1I", "What Is Love", "Haddaway", 241)   # i.ytimg.com
     page = ytdl.Result("y", "Page", "page", 3, source="generic",
@@ -1063,7 +1129,7 @@ def test_search_myinstants_reads_the_buttons_and_downloads_the_mp3(monkeypatch, 
     path, title = ytdl.download_audio(r[0].url, dest=tmp_path)   # no yt-dlp involved
     assert path == tmp_path / "vine-boom.mp3" and path.read_bytes() == b"ID3mp3"
     assert title == "Vine boom"
-    from soundboard import sourceinfo   # the pad menu's Open on Myinstants
+    from soundboard.sounds import sourceinfo  # the pad menu's Open on Myinstants
     assert sourceinfo.read_from(tmp_path)["link"] == r[0].url
 
 
@@ -1093,7 +1159,7 @@ def test_trending_reads_myinstants_trending_page(monkeypatch):
 
 def test_trending_shows_as_cards_under_its_heading(qapp, monkeypatch):
     from PySide6.QtWidgets import QMenu
-    from soundboard.ui.ytsearch import SearchResults
+    from soundboard.ui.sounds.ytsearch import SearchResults
     hits = [ytdl.Result(f"s{i}.mp3", f"Sound {i}", "Myinstants", 0, "myinstants",
                         f"https://www.myinstants.com/media/sounds/s{i}.mp3") for i in range(3)]
     asked = []
@@ -1134,7 +1200,7 @@ def test_trending_shows_as_cards_under_its_heading(qapp, monkeypatch):
 
 
 def test_results_spin_while_searching_and_offer_every_site(qapp, monkeypatch):
-    from soundboard.ui.ytsearch import SearchResults
+    from soundboard.ui.sounds.ytsearch import SearchResults
     gate = threading.Event()
     monkeypatch.setattr(ytdl, "search", lambda q, count=20, source="youtube": (
         gate.wait(5), [])[1])
@@ -1157,9 +1223,9 @@ def test_results_spin_while_searching_and_offer_every_site(qapp, monkeypatch):
 
 
 def test_searching_shows_a_centred_mascot_then_the_results(qapp, monkeypatch):
-    from soundboard.ui.bunnywidget import BunnyWidget
+    from soundboard.ui.bun.bunnywidget import BunnyWidget
     from soundboard.style.owl import OwlWidget
-    from soundboard.ui.ytsearch import SearchResults
+    from soundboard.ui.sounds.ytsearch import SearchResults
     gate = threading.Event()
     hit = ytdl.Result(id="x", title="Bruh", channel="c", seconds=3.0, source="myinstants")
     monkeypatch.setattr(ytdl, "search", lambda q, count=20, source="youtube": (
@@ -1308,7 +1374,7 @@ def test_add_on_a_second_result_while_one_downloads_adds_both(qapp, window, monk
 
 
 def test_result_counts_are_only_what_the_search_gave():
-    from soundboard.ui.ytsearch import fmt_count, stats_text
+    from soundboard.ui.sounds.ytsearch import fmt_count, stats_text
     yt = ytdl._youtube_hit({"id": "HEXWRTEbj1I", "title": "What Is Love",
                             "view_count": 497635348})
     assert (yt.views, yt.likes, yt.comments) == (497635348, None, None)
@@ -1326,9 +1392,9 @@ def test_result_counts_are_only_what_the_search_gave():
 
 
 def test_a_download_shows_its_progress_and_leaves_the_other_cards_free(qapp, monkeypatch):
-    from soundboard.ui import busy
+    from soundboard.ui.kit import busy
     from soundboard.i18n import _
-    from soundboard.ui.ytsearch import SearchResults
+    from soundboard.ui.sounds.ytsearch import SearchResults
     hits = [ytdl.Result(f"vid{i}xxxxxx", f"Song {i}", "c", 60, "myinstants",
                         f"https://example.com/{i}.mp3") for i in range(3)]
     panel = SearchResults()
@@ -1343,7 +1409,7 @@ def test_a_download_shows_its_progress_and_leaves_the_other_cards_free(qapp, mon
     assert not any(busy.is_busy(x) for r in (b, c) for x in (r.btn_play, r.btn_add))
     panel.queued(hits[1].url, "add")
     assert b.btn_add.text() == _("Queued") and busy.is_busy(b.btn_add)
-    from soundboard import jobprogress
+    from soundboard.core import jobprogress
     panel.progress(hits[0].url, 0.42)   # the download's stretch of the one bar
     got = jobprogress.LOOKED_UP + (jobprogress.FETCHED - jobprogress.LOOKED_UP) * 0.42
     assert a.fill == pytest.approx(got) and f"{got * 100:.0f}%" in a.btn_add.text()
@@ -1382,7 +1448,7 @@ def test_download_progress_is_reported_at_most_ten_times_a_second():
 
 
 def test_a_pasted_link_shows_only_its_own_card(qapp, window, monkeypatch, tmp_path):  # noqa: F811
-    from soundboard.ui.ytsearch import ResultRow
+    from soundboard.ui.sounds.ytsearch import ResultRow
     fake_link_download(monkeypatch, tmp_path)
     hits = [ytdl.Result(f"id{i}", f"Hit {i}", "Chan", 3) for i in range(3)]
     monkeypatch.setattr(ytdl, "search", lambda q, **kw: hits)
@@ -1398,8 +1464,8 @@ def test_a_pasted_link_shows_only_its_own_card(qapp, window, monkeypatch, tmp_pa
 
 
 def test_show_more_adds_the_next_page_under_the_cards_up_to_the_cap(qapp, monkeypatch):
-    from soundboard.ui import ytsearch
-    from soundboard.ui.ytsearch import PAGE, SearchResults
+    from soundboard.ui.sounds import ytsearch
+    from soundboard.ui.sounds.ytsearch import PAGE, SearchResults
 
     asked = []
 
@@ -1437,8 +1503,8 @@ def test_show_more_adds_the_next_page_under_the_cards_up_to_the_cap(qapp, monkey
 
 
 def test_open_results_follow_a_theme_switch(qapp):
-    from soundboard import theme
-    from soundboard.ui.ytsearch import SearchResults
+    from soundboard.ui.kit import theme
+    from soundboard.ui.sounds.ytsearch import SearchResults
     panel = SearchResults()
     panel.query = "x"
     panel._on_done(0, [ytdl.Result("vid0xxxxxxx", "Song", "c", 60)], "")

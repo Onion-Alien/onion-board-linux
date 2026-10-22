@@ -1,4 +1,4 @@
-"""Built-in voice effects: plain numpy DSP (filters from soundboard.dsp), cheap enough
+"""Built-in voice effects: plain numpy DSP (filters from soundboard.audio.dsp), cheap enough
 for the mic callback.
 
 Every effect works on 1-D float32 blocks and keeps its own memory between blocks.
@@ -13,11 +13,12 @@ space. The presets at the bottom are built from these building blocks.
 from __future__ import annotations
 
 import collections
+import math
 from typing import TYPE_CHECKING
 
 import numpy as np
-from soundboard.dsp import (SmoothSos, butter, hermite, lfilter, matched_biquad,
-                             running_min, sosfilt, sosfilt_bank)
+from soundboard.audio.dsp import (SmoothSos, butter, hermite, lfilter, matched_biquad,
+                                  running_min, sosfilt, sosfilt_bank)
 from soundboard.i18n import _
 from soundboard.voicefx import Effect, Param, register
 
@@ -349,39 +350,50 @@ class Cleanup(Effect):
         self.held = 0.0
         self.g = 1.0
         self.stft: _Stage | None = None
+        self._layout: dict[int, tuple] = {}     # block size -> the gate's pieces
         self.noise: np.ndarray | None = None   # the noise's power per frequency
         self.prev_gain: np.ndarray | None = None
         self.creep = 1.0
 
     def latency(self) -> float:
-        if self.p["hiss"] <= 0:
+        if self.p["hiss"] <= 0 or self.light:
             return 0.0
         return (self.stft.n if self.stft else _stft_size(self.rate, self.FRAME_S)) / self.rate
 
     def _gate(self, x, rate):
         """Downward expander, decided per 2.5 ms piece and ramped sample by sample."""
         strength = self.p["gate"]
-        n, sub = len(x), self.sub
-        pieces = max(1, n // sub)
-        edges = np.linspace(0, n, pieces + 1).astype(int)
-        lv = np.array([np.sqrt(np.mean(x[a:b] ** 2) + 1e-12)
-                       for a, b in zip(edges[:-1], edges[1:])])
-        db = 20 * np.log10(lv)
+        n = len(x)
+        lay = self._layout.get(n)
+        if lay is None:   # the block size's pieces, worked out once (it rarely changes)
+            if len(self._layout) > 8:
+                self._layout.clear()
+            pieces = max(1, n // self.sub)
+            edges = np.linspace(0, n, pieces + 1).astype(int)
+            lay = self._layout[n] = (pieces, edges, np.diff(edges).tolist(), np.arange(n),
+                                     np.concatenate([[-1], edges[1:] - 1]))
+        pieces, edges, sizes, at, knots = lay
+        if n % pieces == 0:   # (the usual block: equal pieces, one call for them all)
+            lv = np.sqrt(np.mean((x * x).reshape(pieces, -1), axis=1) + 1e-12)
+        else:
+            lv = np.array([np.sqrt(np.mean(x[a:b] ** 2) + 1e-12)
+                           for a, b in zip(edges[:-1], edges[1:])])
+        db = (20 * np.log10(lv)).tolist()
         dt = n / rate
         # the noise floor: the quietest moment of the last FLOOR_S (between words you
         # always drop to the room's noise), so it learns a noisy room straight away
         # and follows it if it gets louder or quieter
-        self.mins.append((dt, max(float(db.min()), -90.0)))
+        self.mins.append((dt, max(min(db), -90.0)))
         span = sum(t for t, _ in self.mins)
         while len(self.mins) > 1 and span - self.mins[0][0] >= self.FLOOR_S:
             span -= self.mins.pop(0)[0]
         self.floor_db = min(min(m for _, m in self.mins), -38.0)
         open_at, close_at = max(self.floor_db + 9, -60), max(self.floor_db + 5, -64)
         closed_g = 10 ** (-30 * strength / 20)
-        gains = np.empty(pieces)
-        g = self.g
-        for i, d in enumerate(db):
-            piece = (edges[i + 1] - edges[i]) / rate
+        gains = np.empty(pieces + 1)
+        gains[0] = g = self.g
+        for i, d in enumerate(db):   # (plain floats: numpy scalars cost more here)
+            piece = sizes[i] / rate
             if d > open_at:
                 self.open, self.held = True, 0.0
             elif self.open and d < close_at:
@@ -390,9 +402,9 @@ class Cleanup(Effect):
                     self.open = False
             target = 1.0 if self.open else closed_g
             tau = 0.002 if target > g else 0.06
-            g = target + (g - target) * np.exp(-piece / tau)
-            gains[i] = g
-        ramp = np.interp(np.arange(n), np.r_[-1, edges[1:] - 1], np.r_[self.g, gains])
+            g = target + (g - target) * math.exp(-piece / tau)
+            gains[i + 1] = g
+        ramp = np.interp(at, knots, gains)
         self.g = float(g)
         return (x * ramp).astype(F32)
 
@@ -402,25 +414,33 @@ class Cleanup(Effect):
         noise = self.noise
         if noise is None:   # start low: what you say first mustn't count as noise
             noise = power.mean(axis=0) * 1e-3 + 1e-12
-        frame_db = 10 * np.log10(power.mean(axis=1) + 1e-20)
-        out = np.empty_like(spec)
+        frame_db = (10 * np.log10(power.mean(axis=1) + 1e-20)).tolist()
         over = 1.0 + strength            # subtract a bit more than the estimate
         floor = 10 ** (-18 * strength / 20)
+        gated = self.p["gate"] > 0 and not self.open
+        # the noise estimate goes frame by frame (each frame's decision needs the one
+        # before); the gains are then worked out for all the frames at once
+        noises = np.empty_like(power)
         for f in range(len(spec)):
-            noise_db = 10 * np.log10(noise.mean() + 1e-20)
-            gated = self.p["gate"] > 0 and not self.open
+            noise_db = 10 * math.log10(float(noise.mean()) + 1e-20)
             if gated or frame_db[f] < noise_db + 3:   # quiet: learn the noise
                 noise = 0.9 * noise + 0.1 * power[f]
             else:   # creeps up (~3 dB/s), so a louder room is learned even mid-talk
-                noise *= self.creep
-            self.noise = noise
-            g = np.maximum(1 - over * noise / (power[f] + 1e-20), floor)
-            g = np.convolve(g, (0.25, 0.5, 0.25), "same")     # less "musical noise"
-            if self.prev_gain is not None:
-                g = np.maximum(g, 0.6 * self.prev_gain)      # fades out, never snaps
-            self.prev_gain = g
-            out[f] = spec[f] * g
-        return out
+                noise = noise * self.creep
+            noises[f] = noise
+        self.noise = noise
+        g = np.maximum(1 - over * noises / (power + 1e-20), floor)
+        sm = 0.5 * g                     # (0.25, 0.5, 0.25) along frequency, zeros past
+        sm[:, 1:] += 0.25 * g[:, :-1]    # the ends: less "musical noise"
+        sm[:, :-1] += 0.25 * g[:, 1:]
+        prev = self.prev_gain
+        for f in range(len(sm)):
+            if prev is not None:
+                np.maximum(sm[f], 0.6 * prev, out=sm[f])   # fades out, never snaps
+            prev = sm[f]
+        if len(sm):
+            self.prev_gain = sm[-1].copy()
+        return spec * sm
 
     def run(self, x, rate):
         y = self.hp.run(x, "hp", lambda: butter(2, 80, btype="high", fs=rate).astype(F32))
@@ -428,7 +448,7 @@ class Cleanup(Effect):
             y = self._gate(y, rate)
         else:
             self.open = True
-        want = self.p["hiss"] > 0
+        want = self.p["hiss"] > 0 and not self.light   # (Use less CPU: no hiss removal)
         if want and self.stft is None:
             self.stft = _Stage(_stft_size(rate, self.FRAME_S), int(rate * 0.01))
             # per frame, so the rise is CREEP_DB a second at any rate
@@ -908,31 +928,68 @@ class Robot(Effect):
               Param("mix", "Mix", 0, 1, 1))
 
     BANDS = 16
+    LIGHT_BANDS = 8   # Use less CPU: half the bands, each twice as wide (a little coarser)
     LO_HZ, HI_HZ = 120.0, 7500.0
     ENV_HZ = 40.0
 
     def __init__(self, rate, values=None):
         super().__init__(rate, values)
-        rate = rate or 48000                    # the chain builds effects before the mic opens
-        hi = min(self.HI_HZ, rate * 0.42)
-        edges = np.geomspace(self.LO_HZ, hi, self.BANDS + 1)
-        self.bank = np.stack([butter(2, [edges[i], edges[i + 1]], btype="band", fs=rate)
-                              for i in range(self.BANDS)]).astype(F32)
-        self.state = None        # the bank's memory, for (voice, carrier)
-        self.env_sos = butter(1, self.ENV_HZ, btype="low", fs=rate).astype(F32)
-        self.env_zi = np.zeros((1, 2 * self.BANDS, 2), F32)
-        self.harmonics = np.arange(1, int(hi / self.params[0].lo) + 1, dtype=np.float64)
+        self.env_sos = butter(1, self.ENV_HZ, btype="low", fs=rate or 48000).astype(F32)
+        self._bands(self.BANDS)
+        self.tables: dict[int, np.ndarray] = {}   # harmonics -> one cycle of the buzz
         self.phase = 0.0
         self.rng = np.random.default_rng(1)
         self.tracker: _PitchTracker | None = None
         self.f = float(self.p["freq"])
 
+    TABLE = 16384  # samples in a cycle of the buzz, read with linear interpolation: its
+                   # top harmonic (187 at 40 Hz) gets 88 samples a cycle, ~-95 dB off
+
+    def _table(self, k: int) -> np.ndarray:
+        """One cycle of the band-limited saw with harmonics 1..k, sum sin(j x) / j * 2/pi,
+        made by an inverse FFT (~50 us) the first time a pitch needs that many, with
+        its first sample repeated at the end for the interpolation. Summing k sines
+        for every sample of every block (k is 75 at 100 Hz) was most of the effect.
+        Kept as float32 (64 KB each); follow-my-pitch uses a handful of them."""
+        t = self.tables.get(k)
+        if t is None:
+            n = self.TABLE
+            spec = np.zeros(n // 2 + 1, np.complex128)
+            j = np.arange(1, k + 1)
+            spec[1:k + 1] = -0.5j * n / j * (2 / np.pi)
+            cyc = np.fft.irfft(spec, n)
+            t = np.append(cyc, cyc[0]).astype(F32)
+            if len(self.tables) >= 16:   # follow-my-pitch walks the notes: a few in use
+                self.tables.clear()
+            self.tables[k] = t
+        return t
+
+    def _bands(self, n: int):
+        rate = self.rate or 48000               # the chain builds effects before the mic opens
+        hi = min(self.HI_HZ, rate * 0.42)
+        edges = np.geomspace(self.LO_HZ, hi, n + 1)
+        self.bank = np.stack([butter(2, [edges[i], edges[i + 1]], btype="band", fs=rate)
+                              for i in range(n)]).astype(F32)
+        self.bands = n
+        self.state = None        # the bank's memory, for (voice, carrier)
+        self.env_zi = np.zeros((1, 2 * n, 2), F32)
+
+    def set_light(self, on: bool):
+        super().set_light(on)
+        want = self.LIGHT_BANDS if self.light else self.BANDS
+        if want != self.bands:   # (a few ms on the mic thread, once, when it flips)
+            self._bands(want)
+
     def _carrier(self, n: int, rate: int) -> np.ndarray:
         f, nz = self.f, self.p["noise"]
-        k = self.harmonics[: int(min(self.HI_HZ, rate * 0.42) / f)]
+        k = int(min(self.HI_HZ, rate * 0.42) / f)
         ph = self.phase + 2 * np.pi * f / rate * np.arange(1, n + 1)
         self.phase = float(ph[-1] % (2 * np.pi))
-        saw = (np.sin(np.outer(k, ph)) / k[:, None]).sum(0) * (2 / np.pi)   # band-limited
+        pos = np.mod(ph, 2 * np.pi) * (self.TABLE / (2 * np.pi))
+        i = pos.astype(np.intp)
+        np.minimum(i, self.TABLE - 1, out=i)   # (2*pi itself after rounding)
+        t = self._table(k)
+        saw = t[i] + (t[i + 1] - t[i]) * (pos - i)                  # band-limited
         noise = self.rng.standard_normal(n) * 0.35
         return (saw * (1 - nz) + noise * nz).astype(F32)
 
@@ -951,8 +1008,9 @@ class Robot(Effect):
         y, self.state = sosfilt_bank(self.bank, pair, self.state)   # (bands, 2, n)
         bands = np.concatenate([y[:, 0], y[:, 1]])                 # voice's, then carrier's
         env, self.env_zi = sosfilt(self.env_sos, np.abs(bands), zi=self.env_zi)
-        gain = np.minimum(env[:self.BANDS] / (env[self.BANDS:] + F32(2e-3)), F32(20))
-        wet = (gain * bands[self.BANDS:]).sum(0).astype(F32)
+        k = self.bands
+        gain = np.minimum(env[:k] / (env[k:] + F32(2e-3)), F32(20))
+        wet = (gain * bands[k:]).sum(0).astype(F32)
         mix = F32(self.p["mix"])
         return wet if mix >= 1 else x * (1 - mix) + wet * mix
 
@@ -1765,6 +1823,7 @@ class Reverb(Effect):
              (0.0572, 0.22), (0.0587, -0.2), (0.0595, 0.18), (0.0612, 0.17))
     EARLY_LEVEL = 0.35
     PRE_MAX_S = 0.1
+    LIGHT_COMBS, LIGHT_ALLPASSES = 4, 2   # Use less CPU: half the reverb's delay lines
 
     def __init__(self, rate, values=None):
         super().__init__(rate, values)
@@ -1823,16 +1882,33 @@ class Reverb(Effect):
         self.combs[k] = hist
         return out
 
+    def set_light(self, on: bool):
+        if self.light and not on:   # the lines that sat out start from silence, not
+            for k in range(self.LIGHT_COMBS, len(self.combs)):   # from an old tail
+                self.combs[k][:] = 0
+                self.damp[k][:] = 0
+            for k in range(self.LIGHT_ALLPASSES, len(self.aps)):
+                xh, yh = self.aps[k]
+                self.aps[k] = (np.zeros_like(xh), np.zeros_like(yh))
+        super().set_light(on)
+
+    def _in_use(self) -> tuple[int, int]:
+        """How many combs and allpasses run (fewer with Use less CPU)."""
+        if self.light:
+            return self.LIGHT_COMBS, self.LIGHT_ALLPASSES
+        return len(self.combs), len(self.aps)
+
     def _all_combs(self, x, g, a):
         """All the combs at once, for a block no longer than the shortest delay (the
         usual case): each one's feedback is then already in its history, so the
         eight damping filters run as one call over an (8, n) array."""
         n = len(x)
-        fed, zf = lfilter([1 - a], [1, -a], np.stack([h[:n] for h in self.combs]),
-                          zi=np.stack(self.damp))
+        used = self._in_use()[0]
+        fed, zf = lfilter([1 - a], [1, -a], np.stack([h[:n] for h in self.combs[:used]]),
+                          zi=np.stack(self.damp[:used]))
         v = x[None] + F32(g) * fed.astype(F32)
-        for k, h in enumerate(self.combs):
-            self.combs[k] = np.concatenate([h[n:], v[k]])
+        for k in range(used):
+            self.combs[k] = np.concatenate([self.combs[k][n:], v[k]])
             self.damp[k] = zf[k]
         return v.sum(axis=0)
 
@@ -1842,14 +1918,18 @@ class Reverb(Effect):
         g = 0.7 + 0.28 * self.p["size"]
         a = float(np.exp(-2 * np.pi * self.p["tone"] / rate))
         dry, early = self._room(x, rate)
+        combs, aps = self._in_use()
         if len(x) <= min(len(h) for h in self.combs):
             wet = self._all_combs(dry, g, a)
         else:
             wet = np.zeros_like(x)
-            for k in range(len(self.combs)):
+            for k in range(combs):
                 wet += self._comb(dry, k, g, a)
-        wet *= F32(0.25 * np.sqrt(1 - g * g))     # same loudness at every size
-        for k, (xh, yh) in enumerate(self.aps):
+        # same loudness at every size (and with half the combs: their sum is about
+        # sqrt(2) quieter, their echoes being unrelated)
+        wet *= F32(0.25 * np.sqrt(1 - g * g) * np.sqrt(len(self.combs) / combs))
+        for k in range(aps):
+            xh, yh = self.aps[k]
             wet, xh, yh = _allpass(wet, xh, yh, 0.5)
             self.aps[k] = (xh, yh)
         wet += early * F32(self.EARLY_LEVEL)
@@ -1878,7 +1958,7 @@ def _allpass(x, xh, yh, g):
 
 # --------------------------------------------------------------------------- background
 
-# ---- the Effects pop-up's own copies (ui/effectspopup.py): on top of whatever voice
+# ---- the Effects pop-up's own copies (ui/voice/effectspopup.py): on top of whatever voice
 # is on, kept when you change voice. A voice's Robot or Echo is its own card in Edit
 # voice; these never show there, and run after the voice's effects
 @register

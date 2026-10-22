@@ -32,7 +32,7 @@ def main() -> int:
         print("FAIL: couldn't make the cable (see the log lines above)")
         return 1
     audio.refresh()
-    from soundboard import engine
+    from soundboard.audio import engine
     eng = engine.Engine()
     eng.set_main_device(vcable.SINK_DESC)
     if eng.errors:

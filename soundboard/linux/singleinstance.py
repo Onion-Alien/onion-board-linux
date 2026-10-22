@@ -1,4 +1,4 @@
-"""Linux side of soundboard.singleinstance: the lock is an flock() on a file in the
+"""Linux side of soundboard.core.singleinstance: the lock is an flock() on a file in the
 runtime folder, which the kernel frees if the app crashes (like the Windows named
 mutex). The "come to the front" request still goes over the same QLocalSocket."""
 from __future__ import annotations
@@ -19,8 +19,8 @@ __all__ = ["claim_single_instance", "lock_path"]
 
 
 def _si():
-    """soundboard.singleinstance (it star-imports this module at its end)."""
-    from soundboard import singleinstance
+    """soundboard.core.singleinstance (it star-imports this module at its end)."""
+    from soundboard.core import singleinstance
     return singleinstance
 
 

@@ -1,4 +1,4 @@
-"""The control API's streamer endpoints (soundboard.streamapi): chat commands, alerts
+"""The control API's streamer endpoints (soundboard.control.streamapi): chat commands, alerts
 from bots and donation sites, the feed; and the endpoints for the newer features."""
 import http.client
 import json
@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from conftest import process_events
-from soundboard import remote, streamapi
+from soundboard.control import remote, streamapi
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
 TOKEN = "test-token-123"
@@ -46,6 +46,51 @@ def test_chat_commands_play_list_and_wait_their_turn(qapp, window):
     assert body == {"handled": False, "user": "Bea", "reply": "", "reason": "not a command"}
     assert d(w, "chat", user="Bea", message="!ban x")[1]["reason"].startswith("not one")
     assert d(w, "chat", user="Bea")[0] == 400
+
+
+def test_the_list_and_stop_wait_their_turn_too(qapp, window):
+    """One viewer can't flood chat with !sounds, and asking for the list doesn't hold up
+    the !sound after it. A viewer's !stop waits like a play; a mod's doesn't."""
+    w = window
+    d(w, "chat_rules", user_cooldown="30", cooldown="0", stop="everyone")
+    assert d(w, "chat", user="Ann", message="!sounds")[1]["handled"]
+    body = d(w, "chat", user="Ann", message="!sounds")[1]
+    assert not body["handled"] and body["reason"] == "cooldown" and body["wait"] > 0
+    assert d(w, "chat", user="Bea", message="!sounds")[1]["handled"]   # someone else
+    assert d(w, "chat", user="Ann", message="!sound boom")[1]["handled"]
+    stopped = []
+    w.playctl.stop_all = lambda: stopped.append(1)
+    body = d(w, "chat", user="Ann", message="!stop")[1]
+    assert body["reason"] == "cooldown" and not stopped
+    assert d(w, "chat", user="Mo", message="!stop", mod="1")[1]["handled"]
+    assert d(w, "chat", user="Mo", message="!stop", mod="1")[1]["handled"] and stopped == [1, 1]
+
+
+def test_bidi_overrides_are_taken_out_of_names_and_text(qapp, window):
+    """Right-to-left overrides in a name or a line can flip what the feed and the
+    overlay show: they're dropped like other control characters."""
+    w = window
+    d(w, "chat_rules", tts="everyone", cooldown="0", user_cooldown="0")
+    body = d(w, "chat", user="‮Ann‬", message="⁧hi⁩ ‪all‬")[1]
+    assert body["handled"] and body["user"] == "Ann" and w.said == ["Ann says hi all"]
+    assert streamapi.clean_text("a‭b⁦c", {}) == "a b c"
+
+
+def test_markup_in_chat_isnt_read_out(qapp, window):
+    """HTML tags and entities a viewer (or a bridge that escapes chat) sends aren't read
+    out letter by letter; "<3", "a < b" and "<your name>" stay as they were typed."""
+    w = window
+    d(w, "chat_rules", say="everyone", cooldown="0", user_cooldown="0")
+    body = d(w, "chat", user="Ann", message="!say <b>bold</b><i>x</i> &amp; &lt;b&gt;")[1]
+    assert body["handled"] and w.said == ["boldx &"], body
+    d(w, "chat_rules", tts="everyone")
+    assert d(w, "chat", user="Bea", message="<i>hi</i> &quot;all&quot;")[1]["handled"]
+    assert w.said[-1] == 'Bea says hi "all"'
+    assert streamapi.clean_text("<script>alert(1)</script><br/>hi", {}) == "alert(1) hi"
+    assert streamapi.clean_text("x&#8238;y &#10;z", {}) == "x y z"   # no way round _CONTROL
+    assert streamapi.clean_text("bad<b></b>word &#98;adword", {"blocked": ["badword"]}) is None
+    for kept in ("i <3 you >:)", "a < b and c > d", "say <your name> here"):
+        assert streamapi.clean_text(kept, {}) == kept
 
 
 def test_random_names_a_category_outside_chats_one(qapp, window):
@@ -124,6 +169,29 @@ def test_alerts_pick_the_rule_for_the_amount_and_play_each_event_once(qapp, wind
     assert st == 200 and body["rules"] == [] and "follow" not in body["alerts"]
     assert d(w, "alerts", type="follow", say="")[0] == 400   # a rule that does nothing
     assert d(w, "alerts", type="follow", sound="nope")[0] == 404
+
+
+def test_each_channel_point_reward_can_play_its_own_sound(qapp, window):
+    w = window
+    assert d(w, "alerts", type="redeem", sound="boom")[0] == 200                 # any reward
+    st, body = d(w, "alerts", type="channel_points", reward="  Honk  the horn ", sound="Airhorn")
+    assert st == 200
+    assert [(r["min"], r.get("reward")) for r in body["alerts"]["redeem"]] == [
+        (0, None), (0, "Honk the horn")]
+    assert d(w, "event", type="redeem", reward="honk THE horn")[1]["name"] == "Airhorn"
+    assert d(w, "event", type="redeem", reward="Hydrate")[1]["name"] == "Boom"
+    # Twitch's own message for it
+    body = {"subscription": {"type": "channel.channel_points_custom_reward_redemption.add"},
+            "event": {"id": "r-1", "user_name": "Ann", "reward": {"title": "Honk the horn"}}}
+    assert d(w, "event", _body=body)[1]["name"] == "Airhorn"
+    # changing / clearing one reward's rule leaves the others alone
+    d(w, "alerts", type="redeem", reward="Honk the horn", sound="boom")
+    assert [r["sound"] for r in streamapi.alert_rules(w)["redeem"]] == ["boom", "boom"]
+    left = d(w, "alerts", type="redeem", reward="Honk the horn", clear="1")[1]["alerts"]["redeem"]
+    assert left == [{"min": 0, "sound": "boom"}]
+    # reward= means nothing for other types
+    d(w, "alerts", type="follow", reward="x", sound="boom")
+    assert "reward" not in streamapi.alert_rules(w)["follow"][0]
 
 
 def test_test_alerts_fill_in_a_viewer(qapp, window):
@@ -210,6 +278,7 @@ def test_newer_features_endpoints(qapp, window):
 
     assert d(w, "mic_gate", on="1") == (200, {"mic_gate": True})
     assert w.cfg.mic_gate and w.engine.mic_gate
+    assert d(w, "status")[1]["mic_gate"] is True   # a phone shows the switch as it is
     assert d(w, "mic_gate", on="0")[1] == {"mic_gate": False} and not w.engine.mic_gate
 
     st, body = d(w, "setups")
@@ -273,3 +342,20 @@ def test_a_post_body_is_read_as_the_values(qapp):
         assert st == 413 and len(calls) == 3
     finally:
         ctl.stop()
+
+
+def test_a_raid_sent_with_an_amount_fills_in_its_count(qapp, window):
+    w = window
+    assert d(w, "alerts", type="raid", say="{user} raided with {count} people")[0] == 200
+    st, body = d(w, "event", type="raid", user="Raider", amount="42")
+    assert body["handled"] and body["saying"] == "Raider raided with 42 people", body
+    assert streamapi.normalize({"type": "raid", "count": "7", "amount": "42"})["count"] == 7
+
+
+def test_a_field_with_no_value_is_left_out_not_read_out(qapp, window):
+    w = window
+    assert d(w, "alerts", type="donation", say="{user} tipped {amount} {currency}")[0] == 200
+    st, body = d(w, "event", type="donation", user="Ana", currency="NZD")
+    assert body["handled"] and body["saying"] == "Ana tipped NZD", body
+    # a name it doesn't know stays as it was written
+    assert streamapi.fill("{user} {nope} {amount}", {"user": "Bo", "amount": None}) == "Bo {nope} "

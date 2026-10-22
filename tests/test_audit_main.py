@@ -9,12 +9,16 @@ from PySide6.QtCore import QEvent, QSize
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
 
 from conftest import own_module, said
-from soundboard import appaudio, autostart, library, net
-from soundboard.ui import chatguide, responsive
-from soundboard.ui import importcontrol, playbackcontrol
-from soundboard.ui.dialogs import EditDialog
-from soundboard.ui import mainwindow as main
-from soundboard.ui import worker
+from soundboard.audio import appaudio
+from soundboard.core import autostart
+from soundboard.sounds import library
+from soundboard.online import net
+from soundboard.ui.setup import chatguide
+from soundboard.ui.window import responsive
+from soundboard.ui.window import importcontrol, playbackcontrol
+from soundboard.ui.sounds.dialogs import EditDialog
+from soundboard.ui.window import mainwindow as main
+from soundboard.ui.kit import worker
 from test_trim_updates_autostart import FakeReg
 
 import test_mainwindow
@@ -291,8 +295,8 @@ def test_an_empty_loose_file_stops_the_timer(window):
 def test_link_bar_new_text_keeps_a_queued_pick(qapp):
     """Typing the next search while a download runs doesn't drop the Add or Play
     clicked on that downloading link: it still runs once the download is over."""
-    from soundboard.library import Config
-    from soundboard.ui.linkbar import LinkBar
+    from soundboard.sounds.library import Config
+    from soundboard.ui.sounds.linkbar import LinkBar
     bar = LinkBar(engine=None, cfg=Config(), color_for=lambda: "#fff", known_for=dict)
     bar.open("https://www.youtube.com/watch?v=abc", "Clip")
     bar._busy, bar._busy_url = "play", bar.url
@@ -366,14 +370,44 @@ def test_settings_and_edit_built_behind_the_loading_screen(window, qapp):
     qapp.processEvents()
 
 
-def test_settings_made_ahead_again_after_a_page_it_cant_keep(window, qapp, monkeypatch):
-    """About (or Updates, Help...) shows live state, so that Settings isn't kept when it
-    closes: a new one is made ahead while nothing's going on, and the next open of the
-    cog builds nothing (it rebuilt all of Settings each time: 80-140 ms, seconds on a
-    busy PC)."""
+def test_a_new_theme_builds_the_spare_edit_sound_again(window, qapp, monkeypatch):
+    """A new theme drops the made-ahead Edit sound (it was styled in the old one) and
+    builds it again a moment later, on its own (inside the switch it made the switch's
+    wait longer: freezes on slower PCs): the next Edit opens it, not a new build (it
+    was left for the first click, ~1 s on a slower PC). Not while one is open: that
+    one's kept when it closes."""
+    from soundboard.ui.window import themecontrol
+    monkeypatch.setattr(themecontrol, "SPARE_AFTER_MS", 0)
+    sc = window.setctl
+    sc.preload_dialogs()
+    old = sc._spare_editor
+    window.themectl.apply_theme("Light" if window.cfg.theme != "Light" else "Dark")
+    assert sc._spare_editor is None   # not part of the switch itself
+    qapp.processEvents()
+    spare = sc._spare_editor
+    assert spare is not None and spare is not old
+    made = []
+    real = EditDialog.__init__
+    monkeypatch.setattr(EditDialog, "__init__",
+                        lambda self, *a, **k: made.append(a) or real(self, *a, **k))
+    d = window.editctl.edit(window.cfg.sounds[0].id)
+    assert d is spare and not made
+    sc.prebuild_editor()            # one's open: nothing more is built
+    assert sc._spare_editor is None and not made
+    d.reject()
+    qapp.processEvents()
+    assert sc._spare_editor is d
+
+
+def test_settings_kept_after_a_live_page_only_that_page_built_again(window, qapp, monkeypatch):
+    """About (or Updates, Help...) shows live state. Closing Settings after one threw
+    the whole Settings away: the next open built it all again (450 ms on a slower PC)
+    and every page was loaded again behind it. Now the same Settings is kept, and only
+    that page is built afresh, when it's shown again."""
     import time
+    from shiboken6 import isValid as qt_valid
     from tests.conftest import process_events
-    from soundboard.ui import settingscontrol
+    from soundboard.ui.window import settingscontrol
     monkeypatch.setattr(settingscontrol, "REBUILD_MS", 0, raising=False)
     sc = window.setctl
     sc.preload_dialogs()
@@ -381,19 +415,78 @@ def test_settings_made_ahead_again_after_a_page_it_cant_keep(window, qapp, monke
     qapp.processEvents()
     first = sc._settings_kept
     assert sc.open_settings("about") is first
+    i = first._page_keys.index("about")
+    old_page, old_version = first._tab_page(i), first.about_version
     sc.close_settings()
-    assert process_events(qapp, lambda: sc._settings_kept not in (None, first), timeout=5)
-    kept = sc._settings_kept
+    process_events(qapp, lambda: False, timeout=0.3)
+    assert sc._settings_kept is first
     made = []
     real = settingscontrol.SettingsDialog
     monkeypatch.setattr(settingscontrol, "SettingsDialog",
                         lambda *a, **k: made.append(a) or real(*a, **k))
     t0 = time.perf_counter()
-    assert sc.open_settings() is kept and sc.settings_open()
+    assert sc.open_settings() is first and sc.settings_open()
     ms = (time.perf_counter() - t0) * 1000
     assert not made
+    assert first._tab_page(i) is old_page   # not shown: not built yet
+    first.show_page("about")
+    qapp.processEvents()
+    assert first._tab_page(i) is not old_page and not qt_valid(old_page)
+    assert first.about_version is not old_version and qt_valid(first.about_version)
+    assert first._tab_page(i).isVisibleTo(first)
     sc.close_settings()
     qapp.processEvents()
-    assert sc._settings_kept is kept   # nothing live shown: kept as it was
+    assert sc._settings_kept is first
     if not os.environ.get("CI"):   # (wall clock: hosted runners stall on their own)
-        assert ms < 100, f"opening the made-ahead Settings took {ms:.0f} ms"
+        assert ms < 100, f"opening the kept Settings took {ms:.0f} ms"
+
+
+def test_a_live_page_built_again_drops_what_the_old_one_kept(window, qapp):
+    """The old page's widgets go from the dialog's lists (they'd pile up, freed, with
+    every visit), and the Updates page hooks the window's update signals once more,
+    after closing unhooked them."""
+    from shiboken6 import isValid as qt_valid
+    sc = window.setctl
+    sc.preload_dialogs()
+    window.show()
+    qapp.processEvents()
+    dlg = sc.open_settings("updates")
+    assert dlg._upd_wired
+    sc.close_settings()
+    qapp.processEvents()
+    assert sc._settings_kept is dlg and not dlg._upd_wired
+    dlg = sc.open_settings("updates")
+    assert dlg._upd_wired
+    dlg.connection._updates_state()   # the new page's label
+    assert qt_valid(dlg.upd_label)
+    for v in vars(dlg).values():
+        items = v.items() if isinstance(v, dict) else (v if isinstance(v, list) else ())
+        for x in items:
+            for y in (x if isinstance(x, tuple) else (x,)):
+                assert not hasattr(y, "isWidgetType") or qt_valid(y)
+    sc.close_settings()
+    qapp.processEvents()
+
+
+def test_a_search_builds_a_stale_page_afresh_and_keeps_its_hits(window, qapp):
+    """Searching a kept Settings: a live page shown last time is built afresh before
+    the search, so landing on it doesn't build it again (and lose what the search
+    hid)."""
+    sc = window.setctl
+    sc.preload_dialogs()
+    window.show()
+    qapp.processEvents()
+    dlg = sc.open_settings("about")
+    sc.close_settings()
+    qapp.processEvents()
+    dlg = sc.open_settings()
+    i = dlg._page_keys.index("about")
+    assert i in dlg._stale
+    dlg._apply_search("version")
+    assert i not in dlg._stale
+    page = dlg._tab_page(i)
+    dlg.tabs.setCurrentIndex(i)
+    assert dlg._tab_page(i) is page
+    dlg._apply_search("")
+    sc.close_settings()
+    qapp.processEvents()

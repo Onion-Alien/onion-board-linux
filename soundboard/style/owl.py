@@ -10,6 +10,7 @@ this file, and Onion Board's Triggers tab shows him until the add-on is installe
 """
 from __future__ import annotations
 
+import functools
 import math
 import random
 import time
@@ -46,6 +47,27 @@ EYES = (34, 66)
 EYE_Y = 53.0
 FPS = 30
 FAST_MS = 1000 // FPS
+NEAR = 2.2           # the mouse this close (owl heights from his face): he perks up
+REST_PEEK_MS = 250   # resting: how often he checks for the mouse coming near
+# His picture is kept between frames (OwlWidget._held) until some part of him has moved
+# HOLD_PX screen pixels: his sway moves far less than a pixel a frame, and redrawing him
+# is most of a frame's cost. False: every frame draws him fresh (the tests compare).
+HOLD = True
+HOLD_PX = 0.25
+# how far the furthest bit of him moves for one unit of each pose key, in canvas units
+# (100 x 120; tufts: per degree)
+SWAY = {"look": 8.0, "look_y": 8.0, "blink": 24.0, "sad": 30.0, "tufts": 0.6,
+        "clasp": 40.0, "flap": 40.0, "plead": 20.0, "tear": 40.0, "beak": 15.0}
+EXTRAS = ("puff", "ask", "zzz", "startle", "joy", "sleep")   # drawn round him, fresh every frame
+# his bed (OwlWidget sleeps=True): headboard, pillow, blanket and its polka dots
+BED_WOOD = QColor("#b07a58")
+BED_WOOD_DARK = QColor("#8a5a40")
+PILLOW = QColor("#fffaf0")
+BLANKET = QColor("#8f7cf0")
+BLANKET_DOT = QColor("#c9bfff")
+SHEET = QColor("#fdf8ee")
+SLEEP_Z = QColor("#e6ddff")
+WAKE_S = 0.9   # seconds his jolt awake takes
 
 # each theme's own Hoot, like Bun's (bunnyfit.LOOKS): his feathers ("feather"; "wing":
 # the darker wings and shading, None: a shade of the feathers), the colour low in his eyes
@@ -181,6 +203,9 @@ def _shade(p: QPainter, shape: QPainterPath, x, y, r, col: QColor, alpha: int):
     p.restore()
 
 
+# his outline, tufts, wings and face mask never change: built once, kept (only ever
+# drawn or clipped to, never changed)
+@functools.cache
 def body_path() -> QPainterPath:
     """His round, egg-shaped body (owls are all head), with two soft feather points
     on each cheek."""
@@ -200,6 +225,7 @@ def body_path() -> QPainterPath:
     return path
 
 
+@functools.cache
 def _tuft(sx: int, style: str = "point") -> QPainterPath:
     """An ear tuft on his `sx` side (TUFTS): "point", a soft curved point with a little
     notch; "round", a soft round nub; "tall", a long point; "swept", a point swept out
@@ -271,6 +297,7 @@ def _belly_marks(p: QPainter, kind: str, col: QColor):
         p.fillPath(shape, col)
 
 
+@functools.cache
 def _wing(sx: int) -> QPainterPath:
     """A wing in its own frame (upright, its top at 0, 0): round at the shoulder,
     ending in three soft feather points."""
@@ -288,6 +315,7 @@ def _wing(sx: int) -> QPainterPath:
     return path
 
 
+@functools.cache
 def _face_path() -> QPainterPath:
     """The cream mask round his eyes: two joined discs, the feathers dipping in
     between them on top, meeting in a soft point under his beak."""
@@ -661,15 +689,34 @@ class OwlWidget(QWidget):
     (default: wait_lines() / joy_lines()).
     `left` / `right` are the room beside him, px (default: plenty both sides, for
     the speech bubble up to his right and the zzz). The timer only runs while he's
-    on screen."""
+    on screen.
+
+    `rest_after_s=N`: with nothing going on he only moves for N seconds after he's
+    shown, then finishes what he's doing and holds still (the timer stops, the last
+    pose stays). The mouse coming near (looked at 4 times a second, nothing drawn),
+    a click, something playing or showing him again sets him off again.
+
+    `sleeps=True`: he starts asleep in a little bed, breathing, z's floating up. A
+    click wakes him (a jolt, the bed goes) and he's his waiting self until he's
+    hidden (his tab left), when he goes back to bed."""
 
     clicked = Signal()
     # the ones made with dances=True: the host hands each one on screen what's playing
     dancers: weakref.WeakSet = weakref.WeakSet()
 
     def __init__(self, height: int = 96, lines=None, joy=None, parent=None, *,
-                 left: int | None = None, right: int | None = None, dances: bool = False):
+                 left: int | None = None, right: int | None = None, dances: bool = False,
+                 rest_after_s: float | None = None, sleeps: bool = False):
         super().__init__(parent)
+        # sleeps: he starts asleep in his bed, z's floating up; a click wakes him and
+        # he idles, until he's hidden (the tab left) and goes back to bed
+        self.sleeps = sleeps
+        self.asleep = sleeps
+        self._bed = 1.0 if sleeps else 0.0   # 0..1, how much of his bed shows
+        self._wake_t = -1.0        # seconds since he was woken, or -1
+        self.rest_after_s = rest_after_s
+        self.resting = False       # holding still: the timer's off until a stir
+        self._rest_t = self._rest_s() or 0.0   # (his own time, `t`) settles down from then
         if dances:
             OwlWidget.dancers.add(self)
         self.groove = None         # what's playing (set_groove): he dances to it
@@ -712,10 +759,18 @@ class OwlWidget(QWidget):
         self._sprung = False       # (the springs start where the pose is)
         self._dy_last = 0.0
         self._vy = 0.0
+        self._kept_img: QImage | None = None   # his picture (_picture), kept while he's
+        self._kept_pose: dict | None = None    # ... this close to the pose it shows (_held)
+        self._kept_key: tuple = ()
+        self._painted_say = ""     # the bubble the last frame showed
         self._timer = QTimer(self)
         self._timer.setInterval(FAST_MS)
         self._timer.timeout.connect(self._tick)
-        appstate.pause_in_background(self, self._resume, self._timer.stop)
+        # resting: is the mouse coming near? (no repaints)
+        self._peek = QTimer(self)
+        self._peek.setInterval(REST_PEEK_MS)
+        self._peek.timeout.connect(self._peek_mouse)
+        appstate.pause_in_background(self, self._resume, self._pause)
 
     def sizeHint(self) -> QSize:
         return QSize(round(self.owl_h * W / H) + self.left + self.right,
@@ -725,28 +780,109 @@ class OwlWidget(QWidget):
         return QSize(round(self.owl_h * W / H) + 8, self.owl_h + self.top + 8)
 
     def showEvent(self, ev):
+        rest = self._rest_s()
+        if rest is not None:   # shown again: another rest_after_s to move
+            self.resting = False
+            self._peek.stop()
+            self._rest_t = self.t + rest
         if appstate.active():   # behind a game it waits until the app is back in front
             self._resume()
         super().showEvent(ev)
 
     def _resume(self):
+        if self.resting:   # (back in front: still, until the mouse or a sound stirs him)
+            self._peek.start()
+            return
         self._last = time.monotonic()
         self._timer.start(FAST_MS)
 
-    def hideEvent(self, ev):
+    def _pause(self):
         self._timer.stop()
+        self._peek.stop()
+
+    def hideEvent(self, ev):
+        if self.sleeps and not ev.spontaneous():   # (his tab left, not the app minimised)
+            self.fall_asleep()
+        self._pause()
+        self._kept_img = self._kept_pose = None
         super().hideEvent(ev)
+
+    def stir(self):
+        """Something happened (the mouse came near, a click, a sound): with
+        `rest_after_s` he moves again and keeps moving for another rest_after_s."""
+        rest = self._rest_s()
+        if rest is None:
+            return
+        self._rest_t = self.t + rest
+        if self.resting:
+            self.resting = False
+            self._peek.stop()
+            if self.isVisible() and appstate.active():
+                self._resume()
+
+    def _rest_s(self) -> float | None:
+        """How long he moves after a stir (None: always): rest_after_s, or none at all
+        while the app wants still mascots (hooks.still: lite mode)."""
+        return 0.0 if hooks.still() else self.rest_after_s
+
+    def _peek_mouse(self):
+        if hooks.still():   # (a still picture: the mouse doesn't stir him)
+            return
+        m = self._mouse()
+        if m and math.hypot(*m) < NEAR:
+            self.stir()
+
+    def _calm(self) -> bool:
+        """Nothing on the go, so stopping here keeps a pose he could hold: no act,
+        line, hop, blink or dance, the mouse away, his eyes and the springy layer
+        settled."""
+        return not (
+            self.act or self._was is not None or self._joy_t >= 0 or self.say
+            or self.groove is not None or self._dance > 0.01 or self._near > 0.02
+            or (self._blink_t >= 0 and self.t - self._blink_t < 0.2)
+            or abs(self._look[0] - self._glance[0]) > 0.01
+            or abs(self._look[1] - self._glance[1]) > 0.01
+            or abs(self._squash_s.v) > 0.05 or abs(self._tufts_s.v) > 0.5
+            or abs(self._wing_s.v) > 0.05
+            or 0.01 < self._bed < 0.99 or self._wake_t >= 0)
+
+    def wake(self):
+        """Asleep: he jolts awake, his bed goes, and he waits like always."""
+        if not self.asleep:
+            return
+        self.asleep = False
+        self._wake_t = 0.0
+        self.say = ""
+        self._next_act = self.t + self._rng.uniform(3.5, 7.0)
+        self._next_blink = self.t + self._rng.uniform(1.5, 3.0)
+        self.stir()
+
+    def fall_asleep(self):
+        """Back to bed (sleeps=True), as he was at the start."""
+        self.asleep = True
+        self._bed = 1.0
+        self._wake_t = self._joy_t = -1.0
+        self.act = self._was = None
+        self.say = ""
+        self._kept_img = self._kept_pose = None
 
     def mousePressEvent(self, ev):
         if ev.button() == Qt.MouseButton.LeftButton:
-            self.cheer()
+            if self.asleep:
+                self.wake()
+            else:
+                self.cheer()
             self.clicked.emit()
         super().mousePressEvent(ev)
 
     def set_groove(self, groove):
-        """What's playing, as a soundboard.groove.Groove (its beat, style and hits), or
-        None. He bobs his head to it."""
+        """What's playing, as a soundboard.audio.groove.Groove (its beat, style and hits), or
+        None. He bobs his head to it (not while he's a still picture: hooks.still)."""
+        if hooks.still():
+            groove = None
         self.groove = groove
+        if groove is not None:
+            self.stir()
 
     @staticmethod
     def _accent(g, now: float) -> float:
@@ -768,6 +904,7 @@ class OwlWidget(QWidget):
     def cheer(self):
         """A happy hop with sparkles (what a click does)."""
         self._joy_t = 0.0
+        self.stir()
         self._stop_act()
         # his own lines for where he is, and his theme's character (mascotlines.py)
         self.say = (mascotlines.pick(self._rng, self.joy_lines + mascotlines.hoot(), self.say)
@@ -785,7 +922,13 @@ class OwlWidget(QWidget):
         now = time.monotonic()
         self.step(min(0.1, now - self._last))
         self._last = now
-        self.update()   # always 30 fps: a slower idle pace made the sway judder
+        if not self._still():   # (30 fps: a slower idle pace made the sway judder)
+            self.update()
+        if (self._rest_s() is not None and (self.t >= self._rest_t or hooks.still())
+                and self._calm()):
+            self._timer.stop()   # (this frame is the one he keeps)
+            self.resting = True
+            self._peek.start()
 
     def _mouse(self) -> tuple[float, float] | None:
         """The cursor relative to his face, in owl heights, if it's in this window."""
@@ -819,7 +962,19 @@ class OwlWidget(QWidget):
                 self._was = None
         m = self._mouse() if mouse is ... else mouse
         dist = math.hypot(*m) if m else 99.0
-        near = 1.0 if dist < 2.2 else 0.0
+        near = 1.0 if dist < NEAR and not hooks.still() else 0.0
+        if near:   # (asleep: only a click wakes him, but the z's keep floating)
+            self.stir()
+        if self.asleep:
+            near = 0.0
+        if self._wake_t >= 0:
+            self._wake_t += dt
+            if self._wake_t > WAKE_S:
+                self._wake_t = -1.0
+        self._bed += (float(self.asleep) - self._bed) * min(1.0, dt * 5)
+        if self._bed < 0.01 and not self.asleep:
+            self._bed = 0.0
+        settling = self._rest_s() is not None and (self.t >= self._rest_t or hooks.still())
         self._near += (near - self._near) * min(1.0, dt * (5 if near else 1.5))
         if self._joy_t >= 0:
             self._joy_t += dt
@@ -838,9 +993,15 @@ class OwlWidget(QWidget):
                 self._next_act = self.t + self._rng.uniform(3.5, 7.0)
             elif self._near > 0.6:
                 self._stop_act()
-        elif (self._joy_t < 0 and self._near < 0.3 and self.t >= self._next_act
+        elif settling:   # nothing new starts; what's going on plays out (_calm)
+            self._next_act = max(self._next_act, self.t + 1.0)
+        elif (not self.asleep and self._joy_t < 0 and self._near < 0.3
+              and self.t >= self._next_act
               and self._dance < 0.3):
             self.start(self._rng.choice(list(ACTS)))
+        if settling:
+            self._next_blink = max(self._next_blink, self.t + 1.0)
+            self._next_glance = max(self._next_glance, self.t + 1.0)
         if self.t >= self._next_blink:
             self._blink_t = self.t
             self._next_blink = self.t + self._rng.uniform(2.0, 5.0)
@@ -916,6 +1077,12 @@ class OwlWidget(QWidget):
     def base_pose(self) -> dict:
         """The pose this moment before the springy layer (see pose())."""
         t, near = self.t, self._near
+        if self.asleep:   # tucked in: breathing slow, tufts down, head tipped
+            br = math.sin(t * 1.7)
+            return {"look": 0.0, "look_y": 0.3, "blink": 1.0, "sad": 0.0,
+                    "tufts": 18 + 3 * br, "clasp": 0.0, "flap": 0.0, "plead": 0.0,
+                    "tear": 0.0, "beak": 0.0, "dy": 1.6 * br,
+                    "rot": -4 + 1.2 * math.sin(t * 0.6), "sleep": t}
         sad = 0.85 * (1 - near)
         tufts = 24 * sad - 10 * near + 3 * math.sin(t * 1.1)
         dy = -1.2 * math.sin(t * 2.0) - 4 * near * abs(math.sin(t * 5)) * 0.5
@@ -980,6 +1147,14 @@ class OwlWidget(QWidget):
             plead = max(plead, 0.6 * e)
             beak = max(beak, e)
             extra["joy"] = j
+        if self._wake_t >= 0:   # woken: a jump, tufts straight up, a "!"
+            j = self._wake_t / WAKE_S
+            e = _soft(min(1.0, j * 1.4))
+            dy -= 12 * e
+            tufts -= 28 * e
+            sad *= 1 - _bell(j)
+            beak = max(beak, 0.5 * e)
+            extra["startle"], extra["startle_a"] = j, 1.0
         return {"look": self._look[0], "look_y": self._look[1], "blink": blink, "sad": sad,
                 "tufts": tufts, "clasp": clasp, "flap": flap, "plead": plead, "tear": tear,
                 "beak": beak,
@@ -1017,32 +1192,103 @@ class OwlWidget(QWidget):
                 "flap": max(-0.2, min(1.3, self._wing_s.x))}
 
     # ------------------------------------------------------------------ paint
-    def paintEvent(self, ev):
-        p = QPainter(self)
-        snap_to_pixels(p)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    def _key(self, pose: dict, dpr: float) -> tuple:
+        """What has to be the same for his kept picture to stand in for `pose`: where
+        draw_owl switches a part on or off (shut eyes, a lid, the open beak, puppy
+        eyes, tears), his size, the theme."""
+        return (pose["blink"] > 0.6, pose["blink"] > 0.01,
+                pose["flap"] > 0.3 or pose["beak"] > 0.3, pose["plead"] > 0.05,
+                pose["sad"] > 0.05, 0 < pose["tear"] < 1, self.owl_h, self.size(), dpr,
+                hooks.theme_name(), tuple(hooks.palette().items()))
+
+    def _moved(self, a: dict, b: dict, dpr: float) -> float:
+        """About how far (screen px) the bit of him that moved most moved from pose a
+        to pose b."""
+        far = self.owl_h * 1.2   # (his tufts, from his feet: the most a squash or sway moves)
+        px = max(abs(a["dy"] - b["dy"]), far * abs(a["sx"] - b["sx"]),
+                 far * abs(a["sy"] - b["sy"]), far * math.radians(abs(a["rot"] - b["rot"])))
+        unit = self.owl_h / H
+        for k, n in SWAY.items():
+            px = max(px, unit * n * abs(a[k] - b[k]))
+        return px * dpr
+
+    def _held(self, pose: dict, dpr: float) -> dict:
+        """`pose`, or the pose his kept picture shows while he's moved less than
+        HOLD_PX from it; `dpr`: the screen's (or picture's) pixels per px."""
+        kept = self._kept_pose
+        if (HOLD and kept is not None and self._kept_key == self._key(pose, dpr)
+                and self._moved(kept, pose, dpr) < HOLD_PX):
+            return kept
+        return pose
+
+    def _still(self) -> bool:
+        """The next frame would look just like the last one: his kept picture still
+        stands for him and nothing round him moves, so no repaint."""
+        if not HOLD or self._kept_pose is None or self.say != self._painted_say:
+            return False
         pose = self.pose()
-        r = self._owl_rect()
-        u = self.owl_h / H     # one canvas unit, px
-        # a soft shadow on the floor, shrinking as he rises
-        lift = max(0.0, -pose["dy"])
-        sw = r.width() * (0.6 - lift * 0.01)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, max(18, 60 - int(lift * 4))))
-        p.drawEllipse(QRectF(r.center().x() - sw / 2, r.bottom() - 3, sw, 7))
-        # sway about his feet
+        return (not any(k in pose for k in EXTRAS)
+                and self._held(pose, self.devicePixelRatioF()) is self._kept_pose)
+
+    def _picture(self, pose: dict, r: QRectF, dpr: float) -> QImage:
+        """Him in `pose` on a see-through picture the size of the widget, at the
+        screen's pixels: drawn once, then kept for the frames he hardly moves (_held)."""
+        if pose is self._kept_pose and self._kept_img is not None:
+            return self._kept_img
+        size = QSize(math.ceil(self.width() * dpr), math.ceil(self.height() * dpr))
+        img = self._kept_img
+        if img is None or img.size() != size:
+            img = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(dpr)
+        img.fill(Qt.GlobalColor.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._draw_owl(p, pose, r)
+        p.end()
+        self._kept_img, self._kept_pose, self._kept_key = img, pose, self._key(pose, dpr)
+        return img
+
+    def _draw_owl(self, p: QPainter, pose: dict, r: QRectF):
+        """Him in `pose`, swaying and squashed about his feet."""
         p.save()
         foot = QPointF(r.center().x(), r.bottom())
         p.translate(foot)
         p.rotate(pose["rot"])
         p.scale(pose["sx"], pose["sy"])   # squash and stretch, about his feet
         p.translate(-foot)
-        body = r.translated(0, pose["dy"])
-        draw_owl(p, body, pose["look"], look_y=pose["look_y"], blink=pose["blink"],
-                 sad=pose["sad"], tufts=pose["tufts"], clasp=pose["clasp"],
-                 flap=pose["flap"], plead=pose["plead"], tear=pose["tear"], beak=pose["beak"])
+        draw_owl(p, r.translated(0, pose["dy"]), pose["look"], look_y=pose["look_y"],
+                 blink=pose["blink"], sad=pose["sad"], tufts=pose["tufts"],
+                 clasp=pose["clasp"], flap=pose["flap"], plead=pose["plead"],
+                 tear=pose["tear"], beak=pose["beak"])
         p.restore()
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pose = self.pose()
+        dpr = p.deviceTransform().m11()   # (the screen's, or a grab's, pixels per px)
+        r = self._owl_rect()
+        u = self.owl_h / H     # one canvas unit, px
+        # a soft shadow on the floor, shrinking as he rises
+        lift = max(0.0, -pose["dy"])
+        sw = r.width() * (0.6 - lift * 0.01)
+        bed = self._bed
+        if bed > 0:
+            self._bed_back(p, r, bed)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, round(max(18, 60 - int(lift * 4)) * (1 - bed))))
+        p.drawEllipse(QRectF(r.center().x() - sw / 2, r.bottom() - 3, sw, 7))
+        if HOLD:   # (only he is kept: what's round him is this frame's)
+            p.drawImage(QPointF(0, 0), self._picture(self._held(pose, dpr), r, dpr))
+        else:
+            self._draw_owl(p, pose, r)
+        if bed > 0:
+            self._bed_front(p, r, bed)
+        body = r.translated(0, pose["dy"])
         head = QPointF(body.center().x(), body.top() + 18 * u)
+        if "sleep" in pose:
+            self._sleep_z(p, pose["sleep"], head, u)
         if "puff" in pose:
             k = pose["puff"]
             if 0.25 < k < 0.95:
@@ -1084,6 +1330,79 @@ class OwlWidget(QWidget):
         if self.say:
             self._bubble(p, self.say, body)
         p.end()
+        self._painted_say = self.say
+
+    def _bed_frame(self, p: QPainter, r: QRectF, bed: float) -> float:
+        """Set up for drawing his bed: faded and sunk as it goes; returns one canvas
+        unit, px."""
+        u = self.owl_h / H
+        p.setOpacity(bed)
+        p.translate(r.center().x(), r.top() + 14 * u * (1 - bed))
+        pen = QPen(INK, 2.4 * u)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        return u
+
+    def _bed_back(self, p: QPainter, r: QRectF, bed: float):
+        """The headboard, its two round-topped posts and the pillow, behind him (in
+        canvas units from the middle of his top)."""
+        p.save()
+        u = self._bed_frame(p, r, bed)
+        board = QPainterPath()
+        board.addRoundedRect(QRectF(-50 * u, 44 * u, 100 * u, (H - 40) * u), 22 * u, 22 * u)
+        p.setBrush(BED_WOOD)
+        p.drawPath(board)
+        for sx in (-1, 1):
+            post = QPainterPath()
+            post.addRoundedRect(QRectF(sx * 52 * u - 5 * u, 40 * u, 10 * u, (H - 36) * u),
+                                5 * u, 5 * u)
+            p.setBrush(BED_WOOD_DARK)
+            p.drawPath(post)
+            p.setBrush(BED_WOOD)
+            p.drawEllipse(QPointF(sx * 52 * u, 37 * u), 6.5 * u, 6.5 * u)
+        p.setBrush(PILLOW)
+        p.drawRoundedRect(QRectF(-42 * u, 56 * u, 84 * u, 26 * u), 13 * u, 13 * u)
+        p.restore()
+
+    def _bed_front(self, p: QPainter, r: QRectF, bed: float):
+        """The blanket tucked up to his belly, a sheet folded over its top, polka dots."""
+        p.save()
+        u = self._bed_frame(p, r, bed)
+        top, bottom = 90 * u, (H + 2) * u
+        blanket = QPainterPath()
+        blanket.addRoundedRect(QRectF(-56 * u, top, 112 * u, bottom - top), 10 * u, 10 * u)
+        p.setBrush(BLANKET)
+        p.drawPath(blanket)
+        p.save()
+        p.setClipPath(blanket)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(BLANKET_DOT)
+        for i, x in enumerate(range(-46, 50, 13)):
+            p.drawEllipse(QPointF(x * u, (110 + 5 * (i % 2)) * u), 2.6 * u, 2.6 * u)
+        p.restore()
+        p.setBrush(SHEET)
+        p.drawRoundedRect(QRectF(-58 * u, top - 3 * u, 116 * u, 11 * u), 5.5 * u, 5.5 * u)
+        p.restore()
+
+    def _sleep_z(self, p: QPainter, t: float, head: QPointF, u: float):
+        """Three fat z's drifting up and away from his head, growing as they go, each
+        fading in and out in turn (there's always one or two in the air)."""
+        f = QFont(self.font())
+        f.setBold(True)
+        for i in range(3):
+            q = (t * 0.42 + i / 3) % 1.0
+            px = (12 + 11 * q) * u
+            if px < 1:
+                continue
+            f.setPixelSize(max(1, round(px)))
+            path = QPainterPath()
+            path.addText(QPointF(head.x() + (22 + 24 * q + 4 * math.sin(q * 6.3)) * u,
+                                 head.y() - (4 + 42 * q) * u), f, "z")
+            p.setOpacity(_bell(q) ** 0.5)
+            p.setPen(QPen(INK, 1.3 * u))
+            p.setBrush(SLEEP_Z)
+            p.drawPath(path)
+        p.setOpacity(1.0)
 
     def _text(self, p: QPainter, text: str, x: float, y: float, px: float, col: QColor):
         if px < 1:

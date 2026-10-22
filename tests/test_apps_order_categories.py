@@ -3,8 +3,8 @@ import pytest
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 
-from soundboard.appaudio import App
-from soundboard.ui import appspanel, approw
+from soundboard.audio.appaudio import App
+from soundboard.ui.apps import appspanel, approw
 from tests.test_appspanel import tab as app_tab_fixture
 
 
@@ -205,7 +205,7 @@ def test_a_program_saved_in_a_category_that_is_gone_still_gets_a_place(qapp, mon
     """A remembered program whose category isn't in the list any more (a restored
     backup, a category deleted while it wasn't listed) goes to its usual one: the
     layout only places the categories it knows, so the card would vanish."""
-    from soundboard.library import Config
+    from soundboard.sounds.library import Config
     from tests.test_appspanel import AppsTab, Engine, FakeCapture, Meter
     monkeypatch.setattr(appspanel.appaudio, "AppCapture", FakeCapture)
     monkeypatch.setattr(appspanel.appaudio, "list_apps", lambda strict=False, **_: [])
@@ -249,6 +249,25 @@ def test_custom_category_lifecycle(tab):
     assert "Office" not in tab.grid.category_order
     assert custom.category == "Other"
 
+
+
+def test_new_category_button_opens_a_name_box_in_its_place(tab, qapp):
+    """The Apps tab's "+ Category" swaps itself for a name box: Enter adds the
+    category, Esc doesn't. No pop-up."""
+    from PySide6.QtTest import QTest
+    tab.show()
+    box = tab.cat_name_box
+    tab.btn_add_cat.click()
+    qapp.processEvents()
+    assert box.isVisible() and not tab.btn_add_cat.isVisible()
+    QTest.keyClicks(box, "Work")
+    QTest.keyClick(box, Qt.Key.Key_Escape)
+    assert "Work" not in tab.grid.category_order and tab.btn_add_cat.isVisible()
+    tab.btn_add_cat.click()
+    QTest.keyClicks(box, "Work")
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    assert "Work" in tab.grid.category_order and "Work" in tab.cfg.apps_categories
+    assert not box.isVisible() and tab.btn_add_cat.isVisible()
 
 
 def test_category_headings_have_a_keyboard_way_to_their_menu(tab, qapp, monkeypatch):
@@ -307,9 +326,9 @@ def _focus_chain(start, n=60):
 
 def test_built_in_category_names_show_in_the_language_and_save_in_english(qapp, monkeypatch):
     from soundboard import i18n
-    from soundboard.engine import Engine
-    from soundboard.library import Config
-    from soundboard.ui.widgets import Meter
+    from soundboard.audio.engine import Engine
+    from soundboard.sounds.library import Config
+    from soundboard.ui.kit.widgets import Meter
     monkeypatch.setattr(appspanel.appaudio, "list_apps", lambda strict=False, **_: [])
     i18n.set_language("de")
     try:
@@ -339,7 +358,7 @@ def test_built_in_category_names_show_in_the_language_and_save_in_english(qapp, 
         monkeypatch.setattr(appspanel.QInputDialog, "getText", answer("Spiele"))
         t._on_rename_category("Games")                       # OK on the shown name: no change
         assert asked == ["Spiele"] and "Games" in t.grid.category_order
-        t._prompt_new_category()                             # nor a second "Spiele"
+        t._add_category("Spiele")                            # nor a second "Spiele"
         assert "Spiele" not in t.grid.category_order
         monkeypatch.setattr(appspanel.QInputDialog, "getText", answer("Shooter"))
         t._on_rename_category("Games")

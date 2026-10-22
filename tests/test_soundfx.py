@@ -5,9 +5,10 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from soundboard import library, soundfx
-from soundboard.engine import SR, Engine, loop_xf
-from soundboard.library import SoundMeta
+from soundboard.sounds import library
+from soundboard.audio import soundfx
+from soundboard.audio.engine import SR, Engine, loop_xf
+from soundboard.sounds.library import SoundMeta
 
 
 def sine(hz=440.0, seconds=1.0, amp=0.5):
@@ -280,12 +281,14 @@ def test_live_pitch_on_the_sounds_bus(speed, keep, pitch, want):
 # ---------------------------------------------------------------- UI
 
 def test_edit_dialog_presets_apply_and_reset(qapp):
-    from soundboard.ui.dialogs import EditDialog
-    from soundboard.winkeys import Hotkeys
+    from soundboard.ui.sounds.dialogs import EditDialog
+    from soundboard.control.winkeys import Hotkeys
     m = SoundMeta(id="a", name="Boom", file="x.wav")
     previews = []
     d = EditDialog(m, Hotkeys(), lambda *a: previews.append(a), tab="effects")
-    assert d.tabs.currentIndex() == 1 and d.effects.fx() == {}
+    assert d.tabs.tabText(d.tabs.currentIndex()) == "Effects" and d.effects.fx() == {}
+    assert [d.tabs.tabText(i) for i in range(d.tabs.count())] == [
+        "Sound", "Trim && speed", "Effects", "Equalizer"]   # one long page was too much
     assert "pitch" not in d.effects.rows            # the Pitch slider covers it
     d.effects.preset.setCurrentText("Nightcore")
     assert d.effects.fx() == soundfx.PRESETS["Nightcore"]
@@ -370,9 +373,9 @@ def test_stretch_result_does_not_depend_on_the_chunk_size(chunk):
 def test_edit_dialog_colour_swatches_are_named_and_exclusive(qapp):
     """Each swatch says its colour (tooltip, screen reader) and is a checkable button
     in an exclusive group, so the chosen one reads as checked."""
-    from soundboard.library import PAD_COLORS
-    from soundboard.ui.dialogs import EditDialog
-    from soundboard.winkeys import Hotkeys
+    from soundboard.sounds.library import PAD_COLORS
+    from soundboard.ui.sounds.dialogs import EditDialog
+    from soundboard.control.winkeys import Hotkeys
     m = SoundMeta(id="a", name="Boom", file="x.wav", color=PAD_COLORS[2])
     d = EditDialog(m, Hotkeys(), lambda *a: None)
     assert d.swatch_group.exclusive()
@@ -423,7 +426,7 @@ def test_sounds_without_a_voice_keep_their_cache_keys():
     import json
     fx = {"speed": 1.5, "effects": {"reverb": {"on": True, "mix": 0.3}}}
     f = soundfx.clean(fx)
-    for k in ("start", "end", "voice"):
+    for k in ("start", "end", "voice", "live"):   # (keys added later)
         del f[k]
     old = hashlib.blake2b(json.dumps(f, sort_keys=True).encode(), digest_size=6).hexdigest()
     assert soundfx.key(fx) == old
@@ -452,3 +455,32 @@ def test_a_voice_goes_under_the_sounds_own_effects():
     assert ids == ["voice:robot", "voice:reverb", "reverb"]
     x = sine(330, 0.5)
     assert rms(soundfx.render(x, both)[:len(x)] - soundfx.render(x, own)[:len(x)]) > 0.01
+
+
+def test_with_live_adds_live_controls_on_top():
+    """Live controls' speed, pitch and effects saved onto a sound sound the way they
+    did together: speeds multiply, pitches add (keep-pitch off: the speed's own shift
+    too), the effects become a stage after the rest; Redline values are capped."""
+    f, capped = soundfx.with_live({"speed": 1.5, "pitch": 2}, 2.0, 3, True, {"bass": 8})
+    assert (f["speed"], f["pitch"], f["tape"], capped) == (3.0, 5.0, False, False)
+    assert f["live"] == [{"bass": 8.0}]
+    f, _ = soundfx.with_live({}, 2.0, 0, False, {})   # tape: an octave up
+    assert (f["speed"], f["pitch"], f["live"]) == (2.0, 12.0, [])
+    f, _ = soundfx.with_live({"speed": 1.5, "tape": True}, 2.0, 0, False, {})
+    assert (f["speed"], f["pitch"], f["tape"]) == (3.0, 0.0, True)   # still a resample
+    f, capped = soundfx.with_live({}, 10.0, 36, True, {})
+    assert capped and f["speed"] == soundfx.SPEED_RANGE[1] and f["pitch"] == 24
+    f, _ = soundfx.with_live(f, 1, 0, True, {"echo": 0.5})
+    f, _ = soundfx.with_live(f, 1, 0, True, {"crunch": 0.2})
+    assert f["live"] == [{"echo": 0.5}, {"crunch": 0.2}]   # a copy of a copy: stages
+
+
+def test_live_effects_render_and_keep_old_cache_keys():
+    x = np.zeros((SR, 2), np.float32)
+    x[:2000] = 0.3
+    assert soundfx.key({"speed": 1.2}) == soundfx.key({"speed": 1.2, "live": []})
+    f = {"live": [{"reverb": 0.6}]}
+    assert not soundfx.is_neutral(f) and soundfx.key(f) != ""
+    y = soundfx.render(x, f)
+    assert y.shape[1] == 2 and np.abs(y[SR // 2:SR]).max() > 1e-4   # the tail rings on
+    assert soundfx.clean({"live": [{"bass": 99}, {}, "x"]})["live"] == [{"bass": 18.0}]

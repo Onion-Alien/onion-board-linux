@@ -1,4 +1,4 @@
-"""Linux side of soundboard.net. Windows' environment ignores case, so setting
+"""Linux side of soundboard.online.net. Windows' environment ignores case, so setting
 http_proxy there also sets HTTP_PROXY; on Linux they are two variables, and a
 user's own HTTPS_PROXY or NO_PROXY left beside the relay's lowercase ones could
 send a child program around the relay. Both spellings are set (and both saved for
@@ -17,8 +17,8 @@ import sys
 __all__ = ["_set_env", "child_env"]
 
 # upstream's, kept for child_env() below: this module is imported by the last line of
-# soundboard.net, which has defined it by then
-_upstream_child_env = sys.modules["soundboard.net"].child_env
+# soundboard.online.net, which has defined it by then
+_upstream_child_env = sys.modules["soundboard.online.net"].child_env
 
 
 def child_env(feature: str, env: dict[str, str] | None = None) -> dict[str, str]:
@@ -27,7 +27,7 @@ def child_env(feature: str, env: dict[str, str] | None = None) -> dict[str, str]
 
 
 def _set_env():
-    from soundboard import net
+    from soundboard.online import net
     if net._env_saved is None:
         keys = list(net.ENV_KEYS) + [k.upper() for k in net.ENV_KEYS]
         net._env_saved = {k: os.environ.get(k) for k in keys}

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from conftest import own_time
-from soundboard import applog
+from soundboard.core import applog
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +63,7 @@ def test_a_saved_report_takes_the_start_up_breadcrumb_with_it(fresh):
     behind (counted as error/): the start-up breadcrumb (bootmark.py) must go with
     it, or the next start would count the same crash again as startup-failed."""
     log_path, _ = fresh
-    from soundboard import bootmark
+    from soundboard.core import bootmark
     bootmark.mark("1.9.28", log_path.parent)   # the start is under way
     rep = applog.report(_raise(ValueError("boom")), where="starting up")
     assert rep.path is not None
@@ -135,7 +135,7 @@ def test_thread_error_reaches_the_ui_thread(qapp, tmp_path, monkeypatch):
 def test_crash_dialog_copies_report(qapp, monkeypatch):
     from PySide6.QtGui import QGuiApplication
 
-    from soundboard.ui import crashdialog
+    from soundboard.ui.kit import crashdialog
     rep = applog.Report(title="ValueError: x", text="REPORT BODY")
     rep.extra.append("TypeError: y")
     opened = []
@@ -188,7 +188,7 @@ def test_scrub_catches_other_spellings_of_the_home_folder(monkeypatch, text):
 def test_device_names_carrying_the_owners_name_are_cut_from_the_log(tmp_path, monkeypatch):
     """Windows names Bluetooth headsets after their owner, and the log names devices."""
     log_path = _state_in(tmp_path, monkeypatch)
-    log_path.write_text("INFO soundboard.engine: opened mic: Headset (Alex's AirPods Pro)\n"
+    log_path.write_text("INFO soundboard.audio.engine: opened mic: Headset (Alex's AirPods Pro)\n"
                         "INFO it's fine\n", encoding="utf-8")
     rep = applog.build_report((ValueError, ValueError("x"), None))
     assert "Alex" not in rep.text and "Headset (<name>'s AirPods Pro)" in rep.text
@@ -252,7 +252,7 @@ def test_a_fatal_repeat_is_still_reported(fresh):
 
 
 def test_see_report_lists_the_others_at_most_max_extra(fresh, qapp, monkeypatch):
-    from soundboard.ui import crashdialog
+    from soundboard.ui.kit import crashdialog
     monkeypatch.setattr(crashdialog, "CrashDialog", lambda rep, *_a, **_k: type(
         "D", (), {"show": lambda self: None, "raise_": lambda self: None})())
     for i in range(applog.MAX_EXTRA + 10):
@@ -350,7 +350,8 @@ def test_app_commands_under_test_never_log_into_the_real_app_folder():
     in the real app folder (%APPDATA%), and every later test's lines went there."""
     import os
 
-    from soundboard import app, library, updates
+    from soundboard.core import app, updates
+    from soundboard.sounds import library
     real = Path(os.environ.get("APPDATA", Path.home())) / "OnionBoard"
     for d in (app.APP_DIR, updates.APP_DIR, library.APP_DIR):
         assert not Path(d).is_relative_to(real), d

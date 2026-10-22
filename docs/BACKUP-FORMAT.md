@@ -1,6 +1,6 @@
 # Backup and sound pack format
 
-What *Backup → Export* writes and *Import* reads (`soundboard/backup.py`). It's a
+What *Backup → Export* writes and *Import* reads (`soundboard/core/backup.py`). It's a
 plain `.zip` of JSON files and the original audio, so it can be opened, edited,
 made or taken apart with any zip tool or script — no Onion Board needed.
 
@@ -91,16 +91,16 @@ Only `name` and `audio` are needed; everything else falls back to the defaults.
 | `delay` | seconds between the press and the sound (0–10) |
 | `cooldown` | seconds after it starts during which presses are ignored (0–60) |
 | `color` | `#rrggbb` |
-| `fx` | the sound's effects, as in `soundboard/soundfx.py`: `start` / `end` (trim, seconds into the audio; `end` 0 = to the end), `speed`, `pitch` (semitones), `tape`, `eq` (7 dB values), `gain_db`, `reverse`, `effects` (voice effects by type) |
+| `fx` | the sound's effects, as in `soundboard/audio/soundfx.py`: `start` / `end` (trim, seconds into the audio; `end` 0 = to the end), `speed`, `pitch` (semitones), `tape`, `eq` (7 dB values), `gain_db`, `reverse`, `effects` (voice effects by type) |
 | `tags` | the categories the sound is in |
 | `level_gain` | the loudness-levelling gain (recomputed if missing) |
 | `duration`, `fingerprint` | informational; the fingerprint is how duplicates are spotted |
 
 ## `settings.json`
 
-The app's settings (`Config` in `soundboard/library.py`) minus anything that
+The app's settings (`Config` in `soundboard/sounds/library.py`) minus anything that
 belongs to one PC or that must only be switched on by hand (`LOCAL_SETTINGS` in
-`soundboard/backup.py`): audio devices, where sounds are sent (straight into the mic,
+`soundboard/core/backup.py`): audio devices, where sounds are sent (straight into the mic,
 the cable, another device or nowhere), the setup-guide state, per-program Apps
 settings, the Triggers tab's screen settings, category hotkeys, the remote-control
 switch, port and key, remote add-ons' settings (Onion Pocket), the network settings

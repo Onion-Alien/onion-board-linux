@@ -4,12 +4,12 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QLabel, QStyle, QStyleOptionButton
 
-from soundboard import theme
-from soundboard import modules
+from soundboard.ui.kit import theme
+from soundboard.addons import modules
 from soundboard.speech.aivoice import AiVoiceController
 from soundboard.speech import tts
-from soundboard.ui.aivoicepanel import AiVoicePanel
-from soundboard.ui.voicepanel import VoicePanel
+from soundboard.ui.voice.aivoicepanel import AiVoicePanel
+from soundboard.ui.voice.voicepanel import VoicePanel
 from soundboard.voicefx import VoiceChain
 from tests.test_voicepanel import FakeEngine
 
@@ -85,9 +85,12 @@ def test_all_voice_card_arrows_keep_centered_content(qapp, monkeypatch, name):
 
 
 @pytest.mark.parametrize("width", [340, 580])
-def test_ai_action_precedes_choices_and_status_wraps(qapp, monkeypatch, tmp_path, width):
-    monkeypatch.setattr("soundboard.ui.aivoicepanel.model_downloaded", lambda m: True)
-    monkeypatch.setattr("soundboard.ui.aivoicepanel.read_voices", lambda m: [
+def test_ai_status_sits_over_the_voices_and_wraps(qapp, monkeypatch, tmp_path, width):
+    """The AI voices card's status (its switch is in the card's head, as the voice
+    changer's): one line under the card's words, wrapping inside the card and above
+    the voices; switched off, it goes."""
+    monkeypatch.setattr("soundboard.ui.voice.aivoicepanel.model_downloaded", lambda m: True)
+    monkeypatch.setattr("soundboard.ui.voice.aivoicepanel.read_voices", lambda m: [
         {"id": "bear", "name": "Bear", "description": "A deep voice."}])
     module = modules.ModuleInfo("ai-voices", "AI voices", "1", "", "service", tmp_path)
     panel = AiVoicePanel(AiVoiceController(VoiceChain(), lambda ev: None), {}, [module])
@@ -96,13 +99,14 @@ def test_ai_action_precedes_choices_and_status_wraps(qapp, monkeypatch, tmp_path
         panel._set_ui(True, "Starting: a built-in voice covers you until the AI voice is ready.")
         panel.show()
         qapp.processEvents()
-        box = panel.ready_box
-        assert at(panel.b_start, box).bottom() < at(panel._tile["bear"], box).top()
-        assert box.rect().contains(at(panel.lbl_state, box))
-        assert box.rect().contains(at(panel._tile["bear"], box))
-        panel._set_ui(False, "Ready")
-        assert not panel.b_start.isChecked()
-        assert panel.lbl_state.text() == "Ready"
+        state = at(panel.lbl_state, panel)
+        assert panel.rect().contains(state)
+        assert state.height() >= panel.lbl_state.heightForWidth(state.width())
+        assert state.bottom() < at(panel._tile["bear"], panel).top()
+        assert panel.rect().contains(at(panel._tile["bear"], panel))
+        panel._set_ui(False, "")
+        assert not panel.b_start.isChecked() and panel.b_start.text() == "Off"
+        assert panel.lbl_state.isHidden()
     finally:
         panel.shutdown()
         panel.close()
@@ -110,8 +114,9 @@ def test_ai_action_precedes_choices_and_status_wraps(qapp, monkeypatch, tmp_path
 
 
 def test_no_empty_language_frame_before_speech_recognition_is_in(qapp, monkeypatch):
-    """Not installed yet: Speak in is hidden, and so is the frame around it (alone it
-    was an empty box under Install speech recognition)."""
+    """Not installed yet: the language cards are hidden, and so is the frame under them
+    (alone it was an empty box under Install speech recognition). Installed: the cards,
+    and the frame only once a language is on."""
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
     panel = VoicePanel(FakeEngine(), {}, {"tab": "speak"})
     speech = panel.speech
@@ -121,8 +126,41 @@ def test_no_empty_language_frame_before_speech_recognition_is_in(qapp, monkeypat
         assert speech.installs.missing.isVisibleTo(speech)
         assert not speech.lang_box.isVisibleTo(speech)
         assert not speech.settings_box.isVisibleTo(speech)
+        assert not speech.cards.isVisibleTo(speech)
         speech.show_lang_box(True)
+        assert speech.cards.isVisibleTo(speech)
+        assert not speech.settings_box.isVisibleTo(speech)   # no language on: no box
+        speech.cb_lang.setCurrentIndex(speech.cb_lang.findData("de"))
         assert speech.settings_box.isVisibleTo(speech)
+    finally:
+        panel.shutdown()
+        panel.close()
+        panel.deleteLater()
+
+
+def test_languages_card_has_no_gap_while_the_state_says_nothing(qapp, monkeypatch):
+    """Installed and idle: the cards sit one spacing under the intro, like AI voices'
+    (an empty state row left a tall gap); a state line opens the row again."""
+    monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
+    panel = VoicePanel(FakeEngine(), {}, {"tab": "speak"})
+    speech = panel.speech
+    live = speech.livevoice
+    try:
+        live.set_installed(True)
+        speech.show_lang_box(True)
+        live.lbl_state.setText("")
+        panel.resize(1000, 800)
+        panel.show()
+        qapp.processEvents()
+        assert not live.start_box.isVisibleTo(speech)
+        gap = at(speech.cards, speech).top() - at(speech.lbl_intro, speech).bottom() - 1
+        assert gap == speech.layout().spacing()
+        live.lbl_state.setText("● listening")
+        qapp.processEvents()
+        assert live.start_box.isVisibleTo(speech)
+        assert at(speech.lbl_intro, speech).bottom() < at(live.start_box, speech).top()
+        live.set_installed(False)
+        assert not live.start_box.isVisibleTo(speech)
     finally:
         panel.shutdown()
         panel.close()
@@ -131,8 +169,8 @@ def test_no_empty_language_frame_before_speech_recognition_is_in(qapp, monkeypat
 
 @pytest.mark.parametrize("name", ["Dark", "Light"])
 @pytest.mark.parametrize("width", [340, 580])
-def test_languages_card_reads_language_then_who_then_start(qapp, monkeypatch, tmp_path,
-                                                        name, width):
+def test_languages_card_reads_cards_then_who_says_it(qapp, monkeypatch, tmp_path,
+                                                   name, width):
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
     old = theme.current_name
     theme.apply(qapp, name)
@@ -141,22 +179,24 @@ def test_languages_card_reads_language_then_who_then_start(qapp, monkeypatch, tm
     try:
         speech.setParent(None)
         speech.title.show()
-        speech.livevoice.start_box.show()
+        speech.livevoice.set_installed(True)
         speech.show_lang_box(True)
+        speech.cb_lang.setCurrentIndex(speech.cb_lang.findData("de"))
         speech.setFixedWidth(width)
         live = speech.livevoice
         live.lbl_state.setText("Starting: the computer voice is getting ready to speak "
                                "your words in the selected language.")
         speech.show()
         qapp.processEvents()
-        # in the order you use it: the words, the language box, then Start
-        assert at(speech.lbl_intro, speech).bottom() < at(speech.settings_box, speech).top()
-        assert at(speech.settings_box, speech).bottom() < at(live.start_box, speech).top()
-        assert live.b_live.geometry().left() == 0
-        assert live.b_live.geometry().right() < live.lbl_state.geometry().left()
+        # as AI voices: the words, how it's doing, the cards, then who says it
+        assert at(speech.lbl_intro, speech).bottom() < at(live.start_box, speech).top()
+        assert at(live.start_box, speech).bottom() < at(speech.cards, speech).top()
+        assert at(speech.cards, speech).bottom() < at(speech.settings_box, speech).top()
         assert live.start_box.rect().contains(live.lbl_state.geometry())
-        assert live.start_box.rect().contains(live.b_live.geometry())
         assert live.lbl_state.wordWrap()
+        # the computer voice's own Start: under More options, not a big button
+        assert live.b_live.parentWidget() is speech.opts
+        assert speech.cb_lang.isHidden() and speech.lbl_lang.isHidden()
         speech.grab().save(str(tmp_path / f"computer-voice-{name}-{width}.png"))
     finally:
         speech.close()
@@ -167,7 +207,7 @@ def test_languages_card_reads_language_then_who_then_start(qapp, monkeypatch, tm
 
 
 def test_voice_changer_switch_heads_the_card_and_picked_bar_holds_actions(qapp):
-    from soundboard.ui.voicepanel import VoiceFxPanel
+    from soundboard.ui.voice.voicepanel import VoiceFxPanel
     panel = VoiceFxPanel({})
     try:
         # the switch goes in the card's title row (VoicePanel puts `head` there); the
@@ -203,4 +243,41 @@ def test_a_short_window_scrolls_the_picked_voice_bar_with_the_voices(qapp, monke
         assert not picked.isVisibleTo(panel)
     finally:
         panel.shutdown()
+        panel.deleteLater()
+
+
+def test_speech_install_has_pilot_bun_and_the_glowing_button(qapp, monkeypatch):
+    """Speech recognition not in yet: its box has Pilot Bun beside the words and a
+    glowing Install button, as the AI voices card has Robo-Bun. He flies while the
+    install runs, rests after a while otherwise, and flies at half the frames in lite mode."""
+    from soundboard.ui.bun import pilotbun
+    from soundboard.ui.kit.glowbutton import GlowButton
+    from soundboard.ui.settings import lite
+    monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
+    panel = VoicePanel(FakeEngine(), {}, {"tab": "speak"})
+    inst = panel.speech.installs
+    try:
+        panel.show()
+        qapp.processEvents()
+        bun = inst.bun_pilot
+        assert isinstance(inst.b_install, GlowButton)
+        assert bun.isVisibleTo(inst.missing)
+        assert at(bun, inst.missing).right() < at(inst.lbl_missing, inst.missing).left()
+        assert bun._timer.isActive() and not bun.resting()   # just shown: flying
+        bun._rest_at = 0.0
+        bun._tick()
+        assert not bun._timer.isActive()                    # rested: no timer
+        bun.set_flying(True)
+        bun._rest_at = 0.0
+        assert not bun.resting()                            # installing: keeps flying
+        bun.set_flying(False)
+        monkeypatch.setattr(lite, "_on", True)
+        bun.stir()
+        assert bun._timer.isActive() and not bun.resting()  # lite: flies too,
+        assert bun._timer.interval() == 1000 // pilotbun.LITE_FPS   # at half the frames
+        bun.grab()                                          # (and it draws)
+        assert pilotbun.LANDS
+    finally:
+        panel.shutdown()
+        panel.close()
         panel.deleteLater()

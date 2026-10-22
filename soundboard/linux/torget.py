@@ -1,4 +1,4 @@
-"""Linux side of soundboard.torget: the Tor Expert Bundle for Linux. Same release
+"""Linux side of soundboard.online.torget: the Tor Expert Bundle for Linux. Same release
 and the same checks; the SHA-256 is from that release's sha256sums-signed-build.txt.
 The binaries come out of the tarball without their execute bit (unpack writes the
 bytes), so it is put back."""
@@ -11,7 +11,7 @@ __all__ = ["TARBALL", "URL", "SHA256", "KEEP", "unpack"]
 
 
 def _g():
-    from soundboard import torget
+    from soundboard.online import torget
     return torget
 
 

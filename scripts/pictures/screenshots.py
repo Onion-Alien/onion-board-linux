@@ -39,7 +39,10 @@ import soundfile as sf  # noqa: E402
 from PySide6.QtCore import QEventLoop  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from soundboard import appaudio, autostart, engine, library, tips, winkeys  # noqa: E402
+from soundboard.audio import appaudio, engine  # noqa: E402
+from soundboard.core import autostart  # noqa: E402
+from soundboard.sounds import library  # noqa: E402
+from soundboard.control import winkeys  # noqa: E402
 
 winkeys.key_char = conftest.us_key_char   # hotkeys drawn as on a US keyboard
 
@@ -101,13 +104,13 @@ def fake_machine(tmp: Path):
         setattr(engine.Engine, setter, lambda self, n, _a=attr: setattr(self, _a, _Stream()))
     # straight into the mic, set up and live (the website shows it working, not this
     # PC's own state): on the made-up mic, its effect running, nothing to fix
-    from soundboard import directmic
+    from soundboard.mic import directmic
     directmic.status = lambda mic_name=None: "ready"
     directmic.installed_on = lambda: ["{demo}"]
     directmic.endpoint_for = lambda name: "{demo}"
     engine.Engine.effect_alive = lambda self: True
     # this PC's own Discord settings stay out too (a warning bar would show them)
-    from soundboard import discordcfg
+    from soundboard.mic import discordcfg
     discordcfg.read = lambda appdata=None: []
     discordcfg.signature = lambda appdata=None: ()
     engine.Engine.direct_apps = lambda self: 2
@@ -124,7 +127,7 @@ def install_onion_watch() -> bool:
     never reads the real one. False when there's no zip to install."""
     import importlib
 
-    from soundboard import modules, watchaddon
+    from soundboard.addons import modules, watchaddon
     z = watchaddon.local_zip()
     if z is None:
         return False
@@ -152,8 +155,7 @@ def demo_config(tmp: Path, theme: str, texture: bool):
                    screen={"triggers": demo_triggers(tmp)},
                    route="mic", mic_first=True,
                    # like someone who's used it: no tab how-tos (or their "got it" toast)
-                   # and today's "Did you know?" tip already shown
-                   tips_seen=[f"tour-{t}" for t in library.TOUR_TABS], tip_day=tips.today()).save()
+                   tips_seen=[f"tour-{t}" for t in library.TOUR_TABS]).save()
 
 
 def pad_picture(tmp: Path, name: str) -> str:
@@ -251,8 +253,8 @@ def main():
         print("saved", name)
 
     from soundboard import __version__
-    from soundboard.ui import mainwindow
-    from soundboard.ui.setupwizard import SetupWizard
+    from soundboard.ui.window import mainwindow
+    from soundboard.ui.setup.setupwizard import SetupWizard
 
     mainwindow.version_text = lambda: __version__   # as the installed app shows it
 

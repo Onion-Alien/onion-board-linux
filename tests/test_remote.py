@@ -1,4 +1,4 @@
-"""The local control API (soundboard.remote): a real server on a free 127.0.0.1 port,
+"""The local control API (soundboard.control.remote): a real server on a free 127.0.0.1 port,
 driven over HTTP while the Qt event loop answers."""
 import http.client
 import json
@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from conftest import process_events
-from soundboard import remote
+from soundboard.control import remote
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
 TOKEN = "test-token-123"
@@ -139,6 +139,16 @@ def test_window_endpoints(qapp, window):
     assert d("status")[1]["version"]
 
 
+def test_status_says_whether_hotkeys_are_on(qapp, window):
+    # a Stream Deck key showing the hotkeys switch reads it from here
+    w = window
+    d = lambda action, **p: remote.dispatch(w, action, p)   # noqa: E731
+    w.hkctl.set_hotkeys_on(True)
+    assert d("status")[1]["hotkeys"] is True
+    assert d("hotkeys", on="0") == (200, {"hotkeys": False})
+    assert d("status")[1]["hotkeys"] is False
+
+
 def test_pause_on_sets_instead_of_flipping(qapp, window):
     w = window
     state = {"paused": False}
@@ -159,7 +169,7 @@ def test_pause_on_sets_instead_of_flipping(qapp, window):
     assert d("pause", on="maybe") == (400, remote.BAD_ON)
 
 def test_a_ringing_watch_alarm_shows_as_its_pad_and_stops_with_it(qapp, window):
-    from soundboard.ui import triggershost
+    from soundboard.ui.triggers import triggershost
     assert remote.RING == triggershost.RING
     w = window
     ring = f"s0{remote.RING}trigger1"
@@ -210,7 +220,7 @@ def test_start_up_waits_answer_requests_and_nothing_else(qapp, ctl):
     without running timers or anything else early."""
     from PySide6.QtCore import QTimer
 
-    from soundboard.ui.updatecontrol import UpdateControl
+    from soundboard.ui.window.updatecontrol import UpdateControl
     fired = []
     QTimer.singleShot(0, lambda: fired.append(1))
     out = {}
@@ -316,11 +326,16 @@ def test_setup_prompts_random_link_names_only_a_real_category(window):
 def test_streamer_guide_turns_it_on_and_copies_working_links(qapp, window):
     from PySide6.QtWidgets import QApplication
 
-    from soundboard.ui import streamguide
+    from soundboard.ui.setup import streamguide
     w = window
     w.cfg.api_port = 0
     g = streamguide.StreamerGuide(w, w)
     try:
+        # the Stream Deck step links to the file build.ps1 packs for every release
+        from PySide6.QtWidgets import QLabel
+        url = streamguide.STREAM_DECK_PLUGIN
+        assert url.endswith("/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin")
+        assert any(f"href='{url}'" in lbl.text() for lbl in g.findChildren(QLabel))
         assert not g.btn_play.isEnabled() and g.btn_on.isVisibleTo(g)
         g.turn_on()
         assert w.remote.running and w.cfg.api_enabled and not g.btn_on.isVisibleTo(g)
@@ -473,7 +488,7 @@ def test_voices_say_queue_and_hear(qapp, window):
 def test_settings_key_show_says_hide_and_turning_off_hides_it(qapp, window):
     from PySide6.QtWidgets import QLineEdit, QPushButton
 
-    from soundboard.settings import SettingsDialog
+    from soundboard.ui.settings.settings import SettingsDialog
     w = window
     w.cfg.api_port = 0
     d = SettingsDialog(w, "remote")
@@ -504,3 +519,121 @@ def test_a_volume_that_isnt_a_finite_number_is_refused(qapp):
         assert status == 400
     assert spin.value() == 40
     assert remote.set_volume(spin, {"set": "70"}) is None and spin.value() == 70
+
+
+def test_key_image_draws_the_pad_as_a_stream_deck_key(qapp, window):
+    import base64
+
+    from PySide6.QtGui import QImage
+    w = window
+    d = lambda action, **p: remote.dispatch(w, action, p)   # noqa: E731
+
+    def picture(body):
+        assert body["image"].startswith("data:image/png;base64,")
+        img = QImage()
+        assert img.loadFromData(base64.b64decode(body["image"].split(",", 1)[1]), "PNG")
+        return img
+    status, body = d("key_image", id="s0")
+    assert status == 200 and body["id"] == "s0"
+    img = picture(body)
+    assert (img.width(), img.height()) == (144, 144)
+    assert img.pixelColor(72, 72).alpha() == 255          # the card fills the key
+    lit = d("key_image", id="s0", playing="1")[1]
+    assert lit["image"] != body["image"]                  # lit up while it plays
+    assert picture(d("key_image", name="airhorn", size="9999")[1]).width() == 288
+    assert d("key_image", id="nope")[0] == 404
+    assert d("key_image", id="s0", size="big")[0] == 400
+    # the sound list tells a plugin when to fetch it again
+    looks = {s["id"]: s["look"] for s in d("sounds")[1]}
+    assert looks["s0"] == body["look"]
+    w.meta("s0").color = "#123456"
+    assert d("sounds")[1][0]["look"] != body["look"]
+
+
+def test_key_names_wrap_onto_two_lines(qapp):
+    # a key is narrower than a card: one line left "Sad Trom…"
+    from PySide6.QtGui import QFont, QFontMetrics
+
+    from soundboard.control.keyimage import two_lines
+    fm = QFontMetrics(QFont())
+    narrow = fm.horizontalAdvance("Sad Trombone") - 1
+    assert two_lines("Sad Trombone", fm, narrow) == "Sad\nTrombone"
+    assert two_lines("Bruh", fm, 500) == "Bruh"
+    long = two_lines("one two three four five six seven", fm, fm.horizontalAdvance("one two"))
+    assert long.startswith("one two\n") and long.endswith("…") and long.count("\n") == 1
+    assert "\n" not in two_lines("Supercalifragilistic", fm, 20)
+
+
+def test_key_image_draws_stop_random_and_the_switches_as_cards_too(qapp, window):
+    from soundboard.control import keyimage
+    w = window
+    d = lambda action, **p: remote.dispatch(w, action, p)   # noqa: E731
+    tag = d("status")[1]["keys"]
+    for kind in keyimage.CONTROLS:
+        status, body = d("key_image", control=kind, on="1")
+        assert status == 200 and body["image"].startswith("data:image/png;base64,")
+        assert body["on"] is True and body["look"] == tag
+    off = d("key_image", control="mic", on="0")[1]
+    assert off["on"] is False and off["image"] != d("key_image", control="mic", on="1")[1]["image"]
+    d("hotkeys", on="0")                               # no on=: as it is now
+    assert d("key_image", control="hotkeys")[1]["on"] is False
+    assert d("key_image", control="nope")[0] == 404
+    assert d("key_image", control="mic", on="maybe") == (400, remote.BAD_ON)
+    w.cfg.theme = "Light" if w.cfg.theme != "Light" else "Dark"
+    assert d("status")[1]["keys"] != tag               # a plugin draws them again
+
+
+def test_a_keys_hotkey_shows_even_when_it_is_a_combo(qapp, monkeypatch):
+    # a key is always laid out 96 wide, and the board's own rule (a badge only when it
+    # takes under 68 % of the footer) left "Ctrl+Alt+7" off every key
+    from PySide6.QtGui import QFontMetrics
+
+    from soundboard.control import keyimage
+    from soundboard.sounds.library import SoundMeta
+    from soundboard.ui.kit import widgets
+    from soundboard.ui.kit.hotkeypick import pretty_key
+
+    seen = []
+    board = widgets.Pad._footer
+
+    def spy(self, foot, name_font):
+        out = board(self, foot, name_font)
+        seen.append((foot.width(), out[0]))
+        return out
+    monkeypatch.setattr(widgets.Pad, "_footer", spy)
+
+    def badge_pixels(hotkey):
+        meta = SoundMeta(id="k", name="Airhorn", file="", hotkey=hotkey, duration=2.0)
+        img = keyimage._card(meta, False, 144)[0].toImage()
+        ink = widgets.pad_colours()["badge"]
+        return sum(img.pixelColor(x, y) == ink for x in range(0, 72) for y in range(110, 144))
+
+    assert badge_pixels("") == 0
+    width, font = seen[-1]
+    fm = QFontMetrics(font)
+    # one the board's rule drops but that fits the key's footer (which one depends on
+    # the font: CI has no real fonts)
+    combo = next(c for c in ("ctrl+alt+7", "alt+a", "ctrl+7", "f12+a")
+                 if 0.68 * width < fm.horizontalAdvance(pretty_key(c)) + 12 <= width)
+    assert badge_pixels(combo) > 0
+
+
+def test_a_small_keys_length_is_drawn_bigger(qapp):
+    """A 72 px key is the 96 px card drawn smaller: its length was a few pixels high.
+    It grows on a small key: its ink is taller than half of a 144 px key's."""
+    from soundboard.control import keyimage
+    from soundboard.sounds.library import SoundMeta
+    from soundboard.ui.kit import widgets
+
+    def ink_rows(size):
+        """How many pixel rows the footer's right half (the length) has ink in."""
+        meta = SoundMeta(id="k", name="Airhorn", file="", duration=12.4)
+        img = keyimage._card(meta, False, size)[0].toImage()
+        bg = widgets.pad_colours()["card"].lightness()
+        top, left = size * 2 // 3, size // 2
+        return sum(any(img.pixelColor(x, y).lightness() > bg + 60
+                       for x in range(left, size - 2)) for y in range(top, size - 2))
+
+    big, small = ink_rows(144), ink_rows(72)
+    assert big > 0
+    assert small >= big / 2 * 1.25

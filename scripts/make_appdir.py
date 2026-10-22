@@ -45,7 +45,7 @@ def icon_png(path: Path, size: int = 256):
     sys.path.insert(0, str(ROOT))
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])   # noqa: F841 - painting needs one
-    from soundboard import theme
+    from soundboard.ui.kit import theme
     if not theme.logo_image(size).save(str(path), "PNG"):
         raise SystemExit(f"couldn't write {path}")
 

@@ -3,19 +3,24 @@ switch category, louder / quieter, mic and voice changer keys, all hotkeys off, 
 of hotkeys per category, a sound's queue / wait / cooldown / "only others hear it",
 playing a whole category and one-click pads."""
 from conftest import said, unsay
+from pathlib import Path
+
 import pytest
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import (QApplication, QLabel, QPushButton, QStyle,
+                               QStyleOptionButton)
 
 from soundboard import voicefx
 
-from soundboard.ui import responsive, toast
-from soundboard import backup, thumbbar
-from soundboard.library import Config, SoundMeta
-from soundboard.ui.widgets import Pad
+from soundboard.ui.window import responsive
+from soundboard.ui.kit import toast
+from soundboard.core import backup
+from soundboard.win import thumbbar
+from soundboard.sounds.library import Config, SoundMeta
+from soundboard.ui.kit.widgets import Pad
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
 
@@ -93,6 +98,25 @@ def test_mic_and_voice_changer_keys(window):
     assert power.isChecked() and first in voicefx.PRESETS
     w.hkctl.on_hotkey("__voicerandom__")
     assert power.isChecked() and w.voice.fx.preset != first
+
+
+def test_all_voices_key_pauses_and_brings_back_the_same_voice(window, monkeypatch):
+    """The All voices key is the Voice tab's Voices switch, from in a game."""
+    w = window
+    registered = []
+    monkeypatch.setattr(w.hotkeys, "register", lambda m: registered.append(dict(m)))
+    w.hkctl.set_global_hotkey("voices_hotkey", "f9")
+    assert registered[-1]["f9"] == "__voices__"
+    cues = []
+    monkeypatch.setattr(w.playctl, "cue", cues.append)
+    power = w.voice.fx.btn_power
+    w.voice.fx.pick("Robot")
+    w.hkctl.on_hotkey("__voices__")
+    assert not power.isChecked() and not w.voice.bar.master.isChecked()
+    w.hkctl.on_hotkey("__voices__")
+    assert power.isChecked() and w.voice.fx.preset == "Robot"
+    assert w.voice.bar.master.isChecked()
+    assert cues == ["stop", "start"]
 
 
 def test_all_hotkeys_off_leaves_only_its_own_key(window, monkeypatch, calls):
@@ -187,7 +211,7 @@ def test_a_web_search_play_waits_for_your_sound_instead_of_playing_over_it(
     """Your sound plays, then a search result's Play: it goes in Up next (it used to
     play on top of the song), and starts once yours ends. A looping background
     sound doesn't hold it up. Skip starts it at once."""
-    from soundboard.ui import linkbar
+    from soundboard.ui.sounds import linkbar
 
     w = window
     monkeypatch.setattr(linkbar.busy, "toast", lambda *a, **kw: None)
@@ -238,7 +262,8 @@ def test_skip_stops_the_web_search_song_your_sound_waits_for(window, monkeypatch
     playing(monkeypatch, w, ["__link__"])
     w.playctl.queue_sound("s1")
     w.btn_skip.click()
-    assert stopped == ["__link__"] and [c[0] for c in calls] == ["s1"]
+    # (the fake engine never lets it go, so the sound starting stops it again too)
+    assert stopped and set(stopped) == {"__link__"} and [c[0] for c in calls] == ["s1"]
 
 
 def test_skip_with_nothing_waiting_just_stops_the_players_sound(window, monkeypatch, calls):
@@ -389,6 +414,20 @@ def test_the_queue_shows_above_the_pads_and_can_be_trimmed(window, monkeypatch, 
     assert w.playctl._queue == [] and w.playing_row.isHidden()
 
 
+def test_a_removed_sound_leaves_up_next(window, monkeypatch, calls):
+    """A queued sound taken off the board leaves the queue: Up next's count and list
+    never show it (as its raw id) after it's gone."""
+    w = window
+    w._ui_live = True
+    playing(monkeypatch, w, ["s0"])
+    w.playctl.queue_sound("s1")
+    w.playctl.queue_sound("s0")
+    w.rmctl.remove_sounds(["s1"])
+    assert w.playctl._queue == ["s0"]
+    assert w._up_next_chip.count.text() == "1 waiting"
+    assert [i.text for i in w.playctl._up_next_items()] == [w.meta("s0").name]
+
+
 def test_a_double_click_on_a_queue_chips_x_takes_out_only_that_one(window, monkeypatch, calls):
     w = window
     w._ui_live = True
@@ -492,6 +531,19 @@ def test_the_mini_players_full_board_button_brings_the_board_back(window):
     assert not w.fitctl.is_mini() and w.width() > 440
 
 
+def test_the_strip_says_when_the_mic_is_muted(window):
+    """Unticked, the bottom strip's mic group still said "My mic": it says "Mic muted"
+    then, as the mini player does, and its narrow-strip icon button too."""
+    w = window
+    w.chk_mic.setChecked(True)
+    assert w.mic_lbl.text() == "My mic"
+    w.chk_mic.setChecked(False)
+    assert w.mic_lbl.text() == "Mic muted" and w.mini_mic.text() == "Mic muted"
+    assert w._deck_tabs[0].accessibleName() == "Mic muted"
+    w.mini_mic.setChecked(True)
+    assert w.mic_lbl.text() == "My mic" and w._deck_tabs[0].toolTip() == "My mic"
+
+
 def test_muted_with_the_mic_on_the_rail_button_keeps_a_word(window):
     """Muted while your mic still goes out, "Only your mic" didn't fit the rail's
     button and it lost its word: "Mic only" then."""
@@ -540,7 +592,7 @@ def test_up_next_is_one_chip_whose_list_reaches_every_queued_sound(window, monke
     """13 queued: the row used to show five cut-off names and "+8 more", so the 10th
     couldn't be taken out. Now one chip says how many wait; its list has them all,
     whole names, each with its ✕, and Clear."""
-    from soundboard.ui.upnext import UpNextChip
+    from soundboard.ui.window.upnext import UpNextChip
     from uicheck import assert_breathing_room
     w = window
     w.resize(1200, 760)
@@ -549,8 +601,8 @@ def test_up_next_is_one_chip_whose_list_reaches_every_queued_sound(window, monke
     w.playctl._queue = ["s1", "s0"] * 6 + ["s1"]
     w.playctl._update_chips(w.engine.playing())
     chip = w._up_next_chip
-    assert isinstance(chip, UpNextChip) and chip.count.text() == "13"
-    assert chip.accessibleName() == "Up next 13"   # what it shows, not its tooltip
+    assert isinstance(chip, UpNextChip) and chip.count.text() == "13 waiting"
+    assert chip.accessibleName() == "Up next 13 waiting"   # what it shows, not its tooltip
     assert w._chips_hl.indexOf(chip) == w._chips_hl.count() - 1   # after Now playing
     chip.click()
     pop = w._up_next_popup
@@ -565,11 +617,119 @@ def test_up_next_is_one_chip_whose_list_reaches_every_queued_sound(window, monke
     tenth.findChildren(QPushButton)[-1].click()                    # the 10th's ✕
     assert len(w.playctl._queue) == 12 and w.playctl._queue[9] == "s1"
     assert pop.isVisible() and pop.count.text() == "12"           # refilled in place
-    assert w._up_next_chip.count.text() == "12"
-    assert w._up_next_chip.accessibleName() == "Up next 12"
+    assert w._up_next_chip.count.text() == "12 waiting"
+    assert w._up_next_chip.accessibleName() == "Up next 12 waiting"
     pop.clear.click()                                              # Clear: all of them
     assert w.playctl._queue == [] and not pop.isVisible()
     assert w._up_next_chip is None and set(w.engine.playing()) == {"s0"}
+
+
+def test_up_next_names_fill_the_room_their_row_gives_them(window, monkeypatch):
+    """A long name is cut with "…" once, at the width its row really has: it was cut
+    to a width worked out ahead, ~50 px short, a gap before its ▶."""
+    from soundboard.ui.window.upnext import _Name
+    w = window
+    w.resize(1200, 760)
+    w.show()
+    playing(monkeypatch, w, ["s0"])
+    w._meta["s1"].name = "Windows XP shutdown (extra crunchy ver.)"
+    w.linkbar._up_next = [("Never Gonna Give You Up - Rick Astley (Official Music Video)",
+                           None, 1.0, "https://example.com/v")]
+    w.playctl._queue = ["s1"]
+    w.playctl._update_chips(w.engine.playing())
+    w._up_next_chip.click()
+    QApplication.processEvents()
+    for row in up_next_rows(w):
+        name = row.findChild(_Name)
+        shown = name.text().replace("&&", "&")
+        assert shown.endswith("…") and shown != name.full
+        opt = QStyleOptionButton()
+        name.initStyleOption(opt)
+        room = name.style().subElementRect(QStyle.SubElement.SE_PushButtonContents,
+                                           opt, name).width()
+        fm = name.fontMetrics()
+        assert fm.horizontalAdvance(shown) <= room
+        one_more = name.full[:len(shown)] + "…"   # one letter more: wouldn't fit (no gap)
+        assert fm.horizontalAdvance(one_more) > room
+        assert name.toolTip() == name.full
+
+
+def test_up_next_list_shrinks_when_sounds_are_taken_out_while_open(window, monkeypatch):
+    """Four waiting, three taken out with the list open: it ends as short as a list
+    opened with one (the old height stayed as an empty gap over the last row)."""
+    w = window
+    w.resize(1200, 760)
+    w.show()
+    playing(monkeypatch, w, ["s0"])
+    w.playctl._queue = ["s0", "s1", "s0", "s1"]
+    w.playctl._update_chips(w.engine.playing())
+    w._up_next_chip.click()
+    QApplication.processEvents()
+    pop = w._up_next_popup
+    for _i in range(3):
+        up_next_rows(w)[0].findChildren(QPushButton)[-1].click()
+        QApplication.processEvents()
+    assert pop.isVisible() and pop.count.text() == "1"
+    shrunk = (pop.height(), up_next_rows(w)[0].mapTo(pop, QPoint(0, 0)).y())
+    pop.close()
+    w._up_next_chip.click()
+    QApplication.processEvents()
+    assert shrunk == (pop.height(), up_next_rows(w)[0].mapTo(pop, QPoint(0, 0)).y())
+
+
+def up_next_rows(w):
+    pop = w._up_next_popup
+    return [r for r in (pop.rows_v.itemAt(i).widget() for i in range(pop.rows_v.count()))
+            if r is not None]
+
+
+def test_an_up_next_rows_play_plays_it_now_and_the_rest_keep_waiting(window, monkeypatch):
+    """Ten waiting and you want the 9th now: its ▶ starts it, the others stay in order."""
+    w = window
+    w.resize(1200, 760)
+    w.show()
+    played = []
+    playing(monkeypatch, w, ["s0"])
+    monkeypatch.setattr(w.playctl, "play", lambda sid, now=False: played.append(sid))
+    w.playctl._queue = ["s0"] * 8 + ["s1", "s0"]
+    w.playctl._update_chips(w.engine.playing())
+    w._up_next_chip.click()
+    ninth = up_next_rows(w)[8]
+    btn = [b for b in ninth.findChildren(QPushButton) if b.toolTip() == "Play it now"][0]
+    btn.click()
+    btn.click()                               # a double click: the list moved, nothing more
+    assert played == ["s1"] and w.playctl._queue == ["s0"] * 9
+
+
+def test_an_up_next_row_dragged_by_its_grip_moves_in_the_queue(window, monkeypatch):
+    from PySide6.QtTest import QTest
+    w = window
+    w.resize(1200, 760)
+    w.show()
+    playing(monkeypatch, w, ["s0"])
+    w.playctl._queue = ["s0", "s0", "s1"]
+    w.playctl._update_chips(w.engine.playing())
+    w._up_next_chip.click()
+    QApplication.processEvents()
+    rows = up_next_rows(w)
+    grip = rows[2].findChildren(QLabel)[0]
+    assert grip.toolTip() == "Drag to change the order"
+    QTest.mousePress(grip, Qt.MouseButton.LeftButton, pos=QPoint(4, 4))
+    top = rows[0].mapToGlobal(QPoint(4, 2))
+    QTest.mouseMove(grip, grip.mapFromGlobal(top))
+    w._up_next_popup._drag_move(top)   # (offscreen: a move without buttons isn't sent)
+    assert up_next_rows(w)[0] is rows[2]   # it moved as the mouse went
+    QTest.mouseRelease(grip, Qt.MouseButton.LeftButton, pos=grip.mapFromGlobal(top))
+    assert w.playctl._queue == ["s1", "s0", "s0"]
+
+
+def test_a_link_song_moves_and_plays_now_only_among_link_songs(window):
+    w = window
+    bar = w.linkbar
+    bar._up_next = [("A", None, 1.0, "a"), ("B", None, 1.0, "b"), ("C", None, 1.0, "c")]
+    assert bar.move_up_next(2, 0, ("A", "B", "C")) and bar.up_next() == ["C", "A", "B"]
+    assert not bar.move_up_next(0, 2, ("A", "B", "C"))   # out of date: nothing
+    assert not bar.move_up_next(0, 5) and bar.up_next() == ["C", "A", "B"]
 
 
 def test_a_trigger_deleted_while_its_pad_waits_or_queues_never_starts_it(window, monkeypatch,
@@ -577,7 +737,7 @@ def test_a_trigger_deleted_while_its_pad_waits_or_queues_never_starts_it(window,
     """A trigger's sound plays like its pad, with the pad's Wait first or Queue; stopping
     the trigger's tag (sound taken off it, trigger deleted) must stop those too."""
     from conftest import process_events
-    from soundboard.ui.triggershost import BoardHost
+    from soundboard.ui.triggers.triggershost import BoardHost
     w = window
     host = BoardHost(w)
     w.meta("s0").delay = 0.05
@@ -600,7 +760,7 @@ def menu_pick(monkeypatch, path):
     """Make the pad menu pick the action at `path` (texts, through submenus); returns
     the top-level menu's texts as it was shown."""
     from PySide6.QtWidgets import QMenu
-    from soundboard.ui import mainwindow, padcontrol
+    from soundboard.ui.window import mainwindow, padcontrol
     shown = []
 
     class Menu(QMenu):
@@ -619,7 +779,7 @@ def menu_pick(monkeypatch, path):
 def test_pad_menu_is_short_grouped_and_shows_the_hotkey(window, monkeypatch):
     w = window
     shown = menu_pick(monkeypatch, ["Set hotkey"])
-    from soundboard.settings import HotkeyDialog
+    from soundboard.ui.settings.settings import HotkeyDialog
     monkeypatch.setattr(HotkeyDialog, "exec",
                         lambda self: setattr(self, "result_combo", "ctrl+alt+7") or True)
     w.padctl.pad_menu("s0", None)
@@ -637,7 +797,8 @@ def test_pad_menu_has_the_sites_entries_only_for_downloads(window, monkeypatch):
     """A sound from YouTube (TikTok, SoundCloud) gets Open on YouTube, Copy link and
     Details under the site's name; any other sound doesn't."""
     LINK = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-    from soundboard.ui import busy, sourcedialog
+    from soundboard.ui.kit import busy
+    from soundboard.ui.sounds import sourcedialog
     w = window
     shown = menu_pick(monkeypatch, ["Duplicate"])
     monkeypatch.setattr(w.editctl, "duplicate_sound", lambda sid: None)
@@ -656,7 +817,7 @@ def test_pad_menu_has_the_sites_entries_only_for_downloads(window, monkeypatch):
     dialogs = []
     monkeypatch.setattr(sourcedialog.SourceDialog, "show",
                         lambda self: dialogs.append(self))
-    from soundboard import quality
+    from soundboard.online import quality
     monkeypatch.setattr(quality, "current", quality.Prefs(keep_source=False))
     shown = menu_pick(monkeypatch, ["Duplicate"])
     w.padctl.pad_menu("s0", None)
@@ -687,7 +848,7 @@ def test_a_key_taken_from_another_sound_or_action_says_so(window):
 def test_a_global_hotkey_taken_off_a_sound_is_said_out_loud(window, monkeypatch):
     """Settings → Hotkeys: giving Stop everything a key a pad had takes it off the
     pad (a combo does one thing) and a warn toast names what lost it."""
-    from soundboard.ui import busy
+    from soundboard.ui.kit import busy
     toasts = []
     monkeypatch.setattr(busy, "toast", lambda win, text, kind="", ms=0: toasts.append((text, kind)))
     w = window
@@ -746,12 +907,12 @@ def test_duplicate_and_show_file(window, monkeypatch):
     assert Path(new.file).is_file()
     runs = []
     monkeypatch.setattr(subprocess, "Popen", lambda args, **k: runs.append(args))
-    from soundboard.ui import mainwindow as mwmod
+    from soundboard.ui.window import mainwindow as mwmod
     monkeypatch.setattr(mwmod.sys, "platform", "win32")
     w.editctl.show_sound_file("s0")
     assert runs and runs[-1][0] == "explorer" and runs[-1][-1] == w.meta("s0").file
     toasts = []
-    from soundboard.ui import busy
+    from soundboard.ui.kit import busy
     monkeypatch.setattr(busy, "toast", lambda win, text, kind="", ms=0: toasts.append(kind))
     w.meta("s0").file = str(Path(w.meta("s0").file).with_name("gone.wav"))
     w.editctl.show_sound_file("s0")
@@ -774,7 +935,7 @@ def test_hotkeys_let_the_game_have_the_key_unless_turned_off(window, monkeypatch
     key (F1 does the game's F1 too). The overlay's keys are always taken while it's up."""
     from PySide6.QtWidgets import QCheckBox
 
-    from soundboard.settings import SettingsDialog
+    from soundboard.ui.settings.settings import SettingsDialog
     w = window
     seen = []
     monkeypatch.setattr(w.hotkeys, "register",
@@ -802,7 +963,7 @@ def test_the_hotkey_box_warns_about_a_bare_letter_only_when_games_lose_it(window
     from PySide6.QtGui import QKeyEvent
     from PySide6.QtWidgets import QApplication
 
-    from soundboard.settings import HotkeyDialog
+    from soundboard.ui.settings.settings import HotkeyDialog
     w = window
     monkeypatch.setattr(w.hotkeys, "register", lambda m: None)
 
@@ -835,3 +996,87 @@ def test_switching_tab_lets_go_of_a_picked_sound_that_isnt_playing(window, monke
     monkeypatch.setattr(w.engine, "state", lambda sid: (0.5, False) if sid == "s1" else None)
     w.catctl.set_category("")               # playing: stays, so Space still pauses it
     assert w.current == "s1"
+
+
+def test_live_controls_save_as_new_pad(window, monkeypatch):
+    """Live controls' Save as new pad: a copy of the sound played last, right after it,
+    named “Boom (modified)” (then “(modified 2)”), with the live speed, pitch and
+    effects saved onto it; nothing played or nothing changed only says so."""
+    w = window
+    sp = w.speed_btn
+    asked = []
+    monkeypatch.setattr(w.editctl, "_ask_pad_name", lambda d: asked.append(d) or d)
+    toasts = []
+    monkeypatch.setattr(w, "toast", lambda text, kind="", **k: toasts.append(kind))
+    assert w.editctl.save_live_copy() is None and toasts[-1] == "warn"   # nothing played
+    w.playctl._last_sid = "s0"
+    assert w.editctl.save_live_copy() is None and toasts[-1] == "warn"   # nothing changed
+    assert not asked
+    sp.set_values(1.3, 5, True)
+    sp.set_fx({"bass": 8, "reverb": 0.3})
+    sp.save_btn.click()
+    new = w.cfg.sounds[1]
+    assert asked == ["Boom (modified)"] and new.name == "Boom (modified)"
+    assert [m.id for m in w.cfg.sounds][0] == "s0" and new.id in w.pads
+    assert new.fx["speed"] == 1.3 and new.fx["pitch"] == 5 and not new.fx["tape"]
+    assert new.fx["live"] == [{"bass": 8.0, "reverb": 0.3}]
+    assert w.meta("s0").fx == {} and sp.values() == (1.3, 5, True)   # both stay as they were
+    w.editctl.save_live_copy()
+    assert asked[-1] == "Boom (modified 2)"
+    long = "x" * 45                         # a long name still gets a free one, at once
+    w.cfg.sounds[0].name = long
+    first = w.editctl.new_pad_name(long)
+    assert first == "x" * 29 + " (modified)" and len(first) == 40
+    w.cfg.sounds[1].name = first
+    assert w.editctl.new_pad_name(long) == "x" * 27 + " (modified 2)"
+    w.cfg.sounds[0].name = "Boom"
+    monkeypatch.setattr(w.editctl, "_ask_pad_name", lambda d: None)   # Cancel
+    n = len(w.cfg.sounds)
+    assert w.editctl.save_live_copy() is None and len(w.cfg.sounds) == n
+
+
+def test_live_save_takes_the_community_sound_in_the_player(window, monkeypatch, app_dir):
+    """A Community (or web search) sound in the player is what Save as new pad saves,
+    not the pad played before it: its audio becomes a sound of its own, in its site's
+    folder, at the end of the board, with Live controls' changes on it."""
+    from soundboard.ui.sounds.linkbar import PLAY_ID
+    w = window
+    sp = w.speed_btn
+    asked = []
+    monkeypatch.setattr(w.editctl, "_ask_pad_name", lambda d: asked.append(d) or d)
+    monkeypatch.setattr(w, "toast", lambda *a, **k: None)
+    w.playctl._last_sid = "s0"              # a song of the board played first (paused)
+    w.searchctl.on_link_played("Du bist gut genug", np.full((4800, 2), 1000, np.int16),
+                               1.0, "https://www.myinstants.com/en/instant/x/")
+    assert w.current == PLAY_ID and w.editctl.live_sound() == PLAY_ID
+    sp.set_values(1.0, 6, True)
+    sp.set_fx({"bass": 4})
+    n = len(w.cfg.sounds)
+    new = w.editctl.save_live_copy()
+    assert asked == ["Du bist gut genug (modified)"]
+    assert new is not None and w.cfg.sounds[n] is new and len(w.cfg.sounds) == n + 1
+    assert Path(new.file).is_file() and Path(new.file).parent.name == "Myinstants"
+    assert abs(new.duration - 0.1) < 0.01 and new.fx["pitch"] == 6
+    assert w.meta("s0").fx == {}            # the board's song is left alone
+
+
+def test_a_paused_sound_shows_under_paused_not_now_playing(window):
+    w = window
+    w.playctl._update_chips({"s0": (0.5, True), "s1": (0.2, False)})
+    texts = [w._chips_hl.itemAt(i).widget() for i in range(w._chips_hl.count())]
+    labels = [x.text() for x in texts if isinstance(x, QLabel)]
+    assert labels == ["Now playing", "Paused"]
+    order = [x for x in texts if x in w._chips.values()]
+    assert order == [w._chips["s1"], w._chips["s0"]]
+    w.playctl._update_chips({"s0": (0.5, False), "s1": (0.2, False)})   # resumed
+    labels = [w._chips_hl.itemAt(i).widget().text() for i in range(w._chips_hl.count())
+              if isinstance(w._chips_hl.itemAt(i).widget(), QLabel)]
+    assert labels == ["Now playing"]
+
+
+def test_live_save_button_only_where_there_is_a_pad(qapp):
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+    for what, has in (("sounds", True), ("radio", False), ("apps", False)):
+        b = SpeedPitchButton(what)
+        assert hasattr(b, "save_btn") == has
+        b.deleteLater()

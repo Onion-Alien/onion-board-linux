@@ -11,7 +11,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
 
 # ------------------------------------------------------------------ MIDI
 def test_parser_packs_messages_like_winmm():
-    from soundboard import midi
+    from soundboard.control import midi
     from soundboard.linux.midi import Parser
     p = Parser()
     msgs = p.feed(bytes([0x90, 36, 100, 0x80, 36, 0]))
@@ -19,7 +19,7 @@ def test_parser_packs_messages_like_winmm():
 
 
 def test_parser_running_status_realtime_and_sysex():
-    from soundboard import midi
+    from soundboard.control import midi
     from soundboard.linux.midi import Parser
     p = Parser()
     # running status (a second note with no status byte), a clock byte in the middle,
@@ -33,7 +33,7 @@ def test_parser_running_status_realtime_and_sysex():
 
 def test_device_list_and_busy(tmp_path, qapp):
     """A fake /dev/snd: FIFOs stand in for the raw MIDI devices."""
-    from soundboard import midi
+    from soundboard.control import midi
     from soundboard.linux.midi import AlsaRawMidi
     (tmp_path / "controlC0").touch()
     os.mkfifo(tmp_path / "midiC1D0")
@@ -63,7 +63,7 @@ def test_device_list_and_busy(tmp_path, qapp):
 
 def test_midiin_uses_the_alsa_backend(qapp, monkeypatch):
     from platform_hooks import REAL
-    from soundboard import midi
+    from soundboard.control import midi
     from soundboard.linux.midi import AlsaRawMidi
     assert isinstance(REAL["midi_backend"](), AlsaRawMidi)
     monkeypatch.setattr(midi, "_linux_backend", REAL["midi_backend"])
@@ -74,7 +74,7 @@ def test_midiin_uses_the_alsa_backend(qapp, monkeypatch):
 def test_autostart_entry(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.delenv("APPIMAGE", raising=False)
-    from soundboard import autostart
+    from soundboard.core import autostart
     assert autostart.available()
     assert not autostart.is_enabled() and autostart.current() is None
     assert autostart.set_enabled(True, hidden=True)
@@ -91,7 +91,7 @@ def test_autostart_entry(tmp_path, monkeypatch):
 def test_autostart_runs_the_appimage(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setenv("APPIMAGE", "/opt/apps/Onion Board.AppImage")
-    from soundboard import autostart
+    from soundboard.core import autostart
     assert autostart.command(False) == "'/opt/apps/Onion Board.AppImage'"
 
 
@@ -99,7 +99,7 @@ def test_autostart_runs_the_appimage(tmp_path, monkeypatch):
 def test_lock_is_exclusive_and_freed(tmp_path, monkeypatch, qapp):
     import fcntl
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    from soundboard import singleinstance
+    from soundboard.core import singleinstance
     from soundboard.linux import singleinstance as lsi
     monkeypatch.setattr(lsi, "_si", lambda: singleinstance)
     monkeypatch.setattr(singleinstance, "CONNECT_SECONDS", 0.2)
@@ -121,7 +121,7 @@ def test_a_runtime_folder_thats_gone_still_gets_a_lock(tmp_path, monkeypatch):
     # made and every copy carried on as the only one
     import tempfile
 
-    from soundboard import singleinstance
+    from soundboard.core import singleinstance
     from soundboard.linux import singleinstance as lsi
     monkeypatch.setattr(lsi, "_si", lambda: singleinstance)
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
@@ -231,7 +231,7 @@ def test_ffmpeg_gets_the_relay_in_both_spellings_and_no_no_proxy(monkeypatch):
     neither no_proxy may be left (upstream 1.6.8 took no_proxy out so a radio
     station redirecting to 127.0.0.1 can't step around the relay; a NO_PROXY the
     port set did just that)."""
-    from soundboard import net
+    from soundboard.online import net
     keys = list(net.ENV_KEYS) + [k.upper() for k in net.ENV_KEYS]
     for k in keys:   # monkeypatch puts every one back afterwards
         monkeypatch.setenv(k, "")
@@ -252,7 +252,7 @@ def test_ffmpeg_gets_the_relay_in_both_spellings_and_no_no_proxy(monkeypatch):
 
 # ------------------------------------------------------------------ Tor
 def test_torrc_bridges_use_linux_paths():
-    from soundboard import tor
+    from soundboard.online import tor
     pt = {"pluggableTransports": {"lyrebird": "ClientTransportPlugin obfs4 exec "
                                               "${pt_path}lyrebird"},
           "bridges": {"obfs4": ["obfs4 1.2.3.4:443 X"]}}
@@ -263,7 +263,7 @@ def test_torrc_bridges_use_linux_paths():
 
 
 def test_tor_is_found_as_tor_and_runs_with_its_libraries(tmp_path, monkeypatch):
-    from soundboard import tor, torget
+    from soundboard.online import tor, torget
     monkeypatch.setattr(tor, "bundle_dirs", lambda: [tmp_path])
     monkeypatch.setattr("shutil.which", lambda name: None)
     assert tor.tor_exe() is None and not tor.available()
@@ -279,7 +279,7 @@ def test_tor_is_found_as_tor_and_runs_with_its_libraries(tmp_path, monkeypatch):
 def test_torget_unpack_keeps_the_execute_bit(tmp_path, monkeypatch):
     import io
     import tarfile
-    from soundboard import torget
+    from soundboard.online import torget
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for name in torget.KEEP:
@@ -297,7 +297,7 @@ def test_torget_unpack_keeps_the_execute_bit(tmp_path, monkeypatch):
 def test_recycle_moves_to_the_freedesktop_trash(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("HOME", str(tmp_path))
-    from soundboard import library
+    from soundboard.sounds import library
     f = tmp_path / "boom.wav"
     f.write_bytes(b"RIFF")
     assert library.recycle(f) and not f.exists()

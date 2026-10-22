@@ -37,7 +37,7 @@ def test_short_texts_are_reworded_only_when_whole():
 
 def test_hotkeys_name_the_super_key():
     from soundboard.linux.wording import linux
-    from soundboard.settings import pretty_key
+    from soundboard.ui.settings.settings import pretty_key
     assert linux(pretty_key("ctrl+windows+x")) == "Ctrl+Super+X"
     assert linux(pretty_key("left windows")) == "Left Super"
 
@@ -81,44 +81,44 @@ WORDS = re.compile(r"\bWindows\b|Task Manager|Recycle Bin|%APPDATA%|taskbar|VB-C
 
 # strings that say Windows but never reach the screen on Linux: (file, start) → why
 NOT_ON_LINUX = {
-    ("soundboard/appaudio.py", ""): "Windows' capture (Linux: soundboard/linux/appaudio.py)",
-    ("soundboard/autostart.py", "Software\\Microsoft"): "registry keys",
-    ("soundboard/ui/setupwizard.py", "Software\\Microsoft"): "registry keys",
-    ("soundboard/applog.py", "Windows:  "): "the log's header (the value says Linux)",
-    ("soundboard/ytdl.py", "Mozilla/5.0"): "the web user agent",
+    ("soundboard/audio/appaudio.py", ""): "Windows' capture (Linux: soundboard/linux/appaudio.py)",
+    ("soundboard/core/autostart.py", "Software\\Microsoft"): "registry keys",
+    ("soundboard/ui/setup/setupwizard.py", "Software\\Microsoft"): "registry keys",
+    ("soundboard/core/applog.py", "Windows:  "): "the log's header (the value says Linux)",
+    ("soundboard/online/ytdl.py", "Mozilla/5.0"): "the web user agent",
     ("soundboard/speech/tts.py", ""): "Windows speech (Linux: eSpeak, soundboard/linux/tts.py)",
     ("soundboard/speech/winvoices.py", ""): "Windows' voice installs",
-    ("soundboard/ui/voicepanel.py", ""): "Windows' voice installs (hidden: linux/ui.py)",
-    ("soundboard/engine.py", "vb-audio"): "a device-name hint for spotting cables",
-    ("soundboard/net.py", " Install VB-Cable yourself"):
+    ("soundboard/ui/voice/voicepanel.py", ""): "Windows' voice installs (hidden: linux/ui.py)",
+    ("soundboard/audio/engine.py", "vb-audio"): "a device-name hint for spotting cables",
+    ("soundboard/online/net.py", " Install VB-Cable yourself"):
         "the cable download's switch, hidden on Linux (linux/ui.py): nothing downloads",
-    ("soundboard/settings.py", "The setup guide's Install button downloads VB-Cable"):
+    ("soundboard/ui/settings/settings.py", "The setup guide's Install button downloads VB-Cable"):
         "the cable download switch's hint, hidden on Linux (linux/ui.py)",
     # the setup guide's VB-Cable installer: its steps and outcomes (Linux makes its
     # cable: linux/ui.py's install_cable); the rest of the guide does show
-    ("soundboard/ui/setupwizard.py", "Click <b>Yes</b> when Windows asks"): "installer step",
-    ("soundboard/ui/setupwizard.py", "'>The cable installer is missing"): "installer outcome",
-    ("soundboard/ui/setupwizard.py", ").</span> Restart your PC and try again"):
+    ("soundboard/ui/setup/setupwizard.py", "Click <b>Yes</b> when Windows asks"): "installer step",
+    ("soundboard/ui/setup/setupwizard.py", "'>The cable installer is missing"): "installer outcome",
+    ("soundboard/ui/setup/setupwizard.py", ").</span> Restart your PC and try again"):
         "installer outcome",
-    ("soundboard/ui/setupwizard.py", "'>✓ Installed.</b> Windows needs"): "installer outcome",
-    ("soundboard/ui/setupwizard.py", "'>That didn't work.</b> If Windows asked"):
+    ("soundboard/ui/setup/setupwizard.py", "'>✓ Installed.</b> Windows needs"): "installer outcome",
+    ("soundboard/ui/setup/setupwizard.py", "'>That didn't work.</b> If Windows asked"):
         "installer outcome",
-    ("soundboard/ui/setupwizard.py", "'>It still isn't showing up after the restart"):
+    ("soundboard/ui/setup/setupwizard.py", "'>It still isn't showing up after the restart"):
         "installer outcome (no restart on Linux)",
-    ("soundboard/ui/mainwindow.py", "A window opened that downloads VB-Cable"):
+    ("soundboard/ui/window/mainwindow.py", "A window opened that downloads VB-Cable"):
         "the VB-Cable installer (linux/ui.py)",
-    ("soundboard/ui/mainwindow.py", "Some games just use Windows' main mic"):
+    ("soundboard/ui/window/mainwindow.py", "Some games just use Windows' main mic"):
         "the mic control panel (Linux sets the default mic: linux/ui.py)",
     # "Straight into my mic" (1.9.0): Windows' mic effect (linux/directmic.py is the
     # Linux one); its failures that can't happen here, and its update
-    ("soundboard/directmic.py", ""): "the mic effect (linux/directmic.py answers instead)",
-    ("soundboard/ui/mainwindow.py", "'>✗ Windows isn't running Onion Board"):
+    ("soundboard/mic/directmic.py", ""): "the mic effect (linux/directmic.py answers instead)",
+    ("soundboard/ui/window/mainwindow.py", "'>✗ Windows isn't running Onion Board"):
         "the effect not running on the mic (no effect: installed_on() is [])",
-    ("soundboard/ui/mainwindow.py", "Another app may have your mic to itself"):
+    ("soundboard/ui/window/mainwindow.py", "Another app may have your mic to itself"):
         "the effect not running on the mic (no effect)",
-    ("soundboard/ui/mainwindow.py", " A newer version of the mic part is ready"):
+    ("soundboard/ui/window/mainwindow.py", " A newer version of the mic part is ready"):
         "the effect's update (never 'outdated' here)",
-    ("soundboard/ui/mainwindow.py", "  →  Set as Default Device"):
+    ("soundboard/ui/window/mainwindow.py", "  →  Set as Default Device"):
         "the mic control panel (Linux sets the default mic: linux/ui.py)",
 }
 
@@ -164,8 +164,8 @@ def test_every_windows_string_is_reworded_or_never_shown_on_linux():
 def test_a_missing_voice_points_at_espeak_not_windows_update(qapp, monkeypatch):
     from test_voicepanel import FakeEngine, _chinese_without_a_voice
 
-    import soundboard.ui.mainwindow  # noqa: F401 - its Linux hook patches the Voice tab
-    from soundboard.ui.voicepanel import VoicePanel
+    import soundboard.ui.window.mainwindow  # noqa: F401 - its Linux hook patches the Voice tab
+    from soundboard.ui.voice.voicepanel import VoicePanel
     p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}}, {"voice": "", "rate": 0})
     try:
         s = p.speech

@@ -1,6 +1,6 @@
 import numpy as np
 
-from soundboard import dsp, eq
+from soundboard.audio import dsp, eq
 
 
 def test_flat_designs_to_nothing():
@@ -117,7 +117,7 @@ def test_turning_the_eq_off_and_on_fades_instead_of_clicking():
 
 
 def test_the_engine_fades_its_eq_out_before_dropping_it():
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     e = Engine.__new__(Engine)
     e._eqs, e.rates = {}, {"main": 48000}
     e.eq_gains, e.eq_target = [12, 12, 0, 0, 0, 0, 0], "all"
@@ -181,7 +181,7 @@ def test_turning_bands_flat_fades_back_to_the_dry_signal():
 def test_eq_panel_copes_with_damaged_gains(qapp):
     """A NaN, a string or a huge number in eq_gains made int(round(g * 2)) raise while
     the main window was built, on every launch."""
-    from soundboard.ui.panel import EqPanel
+    from soundboard.ui.kit.panel import EqPanel
     p = EqPanel(True, "voice", "Custom", [float("nan"), "x", 1e308, None, True, -3, 2.5])
     assert p.gains() == [0.0, 0.0, eq.MAX_DB, 0.0, 0.0, -3.0, 2.5]
     for bad in ([1, 2], None, 5, "flat"):

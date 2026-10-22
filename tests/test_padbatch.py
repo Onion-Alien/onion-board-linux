@@ -7,8 +7,8 @@ from PySide6.QtGui import QAccessible, QColor, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QColorDialog, QMenu
 
 from soundboard.i18n import _
-from soundboard.library import PAD_COLORS, SoundMeta
-from soundboard.ui.widgets import Pad
+from soundboard.sounds.library import PAD_COLORS, SoundMeta
+from soundboard.ui.kit.widgets import Pad
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
 
@@ -35,7 +35,8 @@ def click(pad, mods=Qt.NoModifier):
 def menu_shows(monkeypatch, look):
     """Menus open as a QMenu subclass that hands itself to `look` instead of blocking
     (Qt's own exec can't be patched on the class)."""
-    from soundboard.ui import categorycontrol, mainwindow, padbatch
+    from soundboard.ui.window import categorycontrol, mainwindow
+    from soundboard.ui.sounds import padbatch
 
     class Shown(QMenu):
         def exec(self, *a):
@@ -59,7 +60,7 @@ def test_bulk_colour_menu_marks_shared_value_and_applies_choice(window, colors):
     actions = [a for a in menu.actions() if not a.isSeparator()][:-1]   # minus Custom colour…
     assert all(action.isCheckable() for action in actions)
     # by name, not "#7c5cff"
-    from soundboard.ui.dialogs import COLOUR_NAMES
+    from soundboard.ui.sounds.dialogs import COLOUR_NAMES
     assert [a.text() for a in actions] == [COLOUR_NAMES[c] for c in PAD_COLORS]
     expected = [COLOUR_NAMES[colors[0]]] if colors[0] == colors[1] else []
     assert [action.text() for action in actions if action.isChecked()] == expected
@@ -79,7 +80,7 @@ def test_bulk_menu_starts_with_its_actions_not_a_blank_section(window, monkeypat
 def test_category_colour_menu_is_the_bulk_one_with_no_colour(window, monkeypatch):
     """A category tab's Colour menu: names and a real tick, like the bulk one (it had
     a "  âœ“" typed after the name and bold text)."""
-    from soundboard.ui.dialogs import COLOUR_NAMES
+    from soundboard.ui.sounds.dialogs import COLOUR_NAMES
     w = window
     w.cfg.categories = ["Memes"]
     w.cfg.category_colors["Memes"] = PAD_COLORS[2]
@@ -179,7 +180,7 @@ def test_batch_delete_asks_first_then_undoes_in_one_go(window, monkeypatch):
     w.selection.picked = {"s1", "x1"}
     w.selection.delete()
     assert [m.id for m in w.cfg.sounds] == ["s0", "x0"]
-    from soundboard.ui import toast
+    from soundboard.ui.kit import toast
     assert any("2 sounds" in t.text() for t in toast.shown(w)) and not w.selection.picked
     w.rmctl.undo_remove()
     assert [m.id for m in w.cfg.sounds] == before
@@ -223,6 +224,32 @@ def test_keyboard_plays_picks_and_moves_focus(window):
     pad.step.connect(lambda p, dx, dy: moved.append((p.meta.id, dx, dy)))
     key(pad, Qt.Key_Right)
     assert moved == [("s0", 1, 0)]
+
+
+def test_tab_stops_once_on_the_pads_between_categories_and_player_bar(window, qapp):
+    """Every pad was its own Tab stop, and the pads sat at the end of the Tab order (after
+    the player bar): with 40 sounds, 40 Tabs to reach Stop all or Settings. Now Tab goes
+    categories, one pad, the player bar; the arrows move between the pads."""
+    from PySide6.QtTest import QTest
+    w = window
+    add_sounds(w, *(f"Pad {i}" for i in range(12)))
+    w.resize(1180, 720)
+    w.show()
+    w.activateWindow()
+    w.tabs.setCurrentWidget(w.sounds_page)
+    qapp.processEvents()
+    shown = [p for p in w.grid.pads if p.isVisible()]
+    new_cat = w.catctl.btn_cat_add
+    new_cat.setFocus(Qt.TabFocusReason)
+    QTest.keyClick(new_cat, Qt.Key_Tab)
+    assert QApplication.focusWidget() is shown[0]
+    QTest.keyClick(shown[0], Qt.Key_Tab)
+    after = QApplication.focusWidget()
+    assert after.parentWidget() is w.btn_st.parentWidget()   # the player bar
+    QTest.keyClick(after, Qt.Key_Backtab)
+    assert QApplication.focusWidget() is shown[-1]   # back into the pads: the last one
+    QTest.keyClick(shown[-1], Qt.Key_Backtab)
+    assert QApplication.focusWidget() is new_cat
 
 
 def test_click_selects_double_click_plays(window, monkeypatch):

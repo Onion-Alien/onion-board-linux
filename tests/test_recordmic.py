@@ -1,13 +1,14 @@
 """Record a sound with the mic: the engine's take (raw or through the voice changer,
 never mixed up with the mic test's recording), its spool, and the window."""
 import numpy as np
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
-from soundboard import library, recorder
-from soundboard.engine import SR, Engine
-from soundboard.recorder import MicTake
-from soundboard.ui import recordmic
-from soundboard.ui.recordmic import RecordDialog, next_name, quiet_bounds
+from soundboard.sounds import library
+from soundboard.audio import recorder
+from soundboard.audio.engine import SR, Engine
+from soundboard.audio.recorder import MicTake
+from soundboard.ui.sounds import recordmic
+from soundboard.ui.sounds.recordmic import RecordDialog, next_name, quiet_bounds
 
 from test_mainwindow import window  # noqa: F401  (the real MainWindow)
 
@@ -89,7 +90,7 @@ def test_mic_take_spools_to_disk_and_resamples_to_sr(app_dir):
 
 
 def test_mic_take_stops_at_the_cap(app_dir, monkeypatch):
-    monkeypatch.setattr("soundboard.recorder.MAX_SECONDS", 0.05)
+    monkeypatch.setattr("soundboard.audio.recorder.MAX_SECONDS", 0.05)
     e = mic_engine()
     t = MicTake(e, spool_path=app_dir / "take.wav")
     feed(e, 0.5, 10)   # 0.1 s
@@ -238,7 +239,7 @@ def test_the_window_adds_a_recording_as_a_selected_pad(window, monkeypatch):  # 
 def test_a_recording_of_a_playing_pad_gets_its_picture(window, tmp_path):  # noqa: F811
     from PySide6.QtGui import QColor, QImage
 
-    from soundboard import thumbs
+    from soundboard.sounds import thumbs
     img = QImage(64, 64, QImage.Format_RGB32)
     img.fill(QColor("#00ff00"))
     src = window.meta("s0")
@@ -267,7 +268,7 @@ def test_a_recording_of_a_playing_pad_gets_its_picture(window, tmp_path):  # noq
 def test_the_main_window_names_the_playing_pads_picture(window, monkeypatch):  # noqa: F811
     from PySide6.QtGui import QColor, QImage
 
-    from soundboard import thumbs
+    from soundboard.sounds import thumbs
     img = QImage(8, 8, QImage.Format_RGB32)
     img.fill(QColor("#0000ff"))
     assert thumbs.set_image(window.meta("s0"), img)
@@ -387,6 +388,78 @@ def test_the_record_window_leaves_the_board_usable(window):  # noqa: F811
     assert window.soundctl._record_dlg is None
 
 
+def test_quick_start_records_your_voice_changed_while_the_voice_changer_is_on(app_dir):
+    for voice_on, source in ((True, "fx"), (False, "mic")):
+        e = both_engine()
+        d = RecordDialog(e, lambda v=voice_on: v, lambda: [], lambda *a: True, lambda: None)
+        d.opt_play.setChecked(True)          # whatever was picked last time
+        assert d.quick_start()
+        assert RecordDialog.last_source == source
+        assert d.take is not None and not d.take.playing and not d.take.both
+        assert d.btn_rec.isChecked()
+        d.discard()
+        RecordDialog.last_source = "mic"
+        d.deleteLater()
+
+
+def test_the_voice_tabs_record_button_opens_the_record_window(window):  # noqa: F811
+    window.voice.bar.record_button.click()
+    d = window.soundctl._record_dlg
+    assert d is not None and d.isVisible()
+    d.discard()
+    d.reject()
+    assert window.soundctl._record_dlg is None
+    RecordDialog.last_source = "mic"
+
+
+def test_the_voice_tabs_record_keeps_it_in_recordings_not_sounds(window):  # noqa: F811
+    from soundboard.sounds.clipshelf import VoiceClip, clips_dir
+    recs = window.voice.recordings
+    sounds = len(window.cfg.sounds)
+    window.soundctl.record_dialog(quick=True)
+    d = window.soundctl._record_dlg
+    d.discard()
+    d.data = np.full((SR, 2), 0.2, np.float32)
+    d.name.setText("Bruh")
+    assert d.save()
+    assert len(window.cfg.sounds) == sounds                 # not a pad
+    c = recs.shelf.snapshot()[0]
+    assert c.name == "Bruh" and isinstance(c, VoiceClip)
+    assert c.path.parent == clips_dir("voice-clips") and c.path.is_file()
+    assert not recs.isHidden() and recs.title.isChecked()
+    assert "Recordings" in recs.title.text() and recs.count.text() == "1"
+    RecordDialog.last_source = "mic"
+
+
+def test_recordings_play_for_me_through_mic_and_add_to_sounds(window, monkeypatch):  # noqa: F811
+    recs = window.voice.recordings
+    c = recs.add(np.full((SR // 2, 2), 0.2, np.float32), "Take", "My voice")
+    played = []
+    monkeypatch.setattr(window.engine, "play",
+                        lambda sid, data, gain, mode="", preview=False: played.append(
+                            (sid, preview)) or object())
+    window.resize(1200, 800)
+    window.show()
+    window.tabs.setCurrentWidget(window.voice)
+    recs.title.setChecked(True)
+    QApplication.processEvents()
+    it = recs._items[c.id]
+    recs.list.setCurrentItem(it)                                # picked: its buttons show
+    it.setSelected(True)   # (as a click does: current alone, from the focus, isn't picked)
+    row = recs.row_actions.buttons
+    assert recs.row_actions.isVisibleTo(recs) and recs._actions_item is it
+    assert all(b.toolTip() and b.accessibleName() for b in row.values())
+    assert not recs.btn_add.isVisibleTo(recs)                   # no bar above the list
+    recs.toggle_play(it)                                        # the round play button
+    row["mic"].click()
+    assert played == [("voiceclips:preview", True), ("voiceclips-send", False)]
+    sounds = len(window.cfg.sounds)
+    row["add"].click()
+    assert len(window.cfg.sounds) == sounds + 1 and window.cfg.sounds[-1].name == "Take"
+    assert recs.shelf.get(c.id) is not None                  # still in the list too
+    recs.stop()
+
+
 # ------------------------------------------------------------------ both at once
 
 def both_engine() -> Engine:
@@ -420,13 +493,14 @@ def test_the_window_records_your_voice_and_whats_playing_together(app_dir):
     d.opt_both.setChecked(True)
     assert not d.problem.isVisibleTo(d) and d.btn_rec.isEnabled()
     assert d.start() and d.take.both and e.taking and e.play_taking
-    for _ in range(50):
+    for _ in range(60):
         e._play_take.append(np.full((BLOCK, 2), 0.3, np.float32))
+    feed(e, 0.001, 10)   # the room, then you talk (the ducker learns the room first)
     feed(e, 0.25, 50)
     d._tick()
     d.stop()
     assert not e.taking and not e.play_taking
-    assert d.data is not None and abs(len(d.data) - 50 * BLOCK) <= 2
+    assert d.data is not None and abs(len(d.data) - 60 * BLOCK) <= 2
     mid = float(d.data[len(d.data) // 2, 0])
     assert abs(mid - (0.25 + 0.3 * 10 ** (-12 / 20))) < 0.02   # voice on top of the song
     assert d.save() and saved[0][1] == "Recording 1"

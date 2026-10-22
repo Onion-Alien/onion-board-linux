@@ -10,11 +10,11 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
-from soundboard import usage
-from soundboard.ui import bunnywidget as bw
-from soundboard.ui import bunpong
-from soundboard.ui.bunnywidget import BunnyWidget
-from soundboard.ui.bunpong import WIN_AT, BunPong
+from soundboard.core import usage
+from soundboard.ui.bun import bunnywidget as bw
+from soundboard.ui.bun import bunpong
+from soundboard.ui.bun.bunnywidget import BunnyWidget
+from soundboard.ui.bun.bunpong import WIN_AT, BunPong
 
 
 def _frames(b, n, dt=0.035):
@@ -62,6 +62,25 @@ def test_pokes_spread_out_never_add_up(qapp, monkeypatch):
         clock[0] += bw.ANNOY_WINDOW   # one poke every few seconds: just happy hops
 
 
+def test_once_cross_five_more_pokes_fetch_the_bat(qapp, monkeypatch):
+    _stack, _page, _other, bun = _page_with_bun()
+    clock = [1000.0]
+    monkeypatch.setattr(bw.time, "monotonic", lambda: clock[0])
+    for _ in range(bw.GRUMPY_AT):
+        bun.poke()
+        clock[0] += 0.05
+    assert bun.say and not bun.building   # cross now
+    for _ in range(20):   # spam before he's gone red counts for nothing
+        clock[0] += 0.01
+        assert bun.poke() and not bun.building
+    clock[0] += bw.RED_IN
+    for _ in range(4):
+        clock[0] += 2.0   # slower pokes still count while he's cross
+        assert bun.poke() and not bun.building
+    clock[0] += 2.0
+    assert bun.poke() and bun.building   # the fifth: off for his bat
+
+
 def test_a_plain_bun_never_plays(qapp):
     bun = BunnyWidget(joy_lines=("hehe!",))
     for _ in range(bw.ANNOY_CLICKS + 3):
@@ -72,7 +91,10 @@ def test_a_plain_bun_never_plays(qapp):
 def test_enough_pokes_fetch_the_bat_and_open_the_game(qapp):
     stack, page, other, bun = _page_with_bun()
     stack.show()
-    for _ in range(bw.ANNOY_CLICKS):
+    for _ in range(bw.GRUMPY_AT):
+        QTest.mouseClick(bun, Qt.LeftButton)
+    QTest.qWait(round(bw.RED_IN * 1000) + 50)   # until he's red
+    for _ in range(bw.BAT_POKES):
         QTest.mouseClick(bun, Qt.LeftButton)
     assert bun.act_phase() == "dash"
     seen = set()
@@ -101,6 +123,40 @@ def test_esc_ends_the_game(qapp):
     assert game._done and not game.isVisible()
     assert not bun.building
     stack.close()
+
+
+def test_esc_ends_the_game_wherever_the_focus_is(qapp):
+    """Esc goes to whatever has the focus (a real key press, through the window): the
+    court, Close, Play again, Another game, or the next game after it."""
+    from PySide6.QtWidgets import QPushButton
+
+    def focus_close(g):
+        next(b for b in g.findChildren(QPushButton) if b.text() == "Close").setFocus()
+
+    def ended(g):
+        g.court.on_over()
+
+    def another(g):
+        g.court.on_over()
+        QTest.mouseClick(g.other, Qt.MouseButton.LeftButton)
+
+    def other_button(g):
+        g.court.on_over()
+        g.other.setFocus()
+
+    for put in (lambda g: None, focus_close, ended, other_button, another):
+        stack, page, _other, bun = _page_with_bun()
+        stack.show()
+        bun.fetch_bat()
+        game = bunpong.open_for(bun)
+        game.activateWindow()
+        qapp.processEvents()
+        put(game)
+        qapp.processEvents()
+        assert qapp.focusWidget() is not None
+        QTest.keyClick(game.windowHandle(), Qt.Key.Key_Escape)
+        assert game._done
+        stack.close()
 
 
 def test_a_click_serves_and_bun_returns_an_easy_ball(qapp):

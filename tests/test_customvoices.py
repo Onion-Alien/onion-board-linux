@@ -10,7 +10,7 @@ import pytest
 import soundfile as sf
 from conftest import closed_port
 
-from soundboard import library
+from soundboard.sounds import library
 from soundboard.speech import customvoices, tts
 from soundboard.speech.customvoices import CustomVoice, VoiceSet
 from test_mainwindow import window  # noqa: F401  (the real MainWindow)
@@ -163,7 +163,7 @@ def test_voice_set_lists_and_routes_custom_voices(vdir, server, monkeypatch):
 def test_voice_tab_lists_custom_voices_and_bad_files(vdir, qapp, monkeypatch):
     from tests.conftest import process_events
     from tests.test_voicepanel import FakeEngine
-    from soundboard.ui.voicepanel import VoicePanel
+    from soundboard.ui.voice.voicepanel import VoicePanel
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: ["Microsoft Zira Desktop"])
     customvoices.save_server("Kokoro", "http://127.0.0.1:8880/v1/audio/speech", "af_bella")
     (vdir / "broken.json").write_text("{nope", encoding="utf-8")
@@ -187,7 +187,7 @@ def test_custom_voices_are_found_from_the_voice_list_and_from_settings(window): 
     Add voices beside the Voice list, and Settings → Audio's card, both open it (from
     any other tab)."""
     from PySide6.QtWidgets import QPushButton
-    from soundboard.settings import SettingsDialog
+    from soundboard.ui.settings.settings import SettingsDialog
     w = window
     s = w.voice.speech
     vp = w.voice
@@ -210,7 +210,7 @@ def test_custom_voices_are_found_from_the_voice_list_and_from_settings(window): 
 
 def test_a_saved_custom_tab_opens_add_ons(qapp):
     """Someone who last had the old Custom tab open lands on Add-ons, where it went."""
-    from soundboard.ui.voicepanel import VoicePanel
+    from soundboard.ui.voice.voicepanel import VoicePanel
     from tests.test_voicepanel import FakeEngine
     vp = VoicePanel(FakeEngine(), None, {"tab": "custom"})
     try:

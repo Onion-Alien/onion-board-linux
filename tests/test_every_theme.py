@@ -1,6 +1,7 @@
 """Every theme in theme.THEMES, not just Dark and Light: the bugs a full
 render of each one found, kept from coming back."""
 import math
+import re
 
 import pytest
 from PySide6.QtCore import QPoint, QSize
@@ -9,9 +10,9 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QFrame, QPushButto
                                QVBoxLayout)
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
-from soundboard import theme
-from soundboard.settings import ThemeCard
-from soundboard.ui import icons
+from soundboard.ui.kit import theme
+from soundboard.ui.settings.settings import ThemeCard
+from soundboard.ui.kit import icons
 
 
 @pytest.mark.parametrize("name", list(theme.THEMES))
@@ -125,7 +126,7 @@ def test_scroll_area_corner_is_not_drawn(qapp, name):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QScrollArea, QWidget
 
-    from soundboard.wheelguard import AppStyle
+    from soundboard.ui.kit.wheelguard import AppStyle
     old_sheet = qapp.styleSheet()
     qapp.setStyle(AppStyle("Fusion"))   # the app's own style (app.py)
     qapp.setStyleSheet(theme.stylesheet(name) + "QWidget#cornerholder { background:#ff00ff; }")
@@ -187,9 +188,9 @@ def test_switched_on_icon_buttons_in_a_card_show_their_icon(qapp, name):
     Amber Terminal. An app row's Record, switched on, drew its white dot on the card's
     accent (Hacker's green, 1.4:1) instead of its red, and its red dot was 2.5:1 on
     Light's grey button."""
-    from soundboard import store
-    from soundboard.ui import icons
-    from soundboard.ui.storetab import SoundRow
+    from soundboard.online import store
+    from soundboard.ui.kit import icons
+    from soundboard.ui.store.storetab import SoundRow
     old = dict(theme.T)
     theme.set_current(name)
     try:
@@ -230,8 +231,8 @@ def test_switched_on_icon_buttons_in_a_card_show_their_icon(qapp, name):
 def test_each_theme_card_shows_bun_as_he_looks_in_that_theme(qapp):
     """The card's Bun is that theme's (headphones, outfit, look), not the current one's,
     drawing him leaves the current theme as it was, and an upright ear isn't cut off."""
-    from soundboard.bunny import ROOM_TOP, H
-    from soundboard.ui.settingspages import appearance
+    from soundboard.ui.bun.bunny import ROOM_TOP, H
+    from soundboard.ui.settings import appearance
 
     before = dict(theme.T)
     royal, dark = appearance._bun("Royal", 1.0), appearance._bun("Dark", 1.0)
@@ -250,12 +251,12 @@ def test_hovering_a_theme_card_makes_bun_wave(qapp, monkeypatch):
     from PySide6.QtCore import QPointF
     from PySide6.QtGui import QEnterEvent
 
-    from soundboard.ui import toast
-    from soundboard.ui.settingspages import appearance
+    from soundboard.ui.kit import toast
+    from soundboard.ui.settings import appearance, lite
 
     clock = [10.0]
     monkeypatch.setattr(appearance.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(toast, "ANIMATE", True)
+    monkeypatch.setattr(toast, "ANIMATE", False)   # Windows' Animation effects off: he still waves
     card = ThemeCard("Royal")
     card.resize(card.sizeHint())
     still = card.grab().toImage()
@@ -266,6 +267,24 @@ def test_hovering_a_theme_card_makes_bun_wave(qapp, monkeypatch):
     clock[0] += appearance.WAVE_S
     card._step()
     assert not card._tick.isActive() and card.grab().toImage() == still
-    monkeypatch.setattr(toast, "ANIMATE", False)   # animations off: he stays still
+    monkeypatch.setattr(lite, "on", lambda: True)   # lite mode: he stays still
     card.enterEvent(QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
     assert not card._tick.isActive()
+
+
+_TEXTURED = re.compile(r"QFrame#(card|setcard|fxcard)(\[[^\]]*\])*(:[\w!]+)*$")
+
+
+@pytest.mark.parametrize("name", [n for n in theme.THEMES if theme.tokens(n).get("texture")])
+def test_a_hovered_or_picked_card_keeps_its_texture(name):
+    """Carbon's weave went flat on a hovered card: `background:` in a state rule wipes the
+    texture tile too. A card's states set only `background-color`, and a hovered box in
+    a Settings card is a see-through wash, so the card's texture and its buttons show."""
+    css = theme.stylesheet(name)
+    for m in re.finditer(r"([^{}]*)\{([^{}]*)\}", css):
+        sels = [s.strip() for s in re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S).split(",")]
+        for sel in sels:
+            if _TEXTURED.match(sel) and ("[" in sel or ":" in sel):
+                assert not re.search(r"(^|[;\s])background\s*:", m.group(2)), sel
+    hover = re.search(r"QFrame#setcard QFrame#tabcard:hover \{ background:([^;]*);", css)
+    assert hover and hover.group(1).startswith("rgba("), "hovered box isn't see-through"

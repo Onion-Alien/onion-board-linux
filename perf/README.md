@@ -23,10 +23,13 @@ From the repo folder:
 ```
 
 Useful flags: `--out DIR` (default: a new folder under `%TEMP%\onionboard-perf`),
-`--compare OLD\report.json` (adds a before → after column), `--budget FILE` /
-`--no-budget`, `--only board,triggers,watch`, `--env KEY=VALUE` (extra environment
+`--compare OLD\report.json` (adds a before → after column), `--scenarios dialogs,voice_preset`
+(only those of the tier's board scenarios, in the tier's order), `--budget FILE` /
+`--no-budget`, `--only board,triggers,watch`, `--sounds N` and `--triggers 0,50,200`
+(the board's sounds and the triggers-N runs instead of the tier's), `--env KEY=VALUE` (extra environment
 for the measured app, e.g. `OPENBLAS_NUM_THREADS=1`), `--no-event-counts` (leaves
-out the in-app paint/timer counter, which costs a little CPU itself).
+out the in-app paint/timer counter, which costs a little CPU itself). `--env PERF_LITE=1`
+measures with lite mode on (Settings > Appearance). `--env PERF_CPROFILE=idle_front` writes those scenarios' Python profile to `logs\cprofile-<name>.txt` (every thread's); `--env PERF_SAMPLE=idle_front` samples the UI thread's stack every 2 ms instead (`logs\samples-<name>.txt`: what the UI thread alone was in).
 
 Measure on a quiet PC: another test suite or a game running at the same time
 moves the CPU and audio-lateness numbers a lot. RAM, threads and handles are steady.
@@ -66,7 +69,8 @@ on it or runs it.
 |---|---|
 | cold_start | process start → window ready with the sounds loaded |
 | idle_front / idle_behind | idle on the Sounds tab, in front / behind another program |
-| minimised, tray, shown_again | the window minimised, hidden in the tray, shown again |
+| settle / idle_settled | the start-up's background work waited out (the kept Settings' pages, built one at a time: most of idle_front), then the Sounds tab in front: what an open window costs for as long as it's open |
+| minimised, tray, shown_again | the window minimised, hidden in the tray, shown again (`first_paint_ms`: one paint of the whole window) |
 | import_sounds | imports 8 short and 2 long (150 s) generated sounds; disk writes |
 | play_overlap, play_rapid | 3 sounds at once; 20 rapid hotkey-style plays |
 | fx_preview | effects preview on 5 pads (checks the preview cache lets go) |
@@ -74,10 +78,11 @@ on it or runs it.
 | dialogs | Settings twice and two Edit dialogs |
 | voice_preset (+ voice_heavy, stereo_mic in full) | the voice changer on and off |
 | mic_check_front / _behind | the mic check banner on, in front and behind |
-| apps_tab_shown / _left | the Apps tab's live meters, then back to Sounds |
+| apps_tab_shown / _wait / _rested / _left | the Apps tab's live meters (and the empty page's Bun); _wait keeps it open until he's had his 30 s, _rested measures after that; then back to Sounds |
 | route_mic | sending through the mic effect instead of the cable |
 | leak_loop | plays, preview, Settings, tab switches, pad rebuild: 5 warm-up rounds (things built once, ~40 MB), then N measured; growth per loop of private MB, handles, threads, Python and Qt objects. Private MB steps up now and then as the heap settles (~0.1-0.3 MB a round on average); a steady climb in handles or object counts is the real sign of a leak |
-| idle_end | tray idle at the end: does it settle back down? |
+| idle_end | tray idle at the end: does it settle back down? `memory_parts`: MB of sounds in RAM / mapped, resampled copies, pictures, Python |
+| tray_rested, shown_after_rest | in the tray until the app gave its memory back (`soundboard/core/memtrim.py`, ~30 s): RAM (WS) should fall to a few tens of MB; then shown again, `first_paint_ms` with the pages read back |
 
 With `--watch-src` (an Onion Watch checkout; its add-on zip is built with that
 checkout's `scripts/build_module.py`): `triggers-N/…` runs the board with the

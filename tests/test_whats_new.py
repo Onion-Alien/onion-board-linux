@@ -1,12 +1,14 @@
-"""What's new after an update (ui/whatsnew.py) and the privacy settings surviving an
+"""What's new after an update (ui/setup/whatsnew.py) and the privacy settings surviving an
 older version (library.Config: privacy.json). The real MainWindow, offscreen."""
 import json
 
 import pytest
 
-from soundboard import __version__, library, net
-from soundboard.library import Config
-from soundboard.ui import whatsnew
+from soundboard import __version__
+from soundboard.sounds import library
+from soundboard.online import net
+from soundboard.sounds.library import Config
+from soundboard.ui.setup import whatsnew
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
 
@@ -101,8 +103,9 @@ def test_an_update_never_opens_the_setup_guide_again(qapp, app_dir, monkeypatch)
     """Set up on an older version (the guide finished while sending didn't work yet,
     so setup_done stayed off): after the update the app opens on What's new, not on
     the setup guide."""
-    from soundboard import engine, winkeys
-    from soundboard.ui import mainwindow as main
+    from soundboard.audio import engine
+    from soundboard.control import winkeys
+    from soundboard.ui.window import mainwindow as main
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
         monkeypatch.setattr(engine.Engine, name, lambda self, n, _k=name: None)
     monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)
@@ -119,7 +122,7 @@ def test_an_update_never_opens_the_setup_guide_again(qapp, app_dir, monkeypatch)
 
 
 def test_a_first_start_still_gets_the_setup_guide(app_dir):
-    from soundboard import reset
+    from soundboard.core import reset
     assert not reset.is_update(Config(stats_version=""))
     assert not reset.is_update(Config(stats_version=__version__))
     assert reset.is_update(Config(stats_version="2.2.2"))
@@ -147,7 +150,7 @@ def _write(raw: dict):
 
 
 def test_a_small_discord_link_sits_under_the_notes(window):
-    from soundboard import feedback
+    from soundboard.core import feedback
     dlg = whatsnew.WhatsNewDialog(window, whatsnew.NOTES[:1])
     link = dlg.discord_link
     assert f'href="{feedback.DISCORD_URL}"' in link.text()

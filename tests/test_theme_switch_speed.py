@@ -9,9 +9,10 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
-from soundboard import hangwatch, theme
-from soundboard.library import SoundMeta
-from soundboard.settings import SettingsDialog
+from soundboard.core import hangwatch
+from soundboard.ui.kit import theme
+from soundboard.sounds.library import SoundMeta
+from soundboard.ui.settings.settings import SettingsDialog
 import pytest
 
 # ~0.5 s on a real PC. Hosted CI runners take 1.2-2.5 s for the same unchanged code
@@ -49,82 +50,20 @@ def test_a_theme_switch_stays_under_budget(settings):
     assert min(times) < BUDGET_S, times
 
 
-def test_app_wide_filters_sit_out_the_restyle(settings, main_window):  # noqa: F811
-    """Each Python filter on the app was called for every one of the ~20,000 events
-    a restyle sends (a third of the switch): they're taken off meanwhile, and are
-    back afterwards, Space still playing."""
-    app = QApplication.instance()
-    seen = []
-
-    class Spy(QObject):
-        def eventFilter(self, obj, ev):
-            seen.append(ev.type())
-            return False
-
-    spy = Spy(main_window)
-    theme.app_filter(app, spy)
-    real, during = theme._restyle, []
-
-    def restyle(app, css):
-        seen.clear()
-        real(app, css)
-        during.extend(seen)
-    theme._restyle = restyle
-    try:
-        theme.apply(app, _other(theme.current_name))
-    finally:
-        theme._restyle = real
-    assert during == []
-    assert main_window._space in theme._app_filters
-    QApplication.processEvents()
-    main_window.update()
-    QApplication.processEvents()
-    assert seen   # installed again
-
-
-def test_an_app_filter_hears_only_the_events_it_lists(qapp):
-    """The app's own filters share one: Qt called into Python once an event for each of
-    them (~300 events on every step of a window resize, each through all three). One
-    lists the types it reads (EVENTS) and gets just those; one whose owner closed is
-    dropped, as Qt drops its own."""
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QKeyEvent
-    from PySide6.QtWidgets import QWidget
-
-    def key():
-        return QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier)
-    owner = QWidget()
-    seen = []
-
-    class Keys(QObject):
-        EVENTS = (QEvent.Type.KeyPress,)
-
-        def eventFilter(self, obj, ev):
-            seen.append(ev.type())
-            return False
-
-    keys = Keys(owner)
-    theme.app_filter(qapp, keys)
-    target = QWidget()
-    QApplication.sendEvent(target, QEvent(QEvent.Type.User))
-    QApplication.sendEvent(target, key())
-    assert seen == [QEvent.Type.KeyPress]
-    owner.deleteLater()
-    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    QApplication.sendEvent(target, key())   # no call on the gone one
-    assert seen == [QEvent.Type.KeyPress]
-
-
-def test_the_drag_veil_sits_out_the_restyle_too(settings, main_window):  # noqa: F811
-    """The drop veil watched every event app-wide outside app_filter(): 49,000 Python
-    calls in each switch on a full board, each one waiting on the audio threads."""
-    assert main_window.drop_veil in theme._app_filters
+def test_no_python_filter_on_the_whole_app(main_window):  # noqa: F811
+    """A Python filter on the app is called for every event of every widget: ~20,000
+    in a restyle, an eighth of building Settings, a fifth of each resize step. Space
+    and the drop veil watch the main window's own QWindow instead (winwatch.py), the
+    click focus and the quiet boxes ride the app style's polish."""
+    assert not hasattr(theme, "app_filter")
+    watched = main_window._window_watch._by_type
+    assert QEvent.Type.KeyPress in watched and QEvent.Type.DragEnter in watched
 
 
 def test_a_switch_shows_a_still_with_bun_then_fades_to_the_new_theme(settings, main_window):  # noqa: F811
     """Never a half-styled frame: the window is covered by a picture of itself while
     every widget restyles, then that fades. A quick second click never stacks two."""
-    from soundboard.ui.themecover import ThemeCover
+    from soundboard.ui.window.themecover import ThemeCover
     seen = []
     real = main_window.themectl._apply_theme
 
@@ -151,8 +90,8 @@ def test_a_switch_shows_a_still_with_bun_then_fades_to_the_new_theme(settings, m
 def test_the_cover_shows_bun_in_the_theme_being_switched_to(main_window):  # noqa: F811
     """Bun and the dimming on the cover were drawn in the theme being left (his
     headphones in its accent): they're the new theme's, and the current one stays."""
-    from soundboard.bunny import bunny_image
-    from soundboard.ui.themecover import BUNNY_H, ThemeCover
+    from soundboard.ui.bun.bunny import bunny_image
+    from soundboard.ui.window.themecover import BUNNY_H, ThemeCover
     old, new = "Dark", "Royal"   # different accents and bg, and Royal dresses Bun up
     theme.set_current(old)
     main_window.show()   # covers only go over a window on screen
@@ -200,7 +139,7 @@ def test_the_cover_fades_in_instead_of_dimming_in_one_frame(main_window):  # noq
     """It goes up as the window is (nothing changes on screen), then the dimming and
     Bun come in over a few frames; a highlight colour change is a plain blend."""
     from soundboard.style import cover as kit
-    from soundboard.ui import themecover
+    from soundboard.ui.window import themecover
     main_window.show()
     ks = []
     real = kit.Cover.repaint
@@ -215,3 +154,219 @@ def test_the_cover_fades_in_instead_of_dimming_in_one_frame(main_window):  # noq
     assert ks[0] == 0.0 and ks[-2] == 1.0          # up first as it is, then faded in
     assert max(b - a for a, b in zip(ks[:-1], ks[1:-1])) < 0.7   # never one jump
     assert ks[-1] == 0.0                           # the blend: no dimming at all
+
+
+def _closed_window(owner):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import (QComboBox, QDialog, QLabel, QPushButton, QVBoxLayout,
+                                   QWidget)
+    d = QDialog(owner)
+    lay = QVBoxLayout(d)
+    for w in (QLabel("Edit voice"), QPushButton("Randomize"), QComboBox()):
+        lay.addWidget(w)
+    b = QPushButton("Save")
+    b.setObjectName("primary")
+    lay.addWidget(b)
+    for w in d.findChildren(QWidget):   # no focus ring on the one shown last
+        w.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    d.resize(240, 160)
+    return d
+
+
+def test_a_closed_window_sits_out_the_restyle_and_opens_in_the_new_theme(main_window):  # noqa: F811
+    """The closed windows the app keeps (Edit voice, Live controls: ~700 widgets) were
+    restyled on every switch, a third of its wait. They're left for their next show,
+    which styles them in the theme of the day: it looks the same as one made in it."""
+    from PySide6.QtCore import Qt
+    app = QApplication.instance()
+    start = theme.current_name
+    other = "Light" if start != "Light" else "Dark"
+    kept = _closed_window(main_window)
+    kept.ensurePolished()   # styled once in the first theme, like a window made ahead
+    theme.apply(app, other)
+    polished = Qt.WidgetAttribute.WA_WState_Polished
+    assert not any(w.testAttribute(polished) for w in (kept, *kept.findChildren(QObject))
+                   if hasattr(w, "testAttribute"))
+    fresh = _closed_window(main_window)
+    try:
+        for d in (kept, fresh):
+            d.show()
+            QApplication.processEvents()
+        assert kept.grab().toImage() == fresh.grab().toImage()
+    finally:
+        for d in (kept, fresh):
+            d.close()
+            d.deleteLater()
+        theme.apply(app, start)
+
+
+def _closed_window_with_own_sheet(owner):
+    """Like Live controls: its sliders and boxes sit in a column with a sheet of its
+    own (a transparent background)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QCheckBox, QDialog, QPushButton, QSlider, QVBoxLayout, QWidget
+    d = QDialog(owner)
+    col = QWidget()
+    col.setObjectName("spcol")
+    col.setStyleSheet("QWidget#spcol { background:transparent; }")
+    lay = QVBoxLayout(col)
+    slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setValue(50)
+    check = QCheckBox("Keep pitch")
+    check.setChecked(True)
+    b = QPushButton("1.5x")
+    b.setObjectName("small")
+    for w in (slider, check, b):
+        lay.addWidget(w)
+    QVBoxLayout(d).addWidget(col)
+    for w in d.findChildren(QWidget):
+        w.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    d.resize(240, 140)
+    return d
+
+
+def test_a_closed_window_with_its_own_sheets_opens_in_the_theme_not_bare(main_window):  # noqa: F811
+    """Live controls opened with bare Windows sliders, ticks and buttons after any
+    restyle while it was closed (a theme switch, a page built): the parts under a sheet
+    of their own kept the plain style the restyle clears to, until a change re-set
+    its button's sheet. They're made anew from the new theme now."""
+    app = QApplication.instance()
+    start = theme.current_name
+    other = "Light" if start != "Light" else "Dark"
+    kept = _closed_window_with_own_sheet(main_window)
+    kept.show()   # opened once in the first theme, then closed
+    QApplication.processEvents()
+    kept.hide()
+    theme.apply(app, other)
+    fresh = _closed_window_with_own_sheet(main_window)
+    try:
+        for d in (kept, fresh):
+            d.show()
+            QApplication.processEvents()
+        assert kept.grab().toImage() == fresh.grab().toImage()
+    finally:
+        for d in (kept, fresh):
+            d.close()
+            d.deleteLater()
+        theme.apply(app, start)
+
+
+def test_the_main_window_still_restyles_while_hidden(main_window):  # noqa: F811
+    """In the tray (no owner): restyled with the rest, as before."""
+    from PySide6.QtCore import Qt
+    main_window.hide()
+    main_window.ensurePolished()
+    start = theme.current_name
+    try:
+        theme.apply(QApplication.instance(), "Light" if start != "Light" else "Dark")
+        assert main_window.testAttribute(Qt.WidgetAttribute.WA_WState_Polished)
+    finally:
+        theme.apply(QApplication.instance(), start)
+
+
+def test_the_fade_out_paints_the_board_once_not_every_frame(settings, main_window):  # noqa: F811
+    """The cover fades out as two pictures, old over new, and stays opaque. A
+    see-through cover (an opacity effect) made Qt paint every widget under it on each
+    frame of the fade: ~18 paints of every pad per switch."""
+    from soundboard.ui.window.themecover import ThemeCover
+    from soundboard.ui.kit.widgets import Pad
+
+    class Paints(QObject):
+        n = 0
+
+        def eventFilter(self, obj, ev):  # noqa: N802 - Qt API
+            if ev.type() == QEvent.Type.Paint and isinstance(obj, Pad):
+                self.n += 1
+            return False
+    main_window.tabs.setCurrentIndex(0)   # the Sounds tab
+    QApplication.processEvents()
+    pads = len([p for p in main_window.findChildren(Pad) if p.isVisible()])
+    assert pads > 10
+    count = Paints()
+    app = QApplication.instance()
+    start = theme.current_name
+    app.installEventFilter(count)
+    try:
+        main_window.themectl.apply_theme(_other(start))
+        end = time.monotonic() + 3
+        while main_window.findChildren(ThemeCover) and time.monotonic() < end:
+            QApplication.processEvents()
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+        assert not main_window.findChildren(ThemeCover)
+    finally:
+        app.removeEventFilter(count)
+        main_window.themectl.apply_theme(start)
+    assert count.n <= 3 * pads
+
+
+def test_the_fade_out_is_the_dimmed_picture_crossfading_to_the_new_look(qapp):
+    """Half way, the old picture (dimming included) and the restyled window count
+    half each: the dimming fades with the picture, it doesn't tint the new look."""
+    from PySide6.QtWidgets import QWidget
+    from soundboard.style import cover
+    host = QWidget()
+    host.resize(80, 60)
+    host.setStyleSheet("background: #ff0000;")
+    host.show()
+    QApplication.processEvents()
+    c = cover.Cover(host, QColor("#000000"))
+    cover._fade_in([c])            # red, dimmed by black at SCRIM_ALPHA
+    host.setStyleSheet("background: #0000ff;")   # the restyle
+    c.uncover()
+    c._fade.pause()
+    c._fade.setCurrentTime(cover.FADE_MS // 2)   # InOutQuad: half way at half time
+    QApplication.processEvents()
+    px = c.grab().toImage().pixelColor(40, 30)
+    dim = 1 - cover.SCRIM_ALPHA / 255
+    assert abs(px.red() - 0.5 * 255 * dim) <= 3
+    assert abs(px.blue() - 0.5 * 255) <= 3
+    c._fade.stop()
+    host.close()
+    host.deleteLater()
+
+
+def test_the_fade_out_starts_from_the_window_as_it_settles(main_window, monkeypatch):  # noqa: F811
+    """The restyled window's picture is taken after the layouts the restyle queued:
+    taken before, the theme cards in it sat a few pixels to the side, so the fade
+    showed them jump sideways and back on every switch."""
+    from soundboard.style import cover as kit
+    main_window.resize(1400, 900)
+    main_window.show()
+    main_window.setctl.open_settings("appearance")
+    for _ in range(5):
+        QApplication.processEvents()
+    cards = main_window.setctl._settings_dlg.theme_cards
+    fresh = []
+    real = kit.Cover.uncover
+
+    def spy(self):
+        real(self)
+        fresh.append(self.fresh.toImage())
+    monkeypatch.setattr(kit.Cover, "uncover", spy)
+    start = theme.current_name
+    try:
+        picked = next(c for c in cards if c.name == _other(start))
+        picked.click()
+        for _ in range(10):
+            QApplication.processEvents()
+        for c in main_window.findChildren(kit.Cover):
+            c.hide()
+        QApplication.processEvents()
+        now = main_window.grab().toImage()
+        assert len(fresh) == 1
+        dpr = now.devicePixelRatio()
+        checked = 0
+        for card in cards:
+            at = card.mapTo(main_window, card.rect().topLeft())
+            x0, y0 = round(at.x() * dpr), round(at.y() * dpr)
+            w, h = round(card.width() * dpr), round(40 * dpr)
+            if card is picked:   # (its focus ring comes a moment later: colour only)
+                continue
+            if not card.isVisible() or y0 < 0 or y0 + h > now.height() or x0 + w > now.width():
+                continue   # (scrolled out of sight)
+            checked += 1
+            assert fresh[0].copy(x0, y0, w, h) == now.copy(x0, y0, w, h), card.name
+        assert checked >= 5
+    finally:
+        main_window.themectl.apply_theme(start)

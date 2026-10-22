@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from soundboard import engine
+from soundboard.audio import engine
 from soundboard.linux import vcable
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
@@ -46,7 +46,7 @@ def server(monkeypatch):
 @pytest.fixture
 def window(qapp, app_dir, server):
     from PySide6.QtCore import QEvent
-    from soundboard.ui import mainwindow
+    from soundboard.ui.window import mainwindow
     w = mainwindow.MainWindow()
     toasts = []
     w.toast = lambda text, kind="": toasts.append((kind, text))
@@ -95,8 +95,8 @@ def test_game_with_no_mic_setting_gets_the_cable_as_default_mic(window, server):
 
 def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server,
                                                                 monkeypatch):
-    from soundboard import net
-    from soundboard.ui import setupwizard
+    from soundboard.online import net
+    from soundboard.ui.setup import setupwizard
     w, _ = window
     w.cfg.route = "cable"   # a cable user (a new one starts on the mic)
     monkeypatch.setattr(net, "allowed", lambda feature: feature != "setup_downloads")
@@ -121,7 +121,7 @@ def test_settings_has_no_cable_download_switch(window):
     """The cable is made, not downloaded: its switch and its explanation are hidden;
     Tor's download switch beside it stays."""
     from PySide6.QtWidgets import QLabel
-    from soundboard.settings import SettingsDialog
+    from soundboard.ui.settings.settings import SettingsDialog
     w, _ = window
     d = SettingsDialog(w, "privacy")
     try:
@@ -160,7 +160,7 @@ def test_no_triggers_tab_until_onion_watch_runs_on_linux(window, qapp):
 
 class _OverlayHost:
     def __init__(self):
-        from soundboard.library import Config
+        from soundboard.sounds.library import Config
         self.cfg = Config()
         self.audio = {}
         self.registered = 0
@@ -176,9 +176,9 @@ def test_overlay_preview_lets_clicks_through(qapp, monkeypatch):
     """Show preview is only to look at: upstream makes it click-through with a Windows
     window style, here it's Qt's flag, while the preview is up and no longer."""
     from PySide6.QtCore import Qt
-    from soundboard import winkeys
-    from soundboard.ui import mainwindow  # noqa: F401  (applies the Linux patches)
-    from soundboard.ui.overlay import Overlay
+    from soundboard.control import winkeys
+    from soundboard.ui.window import mainwindow  # noqa: F401  (applies the Linux patches)
+    from soundboard.ui.sounds.overlay import Overlay
     monkeypatch.setattr(winkeys, "exclusive_fullscreen", lambda: False)
     ov = Overlay(_OverlayHost(), None)
     try:
@@ -199,9 +199,9 @@ XCB_CHECK = r"""
 import ctypes, sys, time
 from PySide6.QtWidgets import QApplication
 app = QApplication([])
-from soundboard import winkeys
-from soundboard.ui import mainwindow
-from soundboard.ui.overlay import Overlay
+from soundboard.control import winkeys
+from soundboard.ui.window import mainwindow
+from soundboard.ui.sounds.overlay import Overlay
 sys.path.insert(0, "tests")
 from test_linux_ui import _OverlayHost
 winkeys.exclusive_fullscreen = lambda: False
@@ -266,7 +266,8 @@ def test_the_triggers_timer_firing_mid_build_is_no_crash(qapp, app_dir, server, 
 
     from PySide6.QtCore import QEvent
 
-    from soundboard.ui import mainwindow, splash
+    from soundboard.ui.window import mainwindow
+    from soundboard.ui.bun import splash
 
     def slow_pump():
         time.sleep(mainwindow.TRIGGERS_LOAD_MS / 1000 + 0.02)
@@ -289,7 +290,8 @@ def _starting_window(qapp, monkeypatch, calls):
     call recorded with the time it came."""
     import time
 
-    from soundboard.ui import mainwindow, splash
+    from soundboard.ui.window import mainwindow
+    from soundboard.ui.bun import splash
     monkeypatch.setattr(splash, "_splash", object())   # (only looked at, never shown)
     for name in ("set_main_device", "set_mon_device", "set_mic_device",
                  "set_obs_device", "set_tap_device"):
@@ -359,7 +361,7 @@ def test_hotkeys_go_to_the_desktop_after_the_window_is_up_at_start(qapp, app_dir
 
 def test_a_tests_window_binds_at_once(qapp, app_dir, server):
     from soundboard.linux import portal
-    from soundboard.ui import mainwindow
+    from soundboard.ui.window import mainwindow
     w = mainwindow.MainWindow()
     try:
         assert portal.may_bind.is_set()
@@ -382,7 +384,7 @@ def test_an_output_picked_while_held_back_stays(qapp, app_dir, server, monkeypat
 
 
 def test_a_tests_window_opens_its_outputs_at_once(qapp, app_dir, server, monkeypatch):
-    from soundboard.ui import mainwindow
+    from soundboard.ui.window import mainwindow
     calls = []
     monkeypatch.setattr(engine.Engine, "set_mon_device",
                         lambda self, n: calls.append(n))
@@ -399,7 +401,7 @@ def test_settings_hotkeys_says_when_the_desktop_limits_them(window, why, monkeyp
     from PySide6.QtWidgets import QLabel
 
     from soundboard.linux import ui
-    from soundboard.settings import SettingsDialog
+    from soundboard.ui.settings.settings import SettingsDialog
     w, _toasts = window
     monkeypatch.setattr(type(w.hotkeys), "why", property(lambda self: why))
     d = SettingsDialog(w, "hotkeys")

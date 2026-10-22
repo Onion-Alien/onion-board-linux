@@ -5,8 +5,8 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialogButtonBox
 
-from soundboard.ui.deleted import DeletedDialog
-from soundboard.ui.dialogs import TabHelpPopup
+from soundboard.ui.sounds.deleted import DeletedDialog
+from soundboard.ui.sounds.dialogs import TabHelpPopup
 from test_mainwindow import window  # noqa: F401
 
 
@@ -44,7 +44,7 @@ def test_help_cards_open_right_of_the_rail_inside_the_window(window, qapp, monke
 
 @pytest.mark.parametrize("page", ["radio_page", "triggers"])
 def test_tab_help_is_a_dismissible_mascot_popup(window, qapp, monkeypatch, page):  # noqa: F811
-    from soundboard.bunny import bunny_pixmap
+    from soundboard.ui.bun.bunny import bunny_pixmap
     from soundboard.style.owl import owl_image
 
     target = getattr(window, page)

@@ -11,11 +11,13 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from collections import OrderedDict
 
 import numpy as np
 
-from soundboard import errors, net
-from soundboard.modules import ModuleInfo
+from soundboard.core import errors
+from soundboard.online import net
+from soundboard.addons.modules import ModuleInfo
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +43,18 @@ sys.stdout.buffer.write(np.concatenate(out).astype(np.float32).tobytes())
 """
 
 _sample: np.ndarray | None = None
-_cache: dict[str, np.ndarray] = {}
+# the samples made, newest last: ~1.5 MB each, and the voice changer's Hear it makes
+# one for every mix of settings tried, so only the last KEEP stay
+_cache: OrderedDict[str, np.ndarray] = OrderedDict()
+KEEP = 16
+
+
+def _keep(k: str, y: np.ndarray) -> np.ndarray:
+    _cache[k] = y
+    _cache.move_to_end(k)
+    while len(_cache) > KEEP:
+        _cache.popitem(last=False)
+    return y
 
 
 class PreviewError(RuntimeError):
@@ -61,7 +74,7 @@ def sample() -> np.ndarray:
     """The line to convert: float32 mono at 16 kHz (made once per run)."""
     global _sample
     if _sample is None:
-        from soundboard.engine import resample
+        from soundboard.audio.engine import resample
         from soundboard.speech.tts import SapiTTS
         tts = SapiTTS()
         try:
@@ -109,15 +122,15 @@ def fx_sample(effects: dict) -> np.ndarray:
     k = "fx:" + json.dumps(effects, sort_keys=True, default=str)
     if k not in _cache:
         from soundboard import voicefx
-        from soundboard.engine import SR, resample
+        from soundboard.audio.engine import SR, resample
         chain = voicefx.VoiceChain()
         chain.configure({"enabled": True, "effects": effects})
         y = chain.render(resample(sample(), IN_RATE, SR), SR)
         peak = float(np.max(np.abs(y))) if len(y) else 0.0
         if peak > 0.8:
             y = y * (0.8 / peak)
-        _cache[k] = np.ascontiguousarray(np.stack([y, y], axis=1), np.float32)
-    return _cache[k]
+        return _keep(k, np.ascontiguousarray(np.stack([y, y], axis=1), np.float32))
+    return _keep(k, _cache[k])
 
 
 def make(module: ModuleInfo, voice: dict) -> np.ndarray:
@@ -125,10 +138,10 @@ def make(module: ModuleInfo, voice: dict) -> np.ndarray:
     0.8 at most. Raises PreviewError."""
     k = key(voice)
     if k not in _cache:
-        from soundboard.engine import SR, resample
+        from soundboard.audio.engine import SR, resample
         y = resample(render(module, voice, sample()), OUT_RATE, SR)
         peak = float(np.max(np.abs(y))) if len(y) else 0.0
         if peak > 0.8:
             y = y * (0.8 / peak)
-        _cache[k] = np.ascontiguousarray(np.stack([y, y], axis=1), np.float32)
-    return _cache[k]
+        return _keep(k, np.ascontiguousarray(np.stack([y, y], axis=1), np.float32))
+    return _keep(k, _cache[k])

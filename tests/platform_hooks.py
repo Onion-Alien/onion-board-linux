@@ -26,7 +26,7 @@ if sys.platform != "win32":
         os.environ.pop(_var, None)
     from soundboard.linux.tts import EspeakTTS
     REAL["tts_warm_up"] = EspeakTTS.warm_up   # conftest stubs it outside test_speech.py
-    from soundboard import updates as _updates
+    from soundboard.core import updates as _updates
     REAL["start_install"] = _updates.start_install   # conftest's guard replaces it
 
 WINDOWS_ONLY = {
@@ -213,7 +213,7 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
     # XDG autostart, the PipeWire / PulseAudio drop-ins and the Trash live under these
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "guard" / "xdg-config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "guard" / "xdg-data"))
-    from soundboard import midi
+    from soundboard.control import midi
     from soundboard.linux import vcable
 
     class NoMidi:

@@ -66,8 +66,8 @@ in a later commit.
 7. **No new network calls without saying so.** Anything that talks to the
    internet goes in the table in [SECURITY.md](SECURITY.md#what-the-app-does-on-the-network)
    in the same PR. No telemetry beyond the opt-out anonymous usage count
-   (`soundboard/usage.py`); anything new it sends goes in SECURITY.md's *The anonymous
-   usage count* and the app's own table of it (`ui/countdialog.py`) in the same PR.
+   (`soundboard/core/usage.py`); anything new it sends goes in SECURITY.md's *The anonymous
+   usage count* and the app's own table of it (`ui/settings/countdialog.py`) in the same PR.
 8. **Loopback stays locked.** Local sockets bind to `127.0.0.1` only and must
    check a secret with `secrets.compare_digest`: a per-launch one, or, for the
    opt-in remote control API, the key shown in Settings. Never log the secret or
@@ -87,7 +87,7 @@ privately, see [SECURITY.md](SECURITY.md)) and we'll rewrite the branch.
 - Audio callbacks never block and never take the engine lock (see
   [docs/CODE.md](docs/CODE.md) → *Audio notes*).
 - Disk, network, device and process calls never run on the Qt UI thread: run them on a
-  worker (`soundboard/ui/worker.py`) and only apply the answer on the UI thread. A
+  worker (`soundboard/ui/kit/worker.py`) and only apply the answer on the UI thread. A
   worker's answer checks its owner (a tab, a dialog) still exists before touching it.
 - For anything a user would notice, add a new file `changelog.d/<branch-name>.md` with
   your `- ` lines (see [changelog.d/README.md](changelog.d/README.md)). Don't edit

@@ -4,13 +4,14 @@ out must not come back, and the window must still make each controller: a QObjec
 owns, so timers and signals aimed at the controller stop with the window."""
 import pytest
 
-from soundboard.ui import (aboutcontrol, alertcontrol, appsetupcontrol, buncontrol, categorycontrol,
-                           devicecontrol, editcontrol, ffmpegcontrol, fitcontrol, hotkeycontrol,
-                           importcontrol, languagecontrol, mainwindow, miccontrol, netcontrol,
-                           padcontrol, playbackcontrol, remoteaccess, removecontrol, routecontrol,
-                           searchcontrol, settingscontrol, soundscontrol, statuscontrol, tabcontrol,
-                           themecontrol, tickcontrol, tipcontrol, transportcontrol, updatecontrol,
-                           windowbuild)
+from soundboard.ui.window import (aboutcontrol, alertcontrol, appsetupcontrol, buncontrol,
+                                  categorycontrol, devicecontrol, editcontrol, ffmpegcontrol,
+                                  fitcontrol, hotkeycontrol, importcontrol, languagecontrol,
+                                  mainwindow, miccontrol, netcontrol, padcontrol,
+                                  playbackcontrol, remoteaccess, removecontrol, routecontrol,
+                                  searchcontrol, settingscontrol, soundscontrol, statuscontrol,
+                                  tabcontrol, themecontrol, tickcontrol, tipcontrol,
+                                  transportcontrol, updatecontrol, windowbuild)
 from test_mainwindow import window  # noqa: F401  (the real MainWindow fixture)
 
 # (window attribute, controller class, methods that live there now)
@@ -73,8 +74,7 @@ SPLIT = [
       "set_sound_hotkey", "set_category_hotkey", "toggle_hotkeys", "step_category",
       "save_replay", "_release_ptt", "_clear_dupe_hotkey"]),
     ("tipctl", tipcontrol.TipControl,
-     ["_start_tips", "_maybe_tip", "show_tip", "_tip_show_me", "set_tips_on", "_show_tab_info",
-      "_show_help"]),
+     ["set_tutorials_on", "_show_tab_info", "_show_help"]),
     ("langctl", languagecontrol.LanguageControl,
      ["_offer_language", "_no_language", "switch_language"]),
     ("appsetctl", appsetupcontrol.AppSetupControl,

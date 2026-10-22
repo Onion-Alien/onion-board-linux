@@ -12,11 +12,14 @@ from conftest import process_events, said
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QMessageBox
 
-from soundboard import backup, engine, errors, library, winkeys
-from soundboard.library import SR, Config, SoundMeta
-from soundboard.ui import hotkeycontrol
-from soundboard.ui import mainwindow as main
-from soundboard.ui.dialogs import EditDialog
+from soundboard.core import backup, errors
+from soundboard.audio import engine
+from soundboard.sounds import library
+from soundboard.control import winkeys
+from soundboard.sounds.library import SR, Config, SoundMeta
+from soundboard.ui.window import hotkeycontrol
+from soundboard.ui.window import mainwindow as main
+from soundboard.ui.sounds.dialogs import EditDialog
 
 
 def _tone(path, seconds=0.1):

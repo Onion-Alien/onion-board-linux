@@ -12,9 +12,11 @@ from PySide6.QtGui import QMouseEvent, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QLabel, QListWidget, QPushButton, QStackedWidget,
                                QStyleOptionViewItem)
 
-from soundboard import theme
+from soundboard.ui.kit import theme
 from soundboard.speech import tts
-from soundboard.ui import appspanel, busy, setupwizard
+from soundboard.ui.apps import appspanel
+from soundboard.ui.setup import setupwizard
+from soundboard.ui.kit import busy
 from tests.conftest import process_events
 from tests.test_appspanel import FakeCapture, music, tab  # noqa: F401  (fixture)
 from tests.test_overlay import make  # noqa: F401  (fixture)
@@ -25,7 +27,7 @@ from tests.test_voicepanel import FakeEngine
 @pytest.fixture
 def speech(qapp, monkeypatch):
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: ["Microsoft Zira Desktop"])
-    from soundboard.ui.voicepanel import VoicePanel
+    from soundboard.ui.voice.voicepanel import VoicePanel
     p = VoicePanel(FakeEngine(), {}, {"voice": "Microsoft Zira Desktop"})
     yield p.speech
     p.shutdown()
@@ -63,7 +65,7 @@ def test_a_reload_asked_for_mid_load_runs_after_it(speech, qapp, monkeypatch):
 
 # ---- radio
 def test_double_click_on_the_station_badge_plays_and_on_the_star_stars(qapp):
-    from soundboard.ui.radiopanel import ROW_H, _StationDelegate
+    from soundboard.ui.radio.radiopanel import ROW_H, _StationDelegate
     calls = []
     lst = QListWidget()
     fake = SimpleNamespace(list=lst, _play_or_stop=lambda u: calls.append(("play", u)),
@@ -116,7 +118,7 @@ def test_restart_with_a_failed_reopen_ends_the_recording(tab, monkeypatch, tmp_p
 def test_a_pad_dropped_in_a_gap_goes_to_the_nearest_pad():
     from PySide6.QtCore import QPoint
 
-    from soundboard.ui.widgets import PadGrid
+    from soundboard.ui.kit.widgets import PadGrid
 
     class P:
         def __init__(self, r, shown=True):
@@ -142,13 +144,15 @@ def test_installing_greys_the_guide_buttons_without_disabling_them(qapp):
     stack = QStackedWidget()
     for _ in range(4):
         stack.addWidget(QLabel())
-    stack.setCurrentIndex(2)
+    stack.setCurrentIndex(1)   # the send step
     went = []
     fake = SimpleNamespace(stack=stack, btn_next=QPushButton(), btn_back=QPushButton(),
-                           _proc=object(), PAGES=4, base=0, route_ok=lambda: False,
+                           _proc=object(), PAGES=3, send_index=1, look_index=-1,
+                           route_ok=lambda: False,
                            go=went.append, finish=lambda: went.append("finish"),
                            _locked=lambda: False, _mic_action=lambda: False,
-                           btn_skip=QPushButton())
+                           btn_skip=QPushButton(), next_why=QLabel(), discord_index=2,
+                           mic_note=QLabel(), win=SimpleNamespace(cfg=SimpleNamespace(route="mic")))
     fake._busy = lambda: setupwizard.SetupWizard._busy(fake)
     setupwizard.SetupWizard._update_next(fake)
     assert fake.btn_next.isEnabled() and busy.is_busy(fake.btn_next)
@@ -160,7 +164,7 @@ def test_installing_greys_the_guide_buttons_without_disabling_them(qapp):
     setupwizard.SetupWizard._update_next(fake)
     assert not busy.is_busy(fake.btn_next) and not busy.is_busy(fake.btn_back)
     setupwizard.SetupWizard.next_clicked(fake)
-    assert went == [3]
+    assert went == [2]
 
 
 def test_steam_guide_escapes_the_mic_name(qapp):
@@ -208,7 +212,7 @@ def test_recolour_inline_with_tokens_sharing_a_hex(qapp, monkeypatch):
 
 # ---- EQ
 def test_flat_preset_and_curve_reset_turn_the_eq_off(qapp):
-    from soundboard.ui.panel import EQ_PRESETS, EqPanel
+    from soundboard.ui.kit.panel import EQ_PRESETS, EqPanel
     eq = EqPanel(False, "sounds", "Flat (off)", [0.0] * 7)
     other = next(n for n in EQ_PRESETS if n != "Flat (off)")
     seen = []

@@ -5,13 +5,13 @@ says so and isn't remembered."""
 import numpy as np
 import pytest
 
-from soundboard import appaudio
-from soundboard.appaudio import App
-from soundboard.engine import Engine
-from soundboard.library import Config
-from soundboard.ui import appcapture, appspanel
-from soundboard.ui.appspanel import AppsTab
-from soundboard.ui.widgets import Meter
+from soundboard.audio import appaudio
+from soundboard.audio.appaudio import App
+from soundboard.audio.engine import Engine
+from soundboard.sounds.library import Config
+from soundboard.ui.apps import appcapture, appspanel
+from soundboard.ui.apps.appspanel import AppsTab
+from soundboard.ui.kit.widgets import Meter
 
 
 class FakeCapture:
@@ -343,7 +343,7 @@ def test_a_capture_that_errors_says_so_and_stops_sending(tab):
 
 
 def test_cards_use_the_programs_own_name_and_keep_it_once_it_closes(qapp):
-    from soundboard.ui.appspanel import AppRow
+    from soundboard.ui.apps.appspanel import AppRow
     row = AppRow("vlc.exe", Meter)
     row.set_app(None)
     assert row.name.text() == "Vlc"                 # never seen: from the .exe
@@ -355,7 +355,7 @@ def test_cards_use_the_programs_own_name_and_keep_it_once_it_closes(qapp):
 
 
 def test_clearing_an_error_line_takes_the_red_off(qapp):
-    from soundboard.ui.appspanel import AppRow
+    from soundboard.ui.apps.appspanel import AppRow
     row = AppRow("music.exe", Meter)
     row.set_app(music())
     row.set_status("It failed", error=True)
@@ -796,7 +796,7 @@ def test_record_waits_for_sound_then_keeps_a_clip_without_sending(tab, monkeypat
     data, name = c.audio(), c.name
     assert name.startswith("Music ")
     assert 0.9 * appcapture.SR < len(data) < 1.4 * appcapture.SR   # the silence isn't in it
-    from soundboard.ui import toast
+    from soundboard.ui.kit import toast
     assert cap.stopped and row.capture is None
     assert any("Saved" in t.words() and t.kind == "ok" for t in toast.shown(tab))
     assert not list(tmp_path.glob("app-recording-*.tmp.wav"))  # the spool file is gone
@@ -814,7 +814,7 @@ def test_record_that_never_hears_anything_saves_nothing(tab, monkeypatch, tmp_pa
     row.btn_rec.setChecked(True)
     row.capture.sink(np.zeros((4800, 2), np.float32))
     row.btn_rec.setChecked(False)
-    from soundboard.ui import toast
+    from soundboard.ui.kit import toast
     assert clips == []
     assert any("didn't make a sound" in t.words() for t in toast.shown(tab))
 
@@ -828,7 +828,7 @@ def test_failed_record_save_does_not_claim_success(tab, monkeypatch):
     row.btn_rec.setChecked(True)
     row.capture.sink(np.full((48000, 2), 0.3, np.float32))
     row.btn_rec.setChecked(False)
-    from soundboard.ui import toast
+    from soundboard.ui.kit import toast
     assert not tab.shelf.shelf.clips
     assert any("Couldn't save the clip" in t.words() for t in toast.shown(tab))
 
@@ -849,7 +849,7 @@ def test_record_and_send_share_one_capture(tab, monkeypatch, tmp_path):
 
 
 def test_armed_recorder_keeps_a_short_preroll(tmp_path):
-    from soundboard.recorder import ArmedRecorder
+    from soundboard.audio.recorder import ArmedRecorder
     rec = ArmedRecorder(tmp_path / "r.wav")
     for _ in range(100):
         rec.push(np.zeros((480, 2), np.float32))
@@ -866,7 +866,7 @@ def test_cards_tighten_when_narrow_and_keep_the_meter(qapp):
     order, so it fits; the level meter has its own line and stays."""
     from PySide6.QtWidgets import QWidget
 
-    from soundboard.ui.appspanel import AppRow
+    from soundboard.ui.apps.appspanel import AppRow
     holder = QWidget()                 # a card is always inside the list, never a window
     row = AppRow("music.exe", Meter)
     row.setParent(holder)
@@ -1002,7 +1002,7 @@ def test_a_program_remembered_by_name_only_takes_the_first_folder_seen(tab):
 
 
 def test_forgetting_and_bringing_back_a_second_program_of_a_name(tab, monkeypatch):
-    from soundboard import trash
+    from soundboard.core import trash
     put = []
 
     def fake_put(exe, spec, name, hidden=False, path=""):
@@ -1029,7 +1029,7 @@ def test_forgetting_and_bringing_back_a_second_program_of_a_name(tab, monkeypatc
 
 def test_card_buttons_say_which_program_they_are_for(qapp):
     """A screen reader hears "Send Music", not three cards' worth of "Send"."""
-    from soundboard.ui.appspanel import AppRow
+    from soundboard.ui.apps.appspanel import AppRow
     row = AppRow("music.exe", Meter)
     assert row.btn_send.accessibleName() == "Send Music"
     row.set_app(music())
@@ -1038,6 +1038,20 @@ def test_card_buttons_say_which_program_they_are_for(qapp):
     assert row.btn_rec.accessibleName() == f"Record {name}"
     assert row.btn_forget.accessibleName() == f"Forget {name}"
     assert row.btn_clip.accessibleName() == f"Clip editor for {name}"
+
+
+def test_each_cards_volume_says_whose_it_is(qapp):
+    """Several cards: a screen reader heard the same "volume" slider on each one."""
+    from soundboard.ui.apps.appspanel import AppRow
+    rows = [AppRow("music.exe", Meter), AppRow("chat.exe", Meter)]
+    rows[0].set_app(music())
+    rows[1].set_app(App(200, "chat.exe", r"C:\Programs\chat.exe", "Chat", True, 0.3,
+                        ["Speakers"]))
+    names = [r.name.text() for r in rows]
+    assert names[0] != names[1]
+    for row, name in zip(rows, names):
+        assert row.vol.slider.accessibleName() == f"Volume of {name}"
+        assert row.vol.spin.accessibleName() == f"Exact volume of {name}"
 
 
 def test_effects_and_card_size_wait_for_a_program(tab, qapp):
@@ -1067,12 +1081,27 @@ def test_a_listing_makes_its_cards_one_go_at_a_time(tab, qapp):
     assert set(tab.rows) == {"player0.exe"}
 
 
+def test_cards_made_a_go_at_a_time_show_together(tab, qapp):
+    """Painted as each was made, the sections jumped down the page one card at a time:
+    the list isn't painted until the last card of a listing is in."""
+    import time
+    apps = [App(100 + i, f"player{i}.exe") for i in range(4)]
+    tab._on_listed((apps, None))
+    assert not tab.scroll_area.updatesEnabled()   # one card in, the rest on their way
+    end = time.monotonic() + 2
+    while len(tab.rows) < len(apps) and time.monotonic() < end:
+        qapp.processEvents()
+    assert len(tab.rows) == len(apps) and tab.scroll_area.updatesEnabled()
+    tab._on_listed((apps[:1], None))   # nothing new: nothing held
+    assert tab.scroll_area.updatesEnabled()
+
+
 def test_program_icons_are_read_off_the_ui_thread(tab, monkeypatch):
     """The shell's icon lookup held the GIL on the UI thread (10-70 ms a program): the
     listing's thread reads them now, and a card only shows what was read."""
     from PySide6.QtGui import QImage
 
-    from soundboard import exeicon
+    from soundboard.win import exeicon
     read = []
 
     def load(paths):
@@ -1094,7 +1123,7 @@ def test_card_menu_ticks_its_category_and_shows_ampersands(tab, monkeypatch):
     """The card menu's Categories: the current one ticked (it was greyed out), "Music &
     media" with its "&" (it showed "Music _media"), and Remove in the danger colour."""
     from PySide6.QtWidgets import QMenu
-    from soundboard.ui import approw
+    from soundboard.ui.apps import approw
     seen = []
 
     class Shown(QMenu):
@@ -1122,7 +1151,7 @@ def test_card_menu_has_a_keyboard_way(tab, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QKeySequence, QShortcut
     from PySide6.QtWidgets import QMenu
-    from soundboard.ui import approw
+    from soundboard.ui.apps import approw
     seen = []
 
     class Shown(QMenu):

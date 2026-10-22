@@ -6,9 +6,9 @@ import pytest
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
 
-from soundboard import directmic as dm
-from soundboard.settings import SettingsDialog
-from soundboard.ui.audiorecovery import RecoveryCard
+from soundboard.mic import directmic as dm
+from soundboard.ui.settings.settings import SettingsDialog
+from soundboard.ui.setup.audiorecovery import RecoveryCard
 from test_mainwindow import window  # noqa: F401
 
 
@@ -301,6 +301,9 @@ def test_every_mic_is_a_row_with_its_name_and_state(window, qapp, monkeypatch): 
     assert (a.name.text(), b.name.text()) == ('#1 Headset Mic (USB)', '#2 Headset Mic (USB)')
     assert a.in_use.isVisibleTo(a) and not b.in_use.isVisibleTo(b)
     assert a.pill.text() == 'Ready' and texts(a) == ['Clean reinstall', 'Remove mic effect']
+    # the pills sit right after the name, on its line, not at the far edge of the row
+    assert 0 <= a.pill.x() - a.name.geometry().right() <= 12
+    assert a.name.height() < 2 * a.name.fontMetrics().height()
     assert not card.findChildren(QComboBox)
     d.close()
 
@@ -543,4 +546,48 @@ def test_cleanup_asks_for_admin_only_when_something_is_there(window, qapp, monke
     assert not switched   # cleaning up never moves your sounds to another mic
     assert card.note.text() == ('Leftovers removed from #2 Headset Mic (USB).' if found else
                                 "Nothing of Onion Board's was left on #2 Headset Mic (USB).")
+    d.close()
+
+
+def test_a_new_card_shows_the_last_rows_at_once(window, qapp, monkeypatch):  # noqa: F811
+    """Built empty, the card's rows came in after Settings was on screen and pushed the
+    page down: a new card (Settings opened again, made afresh) starts with the rows
+    the last look found, then looks again."""
+    d, card = card_with(window, qapp, monkeypatch, two_mics())
+    d.close()
+    fresh = RecoveryCard(window)
+    assert set(fresh.rows) == {GUID_A, GUID_B}   # before any look of its own
+    fresh.deleteLater()
+
+
+def test_the_first_look_runs_before_the_card_shows(window, qapp, monkeypatch):  # noqa: F811
+    """Settings is built behind the loading screen: its card looks then, so its rows are
+    there the first time Settings opens (it looked only once on screen)."""
+    window.cfg.mic_device = 'Headset Mic (USB)'
+    found = two_mics()
+    monkeypatch.setattr(dm, 'mics', lambda names=(): [dict(m) for m in found])
+    monkeypatch.setattr(dm, 'status', lambda mic=None: 'ready')
+    card = RecoveryCard(window)
+    assert not card.isVisible()
+    wait(qapp, lambda: set(card.rows) == {GUID_A, GUID_B} and not card._checking)
+    card.deleteLater()
+
+
+def test_the_mic_in_use_without_the_effect_glows_its_install(window, qapp, monkeypatch):  # noqa: F811
+    # a new mic or headset: the one in use has no mic effect yet, the other one does
+    d, card = card_with(window, qapp, monkeypatch, two_mics('other', 'ready'))
+    a, b = card.rows[GUID_A], card.rows[GUID_B]
+    assert a.glow.button is a.buttons['install'] and a.glow.tone == 'warn'
+    assert not hasattr(b, 'glow')
+    # and the card says a new mic needs it too
+    assert 'New mic or headset?' in card.new_mic.text()
+    d.close()
+
+
+def test_the_mic_in_use_is_listed_first(window, qapp, monkeypatch):  # noqa: F811
+    found = two_mics('ready', 'other')
+    found[0]['pa'], found[1]['pa'] = 'Desk Mic', 'Headset Mic (USB)'   # in use: the 2nd
+    d, card = card_with(window, qapp, monkeypatch, found)
+    first = card.list.itemAt(0).widget()
+    assert first is card.rows[GUID_B] and first.name.text() == '#2 Headset Mic (USB)'
     d.close()

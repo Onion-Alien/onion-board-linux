@@ -3,6 +3,38 @@ changes: each setStyleSheet re-polishes the widget (the button: its whole popup)
 import pytest
 
 
+@pytest.mark.parametrize("what", ["sounds", "radio", "apps"])
+def test_live_reset_has_a_large_target_and_clears_controls(qapp, what):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
+
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+
+    button = SpeedPitchButton(what)
+    try:
+        button.pop.show()
+        qapp.processEvents()
+        reset = button.pop.findChild(QPushButton, "liveReset")
+        assert reset.width() >= 96 and reset.height() >= 36
+        assert reset.width() >= reset.minimumSizeHint().width()
+        assert reset.iconSize().width() >= 18
+        assert reset.toolTip() and reset.text()
+        button.set_values(1.5 if button.has_speed else 1, 4, False)
+        button.set_fx({"bass": 6, "reverb": 0.3})
+        # The enlarged edge is clickable, not just padding around the old target.
+        QTest.mouseClick(reset, Qt.MouseButton.LeftButton,
+                         pos=QPoint(reset.width() - 3, reset.height() // 2))
+        assert button.speed.value() == 1
+        assert button.pitch.value() == 0
+        assert not button.keep.isChecked()
+        assert button.fx_values() == {}
+        assert button.pop.isVisible()
+    finally:
+        button.pop.close()
+        button.deleteLater()
+
+
 def _count_sheets(w):
     calls = []
     real = w.setStyleSheet
@@ -11,7 +43,7 @@ def _count_sheets(w):
 
 
 def test_speed_pitch_button_restyles_only_when_its_look_changes(qapp):
-    from soundboard.ui.speedpitch import SpeedPitchButton
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
     b = SpeedPitchButton()
     calls = _count_sheets(b)
     s = b.speed.slider
@@ -28,13 +60,13 @@ def test_speed_pitch_button_restyles_only_when_its_look_changes(qapp):
 @pytest.mark.parametrize("what", ["sounds", "radio"])
 def test_the_live_controls_button_has_a_name(qapp, what):
     """Its text is the speed ("1x"): a screen reader said only that."""
-    from soundboard.ui.speedpitch import SpeedPitchButton
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
     b = SpeedPitchButton(what)
     assert b.accessibleName() == "Live controls" and b.accessibleDescription() == b.toolTip()
 
 
 def test_volume_control_restyles_only_when_its_colour_changes(qapp):
-    from soundboard.ui.panel import VolumeControl
+    from soundboard.ui.kit.panel import VolumeControl
     vc = VolumeControl(1.0)
     calls = _count_sheets(vc.spin)
     for v in range(20, 90, 5):                 # all under 100 %: the same look
@@ -48,7 +80,7 @@ def test_volume_control_restyles_only_when_its_colour_changes(qapp):
 def test_live_stream_button_has_no_speed(qapp):
     """The Radio and Apps tabs' button: pitch and effects only, a live stream can't
     be sped up."""
-    from soundboard.ui.speedpitch import SpeedPitchButton
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
     b = SpeedPitchButton("radio")
     got = []
     b.changed.connect(lambda s, p, k: got.append((s, p)))
@@ -76,7 +108,7 @@ def test_live_controls_pop_up_beside_the_button_and_click_away(qapp, what):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-    from soundboard.ui.speedpitch import SpeedPitchButton
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
 
     owner = QWidget()
     owner.setGeometry(30, 80, 760, 650)
@@ -118,7 +150,7 @@ def test_redline_starts_at_eight_times(qapp):
 
     from PySide6.QtGui import QColor
 
-    from soundboard.ui.speedpitch import RED, SpeedPitchButton
+    from soundboard.ui.sounds.speedpitch import RED, SpeedPitchButton
 
     button = SpeedPitchButton()
     button.set_redline(True)
@@ -148,8 +180,8 @@ def test_redline_starts_at_eight_times(qapp):
 def test_no_change_sits_mid_slider_on_lopsided_ranges(qapp):
     """1x speed and +0 dB bass sit in the middle like 0 st pitch does, though
     their ranges are lopsided (0.25x to 2x, -12 to +18 dB)."""
-    from soundboard import livefx
-    from soundboard.ui.speedpitch import SpeedPitchButton
+    from soundboard.audio import livefx
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
     b = SpeedPitchButton()
     for s in (b.speed, b.pitch, b.fx["bass"], b.fx["treble"]):
         sl = s.slider
@@ -172,7 +204,7 @@ def test_no_change_sits_mid_slider_on_lopsided_ranges(qapp):
 
 def test_the_values_can_be_typed(qapp):
     """The sliders had positions only: each value is a box you can type in too."""
-    from soundboard.ui.speedpitch import SpeedPitchButton, ValueBox
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton, ValueBox
     b = SpeedPitchButton()
     got = []
     b.fx_changed.connect(got.append)
@@ -190,10 +222,67 @@ def test_the_values_can_be_typed(qapp):
     assert b.speed.value() == 1.5
 
 
+def test_a_typed_value_survives_enter(qapp):
+    """Enter in a value box also reached the popup's Reset (its default button), which
+    put the typed value straight back."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+    b = SpeedPitchButton()
+    b.click()
+    for s, text, want in ((b.speed, "1.25", 1.25), (b.pitch, "7", 7.0),
+                          (b.fx["bass"], "5", 5.0)):
+        box = s.val
+        box.setFocus()
+        box.selectAll()
+        QTest.keyClicks(box, text)
+        QTest.keyClick(box, Qt.Key.Key_Return)
+        assert s.value() == want and box.value() == want
+    assert b.speed.value() == 1.25 and b.pitch.value() == 7.0   # none of them reset
+    b.pop.hide()
+
+
+def test_a_typed_value_past_the_range_is_capped(qapp):
+    """A number past the range kept only its first digit (20 into Bass gave +2 dB, 1.5
+    gave +1 dB): Qt refused the keystroke that went past. Now it's capped on Enter."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+    b = SpeedPitchButton()
+    b.click()
+    bass = b.fx["bass"]
+    for text, want, shown in (("999", 18.0, "+18 dB"), ("20", 18.0, "+18 dB"),
+                              ("-999", -12.0, "-12 dB"), ("1.5", 2.0, "+2 dB"),
+                              ("18", 18.0, "+18 dB")):
+        box = bass.val
+        box.setFocus()
+        box.selectAll()
+        QTest.keyClicks(box, text)
+        assert box.lineEdit().text().startswith(text)   # every key went in
+        QTest.keyClick(box, Qt.Key.Key_Return)
+        assert bass.value() == want and box.lineEdit().text() == shown, text
+    speed = b.speed                         # a minus on a range with none: as slow as it goes
+    for text, want, shown in (("-999", 0.25, "0.25x"), ("1.5", 1.5, "1.50x"), ("-", 1.5, "1.50x")):
+        box = speed.val
+        box.setFocus()
+        box.selectAll()
+        QTest.keyClicks(box, text)
+        assert box.lineEdit().text().startswith(text)   # the minus went in (it made 999 = 2x)
+        QTest.keyClick(box, Qt.Key.Key_Return)
+        assert speed.value() == want and box.lineEdit().text() == shown, text
+    box = b.speed.val                                    # clicked away, not Enter
+    box.setFocus()
+    box.selectAll()
+    QTest.keyClicks(box, "9")
+    b.pitch.val.setFocus()
+    assert b.speed.value() == box.maximum()
+    b.pop.hide()
+
+
 def test_a_lit_preset_clicked_again_puts_the_knobs_back(qapp):
     """Clicked again, a lit preset turned every knob off, a tweak made before it too."""
-    from soundboard import livefx
-    from soundboard.ui.speedpitch import SpeedPitchButton
+    from soundboard.audio import livefx
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
     b = SpeedPitchButton()
     b.set_fx({"reverb": 0.3})
     name = next(n for n, a in livefx.PRESETS.items() if "reverb" not in a)
@@ -205,10 +294,70 @@ def test_a_lit_preset_clicked_again_puts_the_knobs_back(qapp):
 
 
 def test_my_setups_label_lines_up_with_its_chips(qapp):
-    """"My setups" sat a few pixels below "No voice": the section label's top padding."""
-    from soundboard.ui.speedpitch import SpeedPitchButton
+    """"My voice combos" sat a few pixels below "No voice": the section label's top padding."""
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
     b = SpeedPitchButton()
     b.set_setups([], "")
     chip = b._setup_chips[""]
     assert b._setups_lab.property("head") is True
     assert b._setups_lab.height() == chip.sizeHint().height()
+
+
+@pytest.mark.parametrize("what", ["sounds", "radio"])
+def test_live_controls_count_opening_and_what_changed_by_name(qapp, what, monkeypatch):
+    """The usage count hears that it was opened, that something changed in it and which
+    control, never the values; values put back while it's shut (at start) aren't a use."""
+    from soundboard.core import usage
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+
+    monkeypatch.setattr(usage, "_used", set())
+    b = SpeedPitchButton(what)
+    try:
+        b.set_values(1.5, 3, False)   # the saved values, at start
+        b.set_fx({"bass": 6})
+        assert usage._used == set()
+        b._open()
+        assert usage._used == {f"live-opened-{what}"}
+        b.pitch.set_value(5)
+        b.set_fx({"bass": 6, "reverb": 0.4})
+        b.fx_presets["Canyon"].click()
+        b.set_redline(True)
+        b.reset()
+        assert {f"live-changed-{what}", "live-pitch", "live-fx-reverb", "live-fx-echo",
+                "live-preset-canyon", "live-redline", "live-reset"} <= usage._used
+        assert usage._used <= set(usage.FEATURES)
+    finally:
+        b.pop.close()
+        b.deleteLater()
+
+
+def test_every_live_preset_and_effect_has_a_count_name():
+    from soundboard.audio import livefx
+    from soundboard.core import usage
+    assert {usage.live_preset_tag(n) for n in livefx.PRESETS} == set(usage.LIVE_PRESETS) - {"other"}
+    assert {f"fx-{q.key}" for q in livefx.PARAMS} <= set(usage.LIVE_CONTROLS)
+
+
+def test_live_header_buttons_fit_their_words_on_the_screen_they_open_on(qapp):
+    """Measured where it opens: a pop-up built on one monitor and opened on one with
+    other scaling cut its button's words off ("Save as new pa")."""
+    from PySide6.QtWidgets import QPushButton
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+
+    button = SpeedPitchButton("sounds")
+    try:
+        save = button.save_btn
+        save.setText("Save as new pad, a much longer label")   # words that grew
+        save.setText("Save as new pad")
+        wide = save.font()
+        wide.setPointSizeF(wide.pointSizeF() * 1.3)
+        save.setFont(wide)
+        button._open()
+        qapp.processEvents()
+        assert button.pop.screen() is button.screen()
+        for b in (save, button.pop.findChild(QPushButton, "liveReset")):
+            need = b.fontMetrics().horizontalAdvance(b.text()) + b.iconSize().width()
+            assert b.width() > need, b.text()
+    finally:
+        button.pop.close()
+        button.deleteLater()

@@ -6,8 +6,8 @@ import time
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QImage, QPainter
 
-from soundboard.bunny import PROPS, draw_bunny
-from soundboard.ui.bunnywidget import BunnyWidget
+from soundboard.ui.bun.bunny import PROPS, draw_bunny
+from soundboard.ui.bun.bunnywidget import BunnyWidget
 
 
 def _run(qapp, b, steps, level=None):
@@ -26,7 +26,9 @@ def test_talking_opens_mouth_and_throws_notes(qapp):
     _run(qapp, b, 20, level=0.3)
     assert b.pose()["mouth"] > 0.2
     assert b.notes
-    _run(qapp, b, 80)
+    # (his level takes ~1.2 s to fall below talking and the last note lives up to
+    # 1.9 s more: 80 frames was ~7% too few, 100 (3.5 s) always does)
+    _run(qapp, b, 100)
     assert b.pose()["mouth"] < 0.05
     assert not b.notes   # they all floated off
 
@@ -118,7 +120,7 @@ def test_sad_bun_begs_in_a_bubble_and_cheers_when_clicked(qapp):
     assert b.pose()["sad"] < 0.3             # happy while cheering
 
 def test_idle_bob_runs_at_the_same_frame_rate_as_the_twitches(qapp):
-    from soundboard.ui import bunnywidget
+    from soundboard.ui.bun import bunnywidget
     b = BunnyWidget("plug")
     b._timer.start(bunnywidget.FAST_MS)   # as if on screen
     far = time.monotonic() + 60
@@ -139,7 +141,7 @@ def test_headphones_trickle_calm_notes(qapp):
 
 
 def test_robot_bunny_widget_build_and_props(qapp):
-    from soundboard.bunny import bunny_image
+    from soundboard.ui.bun.bunny import bunny_image
     img = bunny_image(100, "wrench", robot=True)
     assert not img.isNull()
     b = BunnyWidget(robot=True)
@@ -170,7 +172,7 @@ def _top_ink_row(img: QImage) -> int:
 
 
 def test_sad_ears_fold_down_from_the_middle(qapp):
-    from soundboard.bunny import bunny_image
+    from soundboard.ui.bun.bunny import bunny_image
     tops = []
     for sad in (0.0, 1.0):
         img = QImage(100, 140, QImage.Format_ARGB32_Premultiplied)   # (room above: an
@@ -222,7 +224,7 @@ def test_rummaging_tosses_junk_out_of_the_cloud(qapp):
 
 
 def test_hammering_builds_a_speaker_and_success_finishes_it(qapp):
-    from soundboard.ui import bunnywidget as bw
+    from soundboard.ui.bun import bunnywidget as bw
     b = BunnyWidget("plug")
     b.resize(b.sizeHint())
     b.build()
@@ -235,7 +237,7 @@ def test_hammering_builds_a_speaker_and_success_finishes_it(qapp):
 
 
 def test_a_failed_build_snaps_then_he_droops_and_sighs(qapp):
-    from soundboard.ui import bunnywidget as bw
+    from soundboard.ui.bun import bunnywidget as bw
     b = BunnyWidget("plug")
     b.resize(b.sizeHint())
     b.build()
@@ -255,7 +257,7 @@ def test_a_failed_build_snaps_then_he_droops_and_sighs(qapp):
 
 
 def test_robo_bun_sparks_pulses_and_shorts_out(qapp):
-    from soundboard.ui import bunnywidget as bw
+    from soundboard.ui.bun import bunnywidget as bw
     b = BunnyWidget(robot=True)
     b.resize(b.sizeHint())
     b.build()
@@ -275,9 +277,9 @@ def test_robo_bun_sparks_pulses_and_shorts_out(qapp):
 
 
 def test_robo_gadget_and_notes_read_on_dark_themes(qapp):
-    from soundboard import theme
-    from soundboard.bunny import GADGET
-    from soundboard.ui.bunnywidget import NOTE_COLORS, _luma, note_colors
+    from soundboard.ui.kit import theme
+    from soundboard.ui.bun.bunny import GADGET
+    from soundboard.ui.bun.bunnywidget import NOTE_COLORS, _luma, note_colors
 
     def contrast(a, b):
         la, lb = _luma(a), _luma(b)
@@ -305,7 +307,7 @@ def test_a_click_cheer_hops_high_with_a_happy_face_and_squashes(qapp):
 
 
 def test_idle_fidgets_now_and_then(qapp, monkeypatch):
-    from soundboard.ui import bunnywidget as bw
+    from soundboard.ui.bun import bunnywidget as bw
     monkeypatch.setattr(bw.bunskits, "NEXT_PROB", 0.0)   # (a fidget, not his skit)
     b = BunnyWidget("headphones")
     b.resize(b.sizeHint())
@@ -326,7 +328,7 @@ def test_idle_fidgets_now_and_then(qapp, monkeypatch):
 
 
 def test_a_napping_bun_stays_up_for_the_end_of_his_act(qapp, monkeypatch):
-    from soundboard.ui import bunnywidget as bw
+    from soundboard.ui.bun import bunnywidget as bw
     monkeypatch.setattr(bw, "local_hour", lambda: bw.NAP_HOURS[0])
     b = BunnyWidget(naps=True)
     b.resize(b.sizeHint())
@@ -340,7 +342,7 @@ def test_a_napping_bun_stays_up_for_the_end_of_his_act(qapp, monkeypatch):
 
 
 def test_a_blink_shuts_fast_and_opens_slowly():
-    from soundboard.ui import bunnywidget as bw
+    from soundboard.ui.bun import bunnywidget as bw
     assert bw.blink_amount(-0.1) == 0 and bw.blink_amount(1.0) == 0
     assert bw.blink_amount(bw.BLINK_SHUT) == 1
     assert bw.blink_amount(bw.BLINK_SHUT * 0.5) < 0.5               # speeding up as it shuts
@@ -389,8 +391,8 @@ def test_ears_trail_behind_and_settle(qapp):
 
 
 def test_bun_mode_keeps_going_behind_a_game_at_a_slower_pace(qapp):
-    from soundboard.ui import appstate
-    from soundboard.ui import bunnywidget as bw
+    from soundboard.ui.kit import appstate
+    from soundboard.ui.bun import bunnywidget as bw
     b = BunnyWidget("plug", in_background=True)
     b._resume()
     assert b._timer.interval() == appstate.interval(bw.FAST_MS, bw.BACK_MS)
@@ -428,7 +430,7 @@ class _Song:
 
 
 def _dance(monkeypatch, style, height=110, voice=0.5):
-    from soundboard.ui import bunnywidget
+    from soundboard.ui.bun import bunnywidget
     clock = _Clock()
     monkeypatch.setattr(bunnywidget, "time", clock)
     b = BunnyWidget("headphones", height=height)
@@ -525,8 +527,8 @@ def test_his_mouth_stays_shut_to_music_and_only_talks_to_speech(qapp, monkeypatc
 
 
 def test_every_themes_skit_plays_through_and_ends_clean(qapp, monkeypatch):
-    from soundboard import theme
-    from soundboard.ui import bunnywidget, bunskits
+    from soundboard.ui.kit import theme
+    from soundboard.ui.bun import bunnywidget, bunskits
     clock = _Clock()
     monkeypatch.setattr(bunnywidget, "time", clock)
     was = theme.current_name
@@ -556,8 +558,8 @@ def test_every_themes_skit_plays_through_and_ends_clean(qapp, monkeypatch):
 
 
 def test_blood_moon_bun_bites_the_moon_and_its_cheese(qapp, monkeypatch):
-    from soundboard import theme
-    from soundboard.ui import bunnywidget, bunskits
+    from soundboard.ui.kit import theme
+    from soundboard.ui.bun import bunnywidget, bunskits
     clock = _Clock()
     monkeypatch.setattr(bunnywidget, "time", clock)
     was = theme.current_name
@@ -575,7 +577,7 @@ def test_blood_moon_bun_bites_the_moon_and_its_cheese(qapp, monkeypatch):
 
 
 def test_a_skit_only_starts_when_hes_idle_and_stops_for_anything_else(qapp, monkeypatch):
-    from soundboard.ui import bunnywidget
+    from soundboard.ui.bun import bunnywidget
     clock = _Clock()
     monkeypatch.setattr(bunnywidget, "time", clock)
     monkeypatch.setattr(bunnywidget.bunskits, "NEXT_PROB", 1.0)
@@ -607,8 +609,25 @@ def test_hiphop_nods_on_the_808_hits_themselves(qapp, monkeypatch):
     assert b.pose()["dip"] < 2            # back up before the next one
 
 
+
+def test_hiphop_nods_on_a_sure_beat_too_not_only_on_the_808(qapp, monkeypatch):
+    # a few 808s a bar left him all but still: with the beat sure, he nods on it too
+    b, clock = _dance(monkeypatch, "hiphop")
+    song = b.groove
+    song.bpm = 92.0
+    song.last_hit = lambda band, now: (float("inf"), 0.0)   # no 808 at all
+    _beats(b, clock, 2.0)
+    beat = song.t0 + 60 / song.bpm * 8
+    clock.now = beat - 0.2
+    still = b.pose()["dip"]
+    clock.now = beat
+    assert b.pose()["dip"] < still + 1   # unsure of the beat: no nod of its own
+    song.confidence = 0.9
+    clock.now = beat
+    assert b.pose()["dip"] > still + 5   # sure: down on the beat
+
 def test_a_sad_bun_on_an_empty_page_cheers_up_and_dances_to_what_plays(qapp, monkeypatch):
-    from soundboard.ui import bunnywidget
+    from soundboard.ui.bun import bunnywidget
     clock = _Clock()
     monkeypatch.setattr(bunnywidget, "time", clock)
     b = BunnyWidget(height=110, sad=0.9, lines=("add a sound?",), dances=True)
@@ -675,8 +694,8 @@ def test_his_head_tilts_on_its_own_but_not_while_dancing(qapp):
 def test_pictures_of_bun_leave_room_for_an_upright_ear_and_a_wide_collar(qapp):
     """bunny_image's canvas cut the tip off an upright ear (Light) and the sides off
     Vampire's collar: they're inside the picture now, with clear edges."""
-    from soundboard import theme
-    from soundboard.bunny import bunny_image
+    from soundboard.ui.kit import theme
+    from soundboard.ui.bun.bunny import bunny_image
 
     for name, edge in (("Light", "top"), ("Vampire", "sides")):
         with theme.previewing(name):
@@ -691,9 +710,9 @@ def test_pictures_of_bun_leave_room_for_an_upright_ear_and_a_wide_collar(qapp):
 
 def test_bits_of_bun_drawn_outside_draw_bunny_wear_his_theme_fur(qapp):
     """A skit's paw was always plain white fur, even on Mocha's brown Bun."""
-    from soundboard import theme
+    from soundboard.ui.kit import theme
     from soundboard.style import bunnyfit
-    from soundboard.ui import bunskits
+    from soundboard.ui.bun import bunskits
 
     with theme.previewing("Mocha"):
         img = QImage(40, 40, QImage.Format.Format_ARGB32_Premultiplied)
@@ -708,10 +727,248 @@ def test_bits_of_bun_drawn_outside_draw_bunny_wear_his_theme_fur(qapp):
 def test_a_small_bun_widget_has_room_above_him_for_an_upright_ear(qapp):
     """The setup guide's 74 px Bun had 5 px above him: an upright ear's tip was cut off
     at the top of every bob."""
-    from soundboard.bunny import ROOM_TOP, H
-    from soundboard.ui.bunnywidget import BOB_UP
+    from soundboard.ui.bun.bunny import ROOM_TOP, H
+    from soundboard.ui.bun.bunnywidget import BOB_UP
 
     b = BunnyWidget("star", height=74, pad=5)
     b.resize(b.sizeHint())
     assert b._bun_rect().top() >= 74 * ROOM_TOP / H + BOB_UP
     assert b.height() - b._bun_rect().bottom() >= 5   # (his shadow's room kept)
+
+
+def _still_bun(qapp, monkeypatch, **kw):
+    """A shown Bun with rest_after_s, in front, awake, on a pretend clock (b.clock)."""
+    from soundboard.ui.bun import bunnywidget as bw
+    clock = _Clock()
+    monkeypatch.setattr(bw, "time", clock)
+    monkeypatch.setattr(bw, "local_hour", lambda: 12)
+    monkeypatch.setattr(bw.appstate, "active", lambda: True)
+    b = BunnyWidget(height=130, pad=18, sad=0.6, lines=("play?",), joy_lines=("yay",),
+                    pong=True, naps=True, dances=True, rest_after_s=30.0, **kw)
+    b.clock = clock
+    b.resize(b.sizeHint())
+    b.show()
+    qapp.processEvents()
+    return b
+
+
+def _tick(b, n=1):
+    for _ in range(n):
+        b.clock.now += 0.035
+        b._last = b.clock.now - 0.035
+        b._step()
+
+
+def _settle(qapp, b, secs=10.0):
+    """Frames until he rests (or `secs` of pretend time)."""
+    for _ in range(round(secs / 0.035)):
+        if b.resting:
+            return
+        _tick(b)
+
+
+def test_a_resting_bun_moves_for_a_while_then_holds_still(qapp, monkeypatch):
+    b = _still_bun(qapp, monkeypatch)
+    assert b._timer.isActive() and not b.resting   # shown: he moves
+    _tick(b, round(29 / 0.035))
+    assert not b.resting                           # ... the whole first 30 s
+    _settle(qapp, b)                               # 30 s on
+    assert b.resting and not b._timer.isActive()   # timer off
+    painted = []
+    monkeypatch.setattr(b, "update", lambda *a: painted.append(1))
+    for _ in range(20):
+        qapp.processEvents()
+    assert not painted                             # no repaints of his own
+    frozen = b.grab().toImage()
+    b.clock.now += 0.4
+    assert b.grab().toImage() == frozen            # a parent's repaint shows the kept pose
+    b.close()
+
+
+def test_a_sound_or_a_click_wakes_a_resting_bun(qapp, monkeypatch):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    b = _still_bun(qapp, monkeypatch)
+    b.clock.now = b._rest_at + 1
+    _settle(qapp, b)
+    assert b.resting
+    b.set_groove(None)                             # silence: still resting
+    assert b.resting and not b._timer.isActive()
+    b.set_groove(object())                         # a sound or the radio
+    assert not b.resting and b._timer.isActive()
+    assert b._rest_at > b.clock.now + 25      # ... and another 30 s after it
+    assert b._next_beg > b.clock.now + 2      # (not "music, please?" as it starts)
+    b.set_groove(None)
+    b.clock.now = b._rest_at + 1
+    _settle(qapp, b)
+    assert b.resting
+    QTest.mouseClick(b, Qt.MouseButton.LeftButton, pos=QPoint(b.width() // 2, b.height() // 2))
+    assert not b.resting and b._timer.isActive()   # a click: he hops (and moves again)
+    assert b._joy_at == b.clock.now
+    b.close()
+
+
+def test_showing_a_resting_bun_again_gives_him_another_stretch(qapp, monkeypatch):
+    b = _still_bun(qapp, monkeypatch)
+    b.clock.now = b._rest_at + 1
+    _settle(qapp, b)
+    assert b.resting
+    b.hide()
+    b.show()
+    qapp.processEvents()
+    assert not b.resting and b._timer.isActive()
+    assert b._rest_at > b.clock.now + 25
+    b.close()
+
+
+def test_a_resting_bun_waits_to_finish_what_hes_doing(qapp, monkeypatch):
+    b = _still_bun(qapp, monkeypatch)
+    b.clock.now = b._rest_at + 1
+    b._beg_at = b.clock.now                        # mid-beg: a line up, hopping,
+    b._say(b.lines, 2.0)
+    for _i in range(3):
+        b._spawn()                                 # ... notes in the air
+    _tick(b)
+    assert not b.resting                           # never frozen mid-move
+    _settle(qapp, b, 15)
+    assert b.resting and not b.notes and not b.say
+    assert b.clock.now - b._beg_at >= 2.8
+    b.close()
+
+
+def test_buns_without_rest_after_s_never_rest(qapp, monkeypatch):
+    b = _still_bun(qapp, monkeypatch)
+    b.rest_after_s = None
+    _tick(b, round(60 / 0.035))
+    assert not b.resting and b._timer.isActive()
+    b.close()
+
+def test_the_apps_tabs_empty_bun_rests_after_30_s():
+    import soundboard.ui.apps.appspanel as ap
+    import inspect
+    assert ap.BUN_REST_S == 30.0
+    assert "rest_after_s=BUN_REST_S" in inspect.getsource(ap)
+
+
+def test_a_skit_paw_gets_his_arm_on_its_side_instead_of_a_third_paw(qapp):
+    """A skit's paw held his prop with no arm while both arms still rested at his
+    sides: held_paws hands draw_bunny where it is, so that arm reaches out to it."""
+    from soundboard.ui.bun import bunskits
+
+    kit = bunskits.Kit()
+    kit.front.append(lambda p: bunskits.paw(p, 78, 96))
+    assert bunskits.held_paws(kit) == (None, (78.0, 96.0))
+    kit.front.append(lambda p: bunskits.paw(p, 24, 96))
+    assert bunskits.held_paws(kit) == ((24.0, 96.0), (78.0, 96.0))
+    assert bunskits.held_paws(bunskits.Kit()) is None
+
+
+def _still_kind(qapp, monkeypatch, prop=None, sad=0.0, sulk=False):
+    """A shown resting Bun of a given kind (the Store's headphones one, a sulking one)."""
+    from soundboard.ui.bun import bunnywidget as bw
+    clock = _Clock()
+    monkeypatch.setattr(bw, "time", clock)
+    monkeypatch.setattr(bw, "local_hour", lambda: 12)
+    monkeypatch.setattr(bw.appstate, "active", lambda: True)
+    b = BunnyWidget(prop, height=72, pad=12, sad=sad, rest_after_s=30.0)
+    b.sulk = sulk
+    b.clock = clock
+    b.resize(b.sizeHint())
+    b.show()
+    qapp.processEvents()
+    return b
+
+
+def test_the_headphones_bun_stops_his_notes_and_rests(qapp, monkeypatch):
+    """The Community tab's Bun: notes float out of his headphones nonstop, so he never
+    held still (60 repaints a second of the whole banner, for as long as it's open)."""
+    b = _still_kind(qapp, monkeypatch, "headphones")
+    seen = 0
+    for _ in range(round(10 / 0.035)):
+        _tick(b)
+        seen = max(seen, len(b.notes))
+    # (a note comes every ~1.4 s and lives a random 1.2-1.9 s: any one frame can
+    # fall in a gap between two, so look across the whole stretch)
+    assert seen and not b.resting                   # his idle notes, while he moves
+    b.clock.now = b._rest_at + 0.1
+    _settle(qapp, b, 15)
+    assert b.resting and not b._timer.isActive() and not b.notes
+    b.close()
+
+
+def test_a_sulking_bun_rests_with_his_foot_down(qapp, monkeypatch):
+    """The red card's Bun kicks at the ground over and over: after his 30 s he stops
+    between two kicks, the dust settled."""
+    from soundboard.ui.bun import bunnywidget as bw
+    b = _still_kind(qapp, monkeypatch, sad=1.0, sulk=True)
+    b.clock.now = b._rest_at + 0.1
+    _settle(qapp, b, 15)
+    assert b.resting and not b._timer.isActive() and not b.puffs
+    kick, u = bw.sulk_kick(b._still_at - b._t0)
+    assert kick == 0.0 and u >= 0.75
+    b.stir()                                         # a new problem: he sulks again
+    assert not b.resting and b._timer.isActive()
+    b.close()
+
+
+def test_the_store_and_oops_buns_rest_after_30_s(qapp):
+    from soundboard.ui.kit import oops
+    from soundboard.ui.store import storelook
+    bun = storelook.make_bun(72)
+    assert bun.rest_after_s == storelook.BUN_REST_S == 30.0
+    card = oops.OopsPanel()
+    assert card.bun.rest_after_s == oops.BUN_REST_S == 30.0
+    card.bun.resting = True
+    card.show_problem("Store's down", "try later")
+    assert not card.bun.resting                      # a new problem stirs him
+    bun.deleteLater()
+    card.deleteLater()
+
+
+def test_only_bun_himself_takes_clicks_and_shows_the_hand(qapp):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    b = BunnyWidget(height=130, pad=18, sad=0.6, lines=("play?",), joy_lines=("yay",))
+    b.resize(b.sizeHint())
+    b.show()
+    body = b._bun_rect()
+    beside = QPoint(round(body.left()) - 30, round(body.center().y()))   # the bubble's room
+    assert b.width() > 2 * body.width() and not b.on_bun(beside)
+    QTest.mouseMove(b, beside)
+    assert b.cursor().shape() != Qt.CursorShape.PointingHandCursor
+    QTest.mouseClick(b, Qt.MouseButton.LeftButton, pos=beside)
+    assert b._joy_at < 0                                 # nothing happened
+    on = body.center().toPoint()
+    QTest.mouseMove(b, on)
+    assert b.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    QTest.mouseClick(b, Qt.MouseButton.LeftButton, pos=on)
+    assert b._joy_at > 0                                 # he hops for joy
+    b.close()
+
+
+def test_a_click_hop_and_a_dance_hop_stay_inside_his_box(qapp):
+    from soundboard.ui.bun.bunny import ROOM_TOP, H
+    for kw in ({"joy_lines": ("yay",)}, {"dances": True}):
+        b = BunnyWidget(height=130, pad=16, **kw)
+        b.resize(b.sizeHint())
+        if "joy_lines" in kw:
+            b.cheer()
+            t0 = b._joy_at
+            hop = min(b.pose(t0 + i / 120)["dy"] for i in range(60))
+        else:
+            hop = -0.07 * 130
+        top = b._bun_rect().top() + hop - 2.2 - b.bun_h * ROOM_TOP / H   # (bob, ears, hat)
+        assert top >= 0, kw
+
+
+def test_hiphop_nod_stays_smooth_with_a_bass_note_between_beats(qapp, monkeypatch):
+    # a snap down on every beat and again on every bass note looked like headbanging
+    b, clock = _dance(monkeypatch, "hiphop")
+    song = b.groove
+    song.bpm, song.confidence = 105.0, 0.9
+    song.last_hit = lambda band, now: ((now - song.t0) % (30 / song.bpm), 0.9)   # 2 a beat
+    _beats(b, clock, 2.0)
+    dips = []
+    _beats(b, clock, 4.0, lambda: dips.append(b.pose()["dip"]))
+    assert max(dips) < 8                                       # a nod, not a bang
+    assert max(abs(x - y) for x, y in zip(dips, dips[1:])) < 1.6   # no snaps

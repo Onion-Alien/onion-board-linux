@@ -4,10 +4,10 @@ import numpy as np
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QWidget
 
-from soundboard.library import SoundMeta
-from soundboard.ui import dialogs
-from soundboard.ui.appspanel import AppRow
-from soundboard.ui.widgets import Meter
+from soundboard.sounds.library import SoundMeta
+from soundboard.ui.sounds import dialogs
+from soundboard.ui.apps.appspanel import AppRow
+from soundboard.ui.kit.widgets import Meter
 
 
 def windows_shown(qapp, build) -> list[str]:
@@ -42,4 +42,4 @@ def test_editing_a_loaded_sound_shows_its_trim_inside_the_dialog(qapp, monkeypat
     made = []
     assert windows_shown(qapp, lambda: made.append(dialogs.EffectsPanel(
         {}, SoundMeta(id="s1", name="Horn", file="")))) == []
-    assert made[0].trim.parent() is made[0]
+    assert made[0].trim.parent() is made[0].trim_page

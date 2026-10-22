@@ -1,0 +1,476 @@
+"""Is there a newer Onion Board, and installing it. The app asks the project's latest
+GitHub release every hour (Settings → Updates; on unless unticked), plus a "Check
+now" button.
+
+A release whose notes have a line starting "Urgent:" ("Urgent: fixes sounds cutting
+out") is an urgent fix: the app shows it as a banner across the window instead of only
+the small Update pill, and "Skip this version" doesn't hide it. A copy that missed an
+urgent fix gets the banner for whatever newer release it's offered (skipped_urgent),
+and that installs the newer one.
+
+Any other release settles for SETTLE_S (30 minutes) before the app offers it: a quick
+fix that follows it replaces it, so people get one prompt instead of two. While the
+newest one settles, nothing is offered (not an older one either: the newest comes a
+few minutes later), and the app asks again once it has settled (recheck_s) instead of
+waiting for its next hourly check. An urgent fix this copy missed isn't held back by
+a newer release settling. "Check now" always offers the newest.
+
+Found as the app starts (and *Install updates by themselves* is ticked, the default),
+a newer version installs itself: behind the loading screen, which shows the download's
+percentage, before the window opens (UpdateControl.update_at_start); if that check
+was too slow, in the window a few seconds later, unless a sound is playing or the
+window is in the tray (then it waits for *Restart to update*).
+Found later, it's only announced, and nothing is downloaded until the user presses
+*Update now*. Either way the release's OnionBoardSetup.exe is fetched from the
+project's own GitHub release, checked against the SHA-256 GitHub lists for it, and run
+silently over the installed copy (the app closes, the installer opens it again). A
+copy running from source is never updated: it only says what's new.
+The requests carry no data about the user beyond what any HTTPS request does (see
+SECURITY.md)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from soundboard import __version__
+from soundboard.online import net
+from soundboard.sounds.library import APP_DIR
+from soundboard.core import errors
+from soundboard.i18n import _
+
+log = logging.getLogger(__name__)
+
+REPO = "Onion-Alien/onion-board"
+API = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES = f"https://github.com/{REPO}/releases/latest"
+RECENT = f"https://api.github.com/repos/{REPO}/releases?per_page=10"
+ASSET = "OnionBoardSetup.exe"
+# the same file uploaded a second time for *Update now* to fetch, so GitHub's download
+# counts tell updates apart from downloads off the website; releases without it: ASSET
+UPDATE_ASSET = "OnionBoardSetup-update.exe"
+# the only place an installer is ever fetched from (GitHub then redirects to its CDN)
+DOWNLOADS = f"https://github.com/{REPO}/releases/download/"
+# ...or under the project's name before it was renamed (GitHub redirects the old one)
+OLD_DOWNLOADS = "https://github.com/Onion-Alien/onionboard/releases/download/"
+UPDATES_DIR = APP_DIR / "updates"
+INSTALL_LOG = UPDATES_DIR / "install.log"
+EVERY_S = 3600           # so a new version (or an urgent fix) reaches people within the hour
+SETTLE_S = 30 * 60       # how long any other release is out before it's offered
+LIMIT = 1 << 20          # the API's answer is a few KB
+MAX_SIZE = 400 << 20     # the installer is ~180 MB
+CHUNK = 1 << 20
+SHA_RE = re.compile(r"[0-9a-f]{64}")
+FEATURE = "app_update"   # its switch in Settings > Privacy & security (soundboard.online.net)
+# set by check(): the newest release is still settling, ask again in this many seconds
+# (the app's own timer only asks every EVERY_S); 0 = nothing to ask again for
+recheck_s = 0.0
+
+
+class UpdateError(Exception):
+    """An update that couldn't be downloaded: the message is shown to the user as is."""
+
+
+@dataclass
+class Release:
+    version: str      # "1.0.1"
+    url: str          # its page on GitHub
+    notes: str = ""   # the first lines of its description
+    asset_url: str = ""   # its OnionBoardSetup.exe; "" = nothing to install
+    sha256: str = ""      # that file's SHA-256 (lowercase hex), as GitHub lists it
+    size: int = 0
+    urgent: str = ""      # why it's an urgent fix (its "Urgent: …" line); "" = it isn't
+    published: float = 0.0   # when it came out (epoch seconds); 0 = unknown
+
+
+def parse_version(text: str) -> tuple[int, ...] | None:
+    """'v1.0.1' / '1.0.1' / 'Onion Board 1.2' -> (1, 0, 1); None if there's no version."""
+    m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", text or "")
+    if not m:
+        return None
+    return tuple(int(g or 0) for g in m.groups())
+
+
+def newer(latest: str, current: str = __version__) -> bool:
+    a, b = parse_version(latest), parse_version(current)
+    return a is not None and b is not None and a > b
+
+
+def _get(url: str, feature: str = FEATURE,
+         cancelled: Callable[[], bool] | None = None) -> dict:
+    """A GitHub API answer, for `feature` (this update check, or the add-ons'). A
+    `cancelled` that turns true while a gateway error waits for its retry stops it
+    there (UpdateError("cancelled"), as download() does)."""
+    headers = {
+        "User-Agent": "OnionBoard (update check)",   # no version: GitHub needs a name only
+        "Accept": "application/vnd.github+json"}
+    # A gateway can cache a failed release lookup. Retry once with a distinct URL,
+    # through the same connection and feature gate, before giving up.
+    for attempt in range(2):
+        target = url if attempt == 0 else url + ("&" if "?" in url else "?") + "retry=1"
+        req = urllib.request.Request(target, headers=headers)
+        try:
+            with net.urlopen(req, timeout=15, feature=feature) as r:
+                return json.loads(r.read(LIMIT).decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            e.close()
+            if attempt or e.code not in (502, 503, 504):
+                raise
+            if cancelled is not None and cancelled():
+                raise UpdateError(_("cancelled")) from e
+    raise AssertionError("release lookup exhausted without a result")
+
+
+def _installer(data: dict) -> tuple[str, str, int]:
+    """The release's installer for *Update now* (UPDATE_ASSET, else its
+    OnionBoardSetup.exe): (download link, SHA-256, size), or blanks when it has none
+    from this project, or no checksum to hold it to."""
+    return (find_asset(data, UPDATE_ASSET, (DOWNLOADS, OLD_DOWNLOADS))
+            if any(isinstance(a, dict) and a.get("name") == UPDATE_ASSET
+                   for a in data.get("assets") or [])
+            else find_asset(data, ASSET, (DOWNLOADS, OLD_DOWNLOADS)))
+
+
+def find_asset(data: dict, name: str, trusted: tuple[str, ...]) -> tuple[str, str, int]:
+    """A GitHub release's file called `name`: (download link, SHA-256, size), or
+    blanks when its link isn't under one of the `trusted` prefixes, or it has no
+    checksum to hold it to. The checksum is GitHub's own `digest` for the file;
+    releases made before GitHub listed one carry it in their notes ("SHA-256: `…`")."""
+    for a in data.get("assets") or []:
+        if not isinstance(a, dict) or a.get("name") != name:
+            continue
+        url = str(a.get("browser_download_url") or "")
+        if not url.startswith(trusted):
+            return "", "", 0
+        digest = str(a.get("digest") or "").lower()
+        sha = digest.removeprefix("sha256:") if digest.startswith("sha256:") else ""
+        if not SHA_RE.fullmatch(sha):
+            m = re.search(r"SHA-256:\W*([0-9a-fA-F]{64})\b", str(data.get("body") or ""))
+            sha = m.group(1).lower() if m else ""
+        if not sha:
+            return "", "", 0
+        size = a.get("size")
+        return url, sha, size if isinstance(size, int) and size > 0 else 0
+    return "", "", 0
+
+
+# "Urgent: …" at the start of a line, also as **Urgent:**, "> Urgent -", "- Urgent:"
+URGENT_RE = re.compile(r"^[\s>*_#-]*urgent[*_]*\s*[:\-–—]\s*(.+)$",
+                       re.IGNORECASE | re.MULTILINE)
+
+
+def urgent(body: str) -> str:
+    """The reason in a release's "Urgent: …" line, as plain text (Markdown marks taken
+    out, at most 160 characters), or "" when it has none: not an urgent fix."""
+    m = URGENT_RE.search(body.replace("\r\n", "\n"))
+    if not m:
+        return ""
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m.group(1))
+    text = re.sub(r"\*\*|__|`", "", text).strip(" *_")
+    return text if len(text) <= 160 else text[:159].rsplit(" ", 1)[0] + "…"
+
+
+def summary(body: str, limit: int = 420) -> str:
+    """The start of a release's notes as plain text for the dialog: Markdown marks
+    (**bold**, `code`, [links](…)) taken out, and whole paragraphs only, as many as
+    fit in `limit` characters (at least the first, cut at a sentence if it's long).
+    The "⬇ Download …" line for people on the release page is left out: it's for
+    installing, and the dialog is already updating."""
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", body.replace("\r\n", "\n"))
+    text = re.sub(r"\*\*|__|`", "", text)
+    paras = [" ".join(line.strip() for line in p.splitlines())
+             for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]
+    paras = [p for p in paras if not p.startswith("⬇")
+             and not URGENT_RE.match(p)]   # the banner says that one
+    out: list[str] = []
+    for p in paras:
+        if out and len("\n\n".join(out + [p])) > limit:
+            break
+        out.append(p)
+    first = out[0] if out else ""
+    if len(first) > limit:   # one long paragraph: end it at a sentence
+        cut = first[:limit]
+        end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        out[0] = cut[:end + 1] if end > 0 else cut.rsplit(" ", 1)[0] + "…"
+    return "\n\n".join(out)
+
+
+def _published(data: dict) -> float:
+    """A release's published_at ("2026-10-06T20:39:15Z") as epoch seconds; 0 if none."""
+    try:
+        return datetime.fromisoformat(
+            str(data.get("published_at") or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def settled(rel: Release, now: float | None = None) -> bool:
+    """Out long enough to offer: urgent fixes and releases of unknown age right away."""
+    return (bool(rel.urgent) or not rel.published
+            or (time.time() if now is None else now) - rel.published >= SETTLE_S)
+
+
+def settle_left(rel: Release, now: float | None = None) -> float:
+    """Seconds until `rel` has settled (0 once it has), plus a minute's margin so the
+    next check doesn't land just before it."""
+    if settled(rel, now):
+        return 0.0
+    return rel.published + SETTLE_S - (time.time() if now is None else now) + 60.0
+
+
+def latest() -> Release | None:
+    """The newest published release (drafts and pre-releases aren't 'latest')."""
+    return _release(_get(API))
+
+
+def _release(data: dict) -> Release | None:
+    tag = str(data.get("tag_name") or data.get("name") or "")
+    ver = parse_version(tag)
+    if ver is None:
+        return None
+    url = str(data.get("html_url") or RELEASES)
+    if not url.startswith("https://github.com/"):
+        url = RELEASES   # only ever open the project's own page
+    body = str(data.get("body") or "")
+    return Release(".".join(map(str, ver)), url, summary(body), *_installer(data),
+                   urgent=urgent(body), published=_published(data))
+
+
+def skipped_urgent(rel: Release) -> str:
+    """The "Urgent: …" reason of a release between this copy and `rel` (from the last
+    few), so an urgent fix still gets its banner when a normal release came out after
+    it; "" when none of them is urgent or GitHub can't be asked."""
+    try:
+        data = _get(RECENT)
+    except Exception as e:  # noqa: BLE001 - offline, rate-limited, GitHub down…
+        log.info("looking for a skipped urgent fix failed: %s", e)
+        return ""
+    for d in data if isinstance(data, list) else []:
+        if (isinstance(d, dict) and not d.get("draft") and not d.get("prerelease")
+                and (r := _release(d)) is not None and r.urgent and newer(r.version, __version__)
+                and not newer(r.version, rel.version)):
+            return r.urgent
+    return ""
+
+
+def check(cfg, force: bool = False, launch: bool = False) -> Release | None:
+    """A newer release than this one, or None. Without `force` it only asks if the
+    box is ticked, at most every EVERY_S (`launch`: the check as the app starts,
+    which always asks), and stays quiet about a version they
+    skipped (unless it's an urgent fix), or about one still settling (SETTLE_S).
+    Network errors are logged and read as 'nothing new'. Switched off in Settings >
+    Privacy & security, the daily check skips itself silently (a forced one raises
+    net.FeatureOff). Call off the UI thread."""
+    if not force and (not cfg.update_check or not net.allowed(FEATURE)
+                      or (not launch and time.time() - cfg.update_checked < EVERY_S)):
+        return None
+    global recheck_s
+    recheck_s = 0.0
+    try:
+        rel = latest()
+        if not force and rel is not None and newer(rel.version) and not settled(rel):
+            # an urgent fix this copy missed isn't held back by the newer one settling
+            rel.urgent = skipped_urgent(rel)
+            if not rel.urgent:
+                recheck_s = settle_left(rel)
+                log.info("%s is still settling: asking again in %.0f s", rel.version,
+                         recheck_s)
+                return None
+    except Exception as e:  # noqa: BLE001 - offline, rate-limited, GitHub down…
+        log.info("update check failed: %s", e)
+        if force:
+            raise
+        return None
+    cfg.update_checked = time.time()
+    if rel is None or not newer(rel.version):
+        return None
+    if not rel.urgent:
+        rel.urgent = skipped_urgent(rel)
+    if not force and rel.version == cfg.update_skip and not rel.urgent:
+        return None
+    log.info("a newer version is out: %s", rel.version)
+    return rel
+
+
+# --------------------------------------------------------------------------- installing
+
+def can_install() -> bool:
+    """Only the installed (frozen) app updates itself; from source it's `git pull`."""
+    return bool(getattr(sys, "frozen", False)) and sys.platform == "win32"
+
+
+def installer_path(rel: Release) -> Path:
+    return UPDATES_DIR / f"OnionBoardSetup-{rel.version}.exe"
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(CHUNK):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _open(url: str, feature: str = FEATURE):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "OnionBoard (update download)"})
+    return net.urlopen(req, timeout=30, feature=feature)
+
+
+def download(rel: Release, progress: Callable[[int, int], None] | None = None,
+             cancelled: Callable[[], bool] | None = None) -> Path:
+    """Fetch the release's installer into UPDATES_DIR and prove it's the file GitHub
+    lists (SHA-256); its path. `progress(done, total)` is called as it arrives. Raises
+    UpdateError with a message for the user. Call off the UI thread."""
+    if not rel.asset_url.startswith((DOWNLOADS, OLD_DOWNLOADS)) or not SHA_RE.fullmatch(rel.sha256):
+        raise UpdateError(_("this release has no installer the app can check, "
+                            "so it can only be downloaded from its page"))
+    dest = fetch(rel.asset_url, rel.sha256, installer_path(rel), (DOWNLOADS, OLD_DOWNLOADS),
+                 MAX_SIZE, "installer", rel.size, progress, cancelled)
+    log.info("downloaded update %s (SHA-256 checked)", rel.version)
+    return dest
+
+
+def fetch(url: str, sha256: str, dest: Path, trusted: tuple[str, ...], max_size: int,
+          what: str, size: int = 0, progress: Callable[[int, int], object] | None = None,
+          cancelled: Callable[[], bool] | None = None, feature: str = FEATURE) -> Path:
+    """Download a release file to `dest` (via dest + ".part", so a failed download
+    never leaves a half file under its name) and prove it's the one GitHub lists
+    (`sha256`); returns `dest`. Only from a link under `trusted`, only over HTTPS,
+    and never more than `max_size` bytes (`what` it is, for the message: "installer",
+    "add-on", or anything else for a plain file). A file
+    already there with the right checksum isn't fetched again. `feature` is whose
+    download it is (soundboard.online.net). Raises UpdateError with a message for the user.
+    Call off the UI thread."""
+    if what == "installer":
+        no_file = _("there's no installer here the app can check")
+        too_big = _("the download is far bigger than an installer")
+    elif what == "add-on":
+        no_file = _("there's no add-on here the app can check")
+        too_big = _("the download is far bigger than an add-on")
+    else:
+        no_file = _("there's no file here the app can check")
+        too_big = _("the download is far bigger than it should be")
+    if not url.startswith(trusted) or not SHA_RE.fullmatch(sha256):
+        raise UpdateError(no_file)
+    if dest.is_file() and _sha256(dest) == sha256:
+        return dest   # downloaded earlier, never used
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+
+    def check():
+        if cancelled is not None and cancelled():
+            raise UpdateError(_("cancelled"))
+        if not net.allowed(feature):   # switched off (or Offline) meanwhile
+            raise UpdateError(net.off_message(feature))
+
+    try:
+        with _open(url, feature) as r, open(part, "wb") as f:
+            if not r.geturl().startswith("https://"):
+                raise UpdateError(_("the download was redirected off HTTPS"))
+            got = net.read_capped(r, f, max_size, chunk=CHUNK, total=size,
+                                  progress=progress, check=check)
+        if got != sha256:
+            log.warning("%s: SHA-256 %s, expected %s", dest.name, got, sha256)
+            raise UpdateError(_("the downloaded file isn't the one GitHub lists "
+                                "(its checksum doesn't match), so it wasn't kept"))
+        os.replace(part, dest)
+    except UpdateError:
+        part.unlink(missing_ok=True)
+        raise
+    except net.TooBig:
+        part.unlink(missing_ok=True)
+        raise UpdateError(too_big) from None
+    except net.ProxyError as e:   # switched off / Offline / the connection changed: its
+        part.unlink(missing_ok=True)   # message already says so, in the user's words
+        raise UpdateError(str(e)) from e
+    except OSError as e:   # offline, disk full, connection dropped…
+        part.unlink(missing_ok=True)
+        raise UpdateError(_("the download failed ({error})", error=errors.plain(e))) from e
+    log.info("downloaded %s (%d bytes, SHA-256 checked)", dest.name, dest.stat().st_size)
+    return dest
+
+
+def installer_args(path: Path) -> list[str]:
+    """Run the installer over this copy with no questions, keeping the user's
+    shortcut choice but never the one-off extras (the virtual cable would ask Windows
+    for permission, live voice downloads ~300 MB; FFmpeg is skipped on /RELAUNCH), then
+    open the app again (/RELAUNCH, see installer/OnionBoard.iss)."""
+    return [str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+            "/MERGETASKS=!vbcable,!livevoice", "/RELAUNCH=1",
+            f"/LOG={INSTALL_LOG}"]
+
+
+def installer_env(env: dict[str, str] | None = None,
+                  bundle: str | None = None) -> dict[str, str]:
+    """This process's environment minus what the frozen app set up for itself:
+    PyInstaller's _PYI_* / _MEIPASS2 bookkeeping, and PATH / QT_PLUGIN_PATH /
+    QML2_IMPORT_PATH pointing into its own _internal folder (the PySide6 hook). The
+    installer passes its environment on to the app it reopens, and a new version
+    started with the old one's crashed on start. PYINSTALLER_RESET_ENVIRONMENT makes
+    any frozen program started from it begin afresh as well."""
+    env = dict(os.environ if env is None else env)
+    bundle = bundle if bundle is not None else getattr(sys, "_MEIPASS", None)
+    for k in list(env):
+        if k.upper().startswith("_PYI_") or k.upper() == "_MEIPASS2":
+            del env[k]
+    if bundle:
+        root = os.path.normcase(os.path.abspath(bundle))
+
+        def inside(p: str) -> bool:
+            p = os.path.normcase(os.path.abspath(p.strip('"'))) if p.strip() else ""
+            return bool(p) and (p == root or p.startswith(root + os.sep))
+        for k in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+            if k in env and inside(env[k].split(os.pathsep)[0]):
+                del env[k]
+        path_key = next((k for k in env if k.upper() == "PATH"), None)
+        if path_key:
+            env[path_key] = os.pathsep.join(
+                p for p in env[path_key].split(os.pathsep) if not inside(p))
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    # the app's relay (soundboard.online.net) closes with it: the user's own proxy settings
+    return net.own_env(env)
+
+
+def start_install(path: Path) -> None:
+    """Start the installer on its own; the caller then quits the app so it can
+    replace the files. Raises OSError if it couldn't be started."""
+    flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    subprocess.Popen(installer_args(path), creationflags=flags, close_fds=True,
+                     cwd=str(UPDATES_DIR), env=installer_env())
+    log.info("started the installer for the update: %s", path.name)
+
+
+def finished(pending: str, current: str = __version__) -> bool:
+    """After an update was started for version `pending`: did it land?"""
+    a, b = parse_version(pending), parse_version(current)
+    return a is not None and b is not None and b >= a
+
+
+def cleanup() -> None:
+    """Remove downloaded installers and add-on zips (and half-downloads), so updates
+    never pile up on the disk. An add-on zip is normally deleted once it's installed;
+    this catches one cut off by a crash or a closed app. One still running or still
+    being written is locked: it goes next time. install.log stays."""
+    for pattern in ("OnionBoardSetup-*", "*-module-*.zip", "*-module-*.zip.part"):
+        for p in UPDATES_DIR.glob(pattern):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+if sys.platform != "win32":   # Linux: the AppImage updates itself
+    from soundboard.linux.updates import *  # noqa: E402,F403

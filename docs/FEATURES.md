@@ -176,7 +176,7 @@ The full list. The [README](../README.md) has the short version and how to get s
 - **Triggers tab:** plays a sound when a picture shows up in your game: a
   game's "YOU DIED", a rare spawn, a queue popping. It's the
   [Onion Watch](https://github.com/Onion-Alien/onion-watch) add-on: the tab's
-  *Get Onion Watch* button downloads it from its GitHub release (checked against
+  *Add Onion Watch to this tab* button downloads it from its GitHub release (checked against
   the SHA-256 GitHub lists) and it appears right there, no restart. Pick the
   game's window (it's watched even while other windows cover it, and two copies of
   a game are told apart) or a screen, cut the thing to watch for straight out of
@@ -206,12 +206,11 @@ The full list. The [README](../README.md) has the short version and how to get s
   sound equally loud.
 - **7-band equalizer** on your voice, your sounds, or both, with presets.
 - **Test mode:** *Hear what they hear* plays your mic plus the sounds exactly as others
-  get them (a red banner shows while it's on).
-- **Connect your chat** (Setup tab): *Make it sound clean in Discord* (the Discord
-  settings that stop it chopping up your sounds, with a check that listens to what
-  Discord does to them), *Set up game voice chat*, *Zoom, Teams or a browser call*,
-  *Game has no microphone setting?*, and the *Step-by-step guide* with Bun (mic,
-  headphones, where your sounds go, then Discord). **Also play on** (Setup → Devices)
+  get them (its button stays lit while it's on).
+- **Connect your chat** (Setup tab): *Make it sound clean in Discord* (Bun sets Discord
+  up himself, see *Discord set-up* below), *Set up game voice chat*, *Zoom, Teams or a
+  browser call*, *Game has no microphone setting?*, and the *Step-by-step guide* with Bun
+  (your mic and headphones, where your sounds go, then Discord). **Also play on** (Setup → Devices)
   gives extra outputs a copy of what others hear, each with a − to remove it.
 - **Search the web for sounds** from the Sounds tab: Enter in *Search sounds* lists
   results (thumbnail, title, length) in place of the pads, from YouTube, YouTube
@@ -233,15 +232,17 @@ The full list. The [README](../README.md) has the short version and how to get s
   away, after a warning that it isn't approved yet. FFmpeg and
   Tor copies the app downloaded follow the app: an app update that names a newer
   version fetches it (checked against its SHA-256) at the next start.
-- **"Did you know?" tips:** after the setup guide, a short tip about one feature at
-  most once a day, with a *Show me* button that opens the right place. Never while a
-  game is up (the overlay open or a fullscreen program in front), each one only once;
-  *Show tips* in Settings → General turns them off.
 - **Discord check:** while it runs, Onion Board reads Discord's own voice settings
   and shows a bar across the window when one would cut your sounds out (Noise
   Suppression, the Studio profile on your mic, Echo Cancellation, automatic input
-  sensitivity, Advanced Voice Activity); *Fix Discord* opens the steps, each setting
-  with a ✓ or what to switch. With *Straight into my mic*, an app that opens your mic
+  sensitivity, Advanced Voice Activity); *Fix Discord* has Bun set it up.
+- **Discord set-up:** Bun saves how Discord is set for talking, then switches off what
+  chops up your sounds (Custom profile, noise suppression, echo cancellation, automatic
+  gain and sensitivity off). Discord has to be closed while he writes: if it's open, he
+  asks first, closes it, and opens it again on its voice settings. A copy of its settings
+  folder is kept first. *Put Discord back* (Settings → Audio → Mic effect) undoes it,
+  and *Put Discord back for talking on close* does it whenever Onion Board closes. On the
+  virtual cable you still pick *CABLE Output* as Discord's mic; its guide shows where. With *Straight into my mic*, an app that opens your mic
   in "raw" mode (and so skips your sounds) is named in a warning bar too.
 - **Your language:** Settings → Appearance → *Language* opens a searchable list of English
   and 32 other languages, each in its own name (Arabic right to left). Windows set to one of them
@@ -284,8 +285,10 @@ The full list. The [README](../README.md) has the short version and how to get s
   free. A cheap USB macro keypad works too: set its keys to F13–F24 (keys nothing
   else uses) and use those as hotkeys.
 - **Stream Deck and scripts (optional, off by default):** Settings → Remote →
-  *Remote control* lets programs on this PC play your sounds: a Stream Deck
-  (Bitfocus Companion, Touch Portal, its website buttons), AutoHotkey or a script.
+  *Remote control* lets programs on this PC play your sounds: a Stream Deck (with
+  the [Onion Board plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin), a *Play sound* key per sound
+  picked from a list, lit while it plays; or Bitfocus Companion, Touch Portal, website
+  buttons), AutoHotkey or a script.
   It only listens on this PC and needs the key shown there (*Copy an example link* gives a
   ready-made "play a random sound" link). Besides playing and stopping sounds it can
   mute you (a panic button), switch the voice changer on or straight to a voice,
@@ -293,7 +296,7 @@ The full list. The [README](../README.md) has the short version and how to get s
   a row, turn the mic and *Hear what they hear* on or off, change the volume and
   category, save the instant replay, change the live speed, pitch and effects,
   switch who's listening, run the radio, send a program from the Apps tab, put on one
-  of *My setups*, switch every hotkey off while you type, and take **chat commands**
+  of *My voice combos*, switch every hotkey off while you type, and take **chat commands**
   (`!sound`, `!random`, `!say`… with cooldowns and who may use each) and **alerts and
   donations** (follows, subs, bits, raids, tips, channel points, TikTok gifts) from
   Streamer.bot, Firebot, TikFinity and the like; `/api/help` lists it all and
@@ -345,6 +348,10 @@ Onion Board puts a small Windows audio effect on your mic (like Equalizer APO or
 Soundpad do). It hands Onion Board your clean voice, and puts back what you send:
 your processed voice plus your sounds, about 20 ms later. Close Onion Board and your
 mic is just your mic again.
+
+It works with Equalizer APO on the same mic, whichever went on first: your EQ still
+runs, Onion Board's sounds still get through, and taking either off leaves the other
+working.
 
 With the virtual cable:
 

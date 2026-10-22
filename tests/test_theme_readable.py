@@ -5,8 +5,8 @@ from PySide6.QtCore import QSize
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from soundboard import theme
-from soundboard.ui import icons
+from soundboard.ui.kit import theme
+from soundboard.ui.kit import icons
 
 PICKED = ("", "#ff0000", "#808080", "#ffff00", "#00aa55", "#3355ff", "#ffffff", "#000000")
 
@@ -121,8 +121,8 @@ def test_send_is_on_in_the_live_colour_not_recording_red():
 def test_source_details_follow_a_theme_switch_while_open(qapp):
     """Left open across Light -> Dark, the details kept Light's inner-area colour behind
     the missing picture and Light's dark icons on Open and Copy link."""
-    from soundboard.library import SoundMeta
-    from soundboard.ui import sourcedialog
+    from soundboard.sounds.library import SoundMeta
+    from soundboard.ui.sounds import sourcedialog
     src = dict(link="https://www.youtube.com/watch?v=dQw4w9WgXcQ", title="Song",
                channel="Someone", channel_link="https://www.youtube.com/@someone")
     app = qapp

@@ -1,21 +1,21 @@
 """Settings > Tabs: switching the Radio, Apps, Triggers, Voice and Store tabs off and on
-(Config.tabs_off, ui/taboff.py). A switched-off tab is hidden and never built."""
+(Config.tabs_off, ui/window/taboff.py). A switched-off tab is hidden and never built."""
 import pytest
 from conftest import process_events
 from PySide6.QtCore import QPoint, Qt
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
-from soundboard import remote
-from soundboard.library import Config, clean_setting
-from soundboard.settings import SettingsDialog
-from soundboard.ui import mainwindow as main
-from soundboard.ui import taboff
-from soundboard.ui.appspanel import AppsTab
-from soundboard.ui.radiopanel import RadioTab
-from soundboard.ui.storetab import StoreTab
-from soundboard.ui.tabcontrol import TAB_INDEX, TABS
-from soundboard.ui.triggerstab import TriggersTab
-from soundboard.ui.voicepanel import VoicePanel
+from soundboard.control import remote
+from soundboard.sounds.library import Config, clean_setting
+from soundboard.ui.settings.settings import SettingsDialog
+from soundboard.ui.window import mainwindow as main
+from soundboard.ui.window import taboff
+from soundboard.ui.apps.appspanel import AppsTab
+from soundboard.ui.radio.radiopanel import RadioTab
+from soundboard.ui.store.storetab import StoreTab
+from soundboard.ui.window.tabcontrol import TAB_INDEX, TABS
+from soundboard.ui.triggers.triggerstab import TriggersTab
+from soundboard.ui.voice.voicepanel import VoicePanel
 
 REAL = {"radio": RadioTab, "apps": AppsTab, "triggers": TriggersTab, "voice": VoicePanel,
         "store": StoreTab}
@@ -83,7 +83,8 @@ def test_a_switched_off_tab_is_never_built(qapp, app_dir, monkeypatch):
     """Off from the last run: the real tab's class isn't even called."""
     from PySide6.QtCore import QEvent
 
-    from soundboard import engine, winkeys
+    from soundboard.audio import engine
+    from soundboard.control import winkeys
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
         monkeypatch.setattr(engine.Engine, name, lambda self, n: None)
     monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)
@@ -197,7 +198,7 @@ def test_a_long_voice_job_finishing_after_the_tab_is_off(window, qapp, monkeypat
     report when it finishes."""
     import threading
 
-    from soundboard import aiaddon, modules
+    from soundboard.addons import aiaddon, modules
     from soundboard.speech import translation
     go = threading.Event()
     started = []
@@ -234,7 +235,8 @@ def test_an_ai_voices_download_that_fails_is_said_not_reported(window, qapp, mon
     saved as a crash report (2.0.2's error at updates.py:376)."""
     import threading
 
-    from soundboard import aiaddon, applog, updates
+    from soundboard.addons import aiaddon
+    from soundboard.core import applog, updates
     reported, ran = [], []
 
     def offline(*_a, **_k):
@@ -252,7 +254,7 @@ def test_an_ai_voices_download_that_fails_is_said_not_reported(window, qapp, mon
 def test_onion_watch_download_finishing_after_the_tab_is_off(window, qapp, monkeypatch):
     import threading
 
-    from soundboard import watchaddon
+    from soundboard.addons import watchaddon
     go, started = threading.Event(), []
 
     def slow(cancelled=None):
@@ -343,7 +345,7 @@ def fake_watch(app_dir, request):
     from test_triggers_module import make_module
     from test_triggerstab import PANEL
 
-    from soundboard import modules
+    from soundboard.addons import modules
     name = f"fakewatch_tabs_{abs(hash(request.node.name)) % 10**8}"
     make_module(app_dir / "modules" / "onion-watch", package=name, board=PANEL)
     yield name
@@ -357,11 +359,11 @@ def test_off_on_cycles_leave_nothing_behind(window, qapp, fake_watch):
 
     from PySide6.QtWidgets import QApplication
 
-    from soundboard import net
-    from soundboard.ui.aivoicepanel import AiVoicePanel
-    from soundboard.ui.radiopanel import RadioOff
-    from soundboard.ui.triggershost import BoardHost
-    from soundboard.ui.voicepanel import SpeechPanel
+    from soundboard.online import net
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
+    from soundboard.ui.radio.radiopanel import RadioOff
+    from soundboard.ui.triggers.triggershost import BoardHost
+    from soundboard.ui.voice.voicepanel import SpeechPanel
     from soundboard.voicefx import VoiceChain
     w = window
     counted = (*REAL.values(), BoardHost, VoiceChain, SpeechPanel, AiVoicePanel,
@@ -445,7 +447,8 @@ def test_the_onion_watch_nudge_is_hooked_once(window, monkeypatch):
 def test_off_from_the_start_then_on_and_off_again(qapp, app_dir, monkeypatch, fake_watch):
     from PySide6.QtCore import QEvent
 
-    from soundboard import engine, winkeys
+    from soundboard.audio import engine
+    from soundboard.control import winkeys
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
         monkeypatch.setattr(engine.Engine, name, lambda self, n: None)
     monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)
@@ -523,7 +526,7 @@ def test_right_click_hides_a_tab_and_more_tabs_brings_it_back(window, monkeypatc
 
 
 def test_more_tabs_counts_opened_added_and_closed(window, qapp, monkeypatch):
-    from soundboard import usage
+    from soundboard.core import usage
     w = window
     seen = []
     monkeypatch.setattr(usage, "used", seen.append)
@@ -537,7 +540,7 @@ def test_more_tabs_counts_opened_added_and_closed(window, qapp, monkeypatch):
     seen.clear()
     menu.aboutToShow.emit()                  # a card picked: the menu hides first
     menu.aboutToHide.emit()
-    from soundboard.ui.moretabs import TabCard
+    from soundboard.ui.window.moretabs import TabCard
     [c for c in menu.findChildren(TabCard)][0].picked.emit()
     process_events(qapp, lambda: False, timeout=0.2)   # the closed check runs, and passes
     assert seen == ["more-tabs-opened", "more-tabs-added-radio"] and w.tabctl.tab_on("radio")
@@ -549,7 +552,7 @@ def test_more_tabs_counts_opened_added_and_closed(window, qapp, monkeypatch):
 def test_more_tabs_menu_opens_clear_of_its_button(window, qapp):
     """+ More tabs' menu opens beside the button on the rail, a few px clear of it, not
     down over the tabs (and with no menu arrow's room, the + is centred like the rest)."""
-    from soundboard.ui import moretabs
+    from soundboard.ui.window import moretabs
     w = window
     w.rail.set_open(False)   # the offscreen screen is small: room for the menu beside
     w.show()

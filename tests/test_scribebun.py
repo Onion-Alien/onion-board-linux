@@ -3,7 +3,7 @@ different one each download."""
 import pytest
 from PySide6.QtWidgets import QLabel
 
-from soundboard.ui import scribebun as sb
+from soundboard.ui.bun import scribebun as sb
 
 
 def test_enough_pieces_and_all_parse_and_fit():
@@ -75,7 +75,7 @@ def test_download_bar_first_line_lines_up(qapp):
     from PySide6.QtCore import QPoint
     from PySide6.QtGui import QFontMetricsF
 
-    from soundboard.ui.downloadbar import DownloadBar
+    from soundboard.ui.window.downloadbar import DownloadBar
     for mini in (False, True):
         bar = DownloadBar()
         bar.set_mini(mini)
@@ -126,8 +126,8 @@ def _rows(bar):
 def test_download_bar_gradient_follows_how_it_ended(qapp):
     """The banner's gradient: tinted green when added, red when it failed, back to the
     accent for the next pick; the outlined theme keeps it flat."""
-    from soundboard import theme
-    from soundboard.ui.downloadbar import DownloadBar
+    from soundboard.ui.kit import theme
+    from soundboard.ui.window.downloadbar import DownloadBar
     was = theme.current_name
     try:
         theme.apply(qapp, "Dark")
@@ -154,7 +154,7 @@ def test_download_bar_gradient_follows_how_it_ended(qapp):
 
 
 def test_download_bar_flags_how_it_ended(qapp):
-    from soundboard.ui.downloadbar import DownloadBar
+    from soundboard.ui.window.downloadbar import DownloadBar
     bar = DownloadBar()
     bar.resize(900, 80)
     for ok in (True, False):
@@ -184,7 +184,7 @@ def test_download_bar_flags_how_it_ended(qapp):
 
 
 def test_download_bar_waits_for_the_flash_then_moves_up(qapp):
-    from soundboard.ui.downloadbar import DownloadBar
+    from soundboard.ui.window.downloadbar import DownloadBar
     bar = DownloadBar()
     bar.resize(900, 80)
     a, b, c = (f"https://www.youtube.com/watch?v={x}" for x in "abc")
@@ -210,7 +210,7 @@ def test_download_bar_waits_for_the_flash_then_moves_up(qapp):
 def test_download_bar_last_pick_stays_ended_after_a_late_update(qapp, ok):
     """The last of three picks: once it shows ✓ (or ✗), a late "processing" or
     progress for it can't put it back to busy, and the banner still goes away."""
-    from soundboard.ui.downloadbar import DownloadBar
+    from soundboard.ui.window.downloadbar import DownloadBar
     bar = DownloadBar()
     bar.resize(900, 80)
     a, b, c = (f"https://www.youtube.com/watch?v={x}" for x in "abc")
@@ -246,7 +246,7 @@ def test_download_bar_last_pick_stays_ended_after_a_late_update(qapp, ok):
 
 
 def test_download_bar_failures_wait_for_retry(qapp):
-    from soundboard.ui.downloadbar import DownloadBar
+    from soundboard.ui.window.downloadbar import DownloadBar
     bar = DownloadBar()
     bar.resize(900, 80)
     asked = []
@@ -284,7 +284,7 @@ def test_download_bar_failures_wait_for_retry(qapp):
 
 
 def test_download_bar_cancel_is_not_a_failure(qapp):
-    from soundboard.ui.downloadbar import DownloadBar
+    from soundboard.ui.window.downloadbar import DownloadBar
     bar = DownloadBar()
     bar.resize(900, 80)
     a = "https://www.youtube.com/watch?v=a"
@@ -301,7 +301,7 @@ def test_download_bar_cancel_is_not_a_failure(qapp):
 
 
 def test_download_bar_in_a_narrow_window_drops_what_it_can(qapp):
-    from soundboard.ui.downloadbar import BAR_MIN_W, ROW_THUMB, THUMB_W, DownloadBar
+    from soundboard.ui.window.downloadbar import BAR_MIN_W, ROW_THUMB, THUMB_W, DownloadBar
     bar = DownloadBar()
     links = [f"https://www.youtube.com/watch?v={c}" for c in "abc"]
     bar.set_active(links[0], "A song with a long name", "add", None, "Someone", 90)
@@ -327,9 +327,9 @@ def test_download_bar_in_a_narrow_window_drops_what_it_can(qapp):
 
 
 def test_download_bar_folds_for_room(qapp):
-    """The window's fitter folds the list to its running row, then to its summary
-    line (with a thin bar), and opens it again: three states, no squashed steps."""
-    from soundboard.ui.downloadbar import DownloadBar
+    """Short of room the list folds to its running row, then to its summary line (with
+    a thin bar), and opens it again: three states, no squashed steps."""
+    from soundboard.ui.window.downloadbar import DownloadBar
     bar = DownloadBar()
     links = [f"https://www.youtube.com/watch?v={c}" for c in "abc"]
     bar.set_active(links[0], "One", "add", None)
@@ -337,17 +337,15 @@ def test_download_bar_folds_for_room(qapp):
     bar.set_progress(links[0], 0.4)
     bar.show()
     qapp.processEvents()
-    rows, line = (step[2] for step in bar.fit_steps())
     assert bar.scroll_area.isVisibleTo(bar) and bar.btn_min.isVisibleTo(bar)
-    rows(True)
+    bar._set_room("row")
     assert bar.cur_row.isVisibleTo(bar) and not bar.scroll_area.isVisibleTo(bar)
-    line(True)
+    bar._set_room("line")
     assert not bar.panel.isVisibleTo(bar) and bar.s_bar.isVisibleTo(bar)
     # the whole list's bar: 1 of 3 picks running, 39% of the way (jobprogress)
     assert bar.s_text.text() == f"{bar.progress_frac / 3 * 100:.0f}%" == "13%"
     assert not bar.btn_min.isVisibleTo(bar)   # it can't open: no button for it
-    line(False)
-    rows(False)
+    bar._set_room("open")
     assert bar.scroll_area.isVisibleTo(bar) and bar.s_bar.isVisibleTo(bar)   # open too
     bar.close()
 
@@ -355,8 +353,8 @@ def test_download_bar_folds_for_room(qapp):
 def test_download_bar_glow_follows_the_theme(qapp):
     """Full accent glow only where the theme's cards are its accent's colour; half
     elsewhere, and always half for the green and red endings."""
-    from soundboard import theme
-    from soundboard.ui import downloadbar as db
+    from soundboard.ui.kit import theme
+    from soundboard.ui.window import downloadbar as db
     was = theme.current_name
     try:
         for name, full in (("Lava", True), ("Ocean", True), ("Dark", False),
@@ -374,7 +372,7 @@ def test_tab_leaves_the_network_activity_table(qapp):
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QLineEdit, QTableWidgetItem, QVBoxLayout, QWidget
 
-    from soundboard.ui.netactivity import ActivityTable
+    from soundboard.ui.settings.netactivity import ActivityTable
     host = QWidget()
     lay = QVBoxLayout(host)
     table = ActivityTable(["a", "b", "c", "d", "e", "f"], 1)
@@ -395,7 +393,7 @@ def test_tab_leaves_the_network_activity_table(qapp):
 
 
 def test_bun_stays_after_a_download_and_unrolls_for_the_next(qapp):
-    from soundboard.ui.scribebun import HOP_S, OPEN_S, ScribeBunny
+    from soundboard.ui.bun.scribebun import HOP_S, OPEN_S, ScribeBunny
     b = ScribeBunny()
     b.reset()
     b.finish(True)

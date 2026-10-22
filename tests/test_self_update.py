@@ -5,8 +5,9 @@ import pytest
 from PySide6.QtWidgets import QMessageBox
 
 from conftest import process_events
-from soundboard.ui import toast
-from soundboard import __version__, updates
+from soundboard.ui.kit import toast
+from soundboard import __version__
+from soundboard.core import updates
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
 
@@ -70,7 +71,7 @@ def test_update_now_downloads_then_restarts_into_the_installer(window, boxes, qa
 
 def _launch_check(window, qapp, monkeypatch, rel):
     """The check as the app starts (check_updates(launch=True)) finding `rel`."""
-    from soundboard import watchaddon
+    from soundboard.addons import watchaddon
     monkeypatch.setattr(updates, "check", lambda cfg, force=False, launch=False: rel)
     monkeypatch.setattr(watchaddon, "check_update", lambda: None)
     window.updctl.check_updates(launch=True)
@@ -128,7 +129,7 @@ def test_unticked_or_found_later_it_only_offers(window, boxes, qapp, monkeypatch
 
 def test_found_behind_the_loading_screen_it_installs_before_the_window(
         window, boxes, qapp, monkeypatch, installer):
-    from soundboard.ui import splash
+    from soundboard.ui.bun import splash
     said = []
     monkeypatch.setattr(splash, "set_status", lambda text="", progress=None:
                         said.append((text, progress)))
@@ -148,7 +149,7 @@ def test_found_behind_the_loading_screen_it_installs_before_the_window(
 
 def _closing_marks(monkeypatch):
     """exitwatch's "an installer closes the app" mark, as calls: "closing" / "staying"."""
-    from soundboard import exitwatch
+    from soundboard.core import exitwatch
     marks = []
     monkeypatch.setattr(exitwatch, "closed_by_windows", lambda: marks.append("closing"))
     monkeypatch.setattr(exitwatch, "staying", lambda: marks.append("staying"), raising=False)
@@ -210,7 +211,8 @@ def test_behind_the_loading_screen_the_mark_comes_first(window, boxes, qapp, mon
 
 def test_nothing_new_or_slow_the_app_opens_as_usual(window, qapp, monkeypatch, installer):
     import threading
-    from soundboard.ui import splash, updatecontrol
+    from soundboard.ui.bun import splash
+    from soundboard.ui.window import updatecontrol
     said = []
     monkeypatch.setattr(splash, "set_status", lambda text="", progress=None:
                         said.append(text))
@@ -246,7 +248,7 @@ def test_unticked_nothing_is_asked_at_start(window, monkeypatch, installer):
 
 
 def test_the_loading_screen_says_updated_after_an_update():
-    from soundboard.ui import splash
+    from soundboard.ui.bun import splash
     splash._updated(__version__)
     assert splash._status == f"Updated to {__version__}"
     splash.set_status()
@@ -354,7 +356,7 @@ def test_cancel_stops_the_download(window, boxes, qapp, monkeypatch):
 
 
 def test_shut_the_update_is_one_rail_button(window, boxes):
-    from soundboard.ui import sidebar
+    from soundboard.ui.window import sidebar
     window.resize(1180, 720)
     window.show()
     window.updctl._on_update(_rel(), "", False)
@@ -427,7 +429,7 @@ def test_an_urgent_fix_gets_a_banner_and_no_skip(window, boxes, qapp, monkeypatc
 
 def test_hiding_the_banner_lasts_until_the_next_start(window, boxes):
     window.updctl._on_update(_urgent(), "", False)
-    window.urgent_bar.findChild(type(window.urgent_btn), "urgenthide").click()
+    window.urgent_bar.close_btn.click()
     assert window.urgent_bar.isHidden()
     window.updctl._on_update(_urgent(), "", False)          # found again 6 hours later
     assert window.urgent_bar.isHidden()
@@ -435,7 +437,7 @@ def test_hiding_the_banner_lasts_until_the_next_start(window, boxes):
 
 
 def test_an_urgent_onion_watch_fix_gets_the_banner_on_its_tab_only(window, monkeypatch):
-    from soundboard import watchaddon
+    from soundboard.addons import watchaddon
     calls = []
     monkeypatch.setattr(window.triggers, "offer_update", lambda o: calls.append(o))
     window.tabs.setCurrentIndex(0)                   # the Sounds tab

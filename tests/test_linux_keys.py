@@ -80,14 +80,14 @@ class _NoMidi:
 
 
 def test_winkeys_is_the_linux_version():
-    from soundboard import winkeys
+    from soundboard.control import winkeys
     from soundboard.linux import keys
     assert winkeys.Hotkeys is keys.Hotkeys
     assert winkeys.parse("ctrl+alt+s") == (0x3, 0x53)   # the portable parts stay
 
 
 def test_vk_keysym_round_trip():
-    from soundboard import winkeys
+    from soundboard.control import winkeys
     from soundboard.linux import x11
     for name, vk in winkeys.VK.items():
         ks = x11.vk_to_keysym(vk)
@@ -96,7 +96,7 @@ def test_vk_keysym_round_trip():
 
 
 def test_hotkey_fires_and_releases(qapp, xserver):
-    from soundboard import winkeys
+    from soundboard.control import winkeys
     hk = winkeys.Hotkeys(_NoMidi())
     assert hk.alive
     got = []
@@ -130,7 +130,7 @@ def test_hotkey_fires_and_releases(qapp, xserver):
 
 
 def test_combo_another_program_holds_is_reported(qapp, xserver):
-    from soundboard import winkeys
+    from soundboard.control import winkeys
     first = winkeys.Hotkeys(_NoMidi())
     second = winkeys.Hotkeys(_NoMidi())
     f1, f2 = [], []
@@ -149,7 +149,7 @@ def test_wayland_with_no_portal_grabs_x11_keys_and_says_so(qapp, xserver, monkey
                                                            tmp_path):
     # Sway / older GNOME: XWayland but no GlobalShortcuts portal; the X11 grabs only
     # see keys while an X11 window (a game under XWayland) is in front
-    from soundboard import winkeys
+    from soundboard.control import winkeys
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-test")
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={tmp_path}/no-bus")
     hk = winkeys.Hotkeys(_NoMidi())
@@ -160,7 +160,7 @@ def test_wayland_with_no_portal_grabs_x11_keys_and_says_so(qapp, xserver, monkey
 
 
 def test_no_display_means_keys_fail_but_midi_works(qapp, monkeypatch):
-    from soundboard import winkeys
+    from soundboard.control import winkeys
     from soundboard.linux import x11
     monkeypatch.setattr(x11, "available", lambda: False)
     hk = winkeys.Hotkeys(_NoMidi())
@@ -175,7 +175,7 @@ def test_no_display_means_keys_fail_but_midi_works(qapp, monkeypatch):
 
 
 def test_event_vk_uses_the_unshifted_key(qapp, xserver):
-    from soundboard import winkeys
+    from soundboard.control import winkeys
     from soundboard.linux import keys
 
     class E:
@@ -210,7 +210,7 @@ def test_the_x_server_going_away_doesnt_end_the_app(qapp, tmp_path):
         os.environ["DISPLAY"] = f":{{n}}"
         from PySide6.QtWidgets import QApplication
         app = QApplication([])
-        from soundboard import winkeys
+        from soundboard.control import winkeys
         hk = winkeys.Hotkeys()
         hk.register({{"f9": "x"}})
         winkeys.is_down(0x41)            # the shared connection too

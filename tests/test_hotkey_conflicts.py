@@ -3,11 +3,11 @@ keys and the keyboard layout under the default overlay key. Headless (the real
 MainWindow on Qt's offscreen platform, no hotkeys registered)."""
 from test_mainwindow import window  # noqa: F401  (the real MainWindow fixture)
 
-from soundboard import winkeys
-from soundboard.library import Config
-from soundboard.ui import hotkeycontrol, tickcontrol
-from soundboard.ui import mainwindow as main
-from soundboard.ui.dialogs import TabHelpPopup
+from soundboard.control import winkeys
+from soundboard.sounds.library import Config
+from soundboard.ui.window import hotkeycontrol, tickcontrol
+from soundboard.ui.window import mainwindow as main
+from soundboard.ui.sounds.dialogs import TabHelpPopup
 
 
 def registered(window, monkeypatch):  # noqa: F811
@@ -96,7 +96,7 @@ def test_a_sound_brought_back_gives_up_a_key_an_action_took_meanwhile(window, qa
     the pad comes back without it, rather than showing a key that never plays it."""
     from conftest import process_events
 
-    from soundboard import trash
+    from soundboard.core import trash
     assert process_events(qapp, lambda: all(m.id in window.audio for m in window.cfg.sounds))
     for sid, done in (("s0", window.rmctl.undo_remove), ("s1", None)):
         window.meta(sid).hotkey = "f9"
@@ -151,6 +151,13 @@ def test_tab_explanations_are_in_each_tabs_right_click_menu(window, monkeypatch)
         assert shown[-1] == title
 
 
+def test_every_tab_has_an_about_this_tab(window):  # noqa: F811
+    """Community's right-click had no About this tab: every other tab did."""
+    for i in range(window.tabs.count()):
+        menu = window.tabctl.tab_menu(i)
+        assert menu.actions()[0].text() == "About this tab", window.tabs.widget(i)
+
+
 def test_auto_ptt_goes_down_with_the_sound_not_on_the_next_tick(window, qapp, monkeypatch):  # noqa: F811
     """Minimised, the tick runs every TICK_IDLE_MS: pressing the game's PTT key there
     let the start of every sound out before the key was held (a game that only sends
@@ -171,3 +178,32 @@ def test_auto_ptt_goes_down_with_the_sound_not_on_the_next_tick(window, qapp, mo
     monkeypatch.setattr(window.engine, "main_stream", _Out())
     window.playctl.play("s0")
     assert keys == [("press", "v")] and window._ptt_held == "v"
+
+
+def test_the_overlay_page_names_its_hotkey(window, qapp):  # noqa: F811
+    """Settings > Overlay is built after Hotkeys: its hotkey button still says the key
+    (it was blank)."""
+    from soundboard.ui.settings.keys import pretty_key
+    window.cfg.overlay_hotkey = "alt+`"
+    d = window.setctl.open_settings("hotkeys")
+    d.show_page("overlay")
+    qapp.processEvents()
+    buttons = d.hk_buttons["overlay_hotkey"]
+    assert buttons and all(b.text() == pretty_key("alt+`") for b in buttons)
+
+
+def test_narrow_hotkey_rows_put_the_key_under_the_words(window, qapp):  # noqa: F811
+    """Settings > Hotkeys in a narrow window: each key button goes under its words (beside
+    them, the words got a word a line); wide, back beside them."""
+    from PySide6.QtWidgets import QApplication
+    window.show()
+    d = window.setctl.open_settings("hotkeys")
+    b = d.hk_buttons["stop_hotkey"][0] if "stop_hotkey" in d.hk_buttons \
+        else next(iter(d.hk_buttons.values()))[0]
+    for width, under in ((440, True), (1280, False)):
+        window.resize(width, 700)
+        for _ in range(20):
+            QApplication.processEvents()
+        row = b.parentWidget()
+        words = row.layout().itemAt(0).layout().itemAt(0).widget()
+        assert (b.y() > words.y() + words.height() - 1) == under, width

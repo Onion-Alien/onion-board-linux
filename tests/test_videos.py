@@ -12,9 +12,11 @@ from PySide6.QtCore import QEvent
 from PySide6.QtMultimedia import QMediaPlayer
 
 from conftest import process_events
-from soundboard import engine, library, videos, winkeys
-from soundboard.library import SR, Config, SoundMeta
-from soundboard.ui.videowindow import VideoWindow
+from soundboard.audio import engine
+from soundboard.sounds import library, videos
+from soundboard.control import winkeys
+from soundboard.sounds.library import SR, Config, SoundMeta
+from soundboard.ui.sounds.videowindow import VideoWindow
 
 
 def _video(path):
@@ -142,7 +144,7 @@ def _close(qapp, w):
 
 @pytest.fixture
 def window(qapp, app_dir, monkeypatch):
-    from soundboard.ui import mainwindow as main
+    from soundboard.ui.window import mainwindow as main
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
         monkeypatch.setattr(engine.Engine, name, lambda self, n, _k=name: None)
     monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)
@@ -198,7 +200,7 @@ def test_a_build_without_qt_video_still_starts_and_just_hides_the_button(window,
     real = builtins.__import__
 
     def no_video(name, *a, **k):
-        if name == "soundboard.ui.videowindow":
+        if name == "soundboard.ui.sounds.videowindow":
             raise ImportError("No module named 'PySide6.QtMultimediaWidgets'")
         return real(name, *a, **k)
 

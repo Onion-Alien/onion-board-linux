@@ -123,7 +123,7 @@ class EspeakTTS:
                     self._load()
                     self.error = ""
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
-                    from soundboard import errors
+                    from soundboard.core import errors
                     self.error = errors.plain(e)
                     log.warning("text-to-speech unavailable: %s", e)
             return self.voices

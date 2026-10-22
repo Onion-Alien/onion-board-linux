@@ -1,7 +1,7 @@
-"""Straight into my mic (soundboard.directmic + native/directmic/obmic.cpp).
+"""Straight into my mic (soundboard.mic.directmic + native/directmic/obmic.cpp).
 
 The end-to-end tests run the real mic effect DLL in testhost.exe (built by
-scripts/build_directmic.py --testhost), which loads it the way Windows' audio engine
+scripts/directmic/build_directmic.py --testhost), which loads it the way Windows' audio engine
 does; they're skipped when it isn't built. Nothing touches the PC's audio devices.
 """
 from __future__ import annotations
@@ -17,8 +17,8 @@ import numpy as np
 import pytest
 
 from conftest import own_module, real_pc_timing, said
-from soundboard.ui import toast
-from soundboard import directmic as dm
+from soundboard.ui.kit import toast
+from soundboard.mic import directmic as dm
 from test_mainwindow import window  # noqa: F401  (fixture)
 
 _REAL_ELEVATED = dm._elevated   # (before the conftest guard replaces it)
@@ -26,6 +26,13 @@ _REAL_ELEVATED = dm._elevated   # (before the conftest guard replaces it)
 BUILD = Path(__file__).resolve().parent.parent / "build" / "directmic"
 HOST = BUILD / "testhost.exe"
 DLL = BUILD / "obmic.dll"
+
+
+@pytest.fixture(autouse=True)
+def _no_windows_mics(monkeypatch):
+    """mic_lookup's last try asks Windows for its mics: none here (the tests' made-up
+    mics would otherwise meet this PC's real ones)."""
+    monkeypatch.setattr(dm, "_windows_mics", lambda: [])
 
 
 @pytest.fixture
@@ -148,6 +155,17 @@ def test_make_ring_replaces_an_old_layout(tmp_path):
     assert dm.make_ring(p)
     dm.RingWriter(p).close()
     assert not dm.make_ring(tmp_path / "no" / "such" / "dir" / "ring2.bin")
+
+
+def test_make_ring_logs_a_missing_folder_once(tmp_path, caplog):
+    """The folder gone (a broken uninstall): status() asks every few seconds, and each
+    ask logged a whole traceback (hundreds an hour). Once in full, then a short line."""
+    p = tmp_path / "gone" / "ring2.bin"
+    with caplog.at_level("DEBUG", logger=dm.__name__):
+        for _ in range(5):
+            assert not dm.make_ring(p)
+    assert sum(r.exc_info is not None for r in caplog.records) == 1
+    assert len(caplog.records) == 5
 
 
 def test_make_ring_ok_while_a_board_writes(tmp_path):
@@ -564,6 +582,71 @@ def test_an_old_silent_note_is_no_retry(fake_reg, monkeypatch, tmp_path):
     assert len([c for c in calls if c[0] is False]) == 1   # silent before: left alone
 
 
+EAPO_POST = dm.EAPO_CLSIDS[1]
+
+
+@pytest.fixture
+def eapo(fake_reg, monkeypatch):
+    """Equalizer APO's notes for the test mic ({name: value}), read and written the way
+    directmic does."""
+    notes = {}
+    monkeypatch.setattr(dm, "eapo_runs_us",
+                        lambda guid: [n for n, v in notes.items() if dm._is_ours(v)])
+
+    def hand_back(guid, original):
+        names = dm.eapo_runs_us(guid)
+        for n in names:
+            notes[n] = original or (dm.EAPO_NONE if n.startswith("{") else "")
+        return bool(names)
+    monkeypatch.setattr(dm, "_eapo_hand_back", hand_back)
+    return notes
+
+
+def _eapo_takes_the_slot(reg, notes, pid=7):
+    """What Equalizer APO's set-up does to a mic: notes the slot's effect, takes it."""
+    fx = reg.keys[FXKEY.lower()]
+    notes[dm.FX % pid] = notes["PostMixChild"] = fx[dm.FX % pid][0]
+    fx[dm.FX % pid] = (EAPO_POST, SZ)
+
+
+def test_equalizer_apo_already_on_the_mic_runs_first(fake_reg, eapo):
+    _mic(fake_reg, {dm.FX % 7: (EAPO_POST, SZ), dm.MODES_KEY % 7: ([dm.MODE_DEFAULT], MULTI)})
+    eapo.update({dm.FX % 7: "{E}", "PostMixChild": "{E}"})
+    before = fake_reg.mics()
+    dm._install_endpoint(GUID, None)
+    state = fake_reg.keys[rf"{dm.ENDPOINTS_KEY}\{GUID}".lower()]
+    assert state["Original"][0] == EAPO_POST and _all_ours(fake_reg)
+    dm._uninstall_endpoint(GUID)
+    assert fake_reg.mics() == before and eapo == {dm.FX % 7: "{E}", "PostMixChild": "{E}"}
+
+
+def test_equalizer_apo_put_on_after_it_is_never_wrapped_back(fake_reg, eapo):
+    """Equalizer APO set up on the mic after this effect runs this effect: a repair must
+    not wrap it back (each would start the other), and taking ours off hands Equalizer
+    APO the mic's own effect again."""
+    _mic(fake_reg, MICS["a gaming headset (EFX + old LFX)"])
+    dm._install_endpoint(GUID, None)
+    _eapo_takes_the_slot(fake_reg, eapo)
+    dm._install_endpoint(GUID, None)   # a repair or an update
+    assert fake_reg.keys[FXKEY.lower()][dm.FX % 7][0] == EAPO_POST
+    state = fake_reg.keys[rf"{dm.ENDPOINTS_KEY}\{GUID}".lower()]
+    assert state["Original"][0] == "{E}"
+    dm._uninstall_endpoint(GUID)
+    assert fake_reg.keys[FXKEY.lower()][dm.FX % 7][0] == EAPO_POST
+    assert eapo == {dm.FX % 7: "{E}", "PostMixChild": "{E}"} and not fake_reg.installed_on()
+
+
+def test_equalizer_apo_running_it_with_our_notes_lost(fake_reg, eapo):
+    _mic(fake_reg, {dm.FX % 7: (EAPO_POST, SZ)})
+    eapo.update({dm.FX % 7: dm.CLSID, "PostMixChild": dm.CLSID})
+    dm._install_endpoint(GUID, None)
+    assert fake_reg.keys[FXKEY.lower()] == {dm.FX % 7: (EAPO_POST, SZ)}
+    assert fake_reg.installed_on() == [GUID.lower()]
+    dm._uninstall_endpoint(GUID)
+    assert eapo == {dm.FX % 7: dm.EAPO_NONE, "PostMixChild": ""}
+    assert fake_reg.keys[FXKEY.lower()] == {dm.FX % 7: (EAPO_POST, SZ)}
+
+
 def test_the_uninstall_listens_to_the_mic_it_took_the_effect_off(fake_reg, monkeypatch,
                                                                  tmp_path):
     calls = _restart_kit(fake_reg, monkeypatch, tmp_path,
@@ -612,9 +695,69 @@ def test_a_failed_set_up_puts_the_mic_back(fake_reg, monkeypatch, tmp_path):
         real(guid, slot)
         raise OSError("disk went away")
     monkeypatch.setattr(dm, "_install_endpoint", broken)
-    with pytest.raises(OSError):
-        dm.admin_install(GUID)
+    monkeypatch.setattr(dm.time, "sleep", lambda s: None)
+    assert dm.admin_install(GUID) == 1   # (tried twice, then exit code 1)
     assert fake_reg.mics() == before and not fake_reg.installed_on()
+
+
+def _put_on_kit(fake_reg, monkeypatch, tmp_path):
+    dll = tmp_path / "obmic.dll"
+    dll.write_bytes(b"dll")
+    monkeypatch.setattr(dm, "bundled_dll", lambda: dll)
+    monkeypatch.setattr(dm, "install_dir", lambda: tmp_path / "pf")
+    for name in ("_enable_privileges", "_register_com", "_make_ring"):
+        monkeypatch.setattr(dm, name, lambda *a: None)
+    monkeypatch.setattr(dm, "_running_dependents", lambda: [])
+    monkeypatch.setattr(dm, "_audio_comes_back", lambda deps: None)
+    monkeypatch.setattr(dm, "_audio_service", lambda start, deps=(): True)
+    monkeypatch.setattr(dm, "_mic_is_silent", lambda guid: False)
+    monkeypatch.setattr(dm.time, "sleep", lambda s: None)
+    _mic(fake_reg, MICS["a stream effect"])
+    return dll
+
+
+def test_a_set_up_failing_once_is_tried_again(fake_reg, monkeypatch, tmp_path):
+    """Something Windows' audio hadn't let go of yet failed the step (exit code 1):
+    gone a moment later, so it's tried once more instead of failing the set-up."""
+    _put_on_kit(fake_reg, monkeypatch, tmp_path)
+    real, tries = dm._put_on, []
+
+    def flaky(guid, slot, dll):
+        tries.append(slot)
+        if len(tries) == 1:
+            raise PermissionError("in use")
+        return real(guid, slot, dll)
+    monkeypatch.setattr(dm, "_put_on", flaky)
+    assert dm.admin_install(GUID) == 0 and len(tries) == 2
+    assert GUID in fake_reg.installed_on()
+
+
+def test_the_same_effect_already_there_is_kept_not_written_over(fake_reg, monkeypatch,
+                                                                 tmp_path):
+    """Setting it up again with the same version: its file is there already, maybe still
+    loaded by a program that hadn't let go of the audio, so writing over it failed
+    (exit code 1). The file that's there is kept as it is."""
+    _put_on_kit(fake_reg, monkeypatch, tmp_path)
+    assert dm.admin_install(GUID) == 0
+
+    def locked(*a):
+        raise PermissionError("the file is in use")
+    monkeypatch.setattr(dm.shutil, "copyfile", locked)
+    monkeypatch.setattr(dm.os, "replace", locked)
+    assert dm.admin_install(GUID) == 0
+    assert len(list((tmp_path / "pf").glob("obmic-*.dll"))) == 1
+
+
+def test_a_stop_still_pending_is_waited_for(monkeypatch):
+    """net stop gave up while a slow driver kept the audio "stopping": it's waited for
+    (exit code 6 came on PCs where it stopped a moment later)."""
+    ran, checks, now = [], [False, False, True], [0.0]
+    monkeypatch.setattr(dm, "_run", lambda cmd, timeout=60.0: ran.append(cmd) or 0)
+    monkeypatch.setattr(dm, "_services_stopped", lambda: checks.pop(0))
+    monkeypatch.setattr(dm.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(dm.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    assert dm._audio_service(False) is True
+    assert [c[2] for c in ran] == ["audiosrv", "AudioEndpointBuilder"]   # no second stop
 
 
 def test_audio_restart_brings_back_what_depended_on_it(monkeypatch):
@@ -631,8 +774,10 @@ def test_a_stop_that_wont_take_is_retried_then_reported(monkeypatch):
     ran, stopped = [], [False]
     monkeypatch.setattr(dm, "_run", lambda cmd, timeout=60.0: ran.append(cmd) or 0)
     monkeypatch.setattr(dm, "_services_stopped", lambda: stopped[0])
+    monkeypatch.setattr(dm, "STOP_WAIT_S", 0.0)
     assert dm._audio_service(False) is False
-    assert [c[2] for c in ran] == ["audiosrv", "AudioEndpointBuilder", "AudioEndpointBuilder"]
+    assert [c[2] for c in ran] == ["audiosrv", "AudioEndpointBuilder",
+                                    "audiosrv", "AudioEndpointBuilder"]
     ran.clear()
     stopped[0] = True
     assert dm._audio_service(False) is True
@@ -916,10 +1061,33 @@ def test_the_feeds_thread_goes_on_after_an_exception(ring_file, monkeypatch):
         s.close()
 
 
+def test_the_feeds_thread_goes_on_when_its_sleep_fails(ring_file, monkeypatch):
+    """time.sleep raising OSError (Windows' timer) used to end the thread for good."""
+    s = dm.DirectMicStream(lambda out, *a: out.fill(0), ring_file)
+    calls = []
+
+    def pump():
+        calls.append(1)
+        if len(calls) == 3:
+            s._stop.set()
+        return True
+
+    def sleep(t):
+        raise OSError("timer")
+
+    monkeypatch.setattr(s, "pump", pump)
+    monkeypatch.setattr(dm.time, "sleep", sleep)
+    try:
+        s._run()
+        assert len(calls) == 3
+    finally:
+        s.close()
+
+
 def test_the_engines_clean_mic_failing_is_counted_not_fatal():
     """Engine._mic_direct is guarded like the device mic's callback: the failure shows
     in cb_errors and errors (so the window can say so), and the next block goes in."""
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     e = Engine()
     seen = []
 
@@ -972,7 +1140,7 @@ def test_stream_knows_how_long_the_mic_sent_only_silence(ring_file, monkeypatch)
 
 
 def test_direct_fifo_pads_once_then_keeps_up():
-    from soundboard.engine import DirectFifo
+    from soundboard.audio.engine import DirectFifo
     f = DirectFifo()
     assert f.read(480) is None
     f.write(np.ones((470, 2), np.float32))   # a resampler's start-up: 10 short
@@ -990,7 +1158,7 @@ def test_direct_fifo_keeps_a_late_wake_up_whole():
     """The board's thread woke 100 ms late: it writes all that mic at once and renders
     it in 10 ms reads. Every frame goes out, in order (dropping all but the last read
     cut holes in the voice whenever the PC was busy)."""
-    from soundboard.engine import DirectFifo
+    from soundboard.audio.engine import DirectFifo
     f = DirectFifo()
     x = np.arange(4800, dtype=np.float32)[:, None].repeat(2, axis=1)
     f.write(x)
@@ -1002,7 +1170,7 @@ def test_mic_rate_goes_back_to_the_devices_when_the_clean_mic_stops(ring_file):
     """The clean mic from the mic effect switched the board's mic to the effect's rate,
     and nothing switched it back: once it stopped, the mic device's 44.1 kHz blocks were
     taken as 48 kHz (mic check, voice effects and recordings at the wrong pitch)."""
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     e = Engine()
     e.rates["main"] = e.rates["mon"] = e.rates["obs"] = 48000
     e._mic_dev_rate = e.rates["mic"] = 44100   # the mic device's rate
@@ -1038,7 +1206,7 @@ def test_the_device_mic_is_taken_under_the_feeds_lock(ring_file):
     """While straight-into-the-mic is on, the mic device's block runs under the feed's
     lock: its thread can go live on the clean mic (and switch the mic's rate) meanwhile,
     and _mic ran on both threads at once at that flip."""
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     e = Engine()
     s = dm.DirectMicStream(lambda out, *a: out.fill(0), ring_file)
     e.main_direct, e.main_stream = True, s
@@ -1060,7 +1228,7 @@ def test_the_device_mic_is_taken_under_the_feeds_lock(ring_file):
 
 def test_late_pump_sends_all_the_voice(ring_file):
     """A late pump in the real engine: the voice sent is the mic it got, with no holes."""
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     e = Engine()
     e.main_direct = True
     e.main_stream = object()   # "open": the mic goes to the send mix
@@ -1079,7 +1247,7 @@ def test_late_pump_sends_all_the_voice(ring_file):
 # ---------------------------------------------------------------------- the real effect
 
 _have_host = pytest.mark.skipif(not (HOST.is_file() and DLL.is_file()),
-                                reason="run scripts/build_directmic.py --testhost")
+                                reason="run scripts/directmic/build_directmic.py --testhost")
 
 
 def needs_host(test):
@@ -1344,7 +1512,7 @@ def _feed_beside_busy_ui(ring_file, taker, seconds, poll_every=None):
     feed thread looks that often instead (how it was: every 2 ms)."""
     import sys
 
-    from soundboard.app import SWITCH_S
+    from soundboard.core.app import SWITCH_S
     block, block_s = dm.BLOCK, dm.BLOCK / dm.RATE
     seen = {}   # block number -> when the board took it
 
@@ -1464,7 +1632,7 @@ def test_board_tells_the_effect_where_its_audio_came_from(ring_file):
 def test_engine_voice_delay_is_what_it_adds(ring_file):
     """Engine._direct_voice_delay matches the delay the send mix really has on the voice
     (limiter lookahead; a resampler's hold-back at other mic rates)."""
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     for rate in (48000, 44100):
         e = Engine()
         e.main_direct = True
@@ -1520,7 +1688,7 @@ def test_replace_mode_falls_back_to_the_mic_when_the_board_stops(ring_file):
 @realtime
 def test_audio_engine_restart_keeps_the_board_on_the_mic(ring_file, instances, monkeypatch):
     """Windows' audio engine exits and reloads the effect while the board keeps sending."""
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     from test_engine import tone
     monkeypatch.setattr(dm, "ring_path", lambda: ring_file)
     engine = Engine()
@@ -1756,7 +1924,7 @@ def test_a_header_gone_bad_puts_the_mic_back_until_it_is_right(ring_file):
 FUZZ_HOST = BUILD / "fuzzhost.exe"
 FUZZ_DLL = BUILD / "obmic_fuzz.dll"
 _have_fuzz = pytest.mark.skipif(not (FUZZ_HOST.is_file() and FUZZ_DLL.is_file()),
-                                reason="run scripts/build_directmic.py --fuzz")
+                                reason="run scripts/directmic/build_directmic.py --fuzz")
 
 
 def needs_fuzz(test):
@@ -1788,7 +1956,7 @@ def test_lead_grows_just_enough_and_comes_back(tmp_path):
 def test_effect_survives_a_short_fuzz(tmp_path):
     """A few seconds of fuzzhost (hostile, truncated and half-written ring files; the
     effect with sanitizer traps): no crash, hang, caught fault or sound out of range.
-    scripts/fuzz_directmic.py runs it for longer."""
+    scripts/directmic/fuzz_directmic.py runs it for longer."""
     r = subprocess.run([str(FUZZ_HOST), str(FUZZ_DLL), str(tmp_path), "4", "12345"],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "0 findings" in r.stdout, r.stdout[-3000:] + r.stderr
@@ -1917,7 +2085,7 @@ def test_engine_runs_on_the_clean_mic(ring_file, monkeypatch):
     """Route "mic": the board's mic is the clean mic the effect hands over (the
     board's own mic stream carries its sounds by then, so it's ignored), and in
     replace mode the send mix carries the processed voice."""
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     monkeypatch.setattr(dm, "ring_path", lambda: ring_file)
     e = Engine()
     e.set_main_device(dm.DEVICE)
@@ -1950,7 +2118,7 @@ def test_engine_runs_on_the_clean_mic(ring_file, monkeypatch):
 
 
 def test_engine_add_mode_leaves_the_voice_to_the_effect(ring_file, monkeypatch):
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     monkeypatch.setattr(dm, "ring_path", lambda: ring_file)
     e = Engine()
     e.direct_mode = dm.MODE_ADD
@@ -1982,7 +2150,7 @@ def test_engine_add_mode_leaves_the_voice_to_the_effect(ring_file, monkeypatch):
 
 
 def test_engine_reports_a_missing_effect(tmp_path, monkeypatch):
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     monkeypatch.setattr(dm, "ring_path", lambda: tmp_path / "nope" / "ring2.bin")
     e = Engine()
     e.set_main_device(dm.DEVICE)
@@ -1992,7 +2160,7 @@ def test_engine_reports_a_missing_effect(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------- set-up states
 
 def test_new_users_go_straight_into_their_mic_old_settings_keep_the_cable(app_dir):
-    from soundboard import library
+    from soundboard.sounds import library
     assert library.Config.load().route == "mic"   # no settings yet: a first start
     assert library.Config().route == "cable"
     # 1.9.1: settings on the cable move to the mic once; other routes stay put, and a
@@ -2083,7 +2251,7 @@ def test_same_dll(tmp_path):
 
 
 def test_uninstaller_asks_nothing_when_nothing_is_installed(monkeypatch):
-    from soundboard import michelper
+    from soundboard.mic import michelper
     monkeypatch.setattr(dm, "anything_installed", lambda: False)
     monkeypatch.setattr(michelper, "leftover", lambda: False)   # no helper either
     assert dm.cli(["remove"]) == 0   # (_elevated would raise: the conftest guard)
@@ -2341,7 +2509,7 @@ def test_who_is_listening_looks_at_the_mic_itself(window, monkeypatch):  # noqa:
     w.cfg.route = "mic"
     w.cfg.mic_device = "Microphone (Test Headset)"
     monkeypatch.setattr(w.engine, "direct_stream", lambda: object())
-    from soundboard import engine as eng
+    from soundboard.audio import engine as eng
     monkeypatch.setattr(eng, "virtual_outputs", lambda: [])
     assert w.appsetctl._heard_device() == ("Microphone (Test Headset)",)
     monkeypatch.setattr(eng, "virtual_outputs", lambda: ["CABLE Input (VB-Audio Virtual Cable)"])
@@ -2358,7 +2526,7 @@ def test_who_is_listening_looks_at_the_mic_itself(window, monkeypatch):  # noqa:
 
 
 def test_listeners_look_at_every_device_given():
-    from soundboard import voicesdk
+    from soundboard.mic import voicesdk
 
     class A:
         def __init__(self, exe):
@@ -2376,7 +2544,7 @@ CABLE_IN = "CABLE Input (VB-Audio Virtual Cable)"
 
 
 def _routes(w, monkeypatch, state, cables=(CABLE_IN,)):
-    from soundboard import engine as eng
+    from soundboard.audio import engine as eng
     monkeypatch.setattr(dm, "status", lambda name=None: state)
     monkeypatch.setattr(eng, "virtual_outputs", lambda: list(cables))
     w.cfg.route = "mic"
@@ -2550,13 +2718,13 @@ def test_an_unfinished_prompt_isnt_called_a_no(window, monkeypatch):  # noqa: F8
     (False, dm.NO_ANSWER, "mic-effect-failed-unanswered"),
     (False, 6, "mic-effect-failed-code-6"),
     (True, None, "mic-effect-fix-failed-no-helper"),
-    (True, dm.MIC_SILENT, "mic-effect-fix-failed-silent"),
+    (True, dm.MIC_SILENT, None),   # on the mic, the mic itself silent: not a failure
     (False, None, None)])   # a No: counted as said-no only
 def test_why_a_set_up_failed_is_counted_as_its_word(window, monkeypatch, auto, code,  # noqa: F811
                                                     counted):
     """The worker's install() result carries the word; the window counts it for a click
     and for the fix-by-itself (the signal in between hands over a plain str)."""
-    from soundboard import usage
+    from soundboard.core import usage
     w = window
     _routes(w, monkeypatch, "missing")
     monkeypatch.setattr(usage, "enabled", lambda: True)
@@ -2571,6 +2739,36 @@ def test_why_a_set_up_failed_is_counted_as_its_word(window, monkeypatch, auto, c
     words = {k for k in usage._used if k.startswith("mic-effect-") and "failed-" in k}
     assert words == ({counted} if counted else set())
     assert not w.micctl._mic_fail_kind   # used once
+
+
+def test_a_set_up_that_raised_counts_where_and_offers_the_cable(window, monkeypatch,  # noqa: F811
+                                                                  tmp_path):
+    """Exit code 1 (only Windows 10 PCs so far, the same failure on every try): where in
+    the admin step and what Windows said are counted from its log, and the error card
+    has the cable one click away (new users who only got "Try again" uninstalled)."""
+    from soundboard.core import usage
+    w = window
+    _routes(w, monkeypatch, "missing")
+    monkeypatch.setattr(usage, "enabled", lambda: True)
+    monkeypatch.setattr(usage, "_used", set())
+    told = []
+    monkeypatch.setattr(w, "tell", lambda *a, **k: told.append(k))
+    monkeypatch.setattr(dm, "endpoint_for", lambda name: GUID)
+    monkeypatch.setattr(dm, "bundled_dll", lambda: Path(dm.__file__))   # (any file)
+    monkeypatch.setattr(dm, "_elevated", lambda *a, **k: 1)
+    monkeypatch.setattr(dm, "raised_why", lambda: ("mic-settings", "denied", "err-5"))
+    w.micctl._mic_attached(*w.micctl._attach_mic_work("My mic"))
+    assert {"mic-effect-failed-code-1", "mic-effect-code-1-at-mic-settings",
+            "mic-effect-code-1-denied", "mic-effect-code-1-err-5"} <= usage._used
+    (kw,) = told
+    assert kw["aside"] and kw["action"][0] == "Use the cable"
+    assert w.micctl._raised is None   # used once
+    # exit code 6: which of Windows' audio services wouldn't stop
+    monkeypatch.setattr(dm, "_elevated", lambda *a, **k: 6)
+    monkeypatch.setattr(dm, "stuck_why", lambda: "builder")
+    w.micctl._mic_attached(*w.micctl._attach_mic_work("My mic"))
+    assert {"mic-effect-failed-code-6", "mic-effect-code-6-builder"} <= usage._used
+    assert all(name in usage.FEATURES for name in usage._used)
 
 
 def _fake_shell(monkeypatch, started: bool, error: int = 0, wait: int = 0, code: int = 0):
@@ -2631,7 +2829,7 @@ def test_install_says_what_happened_to_the_prompt(monkeypatch, code):
     monkeypatch.setattr(dm, "_elevated", lambda *a, **k: code)
     assert dm.install_on(GUID) == dm.unfinished()
     assert dm.uninstall() == dm.unfinished() and dm.cleanup(GUID) == dm.unfinished()
-    from soundboard import cableremove
+    from soundboard.mic import cableremove
     monkeypatch.setattr(cableremove, "setup_exe", lambda: Path("x.exe"))
     monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: code)
     assert cableremove.remove() == dm.unfinished()
@@ -2790,7 +2988,7 @@ class _NoThread:
 
 
 def _no_threads(monkeypatch, run=False):
-    from soundboard.ui import worker
+    from soundboard.ui.kit import worker
     t = type("T", (_NoThread,), {"started": 0, "run": run})
     own_module(monkeypatch, worker, "threading", Thread=t)
     return t
@@ -2799,7 +2997,7 @@ def _no_threads(monkeypatch, run=False):
 def test_setting_up_the_mic_shows_it_and_takes_one_click(window, monkeypatch):  # noqa: F811
     """Clicking the one-click button: it says "Setting up…" and ignores more clicks
     until Windows has it running, instead of offering Repair again straight away."""
-    from soundboard.ui import busy
+    from soundboard.ui.kit import busy
     w = window
     _routes(w, monkeypatch, "missing")
     w.cfg.mic_device = "My mic"
@@ -2819,41 +3017,40 @@ def test_setting_up_the_mic_shows_it_and_takes_one_click(window, monkeypatch):  
     assert "starting" in w.flow_out.text() and busy.is_busy(w.btn_install)
     assert "Repair" not in w.btn_install.text() and w.btn_usecable.isHidden()
     assert w.setup_show.on   # still at it while Windows loads it
-    w._settle_until = 0.0   # the wait is over: the button is a button again
+    w._settle_until, w._settle_more = 0.0, True   # the wait is over: the button is a button again
     w.statusctl._update_flow()
     assert not busy.is_busy(w.btn_install) and w._attach_release is None
     assert not w.setup_show.on   # (off screen here, so no ending to watch)
 
 
-def test_a_mic_left_silent_by_the_set_up_never_cheers(window, monkeypatch):  # noqa: F811
-    """The effect went on, but the mic still sends only silence after every audio
-    restart: Bun's show ends badly, no "Done" toast, and a box says what to do."""
-    from soundboard.ui import mainwindow as mw
+def test_a_mic_left_silent_by_the_set_up_is_still_set_up(window, monkeypatch):  # noqa: F811
+    """The effect went on, but the mic itself sends only silence after every audio
+    restart (a headset switched off): the effect still sends the sounds on that
+    silence, so it's set up and the sounds go into the mic, with a warning, not a
+    failed set-up and its error box."""
+    from soundboard.core import usage
     w = window
     _routes(w, monkeypatch, "missing")
     w.cfg.mic_device = "My mic"
     _no_threads(monkeypatch)
-    monkeypatch.setattr(type(w.setup_show), "isVisible", lambda self: True)   # watched
-    monkeypatch.setattr(mw.QMessageBox, "warning", lambda *a, **k: None)
-    told, said = [], []
+    told, said, counted = [], [], []
     monkeypatch.setattr(w, "tell", lambda *a, **k: told.append(a))
     monkeypatch.setattr(w, "toast", lambda text, kind="", *a, **k: said.append((text, kind)))
+    monkeypatch.setattr(usage, "used", counted.append)
     w.micctl.attach_mic()
-    assert w.setup_show.on
     monkeypatch.setattr(dm, "status", lambda name=None: "ready")   # (it is on the mic)
     w.micctl._mic_attached("My mic", dm.mic_silent())
-    w.statusctl._update_flow()
-    assert w.setup_show._result is False
-    assert told and told[0][0] == "Is your headset on?" and "Restart your PC" in told[0][1]
-    assert told[0][2] == "warn"   # most likely switched off: not an error
-    assert not [k for _t, k in said if k == "ok"]
+    assert not told and w.cfg.route == "mic"
+    assert [k for t, k in said if "sends no sound" in t] == ["warn"]
+    assert "mic-effect-on" in counted and "mic-silent-after-setup" in counted
+    assert not [c for c in counted if c.startswith("mic-effect-failed")]
 
 
 def test_a_failed_mic_update_never_cheers(window, monkeypatch):  # noqa: F811
     """The optional update fails (No to Windows' prompt) while the older mic part still
     works: the status reads fine, but it mustn't be cheered. Bun's show is only for the
     first set-up (the update says it in the card), so it never starts here."""
-    from soundboard.ui import mainwindow as mw
+    from soundboard.ui.window import mainwindow as mw
     w = window
     _routes(w, monkeypatch, "outdated")
     monkeypatch.setattr(w.engine, "main_stream", object())   # the old part's running
@@ -2887,7 +3084,7 @@ def test_setting_up_the_mic_shows_no_device_error_for_the_audio_restart(window, 
     monkeypatch.setattr(dm, "status", lambda name=None: "ready")
     w.micctl._mic_attached("My mic", "")
     assert "problem" not in said(w)
-    w._settle_until = 0.0
+    w._settle_until, w._settle_more = 0.0, True
     w.statusctl._update_status()
     assert "headphones: Device unavailable" in said(w)
     assert "mon:" not in said(w)
@@ -2895,7 +3092,7 @@ def test_setting_up_the_mic_shows_no_device_error_for_the_audio_restart(window, 
 
 def test_turning_windows_down_lets_go_of_the_button(window, monkeypatch):  # noqa: F811
     from PySide6.QtWidgets import QMessageBox
-    from soundboard.ui import busy
+    from soundboard.ui.kit import busy
     w = window
     _routes(w, monkeypatch, "missing")
     w.cfg.mic_device = "My mic"
@@ -2908,7 +3105,7 @@ def test_turning_windows_down_lets_go_of_the_button(window, monkeypatch):  # noq
 
 def _working_on_the_mic(w, monkeypatch, cables=(CABLE_IN,), vbcable=True):
     from pathlib import Path
-    from soundboard import cableremove
+    from soundboard.mic import cableremove
     _routes(w, monkeypatch, "ready", cables)
     monkeypatch.setattr(w.engine, "main_stream", object())
     monkeypatch.setattr(w.micctl, "_direct_not_running", lambda: False)
@@ -2950,7 +3147,7 @@ def test_redraws_never_look_for_the_cable_setup_on_the_ui_thread(window, monkeyp
     from PySide6.QtWidgets import QApplication
 
     from conftest import process_events
-    from soundboard import cableremove
+    from soundboard.mic import cableremove
     w = window
     _working_on_the_mic(w, monkeypatch)
     gate, asked = threading.Event(), []
@@ -2976,8 +3173,8 @@ def test_redraws_never_look_for_the_cable_setup_on_the_ui_thread(window, monkeyp
 
 
 def test_removing_the_cable(window, monkeypatch):  # noqa: F811
-    from soundboard import cableremove
-    from soundboard.ui import busy
+    from soundboard.mic import cableremove
+    from soundboard.ui.kit import busy
     w = window
     _working_on_the_mic(w, monkeypatch)
     said = []
@@ -2999,9 +3196,9 @@ def test_a_worker_that_raises_still_clears_the_busy_state(window, monkeypatch): 
     """VB-Audio's uninstaller, the cable's set-up lookup or the mic set-up raising on
     their thread: the answer still comes back as a failure, so the button and the
     "already asking" flags go back instead of staying busy until a restart."""
-    from soundboard import cableremove
-    from soundboard.ui import busy
-    from soundboard.ui import mainwindow as mw
+    from soundboard.mic import cableremove
+    from soundboard.ui.kit import busy
+    from soundboard.ui.window import mainwindow as mw
     w = window
     _working_on_the_mic(w, monkeypatch)
     said = []
@@ -3033,7 +3230,7 @@ def test_a_removed_cable_is_never_sent_to(window, monkeypatch):  # noqa: F811
     """Removed: Windows lists the cable until a restart, but it won't open. "Use the
     virtual cable instead" switched to it anyway: sounds went nowhere and the mic had
     to be set up again."""
-    from soundboard import cableremove
+    from soundboard.mic import cableremove
     w = window
     _working_on_the_mic(w, monkeypatch)
     said = []
@@ -3049,7 +3246,7 @@ def test_a_removed_cable_is_never_sent_to(window, monkeypatch):  # noqa: F811
 
 def _toasts(w, monkeypatch):
     said = []
-    monkeypatch.setattr(w, "toast", lambda text, kind="": said.append(text))
+    monkeypatch.setattr(w, "toast", lambda text, kind="", *a, **k: said.append(text))
     return said
 
 
@@ -3088,7 +3285,7 @@ def test_no_done_when_windows_never_loads_it(window, monkeypatch):  # noqa: F811
     monkeypatch.setattr(dm, "status", lambda name=None: "ready")
     monkeypatch.setattr(type(w.engine), "effect_alive", lambda self: False)
     w.micctl._mic_attached("My mic", "")
-    w._settle_until = 0.0   # the wait ran out and it still isn't running
+    w._settle_until, w._settle_more = 0.0, True   # the wait ran out and it still isn't running
     w.statusctl._update_flow()
     assert not w.setup_show.on or w.setup_show._result is False
     assert not [t for t in said if t.startswith("Done")] and w._done_toast is None
@@ -3098,10 +3295,87 @@ def test_no_done_when_windows_never_loads_it(window, monkeypatch):  # noqa: F811
     assert not [t for t in said if t.startswith("Done")]   # (no stale "Done" then)
 
 
+def test_a_slow_load_gets_one_longer_wait(window, monkeypatch):  # noqa: F811
+    """Not running yet when the wait ran out (the board's sending into the mic comes
+    back on its next retry after the audio restart): one longer wait, still
+    "starting..." and not counted, before it counts as not working, with why."""
+    from soundboard.core import usage
+    w = window
+    _routes(w, monkeypatch, "missing")
+    w.cfg.mic_device = "My mic"
+    _no_threads(monkeypatch)
+    _toasts(w, monkeypatch)
+    counted = []
+    monkeypatch.setattr(usage, "used", counted.append)
+    w.micctl.attach_mic()
+    monkeypatch.setattr(dm, "status", lambda name=None: "ready")
+    monkeypatch.setattr(type(w.engine), "effect_alive", lambda self: False)
+    w.micctl._mic_attached("My mic", "")
+    monkeypatch.setattr(w.engine, "main_stream", None)
+    w._settle_until = 0.0   # the first wait ran out: not reopened yet
+    w.statusctl._update_flow()
+    assert w._settle_more and w._settle_until > 0 and "starting" in w.flow_out.text()
+    assert not [c for c in counted if c.startswith("mic-effect-no-load")]
+    w._settle_until = 0.0   # the longer one too
+    w.statusctl._update_flow()
+    assert "mic-effect-no-load" in counted and "mic-effect-no-load-no-stream" in counted
+    assert not w._settle_more
+
+
+def test_a_set_up_on_a_mic_windows_forgot_uses_the_default(window, monkeypatch):  # noqa: F811
+    """The picked mic is gone (an old headset, renamed): Windows' default mic, which the
+    board records meanwhile, is set up instead of failing, and becomes the picked mic."""
+    w = window
+    _routes(w, monkeypatch, "missing")
+    w.cfg.mic_device = "Old headset"
+    _no_threads(monkeypatch)
+    said = _toasts(w, monkeypatch)
+    reopened = []
+    monkeypatch.setattr(w.devctl, "_reopen_devices", lambda: reopened.append(1))
+    tried = []
+
+    def install(mic, clean=False, ask_windows=True):
+        tried.append(mic)
+        return dm.Failure(dm.mic_gone(), "no-mic-gone") if mic == "Old headset" else None
+    monkeypatch.setattr(dm, "install", install)
+    monkeypatch.setattr(dm, "fallback_mic", lambda name: "Microphone (USB)")
+    mic, err = w.micctl._attach_mic_work("Old headset")
+    assert (mic, err) == ("Microphone (USB)", "") and tried == ["Old headset", mic]
+    w.micctl._mic_attached(mic, err)
+    assert w.cfg.mic_device == "Microphone (USB)" and reopened
+    assert [t for t in said if "Microphone (USB)" in t]
+
+
+@pytest.mark.parametrize("kind", ["no-mic-off", "no-mic-unsure"])
+def test_an_unplugged_or_unclear_mic_is_never_swapped(window, monkeypatch, kind):  # noqa: F811
+    """Unplugged, or two alike: that's still the mic meant, so no other one is set up."""
+    w = window
+    monkeypatch.setattr(dm, "install",
+                        lambda mic, clean=False, ask_windows=True: dm.Failure("x", kind))
+    monkeypatch.setattr(dm, "fallback_mic", lambda name: pytest.fail("swapped"))
+    assert w.micctl._attach_mic_work("My headset") == ("My headset", "x")
+
+
+def test_the_fallback_mic_is_windows_default_never_a_cable(monkeypatch):
+    from soundboard.audio import engine as eng
+    default = ["Microphone (USB)"]
+    monkeypatch.setattr(eng, "default_device_name", lambda kind: default[0])
+    monkeypatch.setattr(dm, "endpoint_for", lambda name: "{g}" if name else None)
+    assert dm.fallback_mic("Old headset") == "Microphone (USB)"
+    assert dm.fallback_mic("Microphone (USB)") is None   # (that one is gone)
+    default[0] = "CABLE Output (VB-Audio Virtual Cable)"
+    assert dm.fallback_mic("Old headset") is None
+    default[0] = None
+    assert dm.fallback_mic("Old headset") is None
+    default[0] = "Microphone (USB)"
+    monkeypatch.setattr(dm, "endpoint_for", lambda name: None)   # Windows has it off
+    assert dm.fallback_mic("Old headset") is None
+
+
 def test_bun_stays_on_while_it_starts(window, monkeypatch):  # noqa: F811
     """Bun's show ends by itself when nobody watches (another tab): coming back while
     it's still starting showed a clickable Repair beside "starting…"."""
-    from soundboard.ui import busy
+    from soundboard.ui.kit import busy
     w = window
     _routes(w, monkeypatch, "missing")
     w.cfg.mic_device = "My mic"
@@ -3113,7 +3387,7 @@ def test_bun_stays_on_while_it_starts(window, monkeypatch):  # noqa: F811
     w.setup_show._stop()   # (what finish() does while it can't be seen)
     assert w.setup_show.on and "starting" in w.flow_out.text()
     assert w.btn_install.isHidden() and busy.is_busy(w.btn_install)
-    w._settle_until = 0.0   # over: the button's back, and Bun's off for good
+    w._settle_until, w._settle_more = 0.0, True   # over: the button's back, and Bun's off for good
     w.statusctl._update_flow()
     assert not w.setup_show.on and not busy.is_busy(w.btn_install)
 
@@ -3130,7 +3404,7 @@ def test_no_cable_or_speaker_hint_on_the_mic(window, monkeypatch, state):  # noq
 
 
 def test_cable_remover_finds_vb_audios_setup(tmp_path, monkeypatch):
-    from soundboard import cableremove
+    from soundboard.mic import cableremove
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "x86"))
     assert cableremove.setup_exe() is None
@@ -3147,7 +3421,7 @@ def test_cable_remover_finds_vb_audios_setup(tmp_path, monkeypatch):
 
 
 def test_cable_tap_plays_the_send_mix_on_the_cables_clock(monkeypatch):
-    from soundboard import engine as eng
+    from soundboard.audio import engine as eng
     monkeypatch.setattr(eng, "find_device", lambda kind, name: 7)
     monkeypatch.setattr(eng.sd, "query_devices", lambda idx: {"default_samplerate": 48000})
     tap = eng.CableTap(CABLE_IN)
@@ -3165,7 +3439,7 @@ def test_cable_tap_plays_the_send_mix_on_the_cables_clock(monkeypatch):
 
 def test_cable_tap_closes_its_stream_when_start_fails(monkeypatch):
     # a busy cable used to leak one PortAudio stream on every retry
-    from soundboard import engine as eng
+    from soundboard.audio import engine as eng
     made = []
 
     class BusyStream:
@@ -3189,7 +3463,7 @@ def test_cable_tap_closes_its_stream_when_start_fails(monkeypatch):
 
 
 def test_engine_feeds_the_cable_only_while_straight_into_the_mic(ring_file, monkeypatch):
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     monkeypatch.setattr(dm, "ring_path", lambda: ring_file)
     got = []
 
@@ -3228,7 +3502,7 @@ def test_the_cable_copy_opens_at_start(window, monkeypatch):  # noqa: F811
 
 
 def test_reopening_every_stream_reopens_the_cable_copy(monkeypatch):
-    from soundboard.engine import Engine
+    from soundboard.audio.engine import Engine
     e = Engine()
     seen = []
     monkeypatch.setattr(Engine, "set_tap_device", lambda self, name: seen.append(name))
@@ -3242,9 +3516,10 @@ def test_reopening_every_stream_reopens_the_cable_copy(monkeypatch):
 def test_window_starts_on_the_mic_with_the_cable_copy(qapp, app_dir, monkeypatch):
     """A whole start-up on the mic route with the effect working and a cable there
     (an upgraded 1.9.0 cable config): no crash, live in the mic, the copy opened."""
-    from soundboard import engine as eng
-    from soundboard import library, winkeys
-    from soundboard.ui import mainwindow as main
+    from soundboard.audio import engine as eng
+    from soundboard.sounds import library
+    from soundboard.control import winkeys
+    from soundboard.ui.window import mainwindow as main
     monkeypatch.setattr(dm, "status", lambda name=None: "outdated")
     monkeypatch.setattr(eng, "virtual_outputs", lambda: [CABLE_IN])
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
@@ -3324,7 +3599,7 @@ def test_a_held_old_copy_goes_at_the_next_restart(monkeypatch, tmp_path):
 
 def _helper(monkeypatch, ready):
     """michelper.ready()'s last answer, as the window's check on a thread left it."""
-    from soundboard import michelper
+    from soundboard.mic import michelper
     state = (michelper.HelperState() if ready is None
              else michelper.HelperState({True: ready, False: ready}, "test"))
     monkeypatch.setattr(michelper, "state", state)
@@ -3459,6 +3734,75 @@ def test_unplugged_follows_the_last_status_check(monkeypatch):
     dm.forget_status()
 
 
+def test_a_bluetooth_mic_on_for_sound_only_names_its_headset(monkeypatch):
+    """AirPods (any Bluetooth headset) connect their sound and their phone-call mic
+    separately, and the mic half drops out while the sound keeps playing. That's still
+    unplugged (nothing to set up), but sound_only() names the headset that plays, so the
+    card doesn't ask whether a connected headset is plugged in."""
+    mics = [{"guid": "{a}", "name": "Headset (AirPods Pro Hands-Free AG Audio)",
+             "active": False, "out": True, "device": "AirPods Pro Hands-Free AG Audio",
+             "bt": True},
+            {"guid": "{b}", "name": "Headset Mic (G733)", "active": False, "out": True,
+             "device": "G733", "bt": False}]
+    outs = [{"guid": "{c}", "name": "Headphones (AirPods Pro)", "active": True, "out": False,
+             "device": "AirPods Pro", "bt": True},
+            {"guid": "{d}", "name": "Headphones (G733)", "active": True, "out": False,
+             "device": "G733", "bt": False}]
+    monkeypatch.setattr(dm, "capture_endpoints", lambda: mics)
+    monkeypatch.setattr(dm, "render_endpoints", lambda: outs)
+    monkeypatch.setattr(dm, "installed_on", lambda: [])
+    monkeypatch.setattr(dm, "_engine_name", lambda name: None)
+    airpods = "Headset (AirPods Pro Hands-Free AG Audio)"
+    dm.forget_status()
+    dm.status(airpods)
+    assert dm.unplugged(airpods) and dm.sound_only(airpods) == "AirPods Pro"
+    # a wired (USB) headset whose sound half plays: just unplugged, no headset named
+    dm.status("Headset Mic (G733)")
+    assert dm.unplugged("Headset Mic (G733)") and dm.sound_only("Headset Mic (G733)") is None
+    # the AirPods switched off altogether (their sound gone too): "plugged in?" again
+    outs[0] = {**outs[0], "active": False}
+    dm.forget_status()
+    dm.status(airpods)
+    assert dm.unplugged(airpods) and dm.sound_only(airpods) is None
+    # the mic half back: neither
+    outs[0] = {**outs[0], "active": True}
+    mics[0] = {**mics[0], "active": True, "out": False}
+    dm.forget_status()
+    dm.status(airpods)
+    assert not dm.unplugged(airpods) and dm.sound_only(airpods) is None
+    assert dm.sound_only(None) is None
+    dm.forget_status()
+
+
+def test_a_bluetooth_headset_on_for_sound_only_says_its_mic_is_off(window, monkeypatch):  # noqa: F811
+    """The picked mic is a Bluetooth headset's that plays but has its mic half off: the
+    card names the headset and says its mic is off, never "Is your headset plugged in?"
+    (a user quit over that: their AirPods were connected). And while sound comes in
+    from the mic, it's never called unplugged at all."""
+    w = window
+    _routes(w, monkeypatch, "missing")
+    w.cfg.mic_device = "Headset (AirPods Hands-Free)"
+    monkeypatch.setattr(w.engine, "main_stream", object())
+    monkeypatch.setattr(w.micctl, "_direct_not_running", lambda: False)
+    monkeypatch.setattr(type(w.engine), "effect_alive", lambda self: True)
+    monkeypatch.setattr(dm, "unplugged", lambda name: bool(name))
+    monkeypatch.setattr(dm, "sound_only", lambda name: "AirPods <3" if name else None)
+    live = [False]
+    monkeypatch.setattr(type(w.engine), "mic_live", lambda self: live[0])
+    w.statusctl._update_flow()
+    assert w.mic_line.text() == "Your headset's mic is off"
+    assert w.mic_pill.text() == "Mic off"
+    assert "<b>AirPods &lt;3</b> disconnected" in w.mic_reason.text()
+    assert "plugged in" not in w.mic_reason.text() and w.btn_install.isHidden()
+    assert w._pill_long == "Your headset's mic is off"
+    # Windows' list says it's gone, but the mic's sound is coming in: it's there
+    live[0] = True
+    assert w.micctl._direct_health() != w._direct_shown
+    w.statusctl._update_flow()
+    assert w.mic_line.text() not in ("Your headset's mic is off", "Is your headset plugged in?")
+    assert not w.micctl.mic_unplugged()
+
+
 def test_the_fix_never_asks_windows_by_itself(monkeypatch):
     """The app's own fix goes through the helper only: no helper answer, no prompt."""
     monkeypatch.setattr(dm, "endpoint_for", lambda name: "{G}")
@@ -3502,8 +3846,8 @@ def test_a_helper_removed_meanwhile_is_noticed_when_the_window_comes_back(window
     from PySide6.QtWidgets import QApplication
 
     from conftest import process_events
-    from soundboard import michelper
-    from soundboard.ui import appstate
+    from soundboard.mic import michelper
+    from soundboard.ui.kit import appstate
     w = window
     _routes(w, monkeypatch, "missing")
     w.cfg.mic_device = "My mic"
@@ -3538,8 +3882,8 @@ def test_a_failing_helper_check_backs_off(window, monkeypatch):  # noqa: F811
     from PySide6.QtWidgets import QApplication
 
     from conftest import process_events
-    from soundboard import michelper
-    from soundboard.ui import miccontrol
+    from soundboard.mic import michelper
+    from soundboard.ui.window import miccontrol
     w = window
     _routes(w, monkeypatch, "missing")
     w.cfg.mic_device = "My mic"
@@ -3596,7 +3940,7 @@ def test_a_failed_fix_asks_once_and_never_loops(window, monkeypatch):  # noqa: F
     w.btn_install.click()
     assert threads.setups()[-1] == ("My mic", False, False)
     w.micctl._mic_attached("My mic", "")   # "worked", but it's still (or again) off
-    w._settle_until = 0.0
+    w._settle_until, w._settle_more = 0.0, True
     w.statusctl._update_flow()
     _qt_run()
     assert len(threads.setups()) == 2
@@ -3657,6 +4001,7 @@ def test_the_working_card_is_one_line(window, monkeypatch):  # noqa: F811
     for b in (w.btn_install, w.step_lbl, w.mic_flow, w.mic_update_note):
         assert b.isHidden()
     assert not w.btn_usecable.isHidden() and not w.mic_alt.isHidden()   # the tiles
+    assert not w.btn_cableinfo.isHidden()   # (its ⓘ: when the cable is the better pick)
     assert w.btn_guide.isHidden() and not w.helpcard.isHidden()   # (it has the guide)
 
 
@@ -3750,7 +4095,7 @@ def test_no_such_mic_says_why_as_a_fixed_word(monkeypatch, picked, why):
 
 
 def test_every_fail_word_is_counted():
-    from soundboard import usage
+    from soundboard.core import usage
     assert set(dm.FAIL_KINDS) == set(usage.MIC_FAILS)
 
 
@@ -3758,8 +4103,8 @@ def test_the_effect_reads_further_back_while_a_sound_plays(monkeypatch):
     # the board waits on the UI thread through long Qt calls: while anything plays the
     # effect keeps CUSHION_S queued, and drops back to LEAD_S only once nothing has
     # played for CALM_S and the mic is quiet (the stretch it jumps over is silence)
-    from soundboard import engine as eng
-    from soundboard.engine import SR, Engine
+    from soundboard.audio import engine as eng
+    from soundboard.audio.engine import SR, Engine
 
     class Stream:
         latency = dm.LEAD_S
@@ -3793,7 +4138,7 @@ def test_the_effect_reads_further_back_while_a_sound_plays(monkeypatch):
 def test_the_mic_box_flashes_when_it_starts_working(window, monkeypatch):  # noqa: F811
     """Set up and working: the box lights up and the "your mic works" box folds away,
     instead of boxes just vanishing (nobody could tell what had happened)."""
-    from soundboard.ui import reveal, toast
+    from soundboard.ui.kit import reveal, toast
     w = window
     _routes(w, monkeypatch, "missing")
     w.cfg.mic_device = "My mic"
@@ -3811,3 +4156,121 @@ def test_the_mic_box_flashes_when_it_starts_working(window, monkeypatch):  # noq
     assert not reveal.shown(w.mic_voice)   # folding away
     w.statusctl._update_flow()   # the once-a-second redraw: no second flash
     assert len(w.mic_status.findChildren(reveal._Flash)) == 1
+
+
+def test_a_mic_the_registry_names_differently_is_found_by_asking_windows(monkeypatch):
+    # new users' first set-up said Windows didn't know the mic they had just picked
+    # (no-mic-gone): the registry's copy of its name didn't match the app's list
+    mics = [{"guid": "{a}", "name": "Microphone (Realtek Audio)", "active": True}]
+    monkeypatch.setattr(dm, "capture_endpoints", lambda: mics)
+    monkeypatch.setattr(dm, "_engine_name", lambda name: None)
+    monkeypatch.setattr(dm, "_windows_mics", lambda: [
+        ("{a}", "Microphone (Realtek Audio)"), ("{b}", "Headset Mic (Arctis Nova)")])
+    assert dm.mic_lookup("Headset Mic (Arctis Nova)") == ("{b}", "")
+    assert dm.mic_lookup("Nothing (Like It)") == (None, "gone")
+    # two by that name: either could be it, so neither
+    monkeypatch.setattr(dm, "_windows_mics", lambda: [
+        ("{b}", "Headset Mic (Arctis Nova)"), ("{c}", "Headset Mic (Arctis Nova)")])
+    assert dm.mic_lookup("Headset Mic (Arctis Nova)") == (None, "gone")
+
+
+def test_why_the_admin_step_raised_is_read_from_its_log(tmp_path):
+    log_file = tmp_path / "directmic-admin.log"
+    assert dm.raised_why(log_file) == ("other", "other", "err-none")   # no log
+    log_file.write_text(
+        "2026-10-20 mic effect install failed\n"
+        "Traceback (most recent call last):\n"
+        '  File "x/directmic.py", line 2010, in _try_put_on\n'
+        "    return _put_on(guid, slot, dll)\n"
+        '  File "x/directmic.py", line 1990, in _put_on\n'
+        "    _register_com(target)\n"
+        '  File "x/directmic.py", line 1500, in _register_com\n'
+        "    with winreg.CreateKeyEx(...) as k:\n"
+        "PermissionError: [WinError 5] Access is denied\n", encoding="utf-8")
+    assert dm.raised_why(log_file) == ("register", "denied", "err-5")
+    with open(log_file, "a", encoding="utf-8") as f:   # the last one counts
+        f.write("Traceback (most recent call last):\n"
+                '  File "x/directmic.py", line 1990, in _put_on\n'
+                "    os.replace(tmp, target)\n"
+                "OSError: [WinError 32] The process cannot access the file\n")
+    assert dm.raised_why(log_file) == ("files", "in-use", "err-32")
+    with open(log_file, "a", encoding="utf-8") as f:   # a number not listed, or none
+        f.write("Traceback (most recent call last):\n"
+                '  File "x/directmic.py", line 1700, in _make_ring\n'
+                "OSError: [WinError 1785] odd\n")
+    assert dm.raised_why(log_file) == ("ring", "other", "err-other")
+    with open(log_file, "a", encoding="utf-8") as f:
+        f.write("Traceback (most recent call last):\n"
+                '  File "x/directmic.py", line 1700, in somewhere_new\n'
+                "KeyError: 'x'\n")
+    assert dm.raised_why(log_file) == ("other", "other", "err-none")
+
+
+def test_a_step_the_helper_ran_is_read_from_the_helpers_log(tmp_path, monkeypatch):
+    """The mic helper's steps log to michelper.log, not directmic-admin.log: the
+    newest of the two is read, so a helper's failure isn't counted as "other"."""
+    import os
+    monkeypatch.setattr(dm, "data_dir", lambda: tmp_path / "MicPlugin")
+    admin, helper = tmp_path / "directmic-admin.log", tmp_path / "michelper.log"
+    admin.write_text("Traceback (most recent call last):\n"
+                     '  File "x/directmic.py", line 1, in _register_com\n'
+                     "PermissionError: [WinError 5] Access is denied\n", encoding="utf-8")
+    helper.write_text("Traceback (most recent call last):\n"
+                      '  File "x/directmic.py", line 1, in _install_endpoint\n'
+                      "OSError: [WinError 87] The parameter is incorrect\n", encoding="utf-8")
+    os.utime(admin, (1000, 1000))
+    os.utime(helper, (2000, 2000))
+    assert dm.raised_why() == ("mic-settings", "other", "err-87")
+    os.utime(admin, (3000, 3000))
+    assert dm.raised_why() == ("register", "denied", "err-5")
+
+
+def test_which_audio_service_wouldnt_stop_is_read_from_the_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "data_dir", lambda: tmp_path / "MicPlugin")
+    log_file = tmp_path / "michelper.log"
+    assert dm.stuck_why() == "other"   # no log
+    log_file.write_text(f"x {dm.AUDIO_STUCK} Audiosrv=StopPending\n", encoding="utf-8")
+    assert dm.stuck_why() == "audio"
+    with open(log_file, "a", encoding="utf-8") as f:   # the last one counts
+        f.write(f"x {dm.AUDIO_STUCK} AudioEndpointBuilder=Running Audiosrv=Running\n")
+    assert dm.stuck_why() == "both"
+    with open(log_file, "a", encoding="utf-8") as f:
+        f.write(f"x {dm.AUDIO_STUCK} AudioEndpointBuilder=StopPending\n")
+    assert dm.stuck_why(log_file) == "builder"
+
+
+def test_audio_that_wont_stop_gets_a_longer_second_wait_and_is_logged(monkeypatch, caplog):
+    waits = []
+    monkeypatch.setattr(dm, "_run", lambda cmd, timeout=60.0: 0)
+    monkeypatch.setattr(dm, "_stopped_soon", lambda wait_s=None: waits.append(wait_s))
+    monkeypatch.setattr(dm, "_services_up", lambda: "Audiosrv=StopPending")
+    with caplog.at_level("WARNING"):
+        assert dm._audio_service(False) is False
+    assert waits == [None, dm.STOP_WAIT_S * 3]
+    assert f"{dm.AUDIO_STUCK} Audiosrv=StopPending" in caplog.text
+
+
+def test_every_admin_step_failure_word_can_be_counted():
+    from soundboard.core import usage
+    assert {f"at-{w}" for w in dm.RAISED_WHERE} | set(dm.RAISED_WHAT) \
+        | set(dm.RAISED_ERR) == set(usage.MIC_RAISED)
+    assert set(dm.STUCK_WHICH) == set(usage.MIC_STUCK)
+
+
+def test_the_mic_box_tick_is_level_with_its_headline(window, monkeypatch):  # noqa: F811
+    """The big tick/warning icon in the mic box sits level with the headline next to
+    it, not a few pixels lower (it is taller than one line of text)."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QApplication
+    w = window
+    _routes(w, monkeypatch, "ready")
+    w.cfg.mic_device = "My mic"
+    monkeypatch.setattr(w.engine, "main_stream", object())
+    monkeypatch.setattr(w.micctl, "_direct_not_running", lambda: False)
+    monkeypatch.setattr(type(w.engine), "effect_alive", lambda self: True)
+    w.show()
+    w.statusctl._update_flow()
+    QApplication.processEvents()
+    box, icon, line = w.mic_status, w.mic_state_icon, w.mic_line
+    mid = lambda wid: wid.mapTo(box, QPoint(0, 0)).y() + wid.height() / 2  # noqa: E731
+    assert abs(mid(icon) - mid(line)) <= 1.5

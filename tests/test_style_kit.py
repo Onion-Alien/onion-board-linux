@@ -4,7 +4,7 @@ import ast
 import sys
 from pathlib import Path
 
-from soundboard import theme
+from soundboard.ui.kit import theme
 from soundboard.style import KIT_VERSION, bunnyfit, hooks, owl, palettes
 
 KIT = Path(__file__).resolve().parent.parent / "soundboard" / "style"
@@ -45,7 +45,7 @@ def test_hoot_says_his_lines_in_the_language_picked(qapp, monkeypatch):
 
 
 def test_board_hands_the_add_on_its_look():
-    from soundboard.ui.triggershost import BoardHost
+    from soundboard.ui.triggers.triggershost import BoardHost
     host = BoardHost.__new__(BoardHost)   # style() and kit() don't need the window
     was = theme.current_name
     try:

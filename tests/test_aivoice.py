@@ -10,7 +10,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from soundboard import aiaddon, modules, voicefx
+from soundboard.addons import aiaddon, modules
+from soundboard import voicefx
 from soundboard.speech import aivoice
 from soundboard.speech.aivoice import AiVoiceController, TalkGate, VoiceSource
 from soundboard.voicefx import VoiceChain
@@ -57,6 +58,26 @@ def test_addon_ships_the_apps_protocol_and_valid_voices():
     reqs = [ln for ln in (ADDON / "requirements.txt").read_text().splitlines()
             if ln.strip() and not ln.startswith("#")]
     assert reqs and all("==" in ln for ln in reqs)
+
+
+def test_the_helper_reads_your_own_voices_from_the_apps_file(addon_code, tmp_path,
+                                                             monkeypatch):
+    """A copy shipped with the app (the source tree's) isn't written to: the helper
+    takes your voices from the file the app names (helper_env)."""
+    _c, helper = addon_code
+    built = [v["id"] for v in helper.load_voices()["voices"]]
+    mine = tmp_path / "ai-voices.json"
+    mine.write_text(json.dumps({"voices": [
+        {"id": "my-robo", "name": "Robo", "mix": [[171, 1.0]], "formant": 0, "pitch_hz": 99},
+        {"id": "bear", "name": "Not mine", "mix": [[5, 1.0]]},
+        {"id": "my-empty", "name": "No mix"}]}), encoding="utf-8")
+    monkeypatch.setenv("ONIONBOARD_MY_AI_VOICES", str(mine))
+    voices = helper.load_voices()
+    assert [v["id"] for v in voices["voices"]] == built + ["my-robo"]
+    assert helper.pick(voices, "my-robo")["pitch_hz"] == 99
+    monkeypatch.setenv("ONIONBOARD_MY_AI_VOICES", str(tmp_path / "gone.json"))
+    assert [v["id"] for v in helper.load_voices()["voices"]] == built
+    assert aivoice.helper_env({})["ONIONBOARD_MY_AI_VOICES"].endswith("ai-voices.json")
 
 
 def test_the_addon_is_not_built_into_the_app():
@@ -249,6 +270,48 @@ def test_settings_are_cleaned():
     assert aivoice.clean_settings({"pitch": float("nan")})["pitch"] == 0.0
 
 
+def test_the_jitter_buffer_follows_the_helpers_chunk():
+    """The lighter model sends 40 ms at a time, each a little late now and then (its
+    compute time). With the buffer sized for 20 ms chunks that ran dry ~80 times in 12 s
+    and skipped ahead ~40 times; sized to the chunk, it plays through."""
+    assert aivoice.buffer_limits(aivoice.CHUNK_S) == (
+        aivoice.JITTER_S, aivoice.MAX_BUFFER_S, aivoice.TRIM_TO_S)
+    src, _fed, _q = make_source(backup="mute")
+    src.chunk_s = 0.04
+    drops = []
+    real_drop = src._drop
+    src._drop = lambda k: drops.append(k) or real_drop(k)
+    tone = (0.3 * np.sin(np.arange(960) * 0.05)).astype(np.float32)
+    pcm = np.rint(tone * 32767).astype("<i2").tobytes()
+    rng = np.random.default_rng(0)
+    # chunk k is ready after its 40 ms are in, plus 0-30 ms of compute
+    arrive = sorted(4 * k + 4 + int(rng.integers(0, 4)) for k in range(300))
+    src.process(np.zeros(BLOCK, np.float32), RATE)       # learns the rate
+    j = 0
+    for b in range(1200):
+        while j < len(arrive) and arrive[j] <= b:
+            src.push(pcm)
+            j += 1
+        src.process(noise(0.01, 0.2, seed=b), RATE)
+    assert src.underruns <= 3 and not drops
+    assert src.latency() == pytest.approx(aivoice.LATENCY_S + 0.04)
+
+
+def test_the_helpers_chunk_comes_from_its_ready_and_an_older_one_means_20_ms():
+    ctl = AiVoiceController(VoiceChain(), lambda ev: seen.append(ev))
+    seen = []
+    host = ctl.host = object()
+    for ready, want in (({}, 0.02), ({"chunk_s": 0.04}, 0.04), ({"chunk_s": "x"}, 0.02),
+                        ({"chunk_s": float("nan")}, 0.02), ({"chunk_s": 9}, 0.1)):
+        ctl.source, _f, _q = make_source()
+        ctl._event({"type": "ready", **ready}, host)
+        assert ctl.source.chunk_s == want
+    ctl.source.chunk_s = 0.04
+    ctl._event({"type": "stats", "cpu": 20}, host)
+    assert seen[-1]["latency_s"] == pytest.approx(aivoice.LATENCY_S + 0.04)
+    ctl.host = None
+
+
 # ---------------------------------------------------------------- helper round trip
 
 def fake_module() -> modules.ModuleInfo:
@@ -257,11 +320,17 @@ def fake_module() -> modules.ModuleInfo:
                               command=[sys.executable, str(ADDON / "helper.py"), "--fake"])
 
 
-def test_your_voice_goes_to_the_helper_and_comes_back_converted(app_dir):
+@pytest.mark.parametrize("light", [False, True])
+def test_your_voice_goes_to_the_helper_and_comes_back_converted(app_dir, light):
+    """Use less CPU: the helper is told (ONIONBOARD_LESS_CPU) and converts 40 ms a call."""
     chain = VoiceChain()
     events = []
     ctl = AiVoiceController(chain, events.append)
-    ctl.start(fake_module(), "nova")
+    voicefx.set_light(light)
+    try:
+        ctl.start(fake_module(), "nova")
+    finally:
+        voicefx.set_light(False)
     try:
         assert chain.source is ctl.source
         end = time.monotonic() + 15
@@ -270,6 +339,7 @@ def test_your_voice_goes_to_the_helper_and_comes_back_converted(app_dir):
             time.sleep(0.01)
         assert ctl.source.ready
         assert any(e.get("type") == "ready" and e.get("rate") == 24000 for e in events)
+        assert ctl.source.chunk_s == (0.04 if light else 0.02)
         x = noise(2.0, 0.2, seed=5)
         out = []
         for i in range(0, len(x), BLOCK):
@@ -314,6 +384,26 @@ def addon_zip(tmp_path) -> Path:
     return z
 
 
+def test_remove_a_copy_that_came_with_the_app_keeps_its_files(tmp_path):
+    """Running from the app's own modules folder (not downloaded into %APPDATA%):
+    Remove takes what its install added, the environment and the voice model, and
+    leaves the add-on, so Install gets it back."""
+    folder = tmp_path / "app" / aiaddon.MODULE_ID
+    (folder / ".venv" / "Scripts").mkdir(parents=True)
+    (folder / ".venv" / "Scripts" / "python.exe").write_bytes(b"x")
+    (folder / "model").mkdir()
+    (folder / "model" / "stream.onnx").write_bytes(b"x")
+    (folder / "helper.py").write_text("")
+    info = modules.ModuleInfo(id=aiaddon.MODULE_ID, name="AI voices", version="1",
+                              description="", kind="service", path=folder)
+    base = tmp_path / "appdata-modules"
+    assert not aiaddon.removable(info, base)
+    aiaddon.remove(info, base)
+    assert not (folder / ".venv").exists() and not (folder / "model").exists()
+    assert (folder / "helper.py").exists()
+    assert sorted(p.name for p in folder.iterdir()) == ["helper.py"]
+
+
 def test_get_and_remove_the_optional_addon(tmp_path, monkeypatch):
     monkeypatch.setenv(aiaddon.LOCAL_ENV, str(addon_zip(tmp_path)))
     base = tmp_path / "modules"
@@ -328,7 +418,7 @@ def test_get_and_remove_the_optional_addon(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- the Voice tab card
 
 def test_card_offers_the_download_when_the_addon_isnt_there(qapp):
-    from soundboard.ui.aivoicepanel import AiVoicePanel
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
     p = AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {}, [])
     try:
         assert not p.b_get.isHidden() and p.ready_box.isHidden()
@@ -339,7 +429,7 @@ def test_card_offers_the_download_when_the_addon_isnt_there(qapp):
 
 
 def test_card_lists_the_voices_once_installed(qapp, tmp_path, monkeypatch):
-    from soundboard.ui.aivoicepanel import AiVoicePanel
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
     folder = tmp_path / "ai-voices"
     folder.mkdir()
     for f in ("module.json", "voices.json"):
@@ -371,7 +461,9 @@ def test_card_lists_the_voices_once_installed(qapp, tmp_path, monkeypatch):
         p._tile[first].click()
         process_events(qapp, lambda: bool(saved))
         assert saved[-1]["voice"] == first
-        assert p.is_on() and starts == [first] and p.b_start.text() == "Stop AI voice"
+        assert p.is_on() and starts == [first] and p.b_start.text() == "On"
+        # the voice changer's bar: the voice that's on, under the cards
+        assert not p.picked.isHidden() and p.picked_name.text() == p.voices[0]["name"]
         # while it's on, another card switches voice without starting it again
         p._tile[second].click()
         assert starts == [first] and switches == [second] and p.is_on()
@@ -384,10 +476,40 @@ def test_card_lists_the_voices_once_installed(qapp, tmp_path, monkeypatch):
         p.deleteLater()
 
 
+def test_your_own_voices_come_before_the_ready_made_ones(qapp, tmp_path):
+    """Under All, the voices you recorded (Mine) are the first cards: under the long
+    grid of ready-made ones they were out of sight."""
+    from soundboard.speech import aivoicelist as avl
+    from soundboard.ui.voice.aivoicepanel import MAKE, MINE, AiVoicePanel
+    folder = tmp_path / "ai-voices"
+    folder.mkdir()
+    for f in ("module.json", "voices.json"):
+        (folder / f).write_bytes((ADDON / f).read_bytes())
+    (info,) = modules.discover([tmp_path])
+    p = AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {}, [info])
+    try:
+        p.voices = [*p.voices, {"id": avl.MY_PREFIX + "gravel", "name": "Gravel",
+                                "pitch_hz": 300}]
+        p._fill_tiles()
+        p.show_group("")   # All
+        g = p._tile_grid
+
+        def row(w):
+            return g.getItemPosition(g.indexOf(w))[0]
+        mine = row(p._tile[avl.MY_PREFIX + "gravel"])
+        assert row(p._heads[MINE]) == 0 and mine == 1
+        assert row(p.make_tile) == mine   # Make your own voice right after yours
+        assert all(row(b) > mine for vid, b in p._tile.items()
+                   if not avl.is_mine({"id": vid}) and vid != MAKE)
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
 def test_card_tries_once_more_when_the_helper_never_calls_back(qapp, tmp_path, monkeypatch):
     """A helper that sat silent (no hello) gets one silent retry; a second silence,
     or one that connected and then failed, is shown."""
-    from soundboard.ui.aivoicepanel import AiVoicePanel
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
     folder = tmp_path / "ai-voices"
     folder.mkdir()
     for f in ("module.json", "voices.json"):
@@ -417,6 +539,59 @@ def test_card_tries_once_more_when_the_helper_never_calls_back(qapp, tmp_path, m
         p._on_event({"type": "hello"})
         p._on_event({"type": "stopped", "text": "broke"})
         assert len(starts) == 3 and "broke" in p.lbl_state.text()
+        # the helper's own reason stays when its link then just closes
+        p.b_start.setChecked(False)
+        p.b_start.setChecked(True)
+        p._on_event({"type": "hello"})
+        p._on_event({"type": "error", "text": "not enough free memory"})
+        p._on_event({"type": "stopped", "text": ""})
+        assert "not enough free memory" in p.lbl_state.text()
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_card_gives_up_on_a_helper_that_never_gets_ready(qapp, tmp_path, monkeypatch):
+    """A helper stuck loading gets one silent retry, then the card says it failed (the
+    backup keeps covering you); cards picked meanwhile don't claim to switch."""
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
+    folder = tmp_path / "ai-voices"
+    folder.mkdir()
+    for f in ("module.json", "voices.json"):
+        (folder / f).write_bytes((ADDON / f).read_bytes())
+    (folder / ".venv" / "Scripts").mkdir(parents=True)
+    (folder / ".venv" / "Scripts" / "python.exe").write_bytes(b"")
+    (info,) = modules.discover([tmp_path])
+    ctl = AiVoiceController(VoiceChain(), lambda e: None)
+    starts, sent, gave_up = [], [], []
+
+    def fake_start(module, voice, auto_pitch=True, pitch=0.0, args=()):
+        starts.append(voice)
+        ctl.host = object()          # running
+    monkeypatch.setattr(ctl, "start", fake_start)
+    monkeypatch.setattr(ctl, "stop", lambda: setattr(ctl, "host", None))
+    monkeypatch.setattr(ctl, "set_voice", lambda v, pitch=0.0: sent.append(v))
+    monkeypatch.setattr(ctl, "give_up", lambda: gave_up.append(1))
+    p = AiVoicePanel(ctl, {"voice": "duke"}, [info])
+    try:
+        p.b_start.setChecked(True)
+        assert p._load_timer.isActive()
+        p._on_event({"type": "hello"})
+        p.pick("sage")                       # still loading: queued, no "switching to"
+        assert sent == ["sage"] and "switching" not in p.lbl_state.text()
+        assert p.voice_title() == "Sage" and p.status() == "starting"
+        p._on_event({"type": "timeout"})
+        assert starts == ["duke", "sage"] and p.status() == "starting" and not gave_up
+        p._on_event({"type": "timeout"})
+        assert gave_up and p.status() == "failed" and "⚠" in p.lbl_state.text()
+        # one that gets ready in time: the timer stops, and a card says it switches
+        p.b_start.setChecked(False)
+        assert not p._load_timer.isActive()
+        p.b_start.setChecked(True)
+        p._on_event({"type": "ready"})
+        assert not p._load_timer.isActive() and p.status() == "on"
+        p.pick("bear")
+        assert "switching" in p.lbl_state.text()
     finally:
         p.shutdown()
         p.deleteLater()
@@ -424,7 +599,7 @@ def test_card_tries_once_more_when_the_helper_never_calls_back(qapp, tmp_path, m
 
 def test_ai_voice_and_the_computer_voice_take_turns(qapp, monkeypatch, app_dir):
     from soundboard.speech import tts
-    from soundboard.ui.voicepanel import VoicePanel
+    from soundboard.ui.voice.voicepanel import VoicePanel
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
 
     class Engine:
@@ -473,7 +648,7 @@ def test_voice_settings_are_queued_with_the_audio_not_sent_from_the_ui_thread():
 
 
 def test_card_shows_robot_bunny_and_setup_stages_not_pip_output(qapp):
-    from soundboard.ui.aivoicepanel import AiVoicePanel, install_step
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel, install_step
     pip_msg = ("Successfully installed flatbuffers-25.12.19 numpy-2.5.3 "
                "onnxruntime-1.30.0 packaging-26.3 protobuf-7.36.2")
     assert install_step(pip_msg) is None            # pip's chatter: the stage stays up
@@ -502,7 +677,7 @@ def test_card_shows_robot_bunny_and_setup_stages_not_pip_output(qapp):
         p._on_install_line("failed (exit code 1)")
         p._on_install_done(False)
         assert not p.bun_robot.building and p.bun_robot.sad > 0.5
-        from soundboard.ui import toast
+        from soundboard.ui.kit import toast
         assert "exit code 1" in toast.shown(p)[-1].text() and p.lbl_install.isHidden()
         p._on_install_done(False, "network unreachable")
         assert "network unreachable" in toast.shown(p)[-1].text()
@@ -514,8 +689,9 @@ def test_card_shows_robot_bunny_and_setup_stages_not_pip_output(qapp):
 def test_ai_voice_download_keeps_its_button_visible_and_focused(qapp, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from soundboard import net
-    from soundboard.ui import aivoicepanel, busy
+    from soundboard.online import net
+    from soundboard.ui.voice import aivoicepanel
+    from soundboard.ui.kit import busy
     monkeypatch.setattr(net, "offline", lambda: False)
     p = aivoicepanel.AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {}, [])
     workers = []
@@ -541,8 +717,9 @@ def test_ai_voice_download_keeps_its_button_visible_and_focused(qapp, monkeypatc
 def test_ai_voice_install_keeps_focus(qapp, tmp_path, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from soundboard import net
-    from soundboard.ui import aivoicepanel, busy
+    from soundboard.online import net
+    from soundboard.ui.voice import aivoicepanel
+    from soundboard.ui.kit import busy
     monkeypatch.setattr(net, "offline", lambda: False)
     folder = tmp_path / "ai-voices"
     folder.mkdir()
@@ -569,3 +746,11 @@ def test_ai_voice_install_keeps_focus(qapp, tmp_path, monkeypatch):
     finally:
         p.shutdown()
         p.deleteLater()
+
+
+def test_a_load_that_ran_out_of_memory_says_so(addon_code):
+    _conv, helper = addon_code
+    assert helper._out_of_memory(MemoryError())
+    assert helper._out_of_memory(RuntimeError("[ONNXRuntimeError] : 6 : bad allocation"))
+    assert helper._out_of_memory(ImportError("DLL load failed: The paging file is too small"))
+    assert not helper._out_of_memory(ImportError("No module named 'onnxruntime'"))

@@ -8,8 +8,10 @@ import time
 import numpy as np
 import pytest
 
-from soundboard import autostart, library, soundfx, updates
-from soundboard.library import SR, Config, SoundMeta
+from soundboard.core import autostart, updates
+from soundboard.audio import soundfx
+from soundboard.sounds import library
+from soundboard.sounds.library import SR, Config, SoundMeta
 
 
 # --------------------------------------------------------------------------- trim
@@ -54,7 +56,7 @@ def test_original_peaks_read_the_cache_without_effects(app_dir):
 
 
 def test_trim_panel_values(qapp):
-    from soundboard.ui.trim import TrimPanel
+    from soundboard.ui.sounds.trim import TrimPanel
     p = TrimPanel(np.zeros(10, np.float32), 10.0)
     assert p.values() == (0.0, 0.0)
     p.set_values(2.0, 4.0)
@@ -334,7 +336,7 @@ def test_installer_runs_quietly_without_the_extras_and_reopens_the_app(tmp_path)
     args = updates.installer_args(tmp_path / "OnionBoardSetup-9.0.0.exe")
     assert args[0].endswith("OnionBoardSetup-9.0.0.exe")
     assert "/SILENT" in args and "/NORESTART" in args and "/RELAUNCH=1" in args
-    assert "/MERGETASKS=!vbcable,!ffmpeg,!livevoice" in args
+    assert "/MERGETASKS=!vbcable,!livevoice" in args
     assert any(a.startswith("/LOG=") for a in args)
 
 

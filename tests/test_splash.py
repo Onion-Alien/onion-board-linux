@@ -1,7 +1,7 @@
-"""The start-up splash (ui/splash.py): up while starting, pumped by imports, gone after."""
+"""The start-up splash (ui/bun/splash.py): up while starting, pumped by imports, gone after."""
 import sys
 
-from soundboard.ui import splash
+from soundboard.ui.bun import splash
 
 
 def test_pump_without_splash_does_nothing(qapp):
@@ -27,7 +27,7 @@ def test_show_pump_close(qapp):
 
 
 def test_splash_follows_the_saved_theme(qapp, tmp_path, monkeypatch):
-    from soundboard import theme
+    from soundboard.ui.kit import theme
     cfg = tmp_path / "config.json"
     cfg.write_text('{"theme": "Toxic"}', encoding="utf-8")
     monkeypatch.setattr(splash, "CONFIG", cfg)
@@ -79,7 +79,7 @@ def _frame(t):
 def test_bun_acts_while_the_text_stays_put(qapp, monkeypatch):
     """Bun moves (his act), the name and status don't, and nothing he does reaches
     the text below him."""
-    from soundboard.ui import splashacts
+    from soundboard.ui.bun import splashacts
     monkeypatch.setattr(splash, "_animate", True)
     for act in splashacts.ACTS:
         monkeypatch.setattr(splash, "_show", splashacts.Show(act=act))
@@ -96,7 +96,7 @@ def test_pick_rare_and_seasonal():
     import random
 
     from soundboard.style import bunnyfit
-    from soundboard.ui import splashacts
+    from soundboard.ui.bun import splashacts
     day = datetime.datetime(2026, 6, 1, 14)
     seen = {splashacts.pick(day, random.Random(i)).act for i in range(400)}
     assert seen == set(splashacts.ACTS)   # every act turns up
@@ -146,7 +146,7 @@ def test_reduced_motion_keeps_bun_still(qapp, monkeypatch):
 def test_highlight_and_hop_travel_left_to_right(qapp, monkeypatch):
     from PySide6.QtGui import QColor
 
-    from soundboard import theme
+    from soundboard.ui.kit import theme
 
     monkeypatch.setattr(splash, "_animate", True)
     accent = QColor(theme.T["accent"])
@@ -169,7 +169,7 @@ def test_reduced_motion_moves_only_the_colour(qapp, monkeypatch):
     """Animation effects off: the highlight still walks, but no dot grows or hops."""
     from PySide6.QtGui import QColor
 
-    from soundboard import theme
+    from soundboard.ui.kit import theme
 
     monkeypatch.setattr(splash, "_animate", False)
     accent = QColor(theme.T["accent"])
@@ -205,7 +205,7 @@ def test_windows_animation_preference(monkeypatch):
 def test_rare_launch_glows_and_shows_its_drop_rate(qapp, monkeypatch):
     """A rare launch: a glow round the panel (in the margin a plain one leaves clear)
     and its tier and drop rate under the dots, on a taller card; each tier its own look."""
-    from soundboard.ui import splashacts
+    from soundboard.ui.bun import splashacts
     monkeypatch.setattr(splash, "_animate", True)
     plain = _frame(0.3)
     assert plain.pixelColor(4, splash.CARD_H // 2).alpha() == 0
@@ -225,7 +225,7 @@ def test_rare_launch_glows_and_shows_its_drop_rate(qapp, monkeypatch):
 
 def test_rare_tiers_sit_end_to_end():
     """Each tier is exactly 1/odds of the roll: its edges, and nothing past the last."""
-    from soundboard.ui import splashacts
+    from soundboard.ui.bun import splashacts
     edge = 0.0
     for name, (odds, *_) in splashacts.RARES.items():
         start, edge = edge, edge + 1 / odds
@@ -243,7 +243,7 @@ def test_rare_odds_hold_over_millions_of_launches():
     import math
     import random
 
-    from soundboard.ui import splashacts
+    from soundboard.ui.bun import splashacts
     n = 2_000_000
     rng = random.Random(20261018)
     counts = dict.fromkeys(splashacts.RARES, 0)
@@ -259,8 +259,8 @@ def test_rare_odds_hold_over_millions_of_launches():
 def test_panel_has_the_themes_soft_glow(qapp, monkeypatch):
     """The panel isn't one flat colour: the theme's accent glows behind Bun and fades
     out lower down. High Contrast keeps its flat panel."""
-    from soundboard import theme
-    from soundboard.ui import splashacts
+    from soundboard.ui.kit import theme
+    from soundboard.ui.bun import splashacts
     monkeypatch.setattr(splash, "_show", splashacts.Show(act="hop"))
     try:
         for name, glows in (("Dark", True), ("High Contrast", False)):
@@ -272,3 +272,41 @@ def test_panel_has_the_themes_soft_glow(qapp, monkeypatch):
     finally:
         theme.set_current("")
         splash._surfaces.clear()
+
+
+class _SlowNative:
+    """A NativeSplash whose thread is still on its first frame after the 1 s wait."""
+    def __init__(self, alive=True):
+        self.ok, self._alive, self.closed = False, alive, False
+
+    def starting(self):
+        return self._alive
+
+    def close(self, goodbye=False):
+        self.closed = True
+
+
+def test_a_slow_first_frame_keeps_the_native_splash(qapp, monkeypatch):
+    # a first launch right after installing drew its first frame late: the native one
+    # stays (it shows when drawn) instead of the Qt one, which only drew while the UI
+    # thread had time -- a start that slow showed nothing at all
+    monkeypatch.setattr(splash.QGuiApplication, "platformName", staticmethod(lambda: "windows"))
+    monkeypatch.setattr(splash, "NativeSplash", _SlowNative)
+    try:
+        s = splash.show()
+        assert isinstance(s, _SlowNative) and not s.closed
+    finally:
+        monkeypatch.setattr(splash, "_splash", None)
+
+
+def test_a_native_splash_that_failed_falls_back_to_qt(qapp, monkeypatch):
+    monkeypatch.setattr(splash.QGuiApplication, "platformName", staticmethod(lambda: "windows"))
+    class _Failed(_SlowNative):
+        def __init__(self):
+            super().__init__(alive=False)
+    monkeypatch.setattr(splash, "NativeSplash", _Failed)
+    try:
+        s = splash.show()
+        assert isinstance(s, splash.Splash)
+    finally:
+        splash.close()

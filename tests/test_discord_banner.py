@@ -1,4 +1,4 @@
-"""Discord's own settings wiping out sounds (soundboard.discordcfg): the urgent bar in
+"""Discord's own settings wiping out sounds (soundboard.mic.discordcfg): the urgent bar in
 the real MainWindow (offscreen) and the Discord guide's advice on the mic vs the cable.
 Discord isn't really read: a fake store sits in the test's own folder."""
 import threading
@@ -7,8 +7,8 @@ import time
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from soundboard import discordcfg as dc
-from soundboard.ui import chatguide
+from soundboard.mic import discordcfg as dc
+from soundboard.ui.setup import chatguide
 from conftest import process_events
 from test_discordcfg import folder, store
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
@@ -34,10 +34,11 @@ def test_studio_on_the_mic_gets_the_urgent_bar(window, monkeypatch):
     assert not window.urgent_bar.isHidden()
     assert "Studio" in window.urgent_lbl.text() and "Custom" in window.urgent_lbl.text()
     assert window.urgent_btn.text() == "Fix Discord"
-    guides = []
-    monkeypatch.setattr(window.statusctl, "show_chat_guide", guides.append)
+    started = []   # Fix Discord: Bun sets it up (chatguide.set_up_discord), then re-checks
+    monkeypatch.setattr(chatguide, "set_up_discord",
+                        lambda mw, *a, **k: started.append((mw, k.get("then"))))
     window.urgent_btn.click()
-    assert guides == ["discord"]
+    assert [mw for mw, _then in started] == [window] and started[0][1] is not None
     window.alertctl._on_discord((found(), ("sig2",)))          # fixed in Discord
     assert window.urgent_bar.isHidden()
 
@@ -63,7 +64,7 @@ def test_unchanged_files_and_no_discord(window, monkeypatch):
 def test_hiding_it_lasts_until_the_settings_change(window, monkeypatch):
     monkeypatch.setattr(chatguide, "on_mic", lambda mw: True)
     window.alertctl._on_discord((found(echoCancellation=True), ("a",)))
-    window.urgent_bar.findChild(type(window.urgent_btn), "urgenthide").click()
+    window.urgent_bar.close_btn.click()
     assert window.urgent_bar.isHidden()
     window.alertctl._on_discord((found(echoCancellation=True, automaticGainControl=True), ("b",)))
     assert not window.urgent_bar.isHidden()          # something new is wrong
@@ -71,7 +72,7 @@ def test_hiding_it_lasts_until_the_settings_change(window, monkeypatch):
 
 def test_the_tick_reads_on_a_worker(window, monkeypatch, qapp):
     from conftest import process_events
-    from soundboard import appaudio
+    from soundboard.audio import appaudio
     (folder() / "000005.log").write_bytes(store(activeInputProfile="STUDIO"))
     monkeypatch.setattr(chatguide, "on_mic", lambda mw: True)
     monkeypatch.setattr(appaudio, "_process_table", lambda: {7: (1, "discord.exe")})
@@ -128,7 +129,7 @@ def test_guide_reads_discords_files_off_the_ui_thread(window, monkeypatch):
 def test_every_problem_has_words():
     for p in dc.ORDER:
         assert p in chatguide.SETTING_FIXES
-        from soundboard.ui.alertcontrol import DISCORD_URGENT
+        from soundboard.ui.window.alertcontrol import DISCORD_URGENT
         assert "{name}" in DISCORD_URGENT[p]
 
 

@@ -161,11 +161,27 @@ fixed gap (`HEADER_GAP`) to what's below; the parts under it share one gap
 | Removing something a person made | do it at once, then offer **Undo** (`panel.UndoBar` or `toast(..., action=(_("Undo"), fn))`), into Recently deleted | "Are you sure?" for something that can be undone |
 | Something that can't be undone (delete for good, reset everything) | a small modal dialog: the consequence in words, `[Delete for good] [Cancel]`, the verb on a `#danger` button | `QMessageBox.question` with Yes/No |
 | Explain how something works | an ⓘ icon button opening an anchored help pop-up; Esc / click outside closes | a paragraph on the card, a modal |
-| Walk a new user through a tab once (do the thing) | `coach.Tour` with `coach.Step`s (`ui/coach.py`): the window dims, what to use sits in the yellow ring, one card (Bun, step dots, title, one line, its button) points at it; `Not now` only on the action step | two bubbles or panels at once, a tour that any click dismisses |
+| Walk a new user through a tab once (do the thing) | `coach.Tour` with `coach.Step`s (`ui/setup/coach.py`): the window dims, what to use sits in the yellow ring, one card (Bun, step dots, title, one line, its button) points at it; `Not now` only on the action step | two bubbles or panels at once, a tour that any click dismisses |
 | A card's few extra actions | quiet buttons in the card's own button row | a ⋯ menu that hides two or three options |
 | Many actions on an item in a list | right-click `QMenu`, plus a ⋯ icon button (`widgets.DropdownMenu`) with the same actions | actions only on right-click |
 | Ask a short question or a choice | a small `QDialog` (the dialog recipe below) | a chain of message boxes |
+| Something about the whole app that needs a click (an urgent fix, "Set up for it?", a missing helper, the language offer, the survey) | a **top bar**: `TopBar` (`ui/kit/topbar.py`), see *Top bars* below | a hand-built `QFrame` bar, a banner without ✕, two bars at once |
 | A long editor or tuning panel | a retained **modeless** `QDialog`: create once, `show()` + `raise_()`, changes apply live, `[Done]` closes | a modal that blocks sounds and hotkeys |
+
+### Top bars
+
+Every bar across the top of the window is a `TopBar`, so they all look the same:
+
+- The panel's surface, 8 px corners, a 4 px stripe on the left in the bar's **tone**:
+  `info` (the accent), `warn` (amber: something stops sounds working), `ok` (green: done).
+  The icon on the left is drawn in the same colour.
+- The words: `set_message(text)` makes the first sentence a **bold heading** and the rest
+  quieter text after a gap, wrapping onto more lines when the window is narrow. However
+  many lines, the icon, the buttons and the ✕ stay centred on the bar. Put anything else
+  (a progress bar, a text box) under the words with `add_row`.
+- Buttons from `add_button`, all 28 px tall: at most one primary, last before the ✕.
+  Every bar has a ✕ (`bar.close_btn`); it hides the bar.
+- One bar at a time (`MainWindow.TOP_BARS`), and none while a game is in front.
 
 **Modal or not:** modeless (`show()`) is the default, so sounds keep playing and
 hotkeys keep working. Modal (`open()` + the `finished` signal) only when the app can't
@@ -201,7 +217,7 @@ reviews their lifecycle.
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from soundboard.i18n import _
-from soundboard.ui import fit, panel
+from soundboard.ui.kit import fit, panel
 
 
 class RenameDialog(QDialog):
@@ -324,11 +340,11 @@ These are the current reference points. Copy their structure before inventing a 
 
 | Screen | What it gets right |
 | --- | --- |
-| Sounds tab board (`ui/mainwindow.py`, pads) | Fixed-size tiles in a grid that scrolls down; picture, name, hotkey badge, length; one accent main button (*Add*, a menu of every way in), the rest quiet. |
-| Setup guide (`ui/setupwizard.py`) | One question per step in a big title, a short plain explanation, choices as large icon rows, the mascot for warmth, one main button. |
+| Sounds tab board (`ui/window/mainwindow.py`, pads) | Fixed-size tiles in a grid that scrolls down; picture, name, hotkey badge, length; one accent main button (*Add*, a menu of every way in), the rest quiet. |
+| Setup guide (`ui/setup/setupwizard.py`) | One question per step in a big title, a short plain explanation, choices as large icon rows, the mascot for warmth, one main button. |
 | Setup tab cards | A grid: your mic and Who's listening side by side in one row (always the same height, titles on one line), Devices and Connect your chat under your mic, Equalizer and volume under Who's listening. Every card open, built with `card()` (heading from `heading_row()`): they fit the screen, so nothing folds away. |
-| Left tab rail (`ui/sidebar.py`) | Icons only when closed, names when open, the selected tab a soft accent fill, settings at the foot. |
-| Send feedback box (`ui/feedbackdialog.py`) | The small-dialog pattern: title question, hint, tick boxes, buttons bottom-right with the main one first, a second page instead of a second dialog. |
+| Left tab rail (`ui/window/sidebar.py`) | Icons only when closed, names when open, the selected tab a soft accent fill, settings at the foot. |
+| Send feedback box (`ui/kit/feedbackdialog.py`) | The small-dialog pattern: title question, hint, tick boxes, buttons bottom-right with the main one first, a second page instead of a second dialog. |
 | Bottom strip / player bar | One slim bar: icon, slider, steady number. No boxes around each part. |
 
 ## 2. Layout
@@ -376,7 +392,7 @@ These are the current reference points. Copy their structure before inventing a 
   `accent2` with a light top rim (`POLISH_STYLE`, `_accent_shades`), so don't give it
   its own `background`.
 - Destructive actions use `#danger`, and anything that removes something a person
-  made goes through Undo or the Recently deleted bin (`trash.py`, `ui/deleted.py`,
+  made goes through Undo or the Recently deleted bin (`trash.py`, `ui/sounds/deleted.py`,
   `panel.UndoBar`), not a one-click loss. Keep "are you sure?" for deleting for good.
 - **Icon-only buttons** wherever the picture says it (section 4). The words become
   the accessible name (`setAccessibleName`), and the tooltip only when the picture
@@ -385,7 +401,7 @@ These are the current reference points. Copy their structure before inventing a 
   → "Sound like: Chipmunk"), not on a label that shows its whole text. A tooltip
   says something new (a size, what's kept, a shortcut) or isn't there
   (`icon_button(..., hover=False)`, `Switch(..., hover=False)`). Icons
-  come from the app's own painted set (`ui/icons.py`, `icons.set_icon`); add new ones
+  come from the app's own painted set (`ui/kit/icons.py`, `icons.set_icon`); add new ones
   there in the same style, never an image file.
 - **Keep words** on the main action of a card and on anything a new user must
   understand to get started.
@@ -398,7 +414,7 @@ These are the current reference points. Copy their structure before inventing a 
 ## 4. Icons and pop-ups instead of long buttons
 
 - **Icon and text alignment** (Fluent 2, Material 3 and Apple's lists agree on this).
-  Model: the sidebar's Sound output card (`OutputBlock` in `ui/sidebar.py`).
+  Model: the sidebar's Sound output card (`OutputBlock` in `ui/window/sidebar.py`).
   - **One icon column.** Icons in a stack of rows share one fixed-width column (16 px
     in cards, the tab icon size on the rail), centred on one line. A card inside a
     column of nav items puts its icons on the nav icons' centre line.
@@ -413,7 +429,7 @@ These are the current reference points. Copy their structure before inventing a 
     (`OutputBlock._pin`: `ascent - capHeight / 2`), never a hand-tuned margin.
   - **Trailing controls** (a switch) centre on the title's first line; the title is
     pushed down so the two share a centre.
-  - **Card headings: build them with `card()` / `heading_row()`** (`ui/panel.py`),
+  - **Card headings: build them with `card()` / `heading_row()`** (`ui/kit/panel.py`),
     never a hand-made `QHBoxLayout`. This is the rule that broke most often: the ⓘ
     sat 1.5 px low and "Your mic" sat 6 px below "Who's listening" beside it,
     because each card built its own heading row (one centred its parts on the row's
@@ -477,7 +493,7 @@ three of these, and none of them is plain grey boxes of text:
   light top edge and a darker bottom edge (`POLISH_STYLE`). Don't override their
   background or add borders; nest an inner area in `card_hi` or `inset` (12 px corners
   outside, 8 px inside: inner corners are smaller than outer ones).
-- **A heading with an icon**: a painted icon (`ui/icons.py`) in front of the
+- **A heading with an icon**: a painted icon (`ui/kit/icons.py`) in front of the
   `QLabel#section` heading, an optional ⓘ at the end of the same line.
 - **Status as a pill**, not a sentence: a small rounded label in the tone colour
   ("On", "Ready", "Not set up") beside the heading, via `theme.set_tone`.
@@ -605,7 +621,7 @@ Never draw a fixed colour except a sound's own colour, the user's own highlight 
 - A left-aligned dialog footer, or more than one filled button in one place.
 - ALL CAPS headings, Title Case Buttons, long dashes.
 - A new bitmap icon, a new font, or a third-party widget library (Fluent, Material,
-  qt-material...). The app's look comes from `theme.py` and `ui/icons.py` only.
+  qt-material...). The app's look comes from `theme.py` and `ui/kit/icons.py` only.
 - A feature that hides or shows on a rule a user couldn't guess.
 - A button with more than three words, or a paragraph of how-to text on a card
   (icon + tooltip, or an ⓘ pop-up).
@@ -676,14 +692,15 @@ The rules above are Onion Board's take on what the big design systems agree on n
 
 | Piece | Code |
 | --- | --- |
-| Colour tokens, themes, the app style sheet, object names (`#card`, `#primary`, `#hint`, `#section`, `#danger`, `#chip`, `#pill`, `[quiet]`, `[busy]`, `[tone]`) | `soundboard/theme.py` |
-| Painted icons | `soundboard/ui/icons.py` |
-| Busy states, opening links, toasts | `soundboard/ui/busy.py` |
-| Dialogs that grow to fit their text | `soundboard/ui/fit.py` |
-| Wrapping button rows (`Flow`), undo bar, steady numbers | `soundboard/ui/panel.py`, `settings._button_row` |
+| Colour tokens, themes, the app style sheet, object names (`#card`, `#primary`, `#hint`, `#section`, `#danger`, `#chip`, `#pill`, `[quiet]`, `[busy]`, `[tone]`) | `soundboard/ui/kit/theme.py` |
+| Painted icons | `soundboard/ui/kit/icons.py` |
+| Busy states, opening links, toasts | `soundboard/ui/kit/busy.py` |
+| Dialogs that grow to fit their text | `soundboard/ui/kit/fit.py` |
+| The bars across the top of the window (`TopBar`) | `soundboard/ui/kit/topbar.py` |
+| Wrapping button rows (`Flow`), undo bar, steady numbers | `soundboard/ui/kit/panel.py`, `settings._button_row` |
 | Settings cards | `settings.SettingsDialog._card` |
-| Left tab rail | `soundboard/ui/sidebar.py` |
-| Wheel guard, dropdown widths, the gap under a dropdown | `soundboard/wheelguard.py` |
+| Left tab rail | `soundboard/ui/window/sidebar.py` |
+| Wheel guard, dropdown widths, the gap under a dropdown | `soundboard/ui/kit/wheelguard.py` |
 
 ## 13. UI workflow for agents and reviewers
 

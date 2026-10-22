@@ -1,4 +1,4 @@
-"""Free sound packs (soundboard.packs, the Free packs window): the list, the checked
+"""Free sound packs (soundboard.sounds.packs, the Free packs window): the list, the checked
 download, its switch, and a pack landing on the board. No real network: net.urlopen
 is a stand-in."""
 import hashlib
@@ -10,8 +10,10 @@ import zipfile
 
 import pytest
 
-from soundboard import backup, net, packs, updates
-from soundboard.ui import packsdialog
+from soundboard.core import backup, updates
+from soundboard.sounds import packs
+from soundboard.online import net
+from soundboard.ui.sounds import packsdialog
 from conftest import process_events
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 from test_radio import wav_bytes
@@ -199,7 +201,7 @@ def test_dialog_keeps_the_built_in_list_when_offline(qapp, served):
 def test_closing_the_dialog_before_the_list_arrives_is_quiet(qapp, monkeypatch):
     """Closed while a slow connection is still reading the list: the late result is
     dropped, nothing escapes the worker as a crash report."""
-    from soundboard.ui.crashdialog import free_dialog
+    from soundboard.ui.kit.crashdialog import free_dialog
     escaped = []
     monkeypatch.setattr(threading, "excepthook", lambda a: escaped.append(a.exc_value))
     monkeypatch.setattr(net, "allowed", lambda feature: True)

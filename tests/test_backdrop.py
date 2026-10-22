@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from soundboard import savedvoices, voicefx
+from soundboard.mic import savedvoices
+from soundboard import voicefx
 from soundboard.voicefx import backdrop
 from tests.conftest import process_events
 
@@ -115,7 +116,7 @@ def test_saved_settings_keep_tweaks_and_sounds_and_drop_damage():
 
 
 def test_a_saved_voice_keeps_its_background(tmp_path, monkeypatch):
-    from soundboard import library
+    from soundboard.sounds import library
     monkeypatch.setattr(library, "APP_DIR", tmp_path)
     st = savedvoices.Store()
     effects = {"backdrop": {"on": True, "fire": 0.5,
@@ -206,7 +207,7 @@ def test_no_voice_comes_with_a_background():
 
 @pytest.fixture
 def row(qapp):
-    from soundboard.ui.backdroprow import BackdropRow
+    from soundboard.ui.voice.backdroprow import BackdropRow
     sounds = [("s1", "Lofi beat", ["Music"]), ("s2", "Rain loop", []), ("s3", "Airhorn", ["Memes"])]
     r = BackdropRow(voicefx.REGISTRY["backdrop"], {"on": True, "rain": 0.5}, lambda: sounds)
     yield r
@@ -281,9 +282,9 @@ def test_load_puts_back_tweaks_and_sounds(row):
 
 
 def test_the_voice_panel_makes_loops_for_board_sounds(qapp, monkeypatch):
-    from soundboard import library
+    from soundboard.sounds import library
     from soundboard.speech import tts
-    from soundboard.ui.voicepanel import VoicePanel
+    from soundboard.ui.voice.voicepanel import VoicePanel
     from tests.test_voicepanel import FakeEngine
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: ["Microsoft Zira Desktop"])
     tone = np.full((SR, 2), 2000, np.int16)
@@ -325,7 +326,7 @@ def test_board_sound_rows_line_up_with_the_built_in_ones(row, qapp):
 
 def _voice_panel(monkeypatch):
     from soundboard.speech import tts
-    from soundboard.ui.voicepanel import VoicePanel
+    from soundboard.ui.voice.voicepanel import VoicePanel
     from tests.test_voicepanel import FakeEngine
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: ["Microsoft Zira Desktop"])
     return VoicePanel(FakeEngine(), {"enabled": False, "effects": {}},
@@ -410,7 +411,7 @@ def test_a_background_sound_can_be_heard_before_adding_it(qapp, monkeypatch):
     """There was no way to hear Rain or Wind before keeping it: the ▶ dot inside its
     chip plays a few seconds in your own headphones (again: stops)."""
     from types import SimpleNamespace
-    from soundboard.ui import effectspopup
+    from soundboard.ui.voice import effectspopup
     p = _voice_panel(monkeypatch)
     try:
         fx = p.fx
@@ -438,7 +439,7 @@ def test_a_background_sound_can_be_heard_before_adding_it(qapp, monkeypatch):
 
 
 def test_effects_come_back_after_a_restart(qapp):
-    from soundboard.ui.voicefxpanel import VoiceFxPanel
+    from soundboard.ui.voice.voicefxpanel import VoiceFxPanel
     fx = VoiceFxPanel({"enabled": True, "preset": "Robot",
                        "effects": {"extra_radio": {"on": True, "drive": 12},
                                    "backdrop": {"on": True, "crowd": 0.3}}})
@@ -463,7 +464,7 @@ def test_the_extras_run_on_the_mic_after_the_voice():
 
 def _picked_bar(qapp):
     from PySide6.QtWidgets import QLayout
-    from soundboard.ui.voicefxpanel import VoiceFxPanel
+    from soundboard.ui.voice.voicefxpanel import VoiceFxPanel
     fx = VoiceFxPanel({"enabled": False, "effects": {}})
     fx.pick("Robot")
     fx.set_on_top("rain", 0.6)
@@ -493,6 +494,22 @@ def test_the_voice_bar_puts_its_buttons_under_the_name_when_narrow(qapp):
         process_events(qapp, lambda: False, timeout=0.1)
         for b in (fx.btn_tweak, fx.btn_effects):
             assert b.width() >= b.minimumSizeHint().width() - 1   # nothing squeezed
+    finally:
+        bar.close()
+        bar.deleteLater()
+        fx.deleteLater()
+
+
+def test_the_voice_bar_buttons_sit_beside_the_name_on_a_wide_bar(qapp):
+    """A wide window leaves the buttons right after the voice's name, not mid-bar."""
+    fx, bar = _picked_bar(qapp)
+    try:
+        bar.resize(2000, 200)
+        process_events(qapp, lambda: False, timeout=0.1)
+        first = min((b for b in (fx.btn_effects, fx.btn_tweak) if not b.isHidden()),
+                    key=lambda b: b.mapTo(bar, b.rect().topLeft()).x())
+        name_end = fx.picked_name.mapTo(bar, fx.picked_name.rect().topRight()).x()
+        assert first.mapTo(bar, first.rect().topLeft()).x() - name_end <= 40
     finally:
         bar.close()
         bar.deleteLater()
@@ -610,6 +627,20 @@ def test_every_background_has_a_verified_cc0_credit_and_build_data():
         assert hashlib.sha256(content).hexdigest() == credit["sha256"]
     root = Path(__file__).resolve().parents[1]
     assert 'assets\\backgrounds;backgrounds' in (root / "build.ps1").read_text("utf-8")
+    # every recording in the folder is a credited one (no FLAC left behind in the build)
+    audio = {p.name for p in backdrop.AUDIO_DIR.iterdir() if p.suffix not in (".json", ".md")}
+    assert audio == {c["file"] for c in credits}
+
+
+def test_every_bundled_loop_decodes_and_still_loops_without_a_click():
+    """The loops are Ogg Vorbis made from FLAC loops with the seam baked in: a lossy
+    encoder's start or end that drifted would click at every turn."""
+    backdrop.recording.cache_clear()
+    for layer in LAYERS:
+        x = backdrop.recording(layer)
+        assert x.ndim == 1 and len(x) >= 16 * backdrop.SR and np.isfinite(x).all()
+        step = float(np.percentile(np.abs(np.diff(x)), 99))
+        assert abs(float(x[0] - x[-1])) < step, layer   # the seam: no bigger than a usual step
 
 
 

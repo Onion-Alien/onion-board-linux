@@ -3,8 +3,10 @@ capture) and the cable-format fix on the Setup tab. Offscreen, fake devices."""
 import numpy as np
 import pytest
 
-from soundboard import appaudio, cableformat, chatcheck
-from soundboard.ui import chatguide, setupwizard
+from soundboard.audio import appaudio
+from soundboard.mic import cableformat
+from soundboard.sim import chatcheck
+from soundboard.ui.setup import chatguide, setupwizard
 from tests import test_setupwizard as _sw
 from tests.conftest import process_events
 
@@ -27,7 +29,7 @@ def test_discord_guide_says_studio_and_names_the_mic(wizard):
 def test_check_keeps_the_focus_on_its_button(wizard, monkeypatch):
     """Clicking Check Discord greys it out without setEnabled(False), which would move
     the keyboard focus to the next control; a second click while checking does nothing."""
-    from soundboard.ui import busy
+    from soundboard.ui.kit import busy
     w, wiz = wizard
     g = chatguide.DiscordGuide(wiz, w, "CABLE Output")
     starts = []
@@ -46,7 +48,7 @@ def test_check_keeps_the_focus_on_its_button(wizard, monkeypatch):
 
 def test_game_guide_and_freeing(wizard, monkeypatch):
     w, wiz = wizard
-    wiz.go(3)
+    wiz.go(wiz.discord_index)
     g = chatguide.GameGuide(wiz, w, "CABLE Output")
     assert "noise" in _text(g).lower()
     g.setParent(None)
@@ -97,6 +99,26 @@ def test_check_without_discord_explains(wizard, monkeypatch):
     c.start()
     assert process_events(chatguide.QApplication.instance(), lambda: got, timeout=5)
     assert "Let's Check" in got[0]["error"] and not c.running
+    w.engine.main_stream = None
+
+
+def test_check_that_fails_to_start_says_so_and_can_run_again(wizard, monkeypatch):
+    """Making the test sound (or finding Discord) raising on the worker: the check
+    reports it instead of staying 'running' with nothing left to finish it."""
+    w, _ = wizard
+    w.engine.main_stream = object()
+    monkeypatch.setattr(appaudio, "supported", lambda: (True, ""))
+    monkeypatch.setattr(chatguide, "find_discord", lambda: object())
+
+    def broken():
+        raise ImportError("DLL load failed while importing _generator")
+    monkeypatch.setattr(chatcheck, "test_signal", broken)
+    got = []
+    c = chatguide.ChatCheck(w.engine)
+    c.done.connect(got.append)
+    c.start()
+    assert process_events(chatguide.QApplication.instance(), lambda: got, timeout=5)
+    assert "_generator" in got[0]["error"] and not c.running
     w.engine.main_stream = None
 
 
@@ -232,9 +254,165 @@ def test_cable_end_ok_only_at_48k(rate):
 
 @pytest.mark.windows   # Windows' struct layouts (a 4-byte long)
 def test_with_rate_rewrites_rate_and_byte_rate():
-    from soundboard.appaudio import WAVEFORMATEX
+    from soundboard.audio.appaudio import WAVEFORMATEX
     wf = WAVEFORMATEX(1, 2, 44100, 44100 * 4, 4, 16, 0)
     raw = bytearray(bytes(wf))
     out = cableformat._with_rate(raw, 48000)
     assert cableformat._parse(out) == (48000, 16, 2)
     assert WAVEFORMATEX.from_buffer_copy(bytes(out)).nAvgBytesPerSec == 48000 * 4
+
+
+def _discord(**kw):
+    from soundboard.mic import discordcfg
+    base = dict(client="Discord", profile="CUSTOM", krisp=True, suppression=False,
+                echo=True, agc=False, bypass=False, vad=False, input_device="default",
+                stamp=0.0, auto=True)
+    return discordcfg.Settings(**{**base, **kw})
+
+
+def test_setting_changes_name_each_switch_from_and_to():
+    rows = chatguide.setting_changes(
+        _discord(), _discord(krisp=False, echo=False, auto=False, ptt=True))
+    assert ("Noise Suppression", "Krisp", "None") in rows
+    assert ("Echo Cancellation", "On", "Off") in rows
+    assert ("Input Mode", "Voice Activity", "Push to Talk") in rows
+    # on Push to Talk the sensitivity switch isn't there: no "auto: On -> Off" row
+    assert not any(r[0].startswith("Automatically") for r in rows)
+    assert chatguide.setting_changes(_discord(), _discord()) == []
+    rows = chatguide.setting_changes(_discord(profile="VOICE_ISOLATION"), _discord())
+    assert ("Input Profile", "Voice Isolation", "Custom") in rows
+
+
+def test_guide_cheers_with_what_changed_once_discord_is_fixed(wizard, monkeypatch):
+    """Fix Discord: once the guide sees the settings come right, a window with Bun
+    says exactly what changed; closing it closes the guide too."""
+    w, wiz = wizard
+    monkeypatch.setattr(chatguide.DiscordGuide, "_read_settings", lambda self: None)
+    g = chatguide.DiscordGuide(wiz, w, "CABLE Output")
+    g._settings_in(1, [_discord()])
+    assert g.fixed is None
+    g._settings_in(2, [_discord(krisp=False, echo=False, auto=False)])
+    app = chatguide.QApplication.instance()
+    assert process_events(app, lambda: g.fixed is not None, timeout=2)
+    t = g.fixed.table.text()
+    assert "Noise Suppression" in t and "Krisp" in t and "None" in t
+    assert "Echo Cancellation" in t and "Automatic Gain Control" not in t
+    assert g.fixed.bun.celebrate
+    g._settings_in(3, [_discord(krisp=False, echo=False, auto=False, agc=True)])
+    g._settings_in(4, [_discord(krisp=False, echo=False, auto=False)])
+    process_events(app, lambda: False, timeout=0.2)
+    shown = g.fixed
+    shown.accept()
+    assert g.result() == chatguide.QDialog.DialogCode.Accepted
+    g.done(0)
+
+
+# ---------------------------------------------------------------- Bun sets Discord up
+
+class _Setup:
+    """discordtalk stood in: what set_up finds, and what was asked of it."""
+
+    def __init__(self, monkeypatch, first, then=None):
+        from soundboard.mic import discordtalk
+        from soundboard.ui.kit import busy
+        self.calls, self.closed, self.opened, self.fixed, self.toasts = [], [], [], [], []
+        self.untoasted: list[str] = []
+        answers = [first, then or first]
+
+        def set_up(saved, root, on_mic, **k):
+            self.calls.append(saved)
+            return dict(answers[min(len(self.calls) - 1, 1)])
+        monkeypatch.setattr(discordtalk, "set_up", set_up)
+        monkeypatch.setattr(discordtalk, "installed", lambda: True)
+        monkeypatch.setattr(discordtalk, "close_clients",
+                            lambda dirs: self.closed.append(list(dirs)) or True)
+        monkeypatch.setattr(busy, "open_url", lambda url, *a, **k: self.opened.append(url))
+        monkeypatch.setattr(busy, "toast", lambda w, text, *a, **k: self.toasts.append(text))
+        monkeypatch.setattr(chatguide.toastmod, "close",
+                            lambda w, key: self.untoasted.append(key))
+        monkeypatch.setattr(chatguide.DiscordFixed, "exec",
+                            lambda box: self.fixed.append(box.table.text()) or 0)
+
+
+def _talking():
+    from soundboard.mic import discordcfg
+    return discordcfg.Settings(client="Discord", profile="CUSTOM", krisp=True,
+                               suppression=False, echo=True, agc=True, bypass=False,
+                               vad=False, input_device="default", stamp=0.0)
+
+
+def _sound():
+    from dataclasses import replace
+    return replace(_talking(), krisp=False, echo=False, agc=False)
+
+
+def _run(qapp, monkeypatch, wiz_window, first, then=None, close=True):
+    w = wiz_window
+    fake = _Setup(monkeypatch, first, then)
+    asked = []
+    monkeypatch.setattr(chatguide.DiscordSetUp, "_ask_to_close",
+                        lambda self: asked.append(1) or close)
+    done = []
+    chatguide.set_up_discord(w, then=lambda: done.append(1))
+    assert process_events(qapp, lambda: done, timeout=5)
+    return fake, asked
+
+
+def test_set_up_discord_saves_talk_writes_and_shows_what_changed(qapp, wizard, monkeypatch):
+    w, _wiz = wizard
+    w.cfg.discord_talk = {}
+    fake, asked = _run(qapp, monkeypatch, w, {
+        "done": [("Discord", _talking(), _sound())], "running": [], "failed": [],
+        "talk": {"discord": {"noiseCancellation": True}}})
+    assert not asked and fake.closed == []
+    assert w.cfg.discord_talk == {"discord": {"noiseCancellation": True}}   # to put back
+    assert fake.opened == [chatguide.DISCORD_VOICE_URL]   # Discord, on its voice page
+    assert fake.fixed and "Echo" in fake.fixed[0]          # exactly what changed
+    assert fake.untoasted == ["discord-setup"]   # no "setting up…" left under the box
+
+
+def test_an_open_discord_is_asked_about_then_closed_and_set(qapp, wizard, monkeypatch):
+    w, _wiz = wizard
+    fake, asked = _run(qapp, monkeypatch, w,
+                       {"done": [], "running": ["discord"], "failed": [], "talk": {}},
+                       {"done": [("Discord", _talking(), _sound())], "running": [],
+                        "failed": [], "talk": {}})
+    assert asked == [1] and fake.closed == [["discord"]] and len(fake.calls) == 2
+    assert fake.opened == [chatguide.DISCORD_VOICE_URL] and fake.fixed
+
+
+def test_not_now_leaves_an_open_discord_alone(qapp, wizard, monkeypatch):
+    w, _wiz = wizard
+    fake, asked = _run(qapp, monkeypatch, w,
+                       {"done": [], "running": ["discord"], "failed": [], "talk": {}},
+                       close=False)
+    assert asked == [1] and fake.closed == [] and len(fake.calls) == 1
+    assert fake.opened == [] and fake.fixed == []
+    assert fake.untoasted == ["discord-setup"]   # its "setting up…" goes with the box
+    assert getattr(w, "_discord_setup", None) is None   # can be asked again
+
+
+def test_an_already_right_discord_just_says_so(qapp, wizard, monkeypatch):
+    w, _wiz = wizard
+    fake, _asked = _run(qapp, monkeypatch, w,
+                        {"done": [], "running": [], "failed": [], "talk": {}})
+    assert fake.opened == [] and fake.fixed == []
+    assert any("already set up" in t for t in fake.toasts)
+
+
+def test_a_failed_set_up_falls_back_to_the_guide(qapp, wizard, monkeypatch):
+    w, _wiz = wizard
+    shown = []
+    monkeypatch.setattr(chatguide, "show_guide", lambda which, *a: shown.append(which))
+    fake = _Setup(monkeypatch, {"done": [], "running": [], "failed": ["Discord"],
+                                "talk": {}})
+    chatguide.set_up_discord(w, then=lambda: shown.append("then"))
+    assert process_events(qapp, lambda: shown, timeout=5)
+    assert shown == ["discord"] and fake.fixed == []   # the guide, not then on top
+
+
+def test_the_discord_guide_offers_to_do_it(wizard):
+    w, wiz = wizard
+    g = chatguide.DiscordGuide(wiz, w, "CABLE Output")
+    assert g.btn_auto.text() == "Set it up for me" and g.btn_auto.toolTip()
+    g.done(0)

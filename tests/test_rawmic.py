@@ -1,4 +1,4 @@
-"""Apps recording the mic without Onion Board (soundboard.rawmic): the count check, and
+"""Apps recording the mic without Onion Board (soundboard.mic.rawmic): the count check, and
 its line on the real MainWindow's urgent bar (offscreen). Windows isn't asked: the
 session list and the effect's stream count are fed in."""
 import threading
@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from soundboard import rawmic
-from soundboard.appaudio import App
+from soundboard.mic import rawmic
+from soundboard.audio.appaudio import App
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
 ME = 100
@@ -109,7 +109,7 @@ def test_the_bar_names_the_app(window, monkeypatch):
     assert window.urgent_bar.isHidden()
     look(window, monkeypatch, [BOARD, CHAT], 1, 1000.0 + G)
     assert not window.urgent_bar.isHidden()
-    text = window.urgent_lbl.text()
+    text = window.urgent_bar.text()
     assert text.startswith("Voicechat is using your mic without Onion Board")
     assert "bypass processing" in text and window.urgent_btn.isHidden()
     look(window, monkeypatch, [BOARD, CHAT], 2, 1000.0 + G + 2)   # fixed in the app
@@ -119,7 +119,7 @@ def test_the_bar_names_the_app(window, monkeypatch):
 def test_hiding_it_lasts_for_that_app(window, monkeypatch):
     look(window, monkeypatch, [BOARD, CHAT], 1, 0.0)
     look(window, monkeypatch, [BOARD, CHAT], 1, G)
-    window.urgent_bar.findChild(type(window.urgent_btn), "urgenthide").click()
+    window.urgent_bar.close_btn.click()
     assert window.urgent_bar.isHidden()
     look(window, monkeypatch, [BOARD, CHAT], 1, G + 2)
     assert window.urgent_bar.isHidden()
@@ -139,7 +139,7 @@ def test_off_the_mic_route_it_clears(window, monkeypatch):
 
 def test_the_tick_lists_on_a_worker(window, monkeypatch, qapp):
     from conftest import process_events
-    from soundboard import appaudio
+    from soundboard.audio import appaudio
     seen = []
     monkeypatch.setattr(appaudio, "recording_apps",
                         lambda dev, mine=False: seen.append((dev, mine)) or [BOARD])
@@ -156,7 +156,7 @@ def test_the_tick_keeps_one_thread(window, monkeypatch, qapp):
     # a new thread every 2 s kept the window waiting in Thread.start (2.2.0's freeze
     # at worker.py:45 < alertcontrol.py:146): every look runs on the same kept thread
     from conftest import process_events
-    from soundboard import appaudio
+    from soundboard.audio import appaudio
     threads = []
     monkeypatch.setattr(appaudio, "recording_apps",
                         lambda dev, mine=False: threads.append(threading.current_thread())

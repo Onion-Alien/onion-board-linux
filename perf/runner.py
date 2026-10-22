@@ -20,19 +20,47 @@ HERE = Path(__file__).resolve().parent
 SAMPLE_S = 0.25
 CENSUS_EVERY = 4          # thread census every 4th sample (~1 s)
 
-BOARD_QUICK = ["idle_front", "idle_behind", "minimised", "tray", "shown_again",
-               "import_sounds", "play_overlap", "play_rapid", "fx_preview", "tabs_tour",
-               "dialogs", "voice_preset", "mic_check_front", "mic_check_behind",
-               "apps_tab_shown", "apps_tab_left", "route_mic", "leak_loop", "idle_end"]
-BOARD_FULL = BOARD_QUICK[:-1] + ["stereo_mic", "voice_heavy", "idle_end"]
+BOARD_QUICK = ["idle_front", "idle_behind", "settle", "idle_settled", "minimised", "tray",
+               "shown_again", "import_sounds", "play_overlap", "play_rapid", "fx_preview",
+               "tabs_tour", "dialogs", "voice_preset", "mic_check_front", "mic_check_behind",
+               "apps_tab_shown", "apps_tab_wait",
+               "apps_tab_rested", "apps_tab_left", "route_mic", "leak_loop", "idle_end",
+               "tray_rested", "shown_after_rest"]
+BOARD_FULL = BOARD_QUICK[:-3] + ["stereo_mic", "voice_heavy", "idle_end", "tray_rested",
+                                 "shown_after_rest"]
 TRIGGERS = ["trig_idle_off", "trig_watch_hidden", "trig_tab_shown", "trig_tray_watching"]
 WATCH = ["ow_shown", "ow_tray", "ow_watching_tray"]
+# idle_front is the first seconds after start (the kept Settings' pages being built,
+# on purpose); settle waits that out (not compared), idle_settled is the Sounds tab
+# in front after it: what an open window costs for as long as it's open
+# each tab left open: open_<tab> lets its first build and first seconds pass (not
+# compared), tab_<tab> measures it sitting there. idle_front first: right after start
+# (the add-on's own Triggers tab: TRIGGERS_TABS, in the triggers runs; here it's Hoot's
+# page). <tab>_rested: the Community / Triggers tab again after its mascot's moving
+# time (wait_<tab>). bunmode: Bun mode's floating Bun (he never rests there)
+TAB_KEYS = ["sounds", "radio", "voice", "store", "setup", "settings", "apps_card", "triggers"]
+BOARD_TABS = (["idle_front"] + [f"{p}_{k}" for k in TAB_KEYS for p in ("open", "tab")]
+              + ["open_store", "wait_store", "tab_store_rested",
+                 "open_triggers", "wait_triggers", "tab_triggers_rested",
+                 "open_bunmode", "tab_bunmode",
+                 "open_sounds", "tab_sounds_behind", "idle_end"])
+# using the app (the use tier, on a big board): each thing a user does, with the
+# longest UI-thread stall (child_board.StallMeter) and the pads' time to first sound
+# (no paint counter: an app-wide Python event filter, it made each build ~15% slower)
+BOARD_USE = ["settle", "idle_settled", "pad_click", "pad_spam", "tabs_tour", "tabs_again",
+             "settings_pages", "dialogs", "menus", "voice_preset", "search_typing",
+             "resize_sweep", "scroll_board", "sliders"]
+TRIGGERS_TABS = ["open_triggers", "tab_triggers", "open_sounds", "tab_sounds"]
 
 TIERS = {
     "quick": {"secs": 4.0, "sounds": 20, "leak_iterations": 6, "trigger_counts": [50],
               "board": BOARD_QUICK, "timeout_s": 240},
     "full": {"secs": 8.0, "sounds": 100, "leak_iterations": 20, "trigger_counts": [0, 10, 50],
              "board": BOARD_FULL, "timeout_s": 600},
+    "use": {"secs": 4.0, "sounds": 200, "leak_iterations": 0, "trigger_counts": [],
+            "board": BOARD_USE, "stalls": True, "event_counts": False, "timeout_s": 420},
+    "tabs": {"secs": 9.0, "sounds": 20, "leak_iterations": 0, "trigger_counts": [50],
+             "board": BOARD_TABS, "triggers": TRIGGERS_TABS, "timeout_s": 360},
 }
 
 
@@ -295,8 +323,9 @@ def board_run(name: str, out: Path, args, tier: dict, hz: float, scenarios: list
         "import_files": inputs.import_sounds(data / "import"),
         "mic_channels": 1,
         "real_window": args.real_window,
-        "event_counts": not args.no_event_counts,
+        "event_counts": not args.no_event_counts and tier.get("event_counts", True),
         "soak_minutes": args.minutes,
+        "stalls": bool(tier.get("stalls")),
     }
     if watch_zip is not None:
         conf["watch_zip"] = str(watch_zip)
@@ -388,7 +417,8 @@ def frozen(exe: Path, out: Path, timeout_s: float = 150) -> dict:
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(prog="python -m perf", description=__doc__)
-    ap.add_argument("--tier", choices=("quick", "full", "soak", "frozen"), default="quick")
+    ap.add_argument("--tier", choices=("quick", "full", "tabs", "use", "soak", "frozen"),
+                    default="quick")
     ap.add_argument("--out", type=Path, help="folder for the report, profiles and logs "
                     "(default: a new folder under %%TEMP%%\\onionboard-perf)")
     ap.add_argument("--watch-src", type=Path, help="an Onion Watch checkout: adds the Triggers "
@@ -407,11 +437,26 @@ def parse_args(argv=None):
                     help="leave out the paint / timer counter (it costs a little CPU itself)")
     ap.add_argument("--only", default="", help="comma-separated runs to do: board, triggers, "
                     "watch (default: all that apply)")
+    ap.add_argument("--scenarios", default="", help="comma-separated: only these of the "
+                    "tier's board scenarios, in the tier's order (e.g. dialogs,voice_preset)")
+    ap.add_argument("--sounds", type=int, help="the board's sounds at start (default: the tier's)")
+    ap.add_argument("--triggers", default="", help="comma-separated trigger counts for the "
+                    "triggers-N runs (default: the tier's, e.g. 0,10,50)")
     ap.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
                     help="extra environment for the measured app (e.g. OPENBLAS_NUM_THREADS=1)")
     args = ap.parse_args(argv)
     args.env = dict(e.split("=", 1) for e in args.env)
     return args
+
+
+def pick(names: list[str], wanted: str) -> list[str]:
+    """The scenarios of `names` that `wanted` (comma-separated) asks for, in their
+    order; all of them when it's empty. A name the tier hasn't got is an error."""
+    asked = [w.strip() for w in wanted.split(",") if w.strip()]
+    unknown = [w for w in asked if w not in names]
+    if unknown:
+        raise SystemExit(f"perf: no scenario {', '.join(unknown)} in this tier")
+    return [n for n in names if not asked or n in asked]
 
 
 def source_label() -> str:
@@ -461,10 +506,14 @@ def main(argv=None) -> int:
                                     for k, v in run.scenarios.items()})
         report["errors"] += info["errors"]
 
-    if args.tier in ("quick", "full"):
-        tier = TIERS[args.tier]
+    if args.tier in ("quick", "full", "tabs", "use"):
+        tier = dict(TIERS[args.tier])
+        if args.sounds:
+            tier["sounds"] = args.sounds
+        if args.triggers:
+            tier["trigger_counts"] = [int(n) for n in args.triggers.split(",") if n.strip()]
         if want("board"):
-            add(*board_run("board", out, args, tier, hz, tier["board"]),
+            add(*board_run("board", out, args, tier, hz, pick(tier["board"], args.scenarios)),
                 note=f"{tier['sounds']} sounds, cable route, mono mic, offscreen"
                      + (" (real windows off-monitor)" if args.real_window else ""))
         if args.watch_src and (want("triggers") or want("watch")):
@@ -476,7 +525,8 @@ def main(argv=None) -> int:
                 zipf = None
             if zipf is not None and want("triggers"):
                 for n in tier["trigger_counts"]:
-                    add(*board_run(f"triggers-{n}", out, args, tier, hz, TRIGGERS,
+                    add(*board_run(f"triggers-{n}", out, args, tier, hz,
+                                   tier.get("triggers", TRIGGERS),
                                    watch_zip=zipf, triggers=n),
                         note=f"the board with the Onion Watch add-on built from {src.name}, "
                              f"{n} triggers, stand-in 1920x1080 screen")

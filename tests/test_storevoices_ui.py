@@ -1,4 +1,4 @@
-"""The Store tab's Voices (ui/storevoices.py) against a fake store: no test goes online."""
+"""The Store tab's Voices (ui/store/storevoices.py) against a fake store: no test goes online."""
 import json
 
 import numpy as np
@@ -6,12 +6,13 @@ import pytest
 from conftest import process_events
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
-from soundboard import savedvoices, store, voicesetups
-from soundboard.library import Config
+from soundboard.mic import savedvoices, voicesetups
+from soundboard.online import store
+from soundboard.sounds.library import Config
 from soundboard.speech import aipreview
 from soundboard.speech import aivoicelist as avl
-from soundboard.ui import storetab
-from soundboard.ui.storevoices import ShareVoiceDialog, VoiceHooks, VoiceRow
+from soundboard.ui.store import storetab
+from soundboard.ui.store.storevoices import ShareVoiceDialog, VoiceHooks, VoiceRow
 
 
 def _voice(i, kind="fx", **kw):
@@ -87,7 +88,7 @@ def test_voices_list_hear_vote_get_and_report(qapp, fake):
         "", "fx", "ai", "setup"]
     fx, ai, setup = t._rows
     assert fx.meta.full.startswith("Voice changer") and "for fun" in fx.meta.full
-    assert setup.meta.full.startswith("Setup · ") and "Bear" in setup.meta.full
+    assert setup.meta.full.startswith("Voice combo · ") and "Bear" in setup.meta.full
     # hear it: the sample line through the voice, to the headphones only
     fx.btn_play.click()
     assert process_events(qapp, lambda: played and played[-1] is not None, timeout=20)
@@ -155,5 +156,5 @@ def test_voice_tab_menus_open_the_share_window(main_window, qapp, monkeypatch): 
     vp.share_asked.connect(window.share_voice)
     vp.fx.share_asked.emit("Squeaky")
     vp.setups_bar.share("Combo")
-    assert asked == ["Voice changer: Squeaky", "Setup: Combo"]
+    assert asked == ["Voice changer: Squeaky", "Voice combo: Combo"]
     assert isinstance(window.store, storetab.StoreTab) and window.store.voices is not None

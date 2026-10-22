@@ -1,4 +1,4 @@
-"""A Python for the add-ons (soundboard.pyget): which one is used, getting python.org's
+"""A Python for the add-ons (soundboard.online.pyget): which one is used, getting python.org's
 own copy into the add-on's folder, and repairing an add-on whose Python has gone."""
 import hashlib
 import io
@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from soundboard import modules, net, pyget
+from soundboard.addons import modules
+from soundboard.online import net, pyget
 
 
 def service(path: Path) -> modules.ModuleInfo:
@@ -178,7 +179,7 @@ def test_a_failed_get_ends_the_install_with_its_reason(tmp_path, frozen, monkeyp
 
 
 def test_install_addon_from_the_installer(tmp_path, monkeypatch, capsys):
-    from soundboard import app
+    from soundboard.core import app
     m = service(tmp_path)
     monkeypatch.setattr(app.applog, "setup", lambda d: None)
     monkeypatch.setattr(modules, "discover", lambda dirs=None: [m])
@@ -192,7 +193,7 @@ def test_install_addon_from_the_installer(tmp_path, monkeypatch, capsys):
 
 def test_the_voice_cards_offer_repair_for_a_broken_addon(qapp, tmp_path):
     from soundboard.speech.aivoice import AiVoiceController
-    from soundboard.ui.aivoicepanel import AiVoicePanel
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
     from soundboard.voicefx import VoiceChain
     m = service(tmp_path / "ai-voices")
     m.id = "ai-voices"

@@ -6,8 +6,10 @@ import sys
 import pytest
 from test_usage import _hits, sent  # noqa: F401 - fixture
 
-from soundboard import __version__, net, usage
-from soundboard.library import Config
+from soundboard import __version__
+from soundboard.online import net
+from soundboard.core import usage
+from soundboard.sounds.library import Config
 from soundboard.linux import usage as lusage
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux only")

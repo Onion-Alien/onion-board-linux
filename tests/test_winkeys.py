@@ -1,6 +1,6 @@
 import pytest
 
-from soundboard import winkeys as wk
+from soundboard.control import winkeys as wk
 
 
 @pytest.mark.parametrize("combo, mods, vk", [
@@ -145,7 +145,7 @@ def test_bare_f12_is_watched_not_refused(qapp):
     """F12 alone can't be a RegisterHotKey, so it's watched: it works and isn't reported
     as taken (it used to warn on every start)."""
     from conftest import process_events
-    from soundboard import midi
+    from soundboard.control import midi
     from test_midi import FakeWinMM
     hk = wk.Hotkeys(midi.MidiIn(FakeWinMM([])))
     got = []
@@ -282,6 +282,10 @@ def test_shared_keys_are_read_not_registered_and_grabbed_ones_still_taken(qapp):
         b.register({shared: "z", grabbed: "w"})   # b takes keys the old way
         assert process_events(qapp, lambda: got["b"] is not None, 3)
         assert got["b"] == [grabbed]              # a still holds the grabbed one, not the other
+        got["a"] = None
+        a.register({shared: "x"})   # b owns it now: still read, but said so
+        assert process_events(qapp, lambda: got["a"] is not None, 3)
+        assert got["a"] == [shared] and set(a._shared.values()) == {"x"}
         got["a"] = None
         a.share = False
         a.register({})

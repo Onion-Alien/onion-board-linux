@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from soundboard import engine as eng
-from soundboard import soundcache
-from soundboard.engine import SR, Engine, is_xrun
-from soundboard.engineparts import CUT_KEEP_S, MIC_BUFFER
+from soundboard.audio import engine as eng
+from soundboard.audio import soundcache
+from soundboard.audio.engine import SR, Engine, is_xrun
+from soundboard.audio.engineparts import CUT_KEEP_S, MIC_BUFFER
 
 
 class FakeStream:
@@ -359,7 +359,7 @@ def test_aux_source_volume_on_air_and_removal():
 def test_a_sent_program_gets_its_bass_level_back_like_a_sound():
     """A mode's low cut takes a bass-heavy song's sub-bass: a pad is given that level
     back, and a program sent from the Apps tab now is too."""
-    from soundboard import destination
+    from soundboard.mic import destination
     e = engine_with("main")
     e.dest = destination.BUILTIN_BY_KEY["discord"]
     src = e.add_aux(("app", "music.exe"))
@@ -635,7 +635,7 @@ def test_play_gives_up_when_every_output_went_away_or_changed_rate(monkeypatch):
 def test_eq_and_destination_drop_their_state_when_turned_off():
     e = engine_with("main")
     x = np.zeros((64, 2), np.float32)
-    from soundboard.eq import EQ
+    from soundboard.audio.eq import EQ
     e._eqs[("main", "sounds")] = EQ(e.rates["main"])   # idle: nothing left to fade out
     e._dests["main"] = object()
     e.eq_gains = None
@@ -647,7 +647,7 @@ def test_eq_and_destination_drop_their_state_when_turned_off():
 def test_a_low_cut_gives_each_sound_back_its_own_sub_bass():
     """With a mode that cuts the sub-bass, a bass-heavy sound is turned up by what the
     cut takes from *it*; a sound with no sub-bass playing alongside isn't."""
-    from soundboard import destination
+    from soundboard.mic import destination
     t = np.arange(SR) / SR
     boom = np.stack([np.sin(2 * np.pi * 40 * t) * 0.3 + np.sin(2 * np.pi * 800 * t) * 0.1] * 2,
                     1).astype(np.float32)
@@ -714,6 +714,30 @@ def test_mic_gate_mutes_the_mic_only_while_a_sound_plays():
     assert mic_level() == 0.0
     v.stopping = True
     v.done.add("main")                           # the sound ended
+    for _ in range(5):
+        mic_level()
+    assert mic_level() > 0.4
+
+
+def test_mic_gate_opens_when_the_sound_ends_on_that_output():
+    """Stop all with the gate on: the sound ended on the mic's output, but the
+    headphones' stream hadn't taken its last block yet. The gate waited for every
+    output, so the mic stayed muted for others until that one caught up (never, while
+    it was stalled)."""
+    e = engine_with("main", "mon")
+    mic = np.full((480, 2), 0.5, np.float32)
+    silent = np.zeros((480, 2), np.float32)
+
+    def mic_level():
+        return float(np.abs(e._send_bus("main", silent.copy(), mic)).max())
+    e.mic_gate = True
+    v = e.play("a", tone(), 1.0)
+    for _ in range(5):
+        mic_level()
+    assert mic_level() == 0.0
+    v.stopping = True
+    v.done.add("main")                           # gone from the mic, still on "mon"
+    assert not v.silent
     for _ in range(5):
         mic_level()
     assert mic_level() > 0.4
@@ -866,7 +890,7 @@ def test_callback_keeps_pace_beside_busy_python():
     import sys
     import threading
 
-    from soundboard.app import SWITCH_S
+    from soundboard.core.app import SWITCH_S
     e = engine_with("main", send_stage=True)
     for i in range(3):
         e.play(f"s{i}", (tone(5.0) * 20000).astype(np.int16), 0.5, mode="overlap")
@@ -995,7 +1019,7 @@ def test_quiet_sounds_bus_skips_its_filters_then_wakes_for_a_sound(monkeypatch):
     """With nothing playing, the send stage stops filtering silence after QUIET_S (a
     voice chat mode cost ~1 ms of every 10 ms block on zeros); a sound brings it back
     at once, shaped as before."""
-    from soundboard import destination
+    from soundboard.mic import destination
     e = engine_with("main")
     e.dest = destination.BUILTIN_BY_KEY["discord"]
     calls = []
@@ -1081,7 +1105,7 @@ def test_whos_listening_shapes_what_is_sent_not_your_own_playback():
     """A mode's shaping (low cut, ceiling, mono) is for what others get: your
     headphones play the sounds as mixed, and hear the shaping only with Hear what
     they hear on."""
-    from soundboard import destination
+    from soundboard.mic import destination
     t = np.arange(SR) / SR
     song = np.stack([np.sin(2 * np.pi * 40 * t) * 0.3,             # sub-bass on the left,
                      np.sin(2 * np.pi * 9000 * t) * 0.3], 1)        # treble on the right
@@ -1103,3 +1127,16 @@ def test_whos_listening_shapes_what_is_sent_not_your_own_playback():
     shaped = heard(game, check=True)                             # hear what they hear
     assert np.allclose(shaped[:, 0], shaped[:, 1])               # the mode's mono
     assert not np.allclose(shaped, plain, atol=1e-3)
+
+
+def test_lite_block_opens_every_stream_with_it(monkeypatch):
+    # lite mode: 20 ms blocks, so the callbacks run half as often; off: the driver's own
+    made = fake_devices(monkeypatch, rate=44100)
+    e = Engine()
+    e.set_main_device("cable")
+    assert made[0].kw["blocksize"] == 0
+    e.set_block(0.02)
+    e.set_main_device("cable")
+    e.set_mon_device("headphones")
+    e.set_mic_device("mic")
+    assert [s.kw["blocksize"] for s in made[1:]] == [882, 882, 882]

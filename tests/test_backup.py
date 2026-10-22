@@ -1,4 +1,4 @@
-"""Export / import (soundboard.backup): a board round-trips through a zip, sound packs
+"""Export / import (soundboard.core.backup): a board round-trips through a zip, sound packs
 and single sound folders import too, and a crafted archive can't write outside the
 library, smuggle in opt-ins or blow up the disk."""
 import json
@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from soundboard import backup, library
-from soundboard.library import SR, Config, SoundMeta
+from soundboard.core import backup
+from soundboard.sounds import library
+from soundboard.sounds.library import SR, Config, SoundMeta
 
 
 def _tone(path, seconds=0.2, freq=440):
@@ -334,7 +335,7 @@ def test_apply_settings_drops_unknown_speech_models_and_languages():
 
 
 def test_speech_model_allowlist_matches_the_voice_panel():
-    from soundboard.ui import speechpanel
+    from soundboard.ui.voice import speechpanel
     assert set(backup.SPEECH_MODELS) == {key for _, key in speechpanel.MODELS}
 
 

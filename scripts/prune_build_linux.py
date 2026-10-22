@@ -1,5 +1,5 @@
 """Trim the PyInstaller output on Linux before it's packaged (build-linux.sh runs
-this): the Linux counterpart of scripts/prune_build.py, whose rules it follows.
+this): the Linux counterpart of scripts/buildtools/prune_build.py, whose rules it follows.
 
 PySide6's wheel brings the whole Qt (QML, Quick 3D, Charts, Pdf, Wayland
 compositor, Chromium's developer tools, 53 MB of translations…): 522 of the

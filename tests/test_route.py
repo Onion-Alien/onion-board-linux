@@ -4,12 +4,13 @@ and the Setup tab, the header pill and the setup guide count either as set up.""
 import numpy as np
 import pytest
 
-from soundboard import backup, engine, reset
-from soundboard.library import Config
-from soundboard.settings import SettingsDialog
-from soundboard.ui import mainwindow as main
-from soundboard.ui import setupwizard
-from soundboard.ui.routecontrol import ROUTE_DEVICE
+from soundboard.core import backup, reset
+from soundboard.audio import engine
+from soundboard.sounds.library import Config
+from soundboard.ui.settings.settings import SettingsDialog
+from soundboard.ui.window import mainwindow as main
+from soundboard.ui.setup import setupwizard
+from soundboard.ui.window.routecontrol import ROUTE_DEVICE
 from conftest import devices_done
 from test_setupwizard import devices, resume, wizard  # noqa: F401  (fake devices)
 
@@ -164,8 +165,9 @@ def test_the_guide_can_send_to_another_device(wizard, devices):  # noqa: F811
     w, wiz = wizard
     devices["cable"] = False
     w.devctl.refresh_devices()
-    wiz.go(2)
-    assert wiz.btn_next.text().startswith("Skip")
+    wiz.go(wiz.send_index)
+    # not set up: Next with the reason beside it, gone once a device works
+    assert wiz.btn_next.text().startswith("Next") and not wiz.next_why.isHidden()
     wiz.btn_other.click()
     assert not wiz.other_box.isHidden()
     choices = [b.text() for b in wiz.other_box.findChildren(setupwizard.ChoiceTile)]
@@ -173,8 +175,8 @@ def test_the_guide_can_send_to_another_device(wizard, devices):  # noqa: F811
     wiz._pick_route("Speakers")
     assert w.cfg.route == "device" and devices["picked"]["set_main_device"] == "Speakers"
     assert "Sending to Speakers" in wiz.cable_status.text()
-    assert wiz.btn_next.text().startswith("Next")
-    wiz.go(3)
+    assert wiz.btn_next.text().startswith("Next") and wiz.next_why.isHidden()
+    wiz.go(wiz.discord_index)
     assert "Audio Output Capture" in wiz.discord_text.text()
     assert wiz.btn_discord.isHidden() and wiz.btn_steam.isHidden()
     wiz.finish()
@@ -183,14 +185,14 @@ def test_the_guide_can_send_to_another_device(wizard, devices):  # noqa: F811
 
 def test_the_guide_can_send_nowhere_and_go_back_to_the_cable(wizard, devices):  # noqa: F811
     w, wiz = wizard
-    wiz.go(2)
+    wiz.go(wiz.send_index)
     wiz.btn_other.click()
     wiz._pick_route(setupwizard.NOWHERE)
     assert w.cfg.route == "off" and wiz.route_ok()
     assert not wiz.btn_use_cable.isHidden()
-    wiz.go(3)
+    wiz.go(wiz.discord_index)
     assert "Nothing to change" in wiz.discord_text.text() and wiz.btn_copy.isHidden()
-    wiz.go(2)
+    wiz.go(wiz.send_index)
     wiz.btn_use_cable.click()
     assert w.cfg.route == "cable" and w.cfg.main_device == CABLE
     assert wiz.other_box.isHidden() and wiz.btn_use_cable.isHidden()
@@ -352,7 +354,7 @@ def test_a_missing_cable_is_warned_about_once_not_every_retry(monkeypatch, caplo
     monkeypatch.setattr(engine, "CableTap", FakeTap)
     e = engine.Engine()
     try:
-        with caplog.at_level(logging.INFO, logger="soundboard.engine"):
+        with caplog.at_level(logging.INFO, logger="soundboard.audio.engine"):
             for _ in range(5):
                 e.set_tap_device("CABLE")
                 e._open_copy("CABLE")
@@ -376,7 +378,7 @@ def test_an_unplugged_output_is_warned_about_once_while_retried(monkeypatch, cap
         raise RuntimeError("device not found")
     monkeypatch.setattr(e, "_open_out", gone)
     try:
-        with caplog.at_level(logging.INFO, logger="soundboard.engine"):
+        with caplog.at_level(logging.INFO, logger="soundboard.audio.engine"):
             for _ in range(4):
                 e.set_mon_device("Headset")
             warned = [r for r in caplog.records if r.levelno >= logging.WARNING]
@@ -393,7 +395,7 @@ def test_also_send_is_kept_on_this_pc_and_reset_with_the_devices():
 
 
 def test_leaving_settings_on_a_new_non_cable_device_asks_once(win, monkeypatch):
-    from soundboard.ui import routewarn
+    from soundboard.ui.settings import routewarn
     assert routewarn.needs_warning("device", "Speakers", PHONES)
     assert not routewarn.needs_warning("device", CABLE, PHONES)   # a cable: fine
     assert not routewarn.needs_warning("device", "VoiceMeeter Input (VB-Audio)", PHONES)

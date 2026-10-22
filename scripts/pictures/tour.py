@@ -38,7 +38,7 @@ from PySide6.QtCore import QEventLoop, QPointF, QRectF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from soundboard import engine  # noqa: E402
+from soundboard.audio import engine  # noqa: E402
 
 FPS = 15
 OUT_W = 1100            # the GIF's width (the MP4 keeps the window's full size)
@@ -151,7 +151,7 @@ def main():
     if not screenshots.install_onion_watch():   # the Triggers tab is the Onion Watch add-on
         raise SystemExit("set ONIONBOARD_ONION_WATCH_ZIP to an OnionWatch-module.zip first")
 
-    from soundboard.ui import mainwindow
+    from soundboard.ui.window import mainwindow
     w = mainwindow.MainWindow()
     w.soundctl._load_thread.join(15)
     w.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)

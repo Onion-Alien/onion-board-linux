@@ -1,4 +1,4 @@
-"""Linux side of soundboard.modules: where an add-on's own environment is, and the
+"""Linux side of soundboard.addons.modules: where an add-on's own environment is, and the
 Python it's made from.
 
 - The environment's Python is `.venv/bin/python` (Windows: `.venv\\Scripts\\python.exe`).
@@ -41,7 +41,7 @@ def env_dir(folder: Path) -> Path:
     when `folder` can't be written or is inside the AppImage."""
     if os.access(folder, os.W_OK) and not _in_appimage(folder):
         return folder / ".venv"
-    from soundboard import library
+    from soundboard.sounds import library
     return library.APP_DIR / "envs" / folder.name
 
 
@@ -97,6 +97,6 @@ def _patch(cls) -> None:
     cls.installed = property(installed, doc=cls.installed.__doc__)
 
 
-# this module is imported by the last line of soundboard.modules (import that one),
+# this module is imported by the last line of soundboard.addons.modules (import that one),
 # which has defined ModuleInfo by then
-_patch(sys.modules["soundboard.modules"].ModuleInfo)
+_patch(sys.modules["soundboard.addons.modules"].ModuleInfo)

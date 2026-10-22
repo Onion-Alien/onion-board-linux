@@ -4,11 +4,15 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
 
-from soundboard import engine, settings, theme, winkeys
-from soundboard.ui import fitcontrol, settingscontrol, setupwizard
-from soundboard.ui import mainwindow as main
-from soundboard.ui.livedot import set_tab_live
-from soundboard.ui.tabcontrol import TAB_INDEX
+from soundboard.audio import engine
+from soundboard.ui.settings import settings
+from soundboard.ui.kit import theme
+from soundboard.control import winkeys
+from soundboard.ui.window import fitcontrol, settingscontrol
+from soundboard.ui.setup import setupwizard
+from soundboard.ui.window import mainwindow as main
+from soundboard.ui.window.livedot import set_tab_live
+from soundboard.ui.window.tabcontrol import TAB_INDEX
 
 
 @pytest.fixture
@@ -62,10 +66,15 @@ def test_settings_opened_again_is_the_kept_one_unless_its_config_changed(qapp, w
     assert fresh is not d and win.setctl.settings_open()
     fresh.accept()
     qapp.processEvents()
-    d2 = win.setctl.open_settings("updates")   # shows live state: never kept
+    d2 = win.setctl.open_settings("updates")   # shows live state: kept, that page
+    page = d2._tab_page(d2._page_keys.index("updates"))   # built afresh when shown
     d2.accept()
     qapp.processEvents()
-    assert win.setctl.open_settings() is not d2
+    assert win.setctl.open_settings() is d2
+    d2.show_page("updates")
+    assert d2._tab_page(d2._page_keys.index("updates")) is not page
+    d2.accept()
+    qapp.processEvents()
 
 
 def test_settings_open_as_a_page_in_place_of_the_tabs(qapp, win):
@@ -97,9 +106,9 @@ def test_settings_open_as_a_page_in_place_of_the_tabs(qapp, win):
     assert win._tabs_area.isVisible() and win.tabs.currentWidget() is win.radio_page
     assert not win.gear.isChecked()
     assert _rail_button(win, win.radio_page).isChecked()
-    assert win.findChildren(settings.SettingsDialog) == []
-    again = win.setctl.open_settings()                              # a new one after closing
-    assert again.isVisible()
+    assert win.findChildren(settings.SettingsDialog) == [d]          # kept, hidden
+    again = win.setctl.open_settings()                              # opened again as it was
+    assert again is d and again.isVisible()
     again.done(0)
     qapp.processEvents()
 
@@ -191,8 +200,8 @@ def test_too_small_closes_settings_and_the_mini_player_grows_for_them(qapp, win)
 
 
 def test_a_crash_report_open_over_a_dialog_outlives_it(qapp, win):
-    from soundboard import applog
-    from soundboard.ui.crashdialog import CrashDialog
+    from soundboard.core import applog
+    from soundboard.ui.kit.crashdialog import CrashDialog
     dlg = win.setctl.open_settings()
     kept = CrashDialog(applog.Report(title="E: x", text="t"), None, dlg)
     dlg.done(0)
@@ -222,7 +231,7 @@ def test_the_rail_keeps_up_with_the_tabs(qapp, win, monkeypatch):
     highlight colour change, a tab switched off / on / swapped, offline mode, Ctrl+Tab."""
     from PySide6.QtTest import QTest
 
-    from soundboard import net
+    from soundboard.online import net
     tabs, rail = win.tabs, win.rail
     win.show()
 
@@ -358,14 +367,15 @@ def test_popups_inside_cards_keep_the_themes_background(qapp, box):
     from PySide6.QtGui import QColor
     from PySide6.QtWidgets import QComboBox, QFrame, QMenu, QVBoxLayout
 
-    from soundboard.ui.radiolist import StationList
+    from soundboard.ui.radio.radiolist import StationList
     try:
         for name in theme.THEMES:
             theme.apply(qapp, name)
             f = QFrame()
             f.setObjectName(box)
             if box == "stations":
-                f.setStyleSheet(StationList._PANEL_STYLE.substitute(theme.T))
+                f.setStyleSheet(StationList._PANEL_STYLE.substitute(
+                    theme.T, fill=theme.accent_fill()))
             cb = QComboBox()
             cb.addItems(["Off", "Discord", "Vivox"])
             QVBoxLayout(f).addWidget(cb)
@@ -493,7 +503,7 @@ def test_a_click_leaves_no_focus_ring(qapp, win):
     control ringed until something else was clicked. The ring is for the Tab key."""
     from PySide6.QtWidgets import QComboBox, QPushButton, QSlider, QVBoxLayout, QWidget
 
-    from soundboard.ui.widgets import install_click_focus
+    from soundboard.ui.kit.widgets import install_click_focus
     install_click_focus(qapp)
     page = QWidget(win)
     lay = QVBoxLayout(page)

@@ -37,9 +37,10 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from soundboard import library, net, netlog
+from soundboard.sounds import library
+from soundboard.online import net, netlog
 from soundboard.speech.tts import TTS_RATE, SapiTTS
-from soundboard import errors
+from soundboard.core import errors
 
 log = logging.getLogger(__name__)
 

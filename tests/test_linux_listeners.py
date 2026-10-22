@@ -9,7 +9,8 @@ import sys
 
 import pytest
 
-from soundboard import appaudio, voicesdk  # noqa: F401 - appaudio first
+from soundboard.audio import appaudio  # noqa: F401 - appaudio first
+from soundboard.mic import voicesdk  # noqa: F401 - appaudio first
 from soundboard.linux import appaudio as lappaudio
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
@@ -145,7 +146,7 @@ def test_a_failed_pw_dump_is_no_listeners(monkeypatch):
 def test_pw_dump_is_decoded_gently(monkeypatch):
     """(one json.loads of a few hundred kB holds Python's lock: the audio waits)"""
     import subprocess
-    from soundboard import radio
+    from soundboard.online import radio
     calls = []
     real = radio.loads_gently
     monkeypatch.setattr(radio, "loads_gently", lambda s: calls.append(1) or real(s))
@@ -157,8 +158,8 @@ def test_pw_dump_is_decoded_gently(monkeypatch):
 @pytest.fixture
 def window(qapp, app_dir, monkeypatch):
     from PySide6.QtCore import QEvent
-    from soundboard.ui import mainwindow
-    # both names: soundboard.appaudio star-imports the Linux one, so it holds its own
+    from soundboard.ui.window import mainwindow
+    # both names: soundboard.audio.appaudio star-imports the Linux one, so it holds its own
     # copy (a CI runner has no pw-dump: the real one says no there)
     monkeypatch.setattr(lappaudio, "supported", lambda: (True, ""))
     monkeypatch.setattr(appaudio, "supported", lambda: (True, ""))
@@ -177,8 +178,8 @@ def test_the_window_watches_who_listens(window):
 
 
 def test_straight_into_my_mic_watches_onion_board_mic_not_the_users(window, monkeypatch):
-    from soundboard import directmic as dm
-    from soundboard import engine as eng
+    from soundboard.mic import directmic as dm
+    from soundboard.audio import engine as eng
     e = window.engine
     window.cfg.route = "mic"
     window.cfg.mic_device = "Blue Yeti Analog Stereo"

@@ -1,5 +1,5 @@
-"""Toasts (ui/toast.py), the import's summary and See why (ui/importreport.py), and the
-drop veil (ui/dropveil.py)."""
+"""Toasts (ui/kit/toast.py), the import's summary and See why (ui/sounds/importreport.py), and the
+drop veil (ui/window/dropveil.py)."""
 import numpy as np
 import pytest
 import soundfile as sf
@@ -7,9 +7,10 @@ from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QDialog, QPushButton, QWidget
 
 from conftest import process_events
-from soundboard.library import SR
-from soundboard.ui import busy, importreport, toast
-from soundboard.ui.dropveil import label_for
+from soundboard.sounds.library import SR
+from soundboard.ui.kit import busy, toast
+from soundboard.ui.sounds import importreport
+from soundboard.ui.window.dropveil import label_for
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
 
@@ -262,6 +263,30 @@ def test_undo_takes_the_new_sounds_off_again(main_window, qapp, tmp_path):  # no
     assert any(x.key == "undo-sounds" for x in toast.shown(w))
 
 
+def test_an_imported_sounds_pad_shows_as_soon_as_its_in(main_window, qapp, tmp_path):  # noqa: F811
+    """The card says "Each sound shows up as soon as it's in": the first one's pad is on
+    the board with the count, not 300 ms later; the next few come together."""
+    w = main_window
+    t = np.arange(SR // 10) / SR
+    files = []
+    for i, hz in enumerate((500, 900, 1300)):
+        p = tmp_path / f"Land {i}.wav"
+        sf.write(p, np.stack([np.sin(2 * np.pi * hz * t)] * 2, 1) * 0.3, SR)
+        files.append(str(p))
+    pads = len(w.pads)
+    seen = []
+    real = w.impctl._import_progress
+
+    def progress():
+        real()
+        seen.append(len(w.pads) - pads)
+    w.impctl._import_progress = progress
+    w.impctl.import_files(files)
+    assert process_events(qapp, lambda: not w.impctl._pending_imports)
+    assert seen[0] == 0 and 1 in seen[1:]   # "Adding 1 of 3…" with its pad there
+    assert len(w.pads) == pads + 3 and not w.impctl._pads_owed
+
+
 def test_the_veil_says_what_a_drop_does():
     assert label_for(["a.mp3", "b.wav"]) == "Drop to add 2 files"
     assert label_for(["one.ogg"]) == "Drop to add 1 file"
@@ -349,7 +374,7 @@ def test_see_why_text_is_level_with_the_warning_icon(qapp):
     import os
     from pathlib import Path
     from PySide6.QtGui import QColor, QFont, QFontDatabase
-    from soundboard import theme
+    from soundboard.ui.kit import theme
 
     QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / "segoeui.ttf"))
 
@@ -413,7 +438,7 @@ def test_a_big_import_shows_bun_and_closing_it_only_hides_it(main_window, qapp, 
     on; each sound is on the board (playable) before the import ends; the finished card
     with Undo still comes."""
     import threading
-    from soundboard.ui import importcontrol
+    from soundboard.ui.window import importcontrol
     w = main_window
     t = np.arange(SR // 10) / SR
     files = []
@@ -449,7 +474,7 @@ def test_a_big_import_shows_bun_and_closing_it_only_hides_it(main_window, qapp, 
 def test_stop_on_a_big_import_keeps_whats_in_and_skips_the_rest(main_window, qapp, tmp_path,  # noqa: F811
                                                                  monkeypatch):
     import threading
-    from soundboard.ui import importcontrol
+    from soundboard.ui.window import importcontrol
     w = main_window
     t = np.arange(SR // 10) / SR
     files = []
@@ -484,7 +509,7 @@ def test_one_slow_file_keeps_its_busy_card_until_its_in(main_window, qapp, tmp_p
                                                        monkeypatch):
     """A long file can take longer to read than a notice stays up: its card waits."""
     import threading
-    from soundboard.ui import importcontrol
+    from soundboard.ui.window import importcontrol
     w = main_window
     p = tmp_path / "Hour.wav"
     sf.write(p, np.zeros((SR // 10, 2)), SR)
@@ -539,3 +564,13 @@ def test_closing_a_card_for_a_deleted_widget_does_nothing(qapp):
     toast.close(child, "gone")
     toast.close(None, "gone")
     w.close()
+
+
+def test_one_duplicate_names_the_sound_it_matched(tmp_path):
+    there = tmp_path / "horn.wav"
+    there.write_bytes(b"x")
+    dupe = importreport.classify(str(there), importreport.AlreadyAdded("Air horn"))
+    assert dupe.had == "Air horn"
+    assert importreport.summary(0, [dupe]) == ("Already in your library as “Air horn”", "")
+    # several: a count (the See why list names each)
+    assert importreport.summary(0, [dupe, dupe])[0] == "2 sounds are already in your library"

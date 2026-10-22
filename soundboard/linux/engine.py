@@ -1,4 +1,4 @@
-"""Linux side of soundboard.engine: the device lists are the sound server's
+"""Linux side of soundboard.audio.engine: the device lists are the sound server's
 (soundboard.linux.audio), and streams on them open through PortAudio's "pulse"
 (or "pipewire") device (`sd` here replaces the engine's sounddevice). find_device, virtual_outputs
 and virtual_mic_for are built on list_devices, so they need no Linux version."""
@@ -47,7 +47,7 @@ _STREAMS = (("main", "main_stream", "output"), ("mon", "mon_stream", "output"),
 
 
 def _device(name: str, kind: str) -> audio.Device | None:
-    from soundboard import directmic
+    from soundboard.mic import directmic
     if name == directmic.DEVICE and kind == "output":   # straight into my mic: its sink
         return next((d for d in audio.devices() if d.pulse == directmic.SINK), None)
     return next((d for d in audio.devices() if d.name == name and d.kind == kind), None)
@@ -116,7 +116,7 @@ def patch_engine(cls):
             watch.start()
         found, st["present"] = st["present"], None
         if found is not None:
-            from soundboard import errors
+            from soundboard.core import errors
             for key, attr, kind in _STREAMS:
                 name = self.names.get(key)
                 dev = _device(name, kind) if name and getattr(self, attr) is not None \
@@ -149,7 +149,7 @@ def patch_engine(cls):
         """Straight into my mic: what others hear plays into Onion Board's mic (linux/
         directmic.py), an output like the cable; the mic stays the board's own stream
         (upstream's Windows path takes the clean mic from its effect instead)."""
-        from soundboard import directmic
+        from soundboard.mic import directmic
         if key != "main" or name != directmic.DEVICE:
             return orig_open_out(self, key, name, callback)
         self.main_direct = False
@@ -174,7 +174,7 @@ def patch_engine(cls):
         while it was the default followed onto Onion Board's (the board heard itself,
         Discord lost the voice: found on Fedora). Reopened, its target isn't the
         default any more, so it stays (linux/audio.py: never "default" itself)."""
-        from soundboard import directmic
+        from soundboard.mic import directmic
         orig_set_main(self, name)
         if (name == directmic.DEVICE and self.main_stream is not None
                 and self.mic_stream is not None
@@ -192,4 +192,4 @@ def patch_engine(cls):
     cls.shutdown = shutdown
 
 
-patch_engine(sys.modules["soundboard.engine"].Engine)   # this runs at its end
+patch_engine(sys.modules["soundboard.audio.engine"].Engine)   # this runs at its end

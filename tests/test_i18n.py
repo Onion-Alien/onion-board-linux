@@ -154,7 +154,8 @@ def test_extract_finds_texts_plurals_and_a_shadowed_translator(tmp_path):
     import importlib.util
     from pathlib import Path
     spec = importlib.util.spec_from_file_location(
-        "i18n_extract", Path(__file__).resolve().parent.parent / "scripts" / "i18n_extract.py")
+        "i18n_extract",
+        Path(__file__).resolve().parent.parent / "scripts" / "checks" / "i18n_extract.py")
     ex = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ex)
     src = tmp_path / "pkg"
@@ -180,7 +181,8 @@ def test_the_app_source_has_no_shadowed_translator():
     import importlib.util
     from pathlib import Path
     spec = importlib.util.spec_from_file_location(
-        "i18n_extract", Path(__file__).resolve().parent.parent / "scripts" / "i18n_extract.py")
+        "i18n_extract",
+        Path(__file__).resolve().parent.parent / "scripts" / "checks" / "i18n_extract.py")
     ex = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ex)
     _texts, _plural, problems = ex.scan()
@@ -197,6 +199,21 @@ def test_startup_reads_the_setting_or_the_env(langs, tmp_path, monkeypatch):
     assert i18n.startup(tmp_path) == "en"
     monkeypatch.setenv("ONIONBOARD_LANG", "xx")
     assert i18n.startup(tmp_path) == "xx"
+
+
+def test_startup_logs_a_damaged_config_without_a_traceback(langs, tmp_path, monkeypatch,
+                                                            caplog):
+    # the settings load reports, sets aside and recovers a damaged config.json: the
+    # language read before it mustn't add a traceback to the log for the same file
+    monkeypatch.delenv("ONIONBOARD_LANG", raising=False)
+    monkeypatch.setattr(i18n, "windows_language", lambda: "en-NZ")
+    (tmp_path / "config.json").write_text('{"language": "de", "sounds": [', encoding="utf-8")
+    with caplog.at_level("DEBUG", logger=i18n.log.name):
+        assert i18n.startup(tmp_path) == "en"
+    assert not [r for r in caplog.records if r.exc_info or r.levelno >= 30]
+    # a byte-order mark (another editor's save) is still read
+    (tmp_path / "config.json").write_text(json.dumps({"language": "de"}), encoding="utf-8-sig")
+    assert i18n.startup(tmp_path) == "de"
 
 
 def test_startup_stays_english_on_another_windows_until_the_picker(langs, tmp_path,
@@ -253,14 +270,14 @@ def test_modules_imported_before_the_language_is_picked_translate_on_use():
     import sys
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
-    tree = ast.parse((root / "soundboard" / "app.py").read_text(encoding="utf-8"))
+    tree = ast.parse((root / "soundboard" / "core" / "app.py").read_text(encoding="utf-8"))
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
     startup = next(n.lineno for n in ast.walk(main) if isinstance(n, ast.Call)
                    and isinstance(n.func, ast.Attribute) and n.func.attr == "startup")
     early = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
     early += [n for n in ast.walk(main) if isinstance(n, (ast.Import, ast.ImportFrom))
               and n.lineno < startup]
-    wanted = {"soundboard.app"}
+    wanted = {"soundboard.core.app"}
     for n in early:
         if isinstance(n, ast.Import):
             wanted.update(a.name for a in n.names)
@@ -280,7 +297,8 @@ def test_modules_imported_before_the_language_is_picked_translate_on_use():
                          cwd=root, env=env, timeout=120)
     assert out.returncode == 0, out.stderr
     mods = out.stdout.split()
-    assert "soundboard.library" in mods and "soundboard.errors" in mods   # it found them
+    # it found them
+    assert "soundboard.sounds.library" in mods and "soundboard.core.errors" in mods
     bad = {}
     for name in mods:
         path = root / Path(*name.split("."))
@@ -342,7 +360,8 @@ def extract_script():
     import importlib.util
     from pathlib import Path
     spec = importlib.util.spec_from_file_location(
-        "i18n_extract", Path(__file__).resolve().parent.parent / "scripts" / "i18n_extract.py")
+        "i18n_extract",
+        Path(__file__).resolve().parent.parent / "scripts" / "checks" / "i18n_extract.py")
     ex = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ex)
     return ex
@@ -448,7 +467,7 @@ def test_offer_is_windows_language_when_shipped_and_not_showing(langs, monkeypat
 
 
 def test_the_picked_language_is_saved_where_startup_reads_it(langs, app_dir, monkeypatch):
-    from soundboard.library import Config
+    from soundboard.sounds.library import Config
     monkeypatch.delenv("ONIONBOARD_LANG", raising=False)
     Config(language="de").save()
     assert i18n.startup(app_dir) == "de"

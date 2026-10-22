@@ -1,4 +1,4 @@
-"""Linux side of soundboard.tor: the binary is `tor` (from the downloaded Linux
+"""Linux side of soundboard.online.tor: the binary is `tor` (from the downloaded Linux
 Expert Bundle, else the system's), it finds its libssl / libevent next to itself
 through LD_LIBRARY_PATH (the bundle's tor has no rpath), and the pluggable
 transports' path uses "/". Tor still exits with the app through
@@ -15,7 +15,7 @@ EXE = "tor"
 
 
 def _t():
-    from soundboard import tor
+    from soundboard.online import tor
     return tor
 
 

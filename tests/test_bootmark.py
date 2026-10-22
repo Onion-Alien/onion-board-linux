@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from soundboard import bootmark
+from soundboard.core import bootmark
 
 
 def test_a_leftover_breadcrumb_names_the_run(tmp_path):
@@ -45,15 +45,15 @@ def test_every_one_off_command_leaves_no_breadcrumb():
     import re
     from pathlib import Path
 
-    from soundboard import app
+    from soundboard.core import app
     assert list(app.ONE_OFF_COMMANDS) == list(bootmark.ONE_OFF)
     root = Path(__file__).resolve().parent.parent
     assert "bootmark.ONE_OFF" in (root / "main.py").read_text(encoding="utf-8")
     # nothing else in main() looks at a "--flag" before the breadcrumb is cleared, however
     # it's written (a one-off command there would leave a breadcrumb behind)
-    src = (root / "soundboard" / "app.py").read_text(encoding="utf-8")
+    src = (root / "soundboard" / "core" / "app.py").read_text(encoding="utf-8")
     body = src[src.index("\ndef main():"):]
-    early = body[:body.index("from soundboard import bootmark")]
+    early = body[:body.index("from soundboard.core import bootmark")]
     assert "ONE_OFF_COMMANDS" in early
     assert not re.findall(r'"--[a-z-]+"', early), re.findall(r'"--[a-z-]+"', early)
 
@@ -72,14 +72,14 @@ def test_the_installers_mark_says_files_are_being_replaced(tmp_path):
 
 def _run_main(monkeypatch, tmp_path, argv, app_module):
     """main.py as the installed app (frozen, OnionBoard.exe in tmp_path), with
-    soundboard.app swapped for `app_module` so nothing real starts."""
+    soundboard.core.app swapped for `app_module` so nothing real starts."""
     import runpy
     import sys
     from pathlib import Path
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "OnionBoard.exe"))
     monkeypatch.setattr(sys, "argv", ["OnionBoard.exe", *argv])
-    monkeypatch.setitem(sys.modules, "soundboard.app", app_module)
+    monkeypatch.setitem(sys.modules, "soundboard.core.app", app_module)
     started = []
     monkeypatch.setattr(bootmark, "start", lambda *a, **k: started.append(a))
     root = Path(__file__).resolve().parent.parent
@@ -95,7 +95,7 @@ def test_started_while_the_installer_replaces_files_it_quits_quietly(monkeypatch
 
     import pytest
     ran = []
-    app = types.ModuleType("soundboard.app")
+    app = types.ModuleType("soundboard.core.app")
     app.main = lambda: ran.append(1)
     (tmp_path / bootmark.INSTALLING).write_text("setup", encoding="utf-8")
     with pytest.raises(SystemExit) as out:
@@ -129,7 +129,7 @@ def test_files_replaced_while_it_loads_quit_quietly_too(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "OnionBoard.exe"))
     monkeypatch.setattr(sys, "argv", ["OnionBoard.exe"])
-    monkeypatch.setitem(sys.modules, "soundboard.app", Half("soundboard.app"))
+    monkeypatch.setitem(sys.modules, "soundboard.core.app", Half("soundboard.core.app"))
     main_py = str(Path(__file__).resolve().parent.parent / "main.py")
     with pytest.raises(SystemExit) as out:
         runpy.run_path(main_py, run_name="__main__")
@@ -155,6 +155,21 @@ def test_the_installer_marks_the_files_and_clears_it_before_opening_the_app():
     assert len(opens) == 2 and all("BeforeInstall: EndInstallingMark" in ln for ln in opens)
 
 
+def test_the_uninstaller_removes_the_app_folder_the_mark_made():
+    # StartInstallingMark makes {app} itself (ForceDirectories), so Setup finds it there
+    # and only removes it on uninstall when told to: an empty folder stayed behind
+    from pathlib import Path
+    iss = (Path(__file__).resolve().parent.parent / "installer" / "OnionBoard.iss"
+           ).read_text(encoding="utf-8")
+    mark = iss[iss.index("procedure StartInstallingMark"):]
+    assert "ForceDirectories(ExpandConstant('{app}'))" in mark[:mark.index("\nend;\n")]
+    dirs = iss[iss.index("\n[Dirs]\n") + 1:]
+    dirs = dirs[:dirs.index("\n[")]
+    entries = [ln for ln in dirs.splitlines()[1:] if ln and not ln.startswith(";")]
+    assert any(ln.startswith('Name: "{app}";') and "uninsalwaysuninstall" in ln
+               for ln in entries), entries
+
+
 def test_the_check_comes_before_anything_a_half_copied_install_can_fail(monkeypatch, tmp_path):
     """Started while the installer copies files, even bootmark (and what it imports) may
     be half there: the mark is checked first, with only os, sys and time."""
@@ -167,7 +182,7 @@ def test_the_check_comes_before_anything_a_half_copied_install_can_fail(monkeypa
     monkeypatch.setattr(sys, "executable", str(tmp_path / "OnionBoard.exe"))
     monkeypatch.setattr(sys, "argv", ["OnionBoard.exe"])
     import soundboard
-    monkeypatch.setitem(sys.modules, "soundboard.bootmark", None)   # importing it fails
+    monkeypatch.setitem(sys.modules, "soundboard.core.bootmark", None)   # importing it fails
     monkeypatch.delattr(soundboard, "bootmark", raising=False)
     (tmp_path / bootmark.INSTALLING).write_text("setup", encoding="utf-8")
     main_py = str(Path(__file__).resolve().parent.parent / "main.py")
@@ -182,7 +197,7 @@ def test_installmark_needs_nothing_but_os_sys_and_time():
     import ast
     from pathlib import Path
 
-    from soundboard import installmark
+    from soundboard.core import installmark
     tree = ast.parse(Path(installmark.__file__).read_text(encoding="utf-8"))
     names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import)
              for a in n.names}
@@ -220,3 +235,41 @@ def test_the_installer_copies_python_first_and_the_exe_last_moving_the_old_aside
         part = iss[iss.index(section):]
         part = part[:part.index("\n[", 1)]
         assert "{#AppExeName}.exe.old*" in part, section
+
+
+def test_start_remembers_when_the_last_breadcrumb_was_left(tmp_path):
+    """usage.startup_failed compares it with when Windows last started: a PC shut down
+    or restarted while the app loaded isn't a start that failed."""
+    bootmark.mark("1.9.27", tmp_path)
+    os.utime(tmp_path / bootmark.NAME, (1000.0, 1000.0))
+    bootmark.start("1.9.28", tmp_path)
+    assert bootmark.previous_at() == 1000.0
+    bootmark.clear(tmp_path)
+    bootmark.start("1.9.28", tmp_path)
+    assert bootmark.previous_at() == 0.0   # nothing left: nothing to date
+
+
+def test_stepping_aside_for_the_installer_takes_the_breadcrumb_away():
+    """main.py quits on its own when the installer is replacing the files mid-import:
+    a normal end, so it must not leave the breadcrumb for the next start to count."""
+    from pathlib import Path
+    src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding="utf-8")
+    after = src[src.index("except Exception:"):]
+    block = after[:after.index("raise")]
+    assert "bootmark.clear()" in block
+
+
+def test_a_slow_start_writes_down_where_it_waited(tmp_path):
+    import time
+    bootmark.watch_stall(tmp_path, seconds=0.1)
+    time.sleep(0.4)
+    took, path = bootmark.stop_stall()
+    assert took >= 0.3 and path == tmp_path / bootmark.STALL_NAME
+    assert "test_a_slow_start_writes_down_where_it_waited" in path.read_text(encoding="utf-8")
+
+
+def test_a_quick_start_leaves_no_stall_file(tmp_path):
+    bootmark.watch_stall(tmp_path, seconds=30)
+    took, path = bootmark.stop_stall()
+    assert path is None and not (tmp_path / bootmark.STALL_NAME).exists()
+    assert bootmark.stop_stall() == (0.0, None)   # twice is harmless

@@ -8,9 +8,12 @@ import pytest
 from PySide6.QtCore import QEvent
 from PySide6.QtGui import QImage
 
-from soundboard import engine, shellicon, theme, winkeys
-from soundboard.ui import mainwindow as main
-from soundboard.ui import setupwizard
+from soundboard.audio import engine
+from soundboard.ui.kit import theme
+from soundboard.win import shellicon
+from soundboard.control import winkeys
+from soundboard.ui.window import mainwindow as main
+from soundboard.ui.setup import setupwizard
 
 
 def test_ico_has_every_size_as_a_valid_png(qapp):

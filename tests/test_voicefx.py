@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from soundboard import voicefx
-from soundboard.engine import Engine
+from soundboard.audio.engine import Engine
 from soundboard.voicefx import REGISTRY, VoiceChain, defaults
 
 RATE = 48000
@@ -66,7 +66,7 @@ def test_pitch_latency_is_a_few_blocks_and_stays_put():
 def test_live_pitch_switching_on_and_off_has_no_gap_or_click():
     """It used to start from silence for its latency (~40 ms) when switched on,
     and jump when switched off."""
-    from soundboard.engine import LivePitch
+    from soundboard.audio.engine import LivePitch
     x = np.repeat(sine(440, 1.0, amp=0.5)[:, None], 2, 1)
     lp = LivePitch(RATE)
     sts = [0.0] * 10 + [3.0] * 30 + [0.0] * 20
@@ -365,7 +365,7 @@ SR = 48000
 
 def _vowel(f0=120.0, secs=1.5):
     """A buzzy vowel: a pulse train through three formant resonators."""
-    from soundboard.dsp import lfilter
+    from soundboard.audio.dsp import lfilter
     n = int(SR * secs)
     ph = np.cumsum(np.full(n, f0 / SR))
     x = (np.diff(np.floor(ph), prepend=0) > 0).astype(np.float64)
@@ -810,7 +810,7 @@ def test_compressor_attack_and_release_follow_the_sliders():
 
 def _vowel_then_s():
     """A buzzy vowel, a 150 ms "sss" (noise in 5-9 kHz), the vowel again."""
-    from soundboard.dsp import butter, sosfilt
+    from soundboard.audio.dsp import butter, sosfilt
     t = np.arange(int(RATE * 0.4)) / RATE
     vowel = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 20)) * 0.08
     noise = np.random.default_rng(0).standard_normal(int(RATE * 0.15))
@@ -978,7 +978,7 @@ def test_reverb_has_early_reflections_before_the_tail():
 def test_reverb_old_settings_keep_their_tail():
     """Size, Brightness and Mix mean what they did: the decay at Size 0.5 is still
     about a second, and highs die faster than lows."""
-    from soundboard.dsp import butter, sosfilt
+    from soundboard.audio.dsp import butter, sosfilt
     ir = _impulse_response(predelay=0, size=0.5)
 
     def t60(lo, hi):
@@ -1059,7 +1059,7 @@ def test_new_voices_keep_speech_about_as_loud(name):
 
 
 def test_every_preset_has_a_group_on_the_voice_tab():
-    from soundboard.ui.voicefxpanel import VOICE_GROUPS
+    from soundboard.ui.voice.voicefxpanel import VOICE_GROUPS
     grouped = [n for _k, _t, names in VOICE_GROUPS for n in names]
     assert sorted(grouped) == sorted(voicefx.PRESETS)   # each in one group, none left over
 
@@ -1099,3 +1099,127 @@ def test_wobble_goes_deep_enough_to_sway_a_semitone():
     per = np.diff(z[::2]) / SR
     f = 1 / per
     assert f.max() / f.min() > 2 ** (2 / 12)            # at least two semitones top to bottom
+
+
+def test_robot_buzz_from_its_table_is_the_summed_saw():
+    """The buzz is read from one cycle made ahead, no longer summed from its 75 sines
+    every block: what comes out is the same band-limited saw (within -90 dB)."""
+    for freq, follow in ((100, 0), (40, 0), (400, 0), (110, 1)):
+        fast = voicefx.REGISTRY["robot"](SR, {"freq": freq, "noise": 0, "follow": follow})
+        fast.f = float(freq)
+        got = np.concatenate([fast._carrier(480, SR) for _ in range(20)])
+        n = np.arange(1, len(got) + 1)
+        ph = 2 * np.pi * freq / SR * n
+        k = np.arange(1, int(min(fast.HI_HZ, SR * 0.42) / freq) + 1)[:, None]
+        want = (np.sin(k * ph) / k).sum(0) * (2 / np.pi)
+        assert np.max(np.abs(got - want)) < 3e-4 * np.max(np.abs(want))
+
+
+def _dehiss_one_frame_at_a_time(c, spec):
+    """Clean up's hiss removal as it was written first, a frame at a time."""
+    strength = c.p["hiss"]
+    power = (spec.real ** 2 + spec.imag ** 2).astype(np.float64)
+    noise = c.noise
+    if noise is None:
+        noise = power.mean(axis=0) * 1e-3 + 1e-12
+    frame_db = 10 * np.log10(power.mean(axis=1) + 1e-20)
+    out = np.empty_like(spec)
+    over, floor = 1.0 + strength, 10 ** (-18 * strength / 20)
+    for f in range(len(spec)):
+        noise_db = 10 * np.log10(noise.mean() + 1e-20)
+        if (c.p["gate"] > 0 and not c.open) or frame_db[f] < noise_db + 3:
+            noise = 0.9 * noise + 0.1 * power[f]
+        else:
+            noise = noise * c.creep
+        c.noise = noise
+        g = np.maximum(1 - over * noise / (power[f] + 1e-20), floor)
+        g = np.convolve(g, (0.25, 0.5, 0.25), "same")
+        if c.prev_gain is not None:
+            g = np.maximum(g, 0.6 * c.prev_gain)
+        c.prev_gain = g
+        out[f] = spec[f] * g
+    return out
+
+
+def test_hiss_removal_all_frames_at_once_matches_one_at_a_time():
+    rng = np.random.default_rng(3)
+    a, b = (voicefx.REGISTRY["cleanup"](SR, {}) for _ in range(2))
+    for c in (a, b):
+        c.creep = 1.001
+    for block in range(12):   # quiet frames (learning) and loud ones (creeping)
+        frames = rng.integers(1, 6)
+        level = 0.01 if block % 3 else 3.0
+        spec = (rng.standard_normal((frames, 257)) + 1j * rng.standard_normal((frames, 257)))
+        spec = (spec * level).astype(np.complex64)
+        a.open = b.open = block % 2 == 0
+        got, want = a._dehiss(spec), _dehiss_one_frame_at_a_time(b, spec)
+        np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-9)
+        np.testing.assert_allclose(a.noise, b.noise, rtol=1e-9)
+
+
+@pytest.fixture
+def light_off():
+    yield
+    voicefx.set_light(False)
+
+
+def test_use_less_cpu_reaches_every_effect_on_the_next_block(light_off):
+    """Use less CPU (lite mode's): the chain tells its effects on the next mic block,
+    and back again; the robot then has half the bands, the reverb half its lines and
+    Clean up no hiss removal (so no delay from it either)."""
+    chain = VoiceChain()
+    chain.configure(spec_for(cleanup={}, robot={"freq": 100}, reverb={"mix": 0.3}))
+    x = np.stack([_vowel(secs=0.2)] * 2, 1)[:480]
+    chain.process(x, SR)
+    eff = {e.type: e for e in chain._effects}
+    assert eff["robot"].bands == 16 and eff["reverb"]._in_use() == (8, 4)
+    assert eff["cleanup"].latency() > 0
+    voicefx.set_light(True)
+    y = chain.process(x, SR)
+    assert all(e.light for e in chain._effects)
+    assert eff["robot"].bands == 8 and eff["reverb"]._in_use() == (4, 2)
+    assert eff["cleanup"].latency() == 0
+    assert np.all(np.isfinite(y)) and not chain.errors
+    voicefx.set_light(False)
+    chain.process(x, SR)
+    assert eff["robot"].bands == 16 and not any(e.light for e in chain._effects)
+
+
+def test_an_add_on_effect_without_the_switch_keeps_running(light_off):
+    class Old:   # an add-on's effect written before Use less CPU (not an Effect)
+        type, name, params = "old", "Old", ()
+
+        def __init__(self, rate, values=None):
+            self.rate = rate
+
+        def run(self, x, rate):
+            return x * 0.5
+
+        def latency(self):
+            return 0.0
+    voicefx.REGISTRY["old"] = Old   # pyright: ignore[reportArgumentType]
+    try:
+        chain = VoiceChain()
+        chain.configure(spec_for(old={}))
+        voicefx.set_light(True)
+        y = chain.process(np.full((480, 2), 0.2, np.float32), SR)
+        assert not chain.errors and np.allclose(y, 0.1)
+    finally:
+        del voicefx.REGISTRY["old"]
+
+
+def test_use_less_cpu_keeps_every_voice_about_as_loud(light_off):
+    x = _vowel(secs=1.5)
+    for name in ("Robot", "Talkbox", "Cathedral", "Cave", "Demon", "Mecha"):
+        out = []
+        for light in (False, True):
+            voicefx.set_light(light)
+            chain = VoiceChain()
+            chain.configure({"enabled": True, "effects": {
+                "cleanup": {"on": True},
+                **{t: {"on": True, **c} for t, c in voicefx.PRESETS[name].items()}}})
+            y = np.concatenate([chain.process(np.stack([x[i:i + 480]] * 2, 1), SR)[:, 0]
+                                for i in range(0, len(x) - 479, 480)])
+            assert np.all(np.isfinite(y))
+            out.append(20 * np.log10(np.sqrt(np.mean(y[SR // 2:] ** 2)) + 1e-9))
+        assert abs(out[0] - out[1]) < 2.5, name

@@ -1,12 +1,13 @@
 """AI voices to pick from: the built-in list, writing it and your own voices into the
 installed add-on, your own voices' file and bin, samples, and the All voices window."""
+from collections import OrderedDict
 import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from soundboard import modules
+from soundboard.addons import modules
 from soundboard.speech import aipreview
 from soundboard.speech import aivoicelist as avl
 
@@ -125,8 +126,11 @@ def test_sync_with_an_unreadable_model_uses_only_known_speakers(tmp_path):
 def test_sync_doesnt_write_into_a_copy_that_isnt_installed(tmp_path):
     folder = addon_copy(tmp_path, all_speakers())
     before = (folder / "voices.json").read_bytes()
-    assert [v["id"] for v in avl.sync(folder, [mine()], write=False)] == \
-        [v["id"] for v in avl.BUILT_IN]
+    me = mine()
+    # your voices are still listed (its helper reads them from your file)
+    assert [v["id"] for v in avl.sync(folder, [me, mine("Bad", mix=[[999, 1.0]])],
+                                      write=False)] == \
+        [v["id"] for v in avl.BUILT_IN] + [me["id"]]
     assert (folder / "voices.json").read_bytes() == before
 
 
@@ -151,7 +155,7 @@ def test_a_damaged_file_is_set_aside_not_overwritten(app_dir):
 
 def test_samples_are_made_once_per_sound(monkeypatch):
     calls = []
-    monkeypatch.setattr(aipreview, "_cache", {})
+    monkeypatch.setattr(aipreview, "_cache", OrderedDict())
     monkeypatch.setattr(aipreview, "sample", lambda: np.zeros(16000, np.float32))
 
     def render(module, voice, mono16):
@@ -189,7 +193,7 @@ class FakePreviewer:
 
 
 def test_make_your_own_voice_from_two_others(qapp, app_dir):
-    from soundboard.ui.aivoicebrowser import AiVoiceEditor
+    from soundboard.ui.voice.aivoicebrowser import AiVoiceEditor
     d = AiVoiceEditor(avl.BUILT_IN, None, FakePreviewer())
     try:
         d.ed_name.setText("Gravel Nova")
@@ -213,11 +217,51 @@ def test_make_your_own_voice_from_two_others(qapp, app_dir):
         d.deleteLater()
 
 
+def test_your_voice_can_have_its_own_picture(qapp, app_dir, monkeypatch):
+    from PySide6.QtGui import QColor, QImage
+    from soundboard.ui.voice import aivoicebrowser
+    from soundboard.ui.voice.aivoicebrowser import AiVoiceEditor
+    src = app_dir / "wide.png"
+    img = QImage(300, 100, QImage.Format.Format_RGB32)
+    img.fill(QColor("red"))
+    assert img.save(str(src))
+    d = AiVoiceEditor(avl.BUILT_IN, None, FakePreviewer())
+    try:
+        assert d.b_pic_clear.isHidden()                 # none yet: My own mix's
+        d.save_picture()
+        assert not avl.picture_path(d.vid).exists()     # nothing picked: nothing written
+        monkeypatch.setattr(aivoicebrowser.QFileDialog, "getOpenFileName",
+                            lambda *a, **k: (str(src), ""))
+        d.b_pic.click()
+        assert not d.b_pic_clear.isHidden()
+        d.reject()                                      # Cancel: not kept
+        assert not avl.picture_path(d.vid).exists()
+        d.accept()                                      # Save: a square PNG by its id
+        kept = QImage(str(avl.picture_path(d.vid)))
+        assert (kept.width(), kept.height()) == (aivoicebrowser.PIC_SAVED,) * 2
+        v = avl.Store().put(d.result_voice())
+        assert v is not None and v["emoji"] == ""
+        again = AiVoiceEditor(avl.BUILT_IN, v, FakePreviewer())
+        assert again.picture is not None and not again.b_pic_clear.isHidden()
+        again.b_pic_clear.click()
+        again.accept()
+        assert not avl.picture_path(d.vid).exists()
+        again.deleteLater()
+        d.accept()
+        s = avl.Store()                                 # deleted for good: picture too
+        item = s.remove(v["id"])
+        assert avl.picture_path(v["id"]).exists()       # (kept for Undo)
+        s.forget(item.id)
+        assert not avl.picture_path(v["id"]).exists()
+    finally:
+        d.deleteLater()
+
+
 def ready_panel(app_dir, monkeypatch, settings=None):
     """The AI voices card with the add-on installed (yours: you can make voices)."""
-    from soundboard import aiaddon
+    from soundboard.addons import aiaddon
     from soundboard.speech.aivoice import AiVoiceController
-    from soundboard.ui.aivoicepanel import AiVoicePanel
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
     from soundboard.voicefx import VoiceChain
     folder = addon_copy(app_dir, all_speakers())
     (folder / ".venv" / "Scripts").mkdir(parents=True)
@@ -239,20 +283,22 @@ def test_card_shows_every_voice_as_a_card_under_its_kind(qapp, app_dir, monkeypa
         assert sorted(p._tile) == sorted(v["id"] for v in avl.BUILT_IN)
         assert p.picked_name.text() == "Titan"
         assert not any(b.isChecked() for b in p._tile.values())   # off: none lit up
-        assert p.lbl_about.text().startswith("Monster · Rumbling. Deeper than")
+        assert p.picked_name.toolTip().startswith("Monster · Rumbling. Deeper than")
+        assert p.picked.isHidden()                               # off: no voice bar
         assert p._tile["bear"].toolTip().startswith("Man · Very deep. ")
         assert p.b_edit.isHidden() and p.b_delete.isHidden()     # not one of yours
-        p._cat_btns["women"].click()
+        p.bar.choose("women")
         g = p._tile_grid
         order = sorted(shown(), key=lambda vid: (g.getItemPosition(g.indexOf(p._tile[vid]))))
         assert order == ["onyx", "ivy", "sage", "nana", "nova", "zoe", "pixie"]   # lowest first
-        p._cat_btns["mine"].click()
-        assert shown() == [] and not p.no_mine.isHidden()
+        p.bar.choose("mine")
+        # none of yours yet: just the card that makes one
+        assert shown() == [] and not p.make_tile.isHidden()
         saved, starts = [], []
         p.changed.connect(saved.append)
         monkeypatch.setattr(p.ctl, "start", lambda m, voice, *a: starts.append(voice))
         monkeypatch.setattr(p.ctl, "stop", lambda: None)
-        p._cat_btns[""].click()
+        p.bar.choose("")
         p._tile["bear"].click()                                   # picks it and starts it
         assert saved[-1]["voice"] == "bear" and p.current_voice() == "bear"
         assert starts == ["bear"] and p.is_on()
@@ -274,7 +320,7 @@ def test_card_favorites_are_kept_in_the_order_starred(qapp, app_dir, monkeypatch
     saved = []
     p.changed.connect(saved.append)
     try:
-        p._cat_btns["favs"].click()
+        p.bar.choose("favs")
         assert shown() == set() and not p.no_favs.isHidden()
         p._tile["nova"].star.click()
         p._tile["bear"].star.click()
@@ -295,7 +341,7 @@ def test_card_favorites_are_kept_in_the_order_starred(qapp, app_dir, monkeypatch
 
 
 def test_card_makes_changes_and_deletes_your_own_voices(qapp, app_dir, monkeypatch):
-    from soundboard.ui import aivoicebrowser
+    from soundboard.ui.voice import aivoicebrowser
     p = ready_panel(app_dir, monkeypatch, {"voice": "nova"})
     made = mine("Robo", tags=["Man"], pitch_hz=100)
     monkeypatch.setattr(aivoicebrowser.AiVoiceEditor, "exec", lambda self: 1)
@@ -304,7 +350,7 @@ def test_card_makes_changes_and_deletes_your_own_voices(qapp, app_dir, monkeypat
         p.b_make.click()                                # made, and picked
         assert made["id"] in p._tile and p.current_voice() == made["id"]
         assert not p.b_edit.isHidden() and not p.b_delete.isHidden()
-        p._cat_btns["mine"].click()
+        p.bar.choose("mine")
         assert [vid for vid, b in p._tile.items() if not b.isHidden()] == [made["id"]]
         p.b_delete.click()                              # gone: back to the first voice
         assert made["id"] not in p._tile and avl.Store().voices == []
@@ -312,6 +358,30 @@ def test_card_makes_changes_and_deletes_your_own_voices(qapp, app_dir, monkeypat
         assert p.b_bin.text() == "Recently deleted (1)" and not p.b_bin.isHidden()
         p.undo_bar.undo()
         assert made["id"] in p._tile and [v["name"] for v in avl.Store().voices] == ["Robo"]
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_card_makes_your_own_voices_with_a_copy_shipped_with_the_app(qapp, app_dir,
+                                                                     monkeypatch):
+    """Running from source the add-on is the source tree's copy, never written to:
+    Make your own voice still works, and the voice is listed from your file."""
+    from soundboard.addons import aiaddon
+    from soundboard.ui.voice import aivoicebrowser
+    p = ready_panel(app_dir, monkeypatch, {"voice": "nova"})
+    monkeypatch.setattr(aiaddon, "removable", lambda m, base=None: False)
+    before = (app_dir / "ai-voices" / "voices.json").read_bytes()
+    made = mine("Robo")
+    monkeypatch.setattr(aivoicebrowser.AiVoiceEditor, "exec", lambda self: 1)
+    monkeypatch.setattr(aivoicebrowser.AiVoiceEditor, "result_voice", lambda self: made)
+    try:
+        p._refresh()
+        assert p.make_tile.isEnabled() and p.b_make.isEnabled()
+        assert not p.b_remove.isHidden()           # Remove shows for this copy too
+        p.make_tile.click()
+        assert made["id"] in p._tile and p.current_voice() == made["id"]
+        assert (app_dir / "ai-voices" / "voices.json").read_bytes() == before
     finally:
         p.shutdown()
         p.deleteLater()
@@ -330,7 +400,7 @@ def test_voices_sort_into_who_and_how_high():
 
 def test_a_built_in_voice_shows_its_picture_when_there_is_one(qapp, monkeypatch):
     from PySide6.QtGui import QIcon, QPixmap
-    from soundboard.ui import aivoicepanel, art
+    from soundboard.ui.voice import aivoicepanel, art
     pic = QIcon(QPixmap(8, 8))
     asked = []
     monkeypatch.setattr(art, "icon",
@@ -339,3 +409,44 @@ def test_a_built_in_voice_shows_its_picture_when_there_is_one(qapp, monkeypatch)
     assert aivoicepanel.voice_icon(by_id["bear"]) is pic
     assert aivoicepanel.voice_icon(by_id["nova"]) is not pic       # no picture: its emoji
     assert aivoicepanel.art_key(mine()) == "" and asked == ["ai-voice-bear", "ai-voice-nova"]
+
+
+def test_card_works_like_the_voice_changer(qapp, app_dir, monkeypatch):
+    """The voice changer's switch, cards-or-list and voice bar, with Edit voice's pitch
+    in a pop-up; the switch can't be turned on before the add-on is there."""
+    from soundboard.speech.aivoice import AiVoiceController
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
+    from soundboard.voicefx import VoiceChain
+    bare = AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {}, [])
+    try:
+        assert not bare.b_start.isEnabled() and bare.b_start.text() == "Off"
+        assert bare.b_start.toolTip() == bare.lbl_missing.text() != ""
+    finally:
+        bare.deleteLater()
+    p = ready_panel(app_dir, monkeypatch, {"voice": "bear"})
+    monkeypatch.setattr(p.ctl, "start", lambda m, voice, *a: None)
+    monkeypatch.setattr(p.ctl, "stop", lambda: None)
+    try:
+        assert p.b_start.isEnabled() and p.lbl_state.isHidden() and p.picked.isHidden()
+        p.b_start.setChecked(True)                    # the switch starts the picked voice
+        assert p.is_on() and p.b_start.text() == "On"
+        assert not p.picked.isHidden() and p.picked_name.text() == "Bear"
+        assert not p.lbl_state.isHidden()             # starting…: says so under the words
+        p.btn_tweak.click()                           # Edit voice: the pitch, in a pop-up
+        assert p.tweak_pop is not None and p.tweak_pop.isVisible()
+        assert p.chk_auto.window() is p.tweak_pop and p.sl_pitch.isVisible()
+        p.tweak_pop.close()
+        p.set_view("list")                            # the voice changer's list view
+        assert all(b.listed for b in p._tile.values()) and p.make_tile.listed
+        assert p.view_toggle.view() == "list"
+        p.b_start.setChecked(False)
+        assert not p.is_on() and p.b_start.text() == "Off"
+        assert p.picked.isHidden() and p.lbl_state.isHidden()
+        assert not any(b.isChecked() for b in p._tile.values())
+        p._tile["bear"].click()                       # a card: on with that voice
+        assert p.is_on() and p._tile["bear"].isChecked() and p.b_start.text() == "On"
+        p._tile["bear"].click()                       # the lit one again: off
+        assert not p.is_on() and not p._tile["bear"].isChecked()
+        assert p.b_start.text() == "Off" and p.picked.isHidden()
+    finally:
+        p.deleteLater()

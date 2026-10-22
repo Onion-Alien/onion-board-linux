@@ -1,10 +1,10 @@
-"""The app's own Tor (soundboard.tor) and Tor mode in soundboard.net / ytdl, without
+"""The app's own Tor (soundboard.online.tor) and Tor mode in soundboard.online.net / ytdl, without
 the Tor network: torrc, the control-port client against a fake control server, the
 process manager with a stand-in tor.exe (tests/faketor.py), the job object, failing
 closed before Tor is ready, YouTube's Tor blocks, and that nothing leaks around Tor.
 
 Set ONIONBOARD_TEST_TOR=1 to also run the live test (needs Tor, from Get Tor or
-scripts/fetch_tor.py's vendor/tor, and the internet): real Tor, check.torproject.org.
+scripts/buildtools/fetch_tor.py's vendor/tor, and the internet): real Tor, check.torproject.org.
 Getting Tor itself is tests/test_torget.py."""
 import json
 import os
@@ -19,7 +19,7 @@ import pytest
 
 from conftest import process_events
 from fakeproxy import Socks5, no_leaks
-from soundboard import net, tor, ytdl
+from soundboard.online import net, tor, ytdl
 from test_net_leaks import NAMES, REAL_GET, Sites   # imported before conftest stubs updates
 
 HERE = Path(__file__).resolve().parent
@@ -74,7 +74,7 @@ def test_torrc_refuses_a_bridge_kind_it_has_no_lines_for(tmp_path):
 def test_the_shipped_pt_config_has_both_kinds_of_bridges():
     pt = tor.load_pt_config()
     if not pt:
-        pytest.skip("vendor/tor isn't here (scripts/fetch_tor.py)")
+        pytest.skip("vendor/tor isn't here (scripts/buildtools/fetch_tor.py)")
     for kind in ("snowflake", "obfs4"):
         assert tor.bridge_config(kind, pt)[0] == "UseBridges 1"
 
@@ -384,7 +384,7 @@ def test_tor_dies_when_the_app_crashes(tmp_path):
     script.write_text(
         "import os, subprocess, sys\n"
         f"sys.path.insert(0, {str(HERE.parent)!r})\n"
-        "from soundboard.tor import JobObject\n"
+        "from soundboard.online.tor import JobObject\n"
         "job = JobObject()\n"
         "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
         "job.assign(p)\n"
@@ -436,7 +436,7 @@ def test_loopback_stays_direct_in_tor_mode():
 
 
 def test_mode_survives_a_config_round_trip():
-    from soundboard.library import clean_setting
+    from soundboard.sounds.library import clean_setting
     assert clean_setting("net_mode", "tor") == "tor"
     assert clean_setting("net_mode", "i2p") == "proxy"           # unknown: fail closed
     assert clean_setting("tor_bridges", "obfs4") == "obfs4"
@@ -460,7 +460,7 @@ def tor_socks():
 
 
 def test_every_python_connection_goes_through_tor(tor_socks, monkeypatch, app_dir):
-    from soundboard import updates
+    from soundboard.core import updates
     sites, p = tor_socks
     monkeypatch.setattr(updates, "_get", REAL_GET)
     sites.routes["/releases/latest"] = (b'{"tag_name": "v1"}', "application/json")
@@ -483,8 +483,8 @@ def test_usage_count_goes_through_tor(tor_socks, monkeypatch, app_dir):
     the counter only through Tor's SOCKS port, never looked up or connected here."""
     import types
 
-    from soundboard import usage
-    from soundboard.library import Config
+    from soundboard.core import usage
+    from soundboard.sounds.library import Config
     sites, p = tor_socks
     sites.routes["/api/v0/count"] = (b"", "")
     monkeypatch.setattr(usage, "ENDPOINT", sites.url("counter", "/api/v0/count"))
@@ -510,7 +510,7 @@ def test_ytdlp_goes_through_tor(tor_socks, monkeypatch, app_dir):
 
 
 def test_qt_goes_through_tor(qapp, tor_socks, tmp_path):
-    from soundboard.radio import RadioDirectory
+    from soundboard.online.radio import RadioDirectory
     from test_radio import api_station
     sites, p = tor_socks
     sites.routes["/json/stations/search"] = (json.dumps([api_station(1)]).encode(),
@@ -697,8 +697,8 @@ def test_without_tor_only_when_asked(tor_mode, fake_ydl, monkeypatch):
 # ---------------------------------------------------------------- the UI
 
 def test_link_bar_offers_without_tor_and_only_its_click_goes_direct(qapp, monkeypatch):
-    from soundboard.library import Config
-    from soundboard.ui.linkbar import LinkBar
+    from soundboard.sounds.library import Config
+    from soundboard.ui.sounds.linkbar import LinkBar
     calls = []
 
     def fake_download(url, progress=None, auto_update=True, direct=False):
@@ -720,7 +720,7 @@ def test_link_bar_offers_without_tor_and_only_its_click_goes_direct(qapp, monkey
 
 
 def test_search_offers_without_tor(qapp, monkeypatch):
-    from soundboard.ui.ytsearch import SearchResults
+    from soundboard.ui.sounds.ytsearch import SearchResults
     calls = []
 
     def fake_search(query, count=20, source="youtube", direct=False):

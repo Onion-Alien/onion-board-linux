@@ -1,6 +1,6 @@
 """THIRD-PARTY-NOTICES.txt for the Linux build (build-linux.sh runs this).
 
-scripts/make_notices.py's list (the Python packages and their licences), plus what
+scripts/buildtools/make_notices.py's list (the Python packages and their licences), plus what
 only the Linux build carries:
 
 - jeepney (D-Bus, for Wayland hotkeys: soundboard/linux/portal.py)

@@ -22,8 +22,8 @@ No virtual cable, no fiddly setup: Bun the bunny sets it up for you.
 (64-bit PC, any distribution from Ubuntu 22.04 on; see *On Linux* under [Questions](#questions))
 
 <!-- release -->
-Version **2.6.3** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
-[VirusTotal: 68 of 68 clean](https://www.virustotal.com/gui/file/188df7ef7098ab6c749bbc5e96cd057bff3ea361e432a10b1f37dca6f74e44cf) ·
+Version **2.7.0** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
+[VirusTotal: 58 of 58 clean](https://www.virustotal.com/gui/file/60520fb3ebab12632371260f2eebe96a7d0c0e54c5cc7426f081c2782eaa91c4) ·
 [what's new](CHANGELOG.md)
 <!-- /release -->
 
@@ -42,7 +42,7 @@ Version **2.6.3** · Windows 10 / 11 · free, no account, no ads, anonymous usag
 | | |
 |---|---|
 | 🎤 **No virtual cable**<br>Sounds go straight into the mic you already use in Discord and games, with your voice or without it. | 🔎 **One-click sounds**<br>Search YouTube, SoundCloud and Myinstants in the app and add a sound in one click. Or drag in files. |
-| ⌨️ **Hotkeys that work in-game**<br>Plus an in-game overlay, MIDI pads and Stream Deck. Open your game and the board switches to its sounds. | 📦 **Bring your board over**<br>Coming from Soundpad, Resanance, Soundux or EXP Soundboard? Sounds, names and hotkeys come with you in one click. |
+| ⌨️ **Hotkeys that work in-game**<br>Plus an in-game overlay, MIDI pads and a [Stream Deck plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin). Open your game and the board switches to its sounds. | 📦 **Bring your board over**<br>Coming from Soundpad, Resanance, Soundux or EXP Soundboard? Sounds, names and hotkeys come with you in one click. |
 | 🎛️ **Effects on any sound**<br>Trim, speed, pitch, bass boost, reverse. One-click *Deep fried*, *Nightcore*, *Slowed + reverb*. | 🤖 **Voice changer and text-to-speech**<br>Change your voice live, or type and a computer voice says it, in 33 languages. Optional AI voices: 12 characters, or blend your own. |
 | ✅ **Checks Discord for you**<br>Spots the Discord settings that would cut your sounds out and shows how to fix them. | ⏪ **Instant replay**<br>One key turns the last 30 seconds you heard into a pad. Or record with your mic. |
 | 📱 **Your pads on your phone**<br>With the free [Onion Pocket](https://github.com/Onion-Alien/onion-pocket) add-on: scan a QR code, tap a pad, it plays on your PC. | 📻 **And more**<br>Screen triggers, world radio, sharing a program's sound, a clean OBS output, 32 themes, 32 languages. |
@@ -187,7 +187,9 @@ It's also Onion Board's *Triggers* tab.
 
 [MIT with the Commons Clause](LICENSE): use it anywhere, monetized streams included, change it and share
 your version for free. Nobody may sell it; if you paid for Onion Board, you were ripped off. The name
-and logo aren't covered, so your own version needs its own name.
+and logo aren't covered, so your own version needs its own name. Forking it?
+[docs/FORKING.md](docs/FORKING.md) lists what to swap for your own (usage counts, the sound store,
+update checks, links, name and logo).
 
 Onion Board comes with no sounds: only play what you have the right to use. It isn't affiliated with
 YouTube, SoundCloud, Myinstants, Discord, VB-Audio or any other service it mentions.

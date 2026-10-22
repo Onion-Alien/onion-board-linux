@@ -63,7 +63,7 @@ PHRASES: list[tuple[str, str]] = [
     ("Windows' audio system refused", "The sound server refused"),
     ("Windows denied access", "Access was denied"),
     ("Windows reported a problem.", "The system reported a problem."),
-    # the Discord check (ui/chatguide.py) listening to Discord through the Apps capture
+    # the Discord check (ui/setup/chatguide.py) listening to Discord through the Apps capture
     ("Windows didn't answer in time.", "The sound server didn't answer in time."),
     # Settings → Remote's prompt for an AI helper (copied to the clipboard)
     ("a free Windows soundboard", "a free soundboard"),

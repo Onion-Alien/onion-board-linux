@@ -9,6 +9,11 @@ voice:
 
 While you're quiet nothing arrives and this sleeps in recv(): no CPU at all.
 
+With ONIONBOARD_LESS_CPU=1 (the app's Use less CPU) it converts 40 ms a call with the
+lighter model (model/stream4.onnx, the same voices), about a third less CPU for 20 ms
+more delay; "ready" says the chunk length (chunk_s) so the app sizes its buffer. An
+older app never sets it; a download without stream4.onnx carries on at 20 ms.
+
     helper.py --download     fetch the model (install step), check its SHA-256
     helper.py --self-test    how fast this PC runs it (real-time factor)
 
@@ -21,6 +26,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import socket
 import sys
 import tempfile
@@ -35,15 +41,30 @@ import protocol
 
 log = logging.getLogger("ai-voices")
 HERE = Path(__file__).resolve().parent
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 OUT_RATE = 24000
-CHUNK = 320                       # 20 ms at 16 kHz
+CHUNK = 320                       # 20 ms at 16 kHz (40 ms with the lighter model)
+LIGHT = os.environ.get("ONIONBOARD_LESS_CPU") == "1"   # the app's Use less CPU
 TOO_SLOW = 0.5                    # real-time factor above which gaming will suffer
 MODEL_FILES = ("stream.onnx", "speaker.onnx", "voices.npz")
 
 
 def load_voices() -> dict:
-    return json.loads((HERE / "voices.json").read_text(encoding="utf-8"))
+    """voices.json, plus the user's own voices from the app's file
+    (ONIONBOARD_MY_AI_VOICES): a copy shipped with the app is never written to, so
+    they can't be in its voices.json. An older app never sets it."""
+    voices = json.loads((HERE / "voices.json").read_text(encoding="utf-8"))
+    mine = os.environ.get("ONIONBOARD_MY_AI_VOICES", "")
+    if mine:
+        try:
+            extra = json.loads(Path(mine).read_text(encoding="utf-8")).get("voices", [])
+        except (OSError, ValueError, AttributeError):
+            extra = []
+        have = {v.get("id") for v in voices["voices"]}
+        voices["voices"] += [v for v in extra if isinstance(v, dict) and v.get("mix")
+                             and str(v.get("id", "")).startswith("my-")
+                             and v["id"] not in have]
+    return voices
 
 
 def model_dir() -> Path:
@@ -105,9 +126,10 @@ def download(on_line=print) -> int:
 class FakeConverter:
     """For tests: no model, no onnxruntime. Your voice, resampled to 24 kHz."""
 
-    def __init__(self, *_a, **_k):
+    def __init__(self, *_a, light: bool = False, **_k):
         self.shift_st = 0.0
         self.auto_pitch = True
+        self.t = 4 if light else 2            # 10 ms frames per call, like Converter
 
     def set_voice(self, voice):
         self.extra = float(voice.get("pitch", 0.0))
@@ -116,7 +138,8 @@ class FakeConverter:
         pass
 
     def process(self, x):
-        t = np.arange(480) * (len(x) / 480)
+        n = len(x) * 3 // 2
+        t = np.arange(n) * (len(x) / n)
         return np.interp(t, np.arange(len(x)), x).astype(np.float32)
 
 
@@ -148,6 +171,16 @@ def pick(voices: dict, vid: str) -> dict:
     return voices["voices"][0]
 
 
+def _out_of_memory(e: BaseException) -> bool:
+    """A load that failed for want of memory: MemoryError, onnxruntime's "bad
+    allocation", or Windows' "paging file is too small" when a DLL won't load."""
+    if isinstance(e, MemoryError):
+        return True
+    text = str(e).lower()
+    return any(s in text for s in ("bad allocation", "bad_alloc", "paging file",
+                                   "not enough memory", "out of memory"))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int)
@@ -165,7 +198,7 @@ def main(argv=None) -> int:
         return download(lambda s: print(s, flush=True))
     if args.self_test:
         from converter import self_test
-        rtf = self_test(model_dir(), pick(voices, args.voice))
+        rtf = self_test(model_dir(), pick(voices, args.voice), light=LIGHT)
         print(f"real-time factor {rtf:.3f}")
         return 0
     if args.port is None or not args.token:
@@ -179,6 +212,7 @@ def main(argv=None) -> int:
     link.send(type="hello", token=args.token, name="ai-voices", version=VERSION)
 
     def fail(text: str) -> int:
+        log.error("%s", text)          # the module log says why, too
         link.send(type="error", text=text)
         try:
             sock.shutdown(socket.SHUT_RDWR)
@@ -190,7 +224,7 @@ def main(argv=None) -> int:
     voice["pitch"] = float(voice.get("pitch", 0.0)) + args.pitch
     rtf = 0.0
     if args.fake:
-        conv = FakeConverter()
+        conv = FakeConverter(light=LIGHT)
         conv.set_voice(voice)
     else:
         if not model_ready():
@@ -198,17 +232,23 @@ def main(argv=None) -> int:
         link.send(type="status", text="loading the voice…")
         try:
             from converter import Converter, self_test
-            rtf = self_test(model_dir(), voice, seconds=1.0)
-            conv = Converter(model_dir(), voice)
-        except ImportError:
-            return fail("AI voices aren't fully installed: press Update under More options")
+            rtf = self_test(model_dir(), voice, seconds=1.0, light=LIGHT)
+            conv = Converter(model_dir(), voice, light=LIGHT)
         except Exception as e:  # noqa: BLE001
             log.exception("model load failed")
+            if _out_of_memory(e):
+                return fail("not enough free memory to load the voice: close a big program "
+                            "and try again")
+            if isinstance(e, ImportError):
+                return fail("AI voices aren't fully installed: press Update under More options")
             return fail(f"couldn't load the voice model ({e}); press Update under More options")
         log.info("self-test: real-time factor %.3f", rtf)
     conv.auto_pitch = not args.no_auto_pitch
+    chunk = CHUNK * conv.t // 2
+    if conv.t != 2:
+        log.info("lighter model: %d ms a call", chunk // 16)
     link.send(type="ready", rate=OUT_RATE, rtf=round(rtf, 3), slow=rtf > TOO_SLOW,
-              voice=voice.get("id", ""))
+              voice=voice.get("id", ""), chunk_s=chunk / 16000)
 
     buf = np.zeros(0, np.float32)
     busy = 0.0                     # seconds spent converting since the last stats
@@ -232,6 +272,8 @@ def main(argv=None) -> int:
             elif t == "config":
                 try:
                     if "voice" in m:
+                        if not any(v["id"] == m["voice"] for v in voices["voices"]):
+                            voices = load_voices()     # one made since this started
                         voice = dict(pick(voices, str(m["voice"])))
                         voice["pitch"] = float(voice.get("pitch", 0.0)) + float(m.get("pitch", 0.0))
                         conv.set_voice(voice)
@@ -245,17 +287,18 @@ def main(argv=None) -> int:
         if kind != protocol.AUDIO:
             continue
         buf = np.concatenate([buf, np.frombuffer(payload, "<i2").astype(np.float32) / 32768.0])
-        while len(buf) >= CHUNK:
+        while len(buf) >= chunk:
             t0 = time.perf_counter()
-            y = conv.process(buf[:CHUNK])
+            y = conv.process(buf[:chunk])
             busy += time.perf_counter() - t0
             done += 1
-            buf = buf[CHUNK:]
+            buf = buf[chunk:]
             link.audio(y)
         now = time.monotonic()
         if now - wall0 >= 2.0:
             cpu = time.process_time()
-            link.send(type="stats", rtf=round(busy / max(done * 0.02, 1e-9), 3) if done else 0.0,
+            rtf = round(busy / max(done * chunk / 16000, 1e-9), 3) if done else 0.0
+            link.send(type="stats", rtf=rtf,
                       cpu=round((cpu - cpu0) / (now - wall0) * 100, 1),
                       shift=round(float(getattr(conv, "shift_st", 0.0)), 1))
             busy, done, cpu0, wall0 = 0.0, 0, cpu, now

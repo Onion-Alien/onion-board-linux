@@ -8,15 +8,15 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
-from soundboard import appaudio
-from soundboard.appaudio import App
-from soundboard.clipedit import BIN
-from soundboard.engine import SR, Engine
-from soundboard.library import Config
-from soundboard.ui import clipeditor
-from soundboard.ui.appspanel import AppsTab
-from soundboard.ui.clipeditor import ClipEditor, columns
-from soundboard.ui.widgets import Meter
+from soundboard.audio import appaudio
+from soundboard.audio.appaudio import App
+from soundboard.sounds.clipedit import BIN
+from soundboard.audio.engine import SR, Engine
+from soundboard.sounds.library import Config
+from soundboard.ui.apps import clipeditor
+from soundboard.ui.apps.appspanel import AppsTab
+from soundboard.ui.apps.clipeditor import ClipEditor, columns
+from soundboard.ui.kit.widgets import Meter
 from tests.test_appspanel import FakeCapture, music
 
 
@@ -93,7 +93,7 @@ def opened(tab, qapp):
 
 def said(w, words: str) -> bool:
     """A corner card on ``w``'s window says ``words``."""
-    from soundboard.ui import toast
+    from soundboard.ui.kit import toast
     return any(words in t.text() for t in toast.shown(w))
 
 def test_folded_away_nothing_is_built_or_listening(tab, qapp):
@@ -372,7 +372,7 @@ def test_saved_clips_play_rename_add_and_delete_with_undo(tab, qapp):
 
 
 def test_saved_clips_are_kept_for_next_time(tab, qapp):
-    from soundboard.clipshelf import Shelf
+    from soundboard.sounds.clipshelf import Shelf
     ed = saved(tab, qapp).editor
     ed.freeze()
     ed.take.select(0, SR // 2)
@@ -640,7 +640,7 @@ def test_large_shelf_groups_searches_and_cancels_stale_batches(tab, qapp):
 
 
 def test_background_cleanup_hides_last_clip_and_undo_restores_it(tab, qapp):
-    from soundboard.clipshelf import DAY
+    from soundboard.sounds.clipshelf import DAY
     saved(tab, qapp)
     sh = tab.shelf
     c = sh.shelf.clips[0]
@@ -688,7 +688,7 @@ def test_preview_and_copy_refresh_activity(tab, qapp):
 
 
 def test_saved_clips_fold_to_header_and_restore_search_and_height(tab, qapp):
-    from soundboard.ui.clipshelf import ClipShelf
+    from soundboard.ui.apps.clipshelf import ClipShelf
     saved(tab, qapp)
     sh = tab.shelf
     sh.resize_clips(200)
@@ -722,7 +722,7 @@ def test_save_destination_is_explicit_and_show_clips_reveals_a_folded_shelf(tab,
     row.capture.sink(tone(1))
     row.editor.save()
     assert not tab.shelf.body.isVisible() and len(tab.shelf.shelf.clips) == 1
-    from soundboard.ui import toast
+    from soundboard.ui.kit import toast
     cards = [t for t in toast.shown(tab) if "Kept" in t.words()]
     assert cards and cards[-1].card.action.text() == "Show clips"
     cards[-1].card.action.click()
@@ -768,7 +768,7 @@ def test_card_sizes_wrap_readable_controls_without_overlap(tab, qapp, width):
 def test_the_waveform_is_drawn_on_a_fixed_scale():
     # not stretched to the loudest bit in view: Louder / Quieter show, near-silence
     # stays small, and nothing jumps as a loud bit scrolls out of a live view
-    from soundboard.ui.clipeditor import heights
+    from soundboard.ui.apps.clipeditor import heights
     h = heights(np.array([0.001, 0.1, 0.5, 1.0, 2.0], np.float32), 50.0)
     assert h[0] < 2 and h[1] < h[2] < h[3] == h[4] == 50.0
     assert h[1] > 50.0 / 4                       # -20 dB is still easy to see
@@ -793,3 +793,25 @@ def test_trim_shows_all_of_what_is_left(tab, qapp):
     ed.btn_trim.click()
     assert len(ed.take) == SR
     assert ed.view == (0.0, float(SR))   # not a sliver at the left of a 6 s view
+
+
+def test_after_pause_the_waveform_takes_the_keys(tab, qapp):
+    """Pause left the focus on its own button, so Home, Ctrl+Right and Shift+End went
+    to a button that takes none of them."""
+    row = opened(tab, qapp)
+    ed = row.editor
+    row.capture.sink(tone(4.0))
+    qapp.processEvents()
+    tab.activateWindow()
+    qapp.processEvents()
+    QTest.mouseClick(ed.btn_live, Qt.LeftButton)
+    qapp.processEvents()
+    assert ed.take is not None and ed.wave.hasFocus()
+    win = tab.windowHandle()
+    QTest.keyClick(win, Qt.Key_Home)
+    assert (ed.take.a, ed.take.b) == (0, 0)
+    QTest.keyClick(win, Qt.Key_Right, Qt.ControlModifier)
+    a = ed.take.a
+    assert a > 0 and ed.take.b == a
+    QTest.keyClick(win, Qt.Key_End, Qt.ShiftModifier)
+    assert (ed.take.a, ed.take.b) == (a, len(ed.take))

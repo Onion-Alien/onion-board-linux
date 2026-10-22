@@ -6,9 +6,9 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPainter
 
-from soundboard import modules
-from soundboard.ui.triggershost import BoardHost
-from soundboard.ui.triggerstab import TriggersTab
+from soundboard.addons import modules
+from soundboard.ui.triggers.triggershost import BoardHost
+from soundboard.ui.triggers.triggerstab import TriggersTab
 from test_mainwindow import window  # noqa: F401
 
 
@@ -92,9 +92,10 @@ def test_built_bar_keeps_its_words_with_triggers_coming_and_going(
     switches, and go icon only only when the bar itself is narrow."""
     from PySide6.QtCore import QEvent
 
-    from soundboard import engine, winkeys
-    from soundboard.library import Config
-    from soundboard.ui import mainwindow as main
+    from soundboard.audio import engine
+    from soundboard.control import winkeys
+    from soundboard.sounds.library import Config
+    from soundboard.ui.window import mainwindow as main
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
         monkeypatch.setattr(engine.Engine, name, lambda self, n: None)
     monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)

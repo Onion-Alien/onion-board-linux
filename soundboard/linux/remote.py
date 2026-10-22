@@ -1,4 +1,4 @@
-"""Linux side of soundboard.remote: the control API (and Onion Pocket's) listens again
+"""Linux side of soundboard.control.remote: the control API (and Onion Pocket's) listens again
 at once after a restart.
 
 Upstream turns SO_REUSEADDR off because on Windows it lets two programs share a port.
@@ -14,5 +14,5 @@ import sys
 __all__ = ["_Server"]
 
 
-class _Server(sys.modules["soundboard.remote"]._Server):   # this runs at its end
+class _Server(sys.modules["soundboard.control.remote"]._Server):   # this runs at its end
     allow_reuse_address = True

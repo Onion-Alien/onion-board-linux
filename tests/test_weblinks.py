@@ -3,8 +3,8 @@ import pytest
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
-from soundboard import net
-from soundboard.ui import weblinks
+from soundboard.online import net
+from soundboard.ui.kit import weblinks
 
 
 def _started(monkeypatch):

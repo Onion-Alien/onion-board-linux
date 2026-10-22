@@ -1,4 +1,4 @@
-"""Each tab's first-visit how-to (ui/tabtours.py) on the real MainWindow offscreen: it
+"""Each tab's first-visit how-to (ui/setup/tabtours.py) on the real MainWindow offscreen: it
 starts the first time a tab opens, stays until the thing's done or put off, never
 comes back, and never with tutorials off or for someone updating from an older
 version."""
@@ -7,10 +7,14 @@ from conftest import process_events
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
 
-from soundboard import __version__, engine, net, usage, winkeys
-from soundboard.library import Config, SoundMeta
-from soundboard.ui import coach, firsttour, tabtours
-from soundboard.ui import mainwindow as main
+from soundboard import __version__
+from soundboard.audio import engine
+from soundboard.core import usage
+from soundboard.online import net
+from soundboard.control import winkeys
+from soundboard.sounds.library import Config, SoundMeta
+from soundboard.ui.setup import coach, firsttour, tabtours
+from soundboard.ui.window import mainwindow as main
 
 TAB_TOURS = True   # (conftest switches them off everywhere else)
 
@@ -56,7 +60,6 @@ def test_each_tab_gets_one_the_first_time(window, qapp, counted, tab):
     tour = tabtours._current
     assert tour.tab == tab and f"tour-{tab}-shown" in counted
     window.grab()   # (draws without an error)
-    tour._show_skip(tour.step)
     tour.card.btn_skip.click()
     assert tabtours._current is None and tabtours.key(tab) in window.cfg.tips_seen
     assert f"tour-{tab}-skipped" in counted
@@ -172,7 +175,7 @@ def test_try_again_on_the_red_card_runs_the_step_again(window, qapp):
 
 
 def test_report_on_the_red_card_opens_the_bug_form(window, qapp, monkeypatch):
-    from soundboard.ui import busy
+    from soundboard.ui.kit import busy
     opened = []
     monkeypatch.setattr(busy, "open_url", lambda url, *a, **k: opened.append(url))
     assert open_tab(window, qapp, "store")
@@ -274,7 +277,6 @@ def test_a_voice_that_cant_switch_on_shows_the_red_card(window, qapp, monkeypatc
 def skip_open_tour(window, qapp, tab):
     assert open_tab(window, qapp, tab)
     tour = tabtours._current
-    tour._show_skip(tour.step)
     tour.card.btn_skip.click()
     window.tabs.setCurrentWidget(window.sounds_page)
 
@@ -303,7 +305,7 @@ def test_not_nows_far_apart_keep_them_on(window, qapp):
 def test_the_page_red_card_speaks_and_its_try_again_carries_on(window, qapp, monkeypatch):
     """The store's own red card is up: the tour's card steps aside (one message), and
     the page's Try again carries the tour on."""
-    from soundboard import store
+    from soundboard.online import store
     assert open_tab(window, qapp, "store")
     tour = tabtours._current
     tab = window.store
@@ -313,3 +315,17 @@ def test_the_page_red_card_speaks_and_its_try_again_carries_on(window, qapp, mon
     tab.oops.btn_retry.click()   # the page's own Try again
     assert process_events(qapp, lambda: not tour.failing and tour.card.isVisible(), 3)
     assert not tour.ended and tour.card.title.text() == "Hear one, then add it"
+
+
+def test_store_tour_waits_for_an_add_from_the_store(window, qapp, counted):
+    """A sound landing on the board from elsewhere (a download, an import) doesn't end
+    it: only Play or Add on the Community tab does. Its "OK" is there from the start."""
+    assert open_tab(window, qapp, "store")
+    tour = tabtours._current
+    assert tour.card.btn_skip.isVisible()
+    window.cfg.sounds.append(SoundMeta(id="b", name="B", file="b.wav"))
+    process_events(qapp, lambda: False, 0.5)
+    assert tabtours._current is tour and "tour-store-done" not in counted
+    window.store.used += 1
+    assert process_events(qapp, lambda: tabtours._current is None, 2)
+    assert "tour-store-done" in counted

@@ -1,11 +1,11 @@
-"""soundboard.firewall: the admin copy that adds a remote add-on's firewall rule, so
+"""soundboard.online.firewall: the admin copy that adds a remote add-on's firewall rule, so
 Windows' prompt names Onion Board. Nothing here runs netsh or asks for admin."""
 import subprocess
 import sys
 
 import pytest
 
-from soundboard import firewall
+from soundboard.online import firewall
 
 
 @pytest.mark.parametrize("name, port", [("OnionPocket", 7475), ("A-b9", "1024"), ("x", 65535)])
@@ -71,4 +71,4 @@ def test_main_py_hands_the_flag_to_the_cli_without_starting_the_app():
     from pathlib import Path
     src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding="utf-8")
     flag_at = src.index('["--firewall-rule"]')
-    assert flag_at < src.index("from soundboard.app import main")
+    assert flag_at < src.index("from soundboard.core.app import main")

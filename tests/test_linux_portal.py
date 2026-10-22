@@ -254,7 +254,7 @@ def test_hotkey_actions_are_described_in_words():
     from types import SimpleNamespace
 
     from soundboard.linux.ui import describe_action
-    from soundboard.ui.mainwindow import RANDOM
+    from soundboard.ui.window.mainwindow import RANDOM
     win = SimpleNamespace(cfg=SimpleNamespace(sounds=[SimpleNamespace(id="ab12", name="Airhorn")]))
     assert describe_action(win, "__stop__") == "Stop everything"
     assert describe_action(win, "ab12") == "Play Airhorn"
@@ -347,7 +347,7 @@ def test_the_window_says_why_hotkeys_dont_work(qapp):
     from PySide6.QtWidgets import QLabel
 
     from soundboard.linux import ui
-    from soundboard.ui.mainwindow import MainWindow
+    from soundboard.ui.window.mainwindow import MainWindow
     for why in ("no-portal", "declined", "failed"):
         win = SimpleNamespace(hotkeys=SimpleNamespace(why=why), status=QLabel())
         MainWindow.on_hotkeys_failed(win, ["f9"])

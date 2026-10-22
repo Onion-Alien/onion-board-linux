@@ -1,4 +1,4 @@
-"""Linux side of soundboard.autostart: start at login with an XDG autostart entry,
+"""Linux side of soundboard.core.autostart: start at login with an XDG autostart entry,
 ~/.config/autostart/onionboard.desktop (no root; desktops honour Hidden=true as
 "switched off", like Task Manager's switch on Windows)."""
 from __future__ import annotations

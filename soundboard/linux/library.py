@@ -1,4 +1,4 @@
-"""Linux side of soundboard.library: removed files go to the desktop's Trash (the
+"""Linux side of soundboard.sounds.library: removed files go to the desktop's Trash (the
 freedesktop.org one GNOME, KDE and the rest share), as they go to the Recycle Bin
 on Windows."""
 from __future__ import annotations

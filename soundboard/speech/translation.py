@@ -21,8 +21,9 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from soundboard import library, net
-from soundboard import errors
+from soundboard.sounds import library
+from soundboard.online import net
+from soundboard.core import errors
 from soundboard.i18n import _
 
 log = logging.getLogger(__name__)

@@ -82,7 +82,7 @@ QT_QPA_PLATFORM=offscreen QTWEBENGINE_DISABLE_SANDBOX="${QTWEBENGINE_DISABLE_SAN
 # add-ons ship with the app, as source (an add-on's environment is made on the user's
 # PC by its Install button; inside the AppImage it goes to the data folder). AI voices
 # don't, as on Windows (build.ps1): they're an optional download with their voice
-# model in it (soundboard/aiaddon.py); shipped without the model, the Voice tab
+# model in it (soundboard/addons/aiaddon.py); shipped without the model, the Voice tab
 # offered Install instead of Get, and the install stopped at the model download.
 rm -rf dist/OnionBoard/modules
 for m in modules/*/; do
@@ -93,7 +93,7 @@ for m in modules/*/; do
      -exec cp --parents {} "../../dist/OnionBoard/modules/$name/" \;)
 done
 
-# licences travel with the binaries (Qt is LGPL; see scripts/make_notices.py), and the
+# licences travel with the binaries (Qt is LGPL; see scripts/buildtools/make_notices.py), and the
 # system libraries copied from this machine (scripts/linux_notices.py, needs dpkg).
 # readline (GPL) and dbm (Berkeley DB) are left out above: a GUI app needs neither
 cp LICENSE dist/OnionBoard/LICENSE.txt

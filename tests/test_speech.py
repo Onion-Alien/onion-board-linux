@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from soundboard import modules, voicefx
+from soundboard.addons import modules
+from soundboard import voicefx
 from soundboard.speech import protocol, service
 from soundboard.speech.live import SpeechController
 from soundboard.speech.service import ServiceHost
@@ -284,6 +285,95 @@ def test_service_that_exits_early_is_reported():
     h.stop()
 
 
+def test_a_crash_before_connecting_shows_its_logs_last_line(tmp_path):
+    log_path = tmp_path / "module-x.log"
+    log_path.write_text("2026-01-01 10:00:00,000 INFO an older run's line\n", encoding="utf-8")
+    events = []
+    h = ServiceHost([sys.executable, "-c", "import no_such_module_here"], events.append,
+                    name="x", log_path=log_path)
+    h.start()
+    try:
+        assert wait_for(lambda: any(e["type"] == "stopped" for e in events), 20)
+        text = events[-1]["text"]
+        assert "exited before connecting (code 1): " in text
+        assert text.endswith("ModuleNotFoundError: No module named 'no_such_module_here'")
+    finally:
+        h.stop()
+    # a run that printed nothing doesn't borrow an older run's line
+    events.clear()
+    h = ServiceHost([sys.executable, "-c", "import sys; sys.exit(2)"], events.append,
+                    name="x", log_path=log_path)
+    h.start()
+    try:
+        assert wait_for(lambda: any(e["type"] == "stopped" for e in events), 20)
+        assert events[-1]["text"] == "x exited before connecting (code 2)"
+    finally:
+        h.stop()
+
+
+CONNECT_THEN = ("import json,socket,struct,sys\n"
+                "a=sys.argv; p=int(a[a.index('--port')+1]); t=a[a.index('--token')+1]\n"
+                "s=socket.create_connection(('127.0.0.1',p))\n"
+                "def fr(o): b=json.dumps(o).encode(); s.sendall(b'J'+struct.pack('<I',len(b))+b)\n"
+                "fr({'type':'hello','token':t})\n")
+
+
+def test_a_crash_after_connecting_shows_its_logs_last_line(tmp_path):
+    log_path = tmp_path / "module-y.log"
+    events = []
+    mod = CONNECT_THEN + "fr({'type':'ready'})\nraise RuntimeError('the model file is damaged')\n"
+    h = ServiceHost([sys.executable, "-c", mod], events.append, name="y", log_path=log_path)
+    h.start()
+    try:
+        assert wait_for(lambda: any(e["type"] == "stopped" for e in events), 20)
+        assert events[-1]["text"] == ("y stopped (code 1): RuntimeError: the model file is "
+                                      "damaged")
+    finally:
+        h.stop()
+
+
+def test_a_module_that_said_why_isnt_given_its_log_line_too(tmp_path):
+    events = []
+    mod = CONNECT_THEN + ("fr({'type':'error','text':'no model'})\n"
+                          "print('some noise'); sys.exit(1)\n")
+    h = ServiceHost([sys.executable, "-c", mod], events.append, name="z",
+                    log_path=tmp_path / "module-z.log")
+    h.start()
+    try:
+        assert wait_for(lambda: any(e["type"] == "stopped" for e in events), 20)
+        assert events[-1]["text"] == ""          # its "error" already said it
+    finally:
+        h.stop()
+
+
+def test_a_module_that_called_then_quit_before_it_was_accepted_is_heard():
+    # a busy PC: the module said hello, sent its error and exited before the serving
+    # thread got to accept(); its reason must not turn into "exited before connecting"
+    from soundboard.speech import protocol, service
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    try:
+        stranger = socket.create_connection(srv.getsockname())
+        stranger.sendall(b"junk")
+        stranger.close()
+        mod = socket.create_connection(srv.getsockname())
+        protocol.send_json(mod, {"type": "hello", "token": "tok"})
+        protocol.send_json(mod, {"type": "error", "text": "not enough free memory"})
+        mod.close()
+        late = service._late_call(srv, "tok")
+        assert late is not None
+        conn, hello = late
+        assert hello["type"] == "hello"
+        conn.settimeout(2)
+        kind, payload = protocol.recv(conn)
+        assert protocol.decode_json(payload)["text"] == "not enough free memory"
+        conn.close()
+        assert service._late_call(srv, "tok") is None        # nobody else waiting
+    finally:
+        srv.close()
+
+
 def test_a_message_that_breaks_the_reader_still_reports_stopped():
     # JSON nested too deep raises RecursionError: the UI must not stay on "listening"
     mod = ("import json,socket,struct,sys,time\n"
@@ -399,7 +489,7 @@ def test_typed_text_is_spoken_in_order_as_a_sound():
 
 
 def test_live_voice_speaks_what_the_module_heard(tmp_path, monkeypatch):
-    from soundboard import library
+    from soundboard.sounds import library
     monkeypatch.setattr(library, "APP_DIR", tmp_path)
     events = []
     c, eng = controller(events)
@@ -778,9 +868,10 @@ def test_repo_ships_the_translation_addons_not_downloaded():
 
 
 def test_every_speak_language_has_a_name_in_every_app_language():
-    """langnames_data.py is current: rerun scripts/make_langnames.py when this fails."""
-    from soundboard import i18n, langnames
-    from soundboard.langnames_data import NAMES
+    """langnames_data.py is current: rerun scripts/buildtools/make_langnames.py when this fails."""
+    from soundboard import i18n
+    from soundboard.core import langnames
+    from soundboard.core.langnames_data import NAMES
     apps = {"en"} | {p.stem for p in (ROOT / "assets" / "lang").glob("*.json")}
     assert set(NAMES) == apps
     assert all(set(names) == LANGS and all(names.values()) for names in NAMES.values())
@@ -890,7 +981,7 @@ class _Endless:
 
 
 def test_an_endless_download_is_cut_off_at_the_cap(tmp_path, monkeypatch):
-    from soundboard import net
+    from soundboard.online import net
     from soundboard.speech import translation
     info = translation_info(tmp_path, "0" * 64, 100_000)    # listed 100 kB: cap 150 kB
     reply = _Endless()
@@ -902,7 +993,7 @@ def test_an_endless_download_is_cut_off_at_the_cap(tmp_path, monkeypatch):
 
 
 def test_a_listed_size_over_the_cap_is_refused_before_reading(tmp_path, monkeypatch):
-    from soundboard import net
+    from soundboard.online import net
     from soundboard.speech import translation
     info = translation_info(tmp_path, "0" * 64, 0)          # no size listed: 300 MB cap
     assert translation.max_bytes(info) == translation.DEFAULT_CAP
@@ -915,7 +1006,7 @@ def test_a_listed_size_over_the_cap_is_refused_before_reading(tmp_path, monkeypa
 
 
 def test_live_voice_speaks_the_translation_in_the_languages_voice(tmp_path, monkeypatch):
-    from soundboard import library
+    from soundboard.sounds import library
     monkeypatch.setattr(library, "APP_DIR", tmp_path)
     events = []
     c, eng = controller(events)
@@ -961,3 +1052,19 @@ def test_voice_listing_and_picking_a_voice_for_a_language():
     assert t.voice_for("zh-TW", prefer="Microsoft Huihui") == "Microsoft Hanhan"
     assert t.voice_for("zh") == "Microsoft Huihui"
     assert t.voice_for("de-AT") == "Microsoft Katja"
+
+
+def test_the_speech_helper_sleeps_between_sentences_and_uses_two_threads_when_light():
+    from soundboard.speech import live
+    env = live.helper_env({"PATH": "x"})
+    assert env["OMP_WAIT_POLICY"] == "PASSIVE" and env["KMP_BLOCKTIME"] == "0"
+    assert "OMP_NUM_THREADS" not in env and env["PATH"] == "x"
+    assert "ONIONBOARD_LESS_CPU" not in env and live.lighter_args("small") == []
+    voicefx.set_light(True)
+    try:
+        light = live.helper_env({})
+        assert light["OMP_NUM_THREADS"] == "2" and light["ONIONBOARD_LESS_CPU"] == "1"
+        assert live.lighter_args("small") == ["--lighter", "base"]
+        assert live.lighter_args("tiny.en") == []   # already the smallest
+    finally:
+        voicefx.set_light(False)

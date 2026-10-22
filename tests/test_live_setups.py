@@ -1,4 +1,4 @@
-"""My setups in Live controls (ui.livesetups, soundboard.livesetup): a voice setup on
+"""My voice combos in Live controls (ui.livesetups, soundboard.mic.livesetup): a voice setup on
 every sound, the radio or the programs the Apps tab sends. The voice changer part is on
 at once; an AI voice is made first (sounds) or started first (streams), with a Cancel."""
 import sys
@@ -9,9 +9,11 @@ from types import SimpleNamespace
 import numpy as np
 from test_mainwindow import window  # noqa: F401  (the real MainWindow)
 
-from soundboard import library, livesetup, renderworker, voicesetups
-from soundboard.library import SR
-from soundboard.ui import toast
+from soundboard.sounds import library
+from soundboard.mic import livesetup, voicesetups
+from soundboard.audio import renderworker
+from soundboard.sounds.library import SR
+from soundboard.ui.kit import toast
 
 ROBOT = {"robot": {"on": True, "freq": 100, "noise": 0.2, "mix": 1}}
 BEAR = {"id": "bear", "name": "Bear", "pitch": 0.0}
@@ -188,6 +190,20 @@ def test_a_setup_has_its_language_and_the_helper_hears_any():
     assert livesetup.lang_args("not-ours", target)[1] == "small"
 
 
+def test_use_less_cpu_offers_the_languages_helper_the_smaller_model():
+    from soundboard import voicefx
+    target = SimpleNamespace(id="translate-de", language="de", path=Path("x"))
+    voicefx.set_light(True)
+    try:
+        args = livesetup.lang_args("base.en", target)
+        # small hears any language; base is the lighter one (used only if it's there)
+        assert args[1] == "small" and args[args.index("--lighter") + 1] == "base"
+        assert args[args.index("--translate") - 2:args.index("--translate")] == [
+            "--task", "translate"]
+    finally:
+        voicefx.set_light(False)
+
+
 def test_the_helper_hears_a_whole_sound_and_says_when_each_line_starts():
     x = talk([(0.5, False), (1.0, True), (1.0, False), (0.8, True), (0.3, False)])
     seen = []
@@ -321,6 +337,20 @@ def test_a_stream_says_its_translation_is_starting(window, app_dir, monkeypatch)
         assert any("Couldn't translate" in t.text() for t in toast.shown(window))
     finally:
         live.pick("radio", "")
+
+
+def test_a_setups_ai_voice_that_crashes_says_why_once(window, monkeypatch):  # noqa: F811
+    live = window.livesetups
+    monkeypatch.setattr(live, "_check_streams", lambda: None)
+    shown = []
+    monkeypatch.setattr(window, "toast", lambda text, *a, **k: shown.append(text))
+    live._on_event("radio", {"type": "stopped", "text": "ai-voices stopped (code 1): boom"})
+    assert len(shown) == 1 and "The AI voice stopped" in shown[0] and "boom" in shown[0]
+    # one it explained itself is toasted once, not again for its "stopped"
+    live._on_event("radio", {"type": "error", "text": "no model"})
+    live._on_event("radio", {"type": "stopped", "text": "no model"})
+    live._on_event("radio", {"type": "stopped", "text": ""})        # stopped by hand
+    assert len(shown) == 2 and "no model" in shown[1]
 
 
 def test_a_setups_language_runs_with_the_voice_tabs_downloads(window, app_dir):  # noqa: F811

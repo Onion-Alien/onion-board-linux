@@ -1,4 +1,4 @@
-"""The anonymous usage count (soundboard/usage.py): on for new installs, off for
+"""The anonymous usage count (soundboard/core/usage.py): on for new installs, off for
 copies from before it existed, off when the installer's box is unticked, never sent
 from source, without a key or while switched off, and it says only what SECURITY.md
 says it does."""
@@ -10,8 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from soundboard import __version__, app, applog, library, net, reset, usage
-from soundboard.library import Config
+from soundboard import __version__
+from soundboard.core import app, applog, reset, usage
+from soundboard.sounds import library
+from soundboard.online import net
+from soundboard.sounds.library import Config
 from test_mainwindow import window  # noqa: F401 - the real window, offscreen
 
 
@@ -56,7 +59,7 @@ class _Inline:
 
 
 ABOUT = ("age/", "route/", "sounds/", "played/", "open/", "lang/", "used/", "os/",
-         "launches/", "downloads/", "theme/")
+         "launches/", "downloads/", "theme/", "achievements/")
 
 
 def _hits(req, about=False) -> list[dict]:
@@ -110,6 +113,20 @@ def test_first_start_says_where_they_heard(sent, answer, path):
     cfg.stats_sent -= usage.EVERY_S   # only ever once
     usage.maybe_send(cfg)
     assert [h["path"] for h in _hits(sent[1][0])] == [f"/app/{__version__}"]
+
+
+def test_the_count_waits_while_the_pc_is_short_of_memory(sent, monkeypatch):
+    from soundboard.core import hangwatch
+    monkeypatch.setattr(usage, "MEMORY_FULL", 90)   # conftest's is never reached
+    monkeypatch.setattr(hangwatch, "memory_load", lambda: 93)
+    cfg = Config()
+    usage.maybe_send(cfg)
+    assert sent == [] and not cfg.stats_sent   # still due: a later check sends it
+    usage.maybe_send(cfg, event="update-now/x")   # an event goes anyway
+    assert len(sent) == 1
+    monkeypatch.setattr(hangwatch, "memory_load", lambda: 89)
+    usage.maybe_send(cfg)
+    assert len(sent) == 2 and cfg.stats_sent
 
 
 def test_update_now_is_one_event(sent):
@@ -239,7 +256,7 @@ def test_no_opt_out_in_tor_mode(sent, monkeypatch):
 
 
 def test_update_now_fetches_its_own_copy_of_the_installer():
-    from soundboard import updates
+    from soundboard.core import updates
 
     def asset(name, sha):
         return {"name": name, "browser_download_url": updates.DOWNLOADS + "v9/" + name,
@@ -367,21 +384,21 @@ def _real_report(where_from: str) -> str:
 
 def test_problem_events_say_where_in_our_code_never_the_message(tmp_path):
     f = tmp_path / "crash-x.txt"
-    src = "D:\\private\\code\\soundboard\\engine.py"
+    src = "D:\\private\\code\\soundboard\\audio\\engine.py"
     f.write_text(_real_report(src) + "\n\nLast 60 log lines\n------\n"
                  '  File "C:\\soundboard\\ui\\other.py", line 7, in g\nOSError: x\n',
                  encoding="utf-8")
-    assert usage._report_event(f) == ("error/1.9.8/KeyError@soundboard/engine.py:2"
-                                      "<soundboard/engine.py:3")   # and its caller
+    assert usage._report_event(f) == ("error/1.9.8/KeyError@soundboard/audio/engine.py:2"
+                                      "<soundboard/audio/engine.py:3")   # and its caller
     # the freeze from a real 1.9.7 report: its deepest line of our own code
     f.write_text("Onion Board froze for 6 s\nVersion:  1.9.7\nTime:  x\n\n"
                  "What it was doing\n-----------------\n"
                  '  File "main.py", line 22, in <module>\n'
-                 '  File "soundboard\\ui\\mainwindow.py", line 5898, in tick\n'
-                 '  File "soundboard\\directmic.py", line 184, in make_ring\n'
+                 '  File "soundboard\\ui\\window\\mainwindow.py", line 5898, in tick\n'
+                 '  File "soundboard\\mic\\directmic.py", line 184, in make_ring\n'
                  '  File "pathlib\\_local.py", line 515, in stat\n', encoding="utf-8")
-    assert usage._report_event(f) == ("freeze/1.9.7@soundboard/directmic.py:184"
-                                      "<soundboard/ui/mainwindow.py:5898~_local.stat")
+    assert usage._report_event(f) == ("freeze/1.9.7@soundboard/mic/directmic.py:184"
+                                      "<soundboard/ui/window/mainwindow.py:5898~_local.stat")
 
 
 def test_a_freeze_says_where_the_window_was_never_another_thread(tmp_path):
@@ -392,17 +409,17 @@ def test_a_freeze_says_where_the_window_was_never_another_thread(tmp_path):
     f.write_text("Onion Board froze for 6 s\nVersion:  1.9.20\nTime:  x\n\n"
                  "What it was doing\n-----------------\n"
                  '  File "main.py", line 22, in <module>\n'
-                 '  File "soundboard\\ui\\mainwindow.py", line 5898, in tick\n'
-                 '  File "soundboard\\threadnames.py", line 70, in named_start\n'
+                 '  File "soundboard\\ui\\window\\mainwindow.py", line 5898, in tick\n'
+                 '  File "soundboard\\core\\threadnames.py", line 70, in named_start\n'
                  '  File "threading.py", line 999, in start\n'
                  "\nOther threads\n-------------\n"
                  'Thread "audio" (12):\n'
-                 '  File "soundboard\\threadnames.py", line 68, in named_run\n'
-                 '  File "soundboard\\engine.py", line 400, in _loop\n'
+                 '  File "soundboard\\core\\threadnames.py", line 68, in named_run\n'
+                 '  File "soundboard\\audio\\engine.py", line 400, in _loop\n'
                  'Thread "x" (13):\n'
-                 '  File "soundboard\\threadnames.py", line 70, in named_start\n',
+                 '  File "soundboard\\core\\threadnames.py", line 70, in named_start\n',
                  encoding="utf-8")
-    assert usage._report_event(f) == ("freeze/1.9.20@soundboard/ui/mainwindow.py:5898"
+    assert usage._report_event(f) == ("freeze/1.9.20@soundboard/ui/window/mainwindow.py:5898"
                                       "~threading.start")
 
 
@@ -410,9 +427,10 @@ def _freeze(f, lasted, window_cpu, others, inner='  File "threading.py", line 35
     f.write_text("Onion Board froze for 5 s\nVersion:  1.9.28\nTime:  x\n"
                  + (f"Lasted:   {lasted}\n" if lasted else "") + "\n"
                  "What it was doing\n-----------------\n"
-                 '  File "D:\\private\\code\\soundboard\\ui\\mainwindow.py", line 50, in tick\n'
-                 '  File "soundboard\\threadnames.py", line 70, in named_start\n'
-                 '  File "soundboard\\voicesdk.py", line 80, in listen\n' + inner
+                 '  File "D:\\private\\code\\soundboard\\ui\\window\\mainwindow.py", '
+                 'line 50, in tick\n'
+                 '  File "soundboard\\core\\threadnames.py", line 70, in named_start\n'
+                 '  File "soundboard\\mic\\voicesdk.py", line 80, in listen\n' + inner
                  + (f"\nWindow CPU: {window_cpu}%\n" if window_cpu is not None else "")
                  + "\nOther threads\n-------------\n" + others, encoding="utf-8")
 
@@ -423,38 +441,38 @@ def test_a_freeze_says_its_caller_what_it_waited_in_how_long_and_who_was_busy(tm
     window was working itself, waiting on a busy thread, or everyone was waiting."""
     f = tmp_path / "crash-x.txt"
     hog = ('Thread "radio" (12), 95% CPU:\n'
-           '  File "soundboard\\threadnames.py", line 68, in named_run\n'
-           '  File "soundboard\\radio.py", line 400, in _decode\n'
+           '  File "soundboard\\core\\threadnames.py", line 68, in named_run\n'
+           '  File "soundboard\\online\\radio.py", line 400, in _decode\n'
            'Thread "calm" (13), 0% CPU:\n'
-           '  File "soundboard\\engine.py", line 9, in _loop\n')
+           '  File "soundboard\\audio\\engine.py", line 9, in _loop\n')
     _freeze(f, "42 s", 1, hog)
     assert usage._report_event(f) == (
-        "freeze/1.9.28@soundboard/voicesdk.py:80<soundboard/ui/mainwindow.py:50"
-        "~threading.wait/lasted-30s-2m/busy-thread@soundboard/radio.py:400")
+        "freeze/1.9.28@soundboard/mic/voicesdk.py:80<soundboard/ui/window/mainwindow.py:50"
+        "~threading.wait/lasted-30s-2m/busy-thread@soundboard/online/radio.py:400")
     _freeze(f, "7 s", 100, hog)
     assert usage._report_event(f).endswith("/lasted-under-10s/busy-window")
     _freeze(f, "still frozen", 0, 'Thread "calm" (13), 2% CPU:\n'
-            '  File "soundboard\\engine.py", line 9, in _loop\n')
+            '  File "soundboard\\audio\\engine.py", line 9, in _loop\n')
     assert usage._report_event(f).endswith("~threading.wait/never-ended/idle")
     # stuck in our own line (time.sleep has no frame): no library part
     _freeze(f, "12 s", 0, "", inner="")
-    assert usage._report_event(f) == ("freeze/1.9.28@soundboard/voicesdk.py:80"
-                                      "<soundboard/ui/mainwindow.py:50/lasted-10-30s/idle")
+    assert usage._report_event(f) == ("freeze/1.9.28@soundboard/mic/voicesdk.py:80"
+                                      "<soundboard/ui/window/mainwindow.py:50/lasted-10-30s/idle")
     # the whole app was held up, not the window alone (hangwatch.ALL_HELD_NOTE)
     _freeze(f, "12 s", 0, "", inner="\n(every thread was held up, this watch too)\n")
     assert usage._report_event(f).endswith("/all-held/lasted-10-30s/idle")
     # an older report (no Lasted / CPU lines): only what it has
     _freeze(f, "", None, hog)
-    assert usage._report_event(f) == ("freeze/1.9.28@soundboard/voicesdk.py:80"
-                                      "<soundboard/ui/mainwindow.py:50~threading.wait")
+    assert usage._report_event(f) == ("freeze/1.9.28@soundboard/mic/voicesdk.py:80"
+                                      "<soundboard/ui/window/mainwindow.py:50~threading.wait")
     assert "private" not in usage._report_event(f)
 
 
 def test_a_freeze_end_is_noted_without_counting_the_report_again(tmp_path, monkeypatch):
     import os
-    from soundboard import applog
+    from soundboard.core import applog
     monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
-    path = applog.save_freeze(5, '  File "soundboard\\engine.py", line 9, in f\n')
+    path = applog.save_freeze(5, '  File "soundboard\\audio\\engine.py", line 9, in f\n')
     assert usage._report_event(path).endswith("/never-ended")
     os.utime(path, (1_000_000, 1_000_000))
     applog.note_freeze_end(path, 23.4)
@@ -472,16 +490,29 @@ def test_an_error_says_its_caller_and_the_library_call_it_came_from(tmp_path):
     f = tmp_path / "crash-x.txt"
     f.write_text("Onion Board crash report\nVersion:  2.0.4\n\nError\n-----\n"
                  "Traceback (most recent call last):\n"
-                 '  File "C:\\x\\soundboard\\ui\\appspanel.py", line 380, in setGeometry\n'
+                 '  File "C:\\x\\soundboard\\ui\\apps\\appspanel.py", line 380, in setGeometry\n'
                  "    self._place(rect, True)\n"
-                 '  File "C:\\x\\soundboard\\ui\\appspanel.py", line 352, in _place\n'
+                 '  File "C:\\x\\soundboard\\ui\\apps\\appspanel.py", line 352, in _place\n'
                  "    item.setGeometry(QRect(x, y, w, h))\n"
                  '  File "C:\\Python\\Lib\\enum.py", line 1600, in __or__\n'
                  "    raise TypeError(private)\n"
                  "TypeError: D:/private/secret.wav\n", encoding="utf-8")
-    assert usage._report_event(f) == ("error/2.0.4/TypeError@soundboard/ui/appspanel.py:352"
-                                      "<soundboard/ui/appspanel.py:380~enum.__or__")
+    assert usage._report_event(f) == ("error/2.0.4/TypeError@soundboard/ui/apps/appspanel.py:352"
+                                      "<soundboard/ui/apps/appspanel.py:380~enum.__or__")
     assert "private" not in usage._report_event(f)
+
+
+def test_every_file_of_ours_counts_as_ours():
+    """A problem report names the deepest of our own lines: every module of the package
+    has to match the rule, however many folders down it sits."""
+    from pathlib import Path
+
+    import soundboard
+    root = Path(soundboard.__file__).parent.parent
+    files = [p.relative_to(root).as_posix() for p in (root / "soundboard").rglob("*.py")]
+    assert files and not [f for f in files if not usage._OUR_FILE.fullmatch(f)]
+    assert not [f for f in files
+                if not usage._OUR_FRAME.search(f'  File "C:\\x\\{f}", line 1, in g')]
 
 
 def test_problem_events_keep_paths_outside_our_package_out(tmp_path):
@@ -490,6 +521,9 @@ def test_problem_events_keep_paths_outside_our_package_out(tmp_path):
     f.write_text(_real_report("D:\\soundboard\\Python\\Lib\\json\\decoder.py"),
                  encoding="utf-8")
     assert usage._report_event(f) == "error/1.9.8/KeyError~decoder.f"   # its name only
+    f.write_text(_real_report("D:\\soundboard\\python\\lib\\json\\decoder.py"),
+                 encoding="utf-8")
+    assert usage._report_event(f) == "error/1.9.8/KeyError~decoder.f"   # lower case too
     f.write_text("Onion Board crash report\nVersion:  1.9.8\n\nError\n-----\nboom\n",
                  encoding="utf-8")
     assert usage._report_event(f) == "error/1.9.8"
@@ -529,17 +563,17 @@ def test_a_run_that_never_closed_itself_is_an_unclean_exit(sent, app_dir):
 
 _NATIVE = ("Windows fatal exception: access violation\n\n"
            "Current thread 0x1 (most recent call first):\n"
-           '  File "soundboard\\engine.py", line 1090 in _callback\n')
+           '  File "soundboard\\audio\\engine.py", line 1090 in _callback\n')
 
 
 def test_a_start_that_never_finished_is_counted_never_the_message(monkeypatch):
     """A run whose breadcrumb was left (bootmark.py) died during start-up: counted as
     startup-failed/<version>, with the native stacks faulthandler caught when there are
     any, or Windows' own error for that process."""
-    from soundboard import exitwatch
+    from soundboard.core import exitwatch
     monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
     assert usage.startup_failed("/x", "1.9.28", 42, _NATIVE) == (
-        "startup-failed/1.9.28/access-violation@soundboard/engine.py:1090")
+        "startup-failed/1.9.28/access-violation@soundboard/audio/engine.py:1090")
     monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [
         {"kind": "windows-error", "code": "access-violation", "module": "Qt6Core.dll"}])
     event = usage.startup_failed("/x", "1.9.28", 42)   # (split: not an e-mail address)
@@ -552,16 +586,32 @@ def test_a_start_that_never_finished_is_counted_never_the_message(monkeypatch):
     assert usage.startup_failed("/x", "1.9.28", 42) == "startup-failed/1.9.28"
 
 
+def test_a_start_cut_short_by_the_pc_restarting_isnt_counted(monkeypatch):
+    """The breadcrumb was left before Windows last started: the PC was shut down,
+    restarted or lost power while the app loaded (a start with Windows, say). Not the
+    app's problem, the same as an unclean exit's `pc-restarted`: nothing is counted."""
+    from soundboard.core import exitwatch
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 2000.0)
+    assert usage.startup_failed("/x", "1.9.28", 42, started=1000.0) == ""
+    # left after Windows started (or no date known): still counted
+    assert usage.startup_failed("/x", "1.9.28", 42, started=3000.0) == "startup-failed/1.9.28"
+    assert usage.startup_failed("/x", "1.9.28", 42) == "startup-failed/1.9.28"
+    # a crash it left a trace of is still counted, restart or not
+    assert usage.startup_failed("/x", "1.9.28", 42, _NATIVE, started=1000.0).startswith(
+        "startup-failed/1.9.28/access-violation@")
+
+
 def test_a_handled_problem_is_counted_once_with_our_line_never_the_message():
     """errors.warn / html show a problem the app caught; usage.warned counts it, once
     per run, as the error's type and the deepest line of our own code it came from."""
     try:
         exec(compile("def f():\n    raise KeyError('D:/private/secret.wav')\nf()",
-                     "D:\\private\\code\\soundboard\\engine.py", "exec"), {})
+                     "D:\\private\\code\\soundboard\\audio\\engine.py", "exec"), {})
     except KeyError as e:
         usage.warned(e)
         usage.warned(e)   # the same (type, place) again: once
-    assert usage._pending == [f"warned/{__version__}/KeyError@soundboard/engine.py:2"]
+    assert usage._pending == [f"warned/{__version__}/KeyError@soundboard/audio/engine.py:2"]
     assert "secret" not in usage._pending[0]
     # a problem whose traceback is all another library's: the type only
     try:
@@ -574,7 +624,7 @@ def test_a_handled_problem_is_counted_once_with_our_line_never_the_message():
 
 
 def test_errors_counts_a_reportable_problem_but_not_the_pc_situation(monkeypatch):
-    from soundboard import errors
+    from soundboard.core import errors
     counted = []
     monkeypatch.setattr(usage, "warned", counted.append)
     errors.html(TypeError("boom in our code"))     # a bug: counted, offered a report
@@ -648,12 +698,14 @@ def test_downloads_say_the_site_and_how_many_never_the_link(sent):
     net.configure_features()
     usage.downloaded(cfg, "https://youtu.be/abc?si=secret", "search", "add", True)
     usage.downloaded(cfg, "https://music.youtube.com/watch?v=x", "search", "play", True)
-    usage.downloaded(cfg, "https://example.org/my-file.mp3", "link", "add", False)
+    usage.downloaded(cfg, "https://example.org/my-file.mp3", "link", "add", False, "403")
+    usage.downloaded(cfg, "https://youtu.be/b", "link", "add", False, "a made-up why")
     usage.maybe_send(cfg)
     paths = _paths(sent[0][0])
     assert "downloads/2-5" in paths
     for k in ("dl-youtube", "dl-tiktok", "dl-search", "dl-link", "dl-add", "dl-play",
-              "dl-failed-other"):
+              "dl-failed-other", "dl-failed-youtube", "dl-failed-why-403",
+              "dl-failed-why-other"):
         assert f"used/{k}" in paths
     assert "used/dl-other" not in paths   # it failed: only dl-failed-other
     body = sent[0][0].data.decode("utf-8")
@@ -828,7 +880,7 @@ def test_first_steps_obey_the_switch(sent):
 def test_the_triggers_tab_counts_its_features(sent):
     """The Onion Watch add-on passes its feature names through BoardHost.count: sent as
     used/triggers-<name>, anything else dropped."""
-    from soundboard.ui.triggershost import BoardHost
+    from soundboard.ui.triggers.triggershost import BoardHost
     host = BoardHost.__new__(BoardHost)    # count() needs nothing of the window
     host.count("mode-colour")
     host.count("pack-import")
@@ -919,7 +971,7 @@ def test_closing_the_window_sends_what_waits_and_saves(window, sent):  # noqa: F
 def test_a_slow_quit_is_out_of_sight_and_no_freeze(window, sent, qapp):  # noqa: F811
     # 2.3.1: a quit taking over 5 s, the window still showing, came in as a freeze
     # stuck in the quit count's wait
-    from soundboard.hangwatch import HangWatch
+    from soundboard.core.hangwatch import HangWatch
     window.show()
     qapp.hangwatch = HangWatch(hang_s=60)
     try:
@@ -977,7 +1029,7 @@ def test_open_time_is_a_rough_bucket(seconds, b):
 
 
 def test_settings_that_are_set_count_every_day(monkeypatch):
-    from soundboard import quality
+    from soundboard.online import quality
     monkeypatch.setattr(quality, "current", quality.Prefs(keep_source=False))
     cfg = Config(sidebar_open=False, apps_categories=["Games", "Other", "Stream stuff"])
     assert {"source-off", "rail-shut", "apps-own-categories"} <= set(usage.features_now(cfg))
@@ -988,7 +1040,7 @@ def test_settings_that_are_set_count_every_day(monkeypatch):
 
 
 def test_apps_built_in_categories_match_the_apps_tab():
-    from soundboard.ui.appspanel import APP_CATEGORIES
+    from soundboard.ui.apps.appspanel import APP_CATEGORIES
     assert set(usage.APPS_BUILT_IN) == {*APP_CATEGORIES, "Other"}
 
 
@@ -997,7 +1049,8 @@ def test_every_name_the_app_counts_is_in_features():
     dropped: catch the typo here."""
     import re
     from pathlib import Path
-    root = Path(usage.__file__).parent
+    import soundboard
+    root = Path(soundboard.__file__).parent
     names = set()
     for f in root.rglob("*.py"):
         names |= set(re.findall(r'usage\.used\("([a-z0-9-]+)"', f.read_text(encoding="utf-8")))
@@ -1021,7 +1074,8 @@ def test_every_name_in_a_used_call_is_in_features():
     and the f-string families' keys."""
     import re
     from pathlib import Path
-    root = Path(usage.__file__).parent
+    import soundboard
+    root = Path(soundboard.__file__).parent
     names = set()
     for f in root.rglob("*.py"):
         for call in re.findall(r'usage\.used\(((?:[^()]|\([^()]*\))*)\)',
@@ -1040,7 +1094,7 @@ def test_every_name_in_a_used_call_is_in_features():
 
 
 def test_mic_effect_failure_words_match_directmic():
-    from soundboard import directmic
+    from soundboard.mic import directmic
     assert usage.MIC_FAILS == directmic.FAIL_KINDS
     # a translated message is never matched: plain text is "code-other"
     assert directmic.fail_kind(directmic.unfinished()) == "code-other"
@@ -1050,14 +1104,15 @@ def test_voice_tabs_and_recovery_actions_match_the_ui():
     import re
     from pathlib import Path
 
-    from soundboard.ui import audiorecovery
+    from soundboard.ui.setup import audiorecovery
     assert set(audiorecovery.INSTALLS) <= set(usage.RECOVERY)
-    src = (Path(usage.__file__).parent / "ui" / "voicepanel.py").read_text(encoding="utf-8")
+    from soundboard.ui.voice import voicepanel
+    src = Path(voicepanel.__file__).read_text(encoding="utf-8")
     assert set(re.findall(r'self\._section\("([a-z]+)"', src)) == set(usage.VOICE_TABS)
 
 
 def test_network_background_and_helper_settings_count_every_day(monkeypatch):
-    from soundboard import michelper
+    from soundboard.mic import michelper
     monkeypatch.setattr(michelper, "known", lambda same_dll=True: True)
     cfg = Config(net_mode="tor", net_offline=True, playing_background=True, route="mic")
     got = set(usage.features_now(cfg))
@@ -1108,7 +1163,7 @@ def test_views_hotkeys_leveler_and_sound_voices_count_every_day():
 
 
 def test_bun_games_are_counted_by_a_fixed_name():
-    from soundboard.ui import bunpong
+    from soundboard.ui.bun import bunpong
     assert set(bunpong.games()) <= set(usage.BUN_GAMES)
     assert usage.game_tag("ttt") == "ttt" and usage.game_tag("chess") == "other"
     assert all(f"egg-game-{g}" in usage.FEATURES for g in usage.BUN_GAMES)
@@ -1118,8 +1173,9 @@ def test_addon_installs_are_counted_by_a_fixed_name(monkeypatch):
     """An add-on's install, failure and Repair: its id from ADDONS, anything else "other"."""
     from pathlib import Path
 
-    from soundboard import modules
-    shipped = Path(usage.__file__).parent.parent / "modules"
+    from soundboard.addons import modules
+    import soundboard
+    shipped = Path(soundboard.__file__).parent.parent / "modules"
     with_steps = {m.id for m in modules.discover([shipped]) if m.install_steps}
     assert with_steps and with_steps <= set(usage.ADDONS)
     seen = []
@@ -1135,7 +1191,7 @@ def test_addon_installs_are_counted_by_a_fixed_name(monkeypatch):
 
 
 def test_getting_python_for_an_addon_is_counted(monkeypatch, tmp_path):
-    from soundboard import pyget
+    from soundboard.online import pyget
     seen = []
     monkeypatch.setattr(usage, "used", seen.append)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -1224,8 +1280,9 @@ def test_ffmpeg_recovery_doesnt_track_while_the_count_is_off(sent, monkeypatch, 
 def test_packs_settings_pages_and_ytdlp_buttons_count_by_fixed_names():
     """Free packs by their built-in id (a newer one is "other"), Settings' pages by
     their key, yt-dlp's buttons by their job: every name is in FEATURES."""
-    from soundboard import packs, ytdl
-    from soundboard.ui.settingspages import connection
+    from soundboard.sounds import packs
+    from soundboard.online import ytdl
+    from soundboard.ui.settings import connection
     ids = {p.id for p in packs.built_in()}
     assert ids and ids <= set(usage.PACKS)
     assert {usage.pack_tag(i) for i in ids} == ids
@@ -1240,7 +1297,8 @@ def test_settings_pages_match_the_dialog():
     """A page added to Settings needs its name in SETTINGS_PAGES, or it's never counted."""
     import re
     from pathlib import Path
-    src = (Path(usage.__file__).parent / "settings.py").read_text(encoding="utf-8")
+    from soundboard.ui.settings import settings
+    src = Path(settings.__file__).read_text(encoding="utf-8")
     start = src.index("        pages = ((")
     block = src[start:src.index("        self.categories = QListWidget()", start)]
     keys = set(re.findall(r'\("([a-z]+)", _\(', block))
@@ -1265,7 +1323,7 @@ def test_background_hidden_categories_and_stream_api_count_every_day():
 
 
 def test_stream_api_counts_a_chat_command_and_an_alert_by_name(monkeypatch):
-    from soundboard import streamapi
+    from soundboard.control import streamapi
     monkeypatch.setattr(usage, "_used", set())
     mw = type("Window", (), {})()   # anything a weak reference can point at
     streamapi._log(mw, "chat", user="someone", command="tts", text="hi")
@@ -1289,7 +1347,7 @@ def test_a_freeze_on_a_pc_short_of_memory_says_so(tmp_path):
 def test_a_rare_loading_screen_is_counted_by_its_tier(monkeypatch):
     """Golden, Ice, Galaxy and Rainbow Bun: each has its name in FEATURES (one per key of
     splashacts.RARES), and a launch that showed one notes it; a plain one notes none."""
-    from soundboard.ui import splash, splashacts
+    from soundboard.ui.bun import splash, splashacts
     assert tuple(splashacts.RARES) == ("rainbow", "galaxy", "ice", "gold")
     assert set(usage.SPLASH_RARES) == set(splashacts.RARES)
     assert {f"splash-{k}" for k in usage.SPLASH_RARES} <= set(usage.FEATURES)
@@ -1303,3 +1361,38 @@ def test_plain_themes_count_as_textures_off():
     """Textured is the default: only a board set to Plain sends `textures-off`."""
     assert "textures-off" not in usage.features_now(Config())
     assert "textures-off" in usage.features_now(Config(theme_texture=False))
+
+
+def test_an_earned_achievement_is_counted_by_its_id_only(sent):
+    usage.achieved("first_blood")
+    usage.achieved("made_up_by_a_newer_version")
+    assert usage._used == {"ach-first-blood"}
+    from soundboard.core import achievements
+    assert {usage.ach_tag(a.id) for a in achievements.ALL} <= set(usage.FEATURES)
+
+
+def test_the_daily_count_says_roughly_how_many_achievements(sent):
+    cfg = Config()
+    assert "achievements/0" in usage.about(cfg, 1e9)
+    cfg.achievements = {"got": {"first_blood": 1, "critic": 2, "regular": 3}}
+    assert "achievements/3-5" in usage.about(cfg, 1e9)
+    assert [usage.ach_bucket(n) for n in (1, 2, 6, 11, 21, 56)] == [
+        "1-2", "1-2", "6-10", "11-20", "21-plus", "21-plus"]
+
+
+def test_lite_twitch_and_achievement_pop_ups_count_every_day():
+    cfg = Config(lite_mode=True, light_voice="off", twitch_token="t",
+                 achievement_popups=True, achievement_sound=True)
+    now = set(usage.features_now(cfg))
+    assert {"lite-mode", "light-voice-off", "twitch-connected", "achievement-popups",
+            "achievement-chime"} <= now <= set(usage.FEATURES)
+    assert not {"lite-mode", "light-voice-on", "light-voice-off", "twitch-connected",
+                "achievement-popups", "achievement-chime"} & set(usage.features_now(Config()))
+
+
+def test_a_long_send_goes_in_parts_goatcounter_takes(sent):
+    hits = [{"path": f"used/x{i}", "event": True} for i in range(usage.MAX_HITS * 2 + 5)]
+    assert usage.send(hits)
+    parts = [json.loads(req.data)["hits"] for req, _f in sent]
+    assert [len(p) for p in parts] == [usage.MAX_HITS, usage.MAX_HITS, 5]
+    assert [h for p in parts for h in p] == hits

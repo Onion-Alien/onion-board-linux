@@ -1,4 +1,4 @@
-"""Games run as admin (soundboard.adminfront): Windows keeps their keys from the board,
+"""Games run as admin (soundboard.control.adminfront): Windows keeps their keys from the board,
 so a full-screen admin window in front gets a notice with Restart as admin."""
 import os
 
@@ -6,14 +6,15 @@ from conftest import process_events, said
 from PySide6.QtWidgets import QApplication
 from test_mainwindow import window  # noqa: F401  (the real MainWindow)
 
-from soundboard import adminfront, autostart
-from soundboard.ui import toast
+from soundboard.control import adminfront
+from soundboard.core import autostart
+from soundboard.ui.kit import toast
 
 
 def run_loop(monkeypatch, fronts, admins, fullscreen=lambda pid: True):
     """Drive Watcher._loop over `fronts` (the pid in front at each look); the
     programs in `admins` run as admin. What it reported, in order."""
-    from soundboard import tips
+    from soundboard.core import tips
     w = adminfront.Watcher()
     seen, asked, left = [], [], list(fronts)
     w.found.connect(seen.append)

@@ -105,7 +105,7 @@ Ground rules:
      (7475 if you changed it). Also try /api/status and /api/stop.
    - Check heard.wav isn't silent (python: RMS of the samples, or listen with
      ffplay) and that it sounds like the sound, not chopped or robotic. Optional,
-     numbers for the codec on its own: `.venv/bin/python scripts/codec_bench.py
+     numbers for the codec on its own: `.venv/bin/python scripts/voicetests/codec_bench.py
      --profiles discord` in WSL.
 
 6. Report

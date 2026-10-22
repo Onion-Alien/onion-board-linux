@@ -12,6 +12,8 @@ Your own voices live in %APPDATA%\\OnionBoard\\ai-voices.json, not in config.jso
 not only in the add-on's folder (updating or removing the add-on replaces that):
 
     {"version": 1, "voices": [voice, ...], "deleted": [{"id", "name", "when", "voice"}]}
+
+A picture you gave one is ai-voice-pictures\\<id>.png beside it (picture_path).
 """
 from __future__ import annotations
 
@@ -21,11 +23,13 @@ import time
 import uuid
 from pathlib import Path
 
-from soundboard import library, trash
+from soundboard.sounds import library
+from soundboard.core import trash
 
 log = logging.getLogger(__name__)
 
 FILE_NAME = "ai-voices.json"
+PICTURES = "ai-voice-pictures"
 VERSION = 1
 MAX_NAME = 24
 MAX_TEXT = 200
@@ -258,8 +262,9 @@ def sync(folder: Path, mine: list[dict], write: bool = True) -> list[dict]:
     """Write the built-in voices and `mine` into the add-on's voices.json (its own
     voices that aren't either are kept, after them), leaving out any voice whose
     speakers the installed model doesn't have. Returns the list now there; the
-    file as it was (or []) if it can't be read or written, or `write` is False (a
-    copy that isn't the installed one, such as the source tree's)."""
+    file as it was (or []) if it can't be read or written. With `write` False (a
+    copy shipped with the app, which is never written to) the file's voices and
+    `mine` after them: its helper reads yours from your file (helper_env)."""
     path = folder / "voices.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -269,17 +274,23 @@ def sync(folder: Path, mine: list[dict], write: bool = True) -> list[dict]:
         return []
     have = [v for v in data["voices"] if isinstance(v, dict) and isinstance(v.get("id"), str)
             and v.get("name")]
-    if not write:
-        return have
     speakers = model_speakers(folder)
     if speakers is None:     # can't look inside the model: only speakers it's known to have
         speakers = {int(s) for v in have for s, _w in v.get("mix", [])
                     if isinstance(s, (int, float))}
+
+    def usable(voices):
+        for raw in voices:
+            v = clean_voice(raw, speakers)
+            if v is not None and len(v["mix"]) == len(raw.get("mix", [])):  # every speaker
+                yield v
+
+    if not write:
+        ids = {v["id"] for v in have}
+        return have + [v for v in usable(mine) if is_mine(v) and v["id"] not in ids]
     want, seen = [], set()
-    for raw in BUILT_IN + list(mine):
-        v = clean_voice(raw, speakers)
-        if v is not None and v["id"] not in seen and \
-                len(v["mix"]) == len(raw.get("mix", [])):   # every speaker it needs
+    for v in usable(BUILT_IN + list(mine)):
+        if v["id"] not in seen:
             seen.add(v["id"])
             want.append(v)
     want += [v for v in have if v["id"] not in seen and not is_mine(v)]
@@ -298,6 +309,11 @@ def sync(folder: Path, mine: list[dict], write: bool = True) -> list[dict]:
 
 def path() -> Path:
     return library.APP_DIR / FILE_NAME
+
+
+def picture_path(vid: str) -> Path:
+    """Your voice's own picture for its card (optional): a square PNG by its id."""
+    return library.APP_DIR / PICTURES / f"{vid}.png"
 
 
 class Store:
@@ -417,7 +433,7 @@ class Store:
         self.save()
         return v
 
-    # (shaped like soundboard.trash, for ui.deleted.DeletedDialog)
+    # (shaped like soundboard.core.trash, for ui.deleted.DeletedDialog)
     def items(self, kind: str | None = None) -> list[trash.Item]:
         return [i for i in reversed(self.deleted) if kind in (None, KIND)]
 
@@ -429,4 +445,10 @@ class Store:
         return item
 
     def forget(self, item_id: str) -> None:
-        self.take(item_id)
+        item = self.take(item_id)
+        vid = str((item.data.get("voice") or {}).get("id", "")) if item else ""
+        if vid and self.get(vid) is None:     # deleted for good: its picture too
+            try:
+                picture_path(vid).unlink(missing_ok=True)
+            except OSError:
+                log.warning("couldn't delete %s", picture_path(vid), exc_info=True)

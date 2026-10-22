@@ -10,9 +10,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QScrollArea, QWidget
 
 from conftest import process_events
-from soundboard import net
-from soundboard.settings import SettingsDialog, ThemeCard
-from soundboard.ui import busy
+from soundboard.online import net
+from soundboard.ui.settings.settings import SettingsDialog, ThemeCard
+from soundboard.ui.kit import busy
 from test_mainwindow import window  # noqa: F401  (the real MainWindow fixture)
 
 
@@ -24,7 +24,7 @@ def test_saved_clip_retention_setting_persists(window, qapp):  # noqa: F811
     d.keep_clips.click()
     assert window.cfg.app_clips_keep_forever
     window.cfg.save()
-    from soundboard.library import Config
+    from soundboard.sounds.library import Config
     assert Config.load().app_clips_keep_forever
     d.keep_clips.click()
     assert not window.cfg.app_clips_keep_forever
@@ -118,7 +118,7 @@ def size_settings(win, qapp, d, width, height):
 def test_the_cog_builds_only_the_page_it_opens_and_the_rest_when_shown(window):  # noqa: F811
     """Building all twelve pages under the app's style sheet took a second or two on
     every click of the cog: the window builds the others when they're first picked."""
-    from soundboard import net
+    from soundboard.online import net
     net.configure_features(["app_update"], False)   # its button is on a page built later
     with windows_shown() as shown:
         d = SettingsDialog(window, "audio", lazy=True)
@@ -167,8 +167,30 @@ def test_audio_page_picks_input_and_output_through_the_window(window, monkeypatc
     d.close()
 
 
+def test_the_device_boxes_are_filled_again_only_when_the_devices_change(window):  # noqa: F811
+    """Each pick (and each time Settings opened) emptied and filled every device box:
+    each shrank for a frame and the row beside it slid across and back. The same
+    devices leave a box as it is; a new one fills it again."""
+    window.routectl._fill_combo(window.cb_mic, ["Mic A", "Headset Mic"], "Mic A")
+    d = SettingsDialog(window, "audio")
+    mic = d.dev_combos[0][0]
+    emptied = []
+    mic.model().rowsRemoved.connect(lambda *_: emptied.append(1))
+    d.audio._sync_devices()
+    window.cb_mic.setCurrentIndex(2)
+    d.audio._sync_devices()
+    assert not emptied and mic.currentText() == "Headset Mic"
+    window.routectl._fill_combo(window.cb_mic, ["Mic A", "Headset Mic", "USB Mic"], "USB Mic")
+    d.audio._sync_devices()
+    items = [mic.itemText(i) for i in range(mic.count())]
+    assert emptied and items == ["(none)", "Mic A", "Headset Mic", "USB Mic"]
+    assert mic.currentText() == "USB Mic"
+    d.close()
+
+
 def test_feedback_and_problem_buttons_only_open_the_browser(window, monkeypatch):  # noqa: F811
-    from soundboard import __version__, feedback
+    from soundboard import __version__
+    from soundboard.core import feedback
     opened = []
     monkeypatch.setattr(busy.QDesktopServices, "openUrl", lambda u: opened.append(u.toString()))
     d = SettingsDialog(window, "about")
@@ -188,7 +210,7 @@ def test_feedback_and_problem_buttons_only_open_the_browser(window, monkeypatch)
 
 
 def test_join_the_discord_comes_first_and_only_opens_the_browser(window, monkeypatch):  # noqa: F811
-    from soundboard import feedback
+    from soundboard.core import feedback
     opened = []
     monkeypatch.setattr(busy.QDesktopServices, "openUrl", lambda u: opened.append(u.toString()))
     d = SettingsDialog(window, "about")
@@ -212,7 +234,7 @@ def test_join_the_discord_comes_first_and_only_opens_the_browser(window, monkeyp
 def test_onion_watch_can_be_removed_from_settings(window, monkeypatch):  # noqa: F811
     from types import SimpleNamespace
 
-    from soundboard import watchaddon
+    from soundboard.addons import watchaddon
     tab = window.triggers
     d = SettingsDialog(window, "help")
     assert not d.addon_remove.isVisibleTo(d) and "isn't installed" in d.addon_label.text()
@@ -237,7 +259,7 @@ def test_onion_watch_can_be_removed_from_settings(window, monkeypatch):  # noqa:
 
 
 def test_connection_choice_applies_at_once_and_fails_closed(window, qapp, monkeypatch):  # noqa: F811
-    from soundboard import net
+    from soundboard.online import net
     monkeypatch.setattr(window, "_save_later", lambda: None)
     d = SettingsDialog(window, "privacy")
     try:
@@ -315,7 +337,7 @@ def test_all_settings_pages_fit_their_window(window, qapp):  # noqa: F811
 
 
 def test_theme_previews_reflow_when_settings_is_resized(window, qapp):  # noqa: F811
-    from soundboard.settings import ThemeGrid
+    from soundboard.ui.settings.settings import ThemeGrid
 
     d = _open_in_window(window, qapp, "appearance")
     try:
@@ -342,7 +364,7 @@ def test_theme_previews_reflow_when_settings_is_resized(window, qapp):  # noqa: 
 
 def test_each_switch_writes_its_setting_and_applies_at_once(window, monkeypatch):  # noqa: F811
     """Settings > Privacy & security: one switch per feature (and per sound site),
-    saved in net_off and applied to soundboard.net straight away; sub-options grey out
+    saved in net_off and applied to soundboard.online.net straight away; sub-options grey out
     under a switch that's off, and Offline mode hides everything under it."""
     monkeypatch.setattr(window, "_save_later", lambda: None)
     monkeypatch.setattr(window.updctl, "check_updates", lambda *a, **k: None)
@@ -379,7 +401,7 @@ def test_each_switch_writes_its_setting_and_applies_at_once(window, monkeypatch)
 
 
 def test_switching_radio_off_swaps_the_tab_and_stops_a_station(window, monkeypatch):  # noqa: F811
-    from soundboard.ui.radiopanel import RadioOff, RadioTab
+    from soundboard.ui.radio.radiopanel import RadioOff, RadioTab
     stopped = []
     monkeypatch.setattr(window.radio, "is_active", lambda: True)
     monkeypatch.setattr(window.radio, "shutdown", lambda: stopped.append(1))
@@ -400,7 +422,9 @@ def test_remote_page_copies_an_ai_prompt_with_the_key_only_when_ticked(window): 
     window.cfg.api_enabled, window.cfg.api_token = True, "key-for-the-ai-test"
     d = SettingsDialog(window, "remote")
     try:
-        ai = next(b for b in d.findChildren(QPushButton) if b.text() == "Copy AI prompt")
+        # the links card's (the Twitch card has one of its own)
+        ai = next(b for b in d.findChildren(QPushButton) if b.text() == "Copy AI prompt"
+                  and "Twitch" not in b.toolTip())
         ai.click()
         text = QApplication.clipboard().text()
         assert "/api/play" in text and "key-for-the-ai-test" not in text
@@ -418,8 +442,8 @@ def test_a_new_remote_key_says_made_only_once_it_is_saved(window, monkeypatch): 
     """New key: saved on the saver's thread, never cfg.save() on the UI thread; "made"
     only once it's on disk. A failed save says so instead (after a restart the old key
     would be back, and a Stream Deck set up with the new one would stop working)."""
-    from soundboard import library
-    from soundboard.ui import remoteaccess
+    from soundboard.sounds import library
+    from soundboard.ui.window import remoteaccess
     flashed, toasts, ui_saves = [], [], []
     monkeypatch.setattr(busy, "flash", lambda btn, text, ms=0: flashed.append(text))
     monkeypatch.setattr(busy, "toast", lambda w, text, kind="", *a, **k: toasts.append(kind))
@@ -445,7 +469,7 @@ def test_a_new_remote_key_says_made_only_once_it_is_saved(window, monkeypatch): 
 
 
 def test_about_shows_the_version_and_only_opens_pages(window, monkeypatch):  # noqa: F811
-    from soundboard.ui.mainwindow import version_text
+    from soundboard.ui.window.mainwindow import version_text
     opened = []
     monkeypatch.setattr(busy.QDesktopServices, "openUrl", lambda u: opened.append(u.toString()))
     d = SettingsDialog(window, "about")
@@ -468,7 +492,7 @@ def test_live_tabs_is_a_tab_of_the_look_box_tint_or_dot(window, qapp):  # noqa: 
     # one of the look box's tabs, the box right under the language
     names = [b.text() for b in d.look_tabs]
     assert names == ["Themes", "Look"]   # its own part of the Look tab
-    assert card.parentWidget() is d.look_pages[1]
+    assert d.look_pages[1].isAncestorOf(card)
     assert d.look_box.parentWidget().layout().itemAt(1).widget() is d.look_box
     d.live_dot.click()
     assert window.cfg.live_tab_green is False
@@ -476,10 +500,35 @@ def test_live_tabs_is_a_tab_of_the_look_box_tint_or_dot(window, qapp):  # noqa: 
     assert window.cfg.live_tab_green is True
 
 
+def test_look_tab_in_three_groups_with_switches_by_their_titles(window, qapp):  # noqa: F811
+    """The Look tab reads as three small groups (Colour, Size and speed, Background), each
+    a soft box, not five headings in one long list; on/off and the size dropdown sit at
+    the end of their setting's heading line."""
+    d = SettingsDialog(window, "appearance")
+    page = d.look_pages[1]
+    boxes = page.findChildren(QFrame, "lookgroup")
+    assert len(boxes) == 3
+
+    def titles(box):
+        return [t.text() for t in box.findChildren(QLabel, "section")]
+    assert titles(boxes[0]) == ["Highlight colour", "Live tabs"]
+    assert titles(boxes[1]) == ["Interface size", "Lite mode"]
+    assert titles(boxes[2]) == ["Playing sound background"]
+    assert [len(b.findChildren(QFrame, "lookrule")) for b in boxes] == [1, 1, 0]
+    labels = [b.parentWidget().findChild(QLabel, "hint").text() for b in boxes]
+    assert labels == ["Colour", "Size and speed", "Background"]
+    for control, title in ((d.lite_check, "Lite mode"), (d.ui_scale_combo, "Interface size"),
+                           (d.playing_background_check, "Playing sound background")):
+        head = control.parentWidget()   # the heading widget: icon, title, then the control
+        assert head.findChild(QLabel, "section").text() == title
+    d.close()
+
+
 def test_theme_style_switches_textured_and_plain(window, qapp):  # noqa: F811
     """Textured (a new install's default) puts the theme's pattern on; Plain leaves the
     panels flat."""
-    from soundboard import library, theme
+    from soundboard.sounds import library
+    from soundboard.ui.kit import theme
     assert library.Config().theme_texture is True
     window.themectl.apply_theme("Amber Terminal")
     d = SettingsDialog(window, "appearance")
@@ -495,15 +544,16 @@ def test_theme_style_switches_textured_and_plain(window, qapp):  # noqa: F811
 
 def test_a_saved_plain_choice_stays_plain():
     """Only new installs get Textured: a config that says Plain keeps it."""
-    from soundboard import library
+    from soundboard.sounds import library
     assert library.Config.from_raw({"theme_texture": False}).theme_texture is False
     assert library.Config.from_raw({}).theme_texture is True
 
 
-@pytest.mark.parametrize("kind", sorted(__import__("soundboard.theme").theme.TEXTURES))
+@pytest.mark.parametrize("kind", sorted(
+    __import__("soundboard.ui.kit.theme", fromlist=["TEXTURES"]).TEXTURES))
 def test_every_texture_tile_is_see_through(qapp, kind):
     """Each tile lies over the card's own colour, so hover shades still show."""
-    from soundboard import theme
+    from soundboard.ui.kit import theme
     for name in ("Dark", "Light"):
         img = theme.texture_image(kind, theme.THEMES[name])
         assert not img.isNull()
@@ -517,7 +567,7 @@ def test_textured_paints_the_glow_and_the_theme_cards_preview_it(qapp, window, m
     can copy it) and each theme card shows its own pattern. Plain: flat, no pattern."""
     from PySide6.QtCore import QPointF, QRect
     from PySide6.QtGui import QImage, QPainter
-    from soundboard import theme
+    from soundboard.ui.kit import theme
 
     def corner(textured):
         img = QImage(400, 300, QImage.Format.Format_ARGB32)
@@ -561,7 +611,9 @@ def test_card_headings_line_up_with_the_text_under_them(qapp, window):  # noqa: 
     d.show()
     process_events(qapp, lambda: False, timeout=0.2)
     page = d.tabs.currentWidget().widget()
-    heads = [lb for lb in page.findChildren(QLabel) if lb.objectName() == "section"]
+    # (the ones shown only later, like Twitch's once it's connected, aren't drawn yet)
+    heads = [lb for lb in page.findChildren(QLabel)
+             if lb.objectName() == "section" and lb.isVisibleTo(page)]
     assert heads
     for h in heads:
         h.setText("HELLO")                     # one shape: no letter's own bearing to compare
@@ -571,7 +623,7 @@ def test_card_headings_line_up_with_the_text_under_them(qapp, window):  # noqa: 
 
 
 def test_highlight_colour_slides_saves_and_resets(window, qapp, monkeypatch):  # noqa: F811
-    from soundboard import theme
+    from soundboard.ui.kit import theme
     d = SettingsDialog(window, "appearance")
     # a colour change restyles only what's drawn in it: the whole app took seconds
     real_stylesheet = theme.stylesheet
@@ -707,7 +759,7 @@ def test_search_hides_cards_and_pages_without_the_word(window, qapp):  # noqa: F
 
 @pytest.mark.parametrize("name", ["Synthwave", "Cherry Blossom", "Paper"])
 def test_search_finds_painted_theme_names(window, qapp, name):  # noqa: F811
-    from soundboard.settings import ThemeCard
+    from soundboard.ui.settings.settings import ThemeCard
 
     d = SettingsDialog(window, "general", lazy=True)
     try:
@@ -727,7 +779,7 @@ def test_search_finds_painted_theme_names(window, qapp, name):  # noqa: F811
 
 @pytest.mark.parametrize("query", ["theme", "themes", "color", "colors", "colour", "colours"])
 def test_search_theme_and_colour_terms_shows_every_theme(window, qapp, query):  # noqa: F811
-    from soundboard.settings import ThemeGrid
+    from soundboard.ui.settings.settings import ThemeGrid
 
     d = _open_in_window(window, qapp, "general", width=1020)
     try:
@@ -773,7 +825,7 @@ def test_search_shows_the_look_tab_with_the_words(window, qapp, query, tab,  # n
 def test_switching_count_me_in_off_sends_one_opt_out_first(window, qapp, monkeypatch):  # noqa: F811
     """Count me in on -> off: the anonymous opt-out goes while the count is still
     allowed, and the switch takes hold right after; other switches never send it."""
-    from soundboard import usage
+    from soundboard.core import usage
     calls = []
     monkeypatch.setattr(usage, "opt_out",
                         lambda where: calls.append((where, net.allowed("usage_stats"))))
@@ -796,7 +848,7 @@ def test_switching_count_me_in_off_sends_one_opt_out_first(window, qapp, monkeyp
 def test_count_me_in_eye_opens_the_table(window):  # noqa: F811
     """Count me in's hint stays short; its eye opens the table of what's sent, with
     an example and a reason on every row, and it never touches the switch."""
-    from soundboard.ui import countdialog
+    from soundboard.ui.settings import countdialog
     d = SettingsDialog(window)
     try:
         box = d.net_boxes["usage_stats"]
@@ -954,7 +1006,7 @@ def test_live_tabs_choices_side_by_side_like_connection(window, qapp):  # noqa: 
     """Comparable short choices look alike: Live tabs' two sit in one wrapping row,
     as Connection's and Network activity's do (offscreen fonts here are too wide to
     compare positions: the pictures check that)."""
-    from soundboard.ui.panel import Flow
+    from soundboard.ui.kit.panel import Flow
     d = SettingsDialog(window, "appearance")
     card = d.live_green.parentWidget()
     flows = [f for f in card.layout().findChildren(Flow)
@@ -997,7 +1049,7 @@ def test_theme_cards_and_sliders_have_a_name_a_screen_reader_can_say(window):  #
     """A theme card draws its name and the Overlay sliders sat beside plain labels: a
     screen reader said nothing on any of them."""
     from PySide6.QtWidgets import QSlider
-    from soundboard.settings import ThemeCard
+    from soundboard.ui.settings.settings import ThemeCard
     for page in ("appearance", "overlay"):
         d = SettingsDialog(window, page)
         body = d.tabs.currentWidget().widget()
@@ -1036,7 +1088,7 @@ def test_update_check_keeps_focus_and_blocks_repeat_clicks(window, qapp, monkeyp
 @pytest.mark.parametrize("index", [0, 1])
 @pytest.mark.parametrize("error", [False, True])
 def test_downloader_actions_keep_focus_and_block_overlap(window, qapp, monkeypatch, index, error):  # noqa: F811
-    from soundboard.ui.settingspages import connection
+    from soundboard.ui.settings import connection
     monkeypatch.setattr(net, "allowed", lambda key: True)
     workers = []
 
@@ -1081,7 +1133,7 @@ def test_downloader_actions_keep_focus_and_block_overlap(window, qapp, monkeypat
 
 def test_search_words_skip_widgets_kept_as_a_name(qapp):
     from PySide6.QtWidgets import QLabel, QWidget
-    from soundboard.settings import SettingsDialog
+    from soundboard.ui.settings.settings import SettingsDialog
     card = QWidget()
     holder = QWidget(card)
     holder.name = QLabel("Speaker", holder)   # a widget's own label kept as `name`
@@ -1121,7 +1173,7 @@ def test_basics_first_and_show_advanced(window, qapp):  # noqa: F811
 
 
 def test_every_card_heading_has_its_icon_on_one_line(window, qapp):  # noqa: F811
-    """Every Settings card's heading has an icon in front (like Audio recovery's), and
+    """Every Settings card's heading has an icon in front (like the Mic effect card's), and
     a heading that fits stays on one line: sharing its row with a stretch, "Custom
     voices (text-to-speech)" wrapped at half the card's width."""
     window.resize(1180, 820)
@@ -1137,7 +1189,7 @@ def test_every_card_heading_has_its_icon_on_one_line(window, qapp):  # noqa: F81
             for card in d.tabs.widget(i).widget().findChildren(QFrame, "setcard"):
                 title = next((lb for lb in card.findChildren(QLabel, "section")), None)
                 assert title is not None
-                # (Audio recovery paints its own: any picture beside the title)
+                # (the Mic effect card paints its own: any picture beside the title)
                 marks = [lb for lb in card.findChildren(QLabel)
                          if not lb.pixmap().isNull() and lb.y() <= title.y() + title.height()]
                 assert marks, (key, title.text())
@@ -1159,7 +1211,7 @@ def test_helper_lookup_finishing_after_window_closed(qapp):
 
     import shiboken6
 
-    from soundboard.ui.settingspages.privacy import PrivacyPage
+    from soundboard.ui.settings.privacy import PrivacyPage
     mw = QObject()
     shown, go = [], threading.Event()
     page = SimpleNamespace(mw=mw, _helpers_show=shown.append)
@@ -1179,7 +1231,7 @@ def test_downloads_card_shows_each_helper_program(window, qapp, monkeypatch, tmp
     Update Tor doing what the Updates and Connection pages do. Offline mode hides those."""
     import threading
 
-    from soundboard import jsengine, tor, torget, ytdl
+    from soundboard.online import jsengine, tor, torget, ytdl
     off_ui = []
 
     def version():

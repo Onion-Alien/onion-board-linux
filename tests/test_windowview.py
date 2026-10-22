@@ -5,11 +5,11 @@ import time
 
 import pytest
 
-from soundboard import winshot
-from soundboard.appaudio import App
-from soundboard.ui import windowview
-from soundboard.ui.appspanel import AppRow
-from soundboard.ui.widgets import Meter
+from soundboard.win import winshot
+from soundboard.audio.appaudio import App
+from soundboard.ui.apps import windowview
+from soundboard.ui.apps.appspanel import AppRow
+from soundboard.ui.kit.widgets import Meter
 
 
 @pytest.fixture
@@ -80,6 +80,20 @@ def test_open_shows_the_window_and_close_stops_it(qapp, fake_win):
     time.sleep(0.1)
     qapp.processEvents()
     assert fake_win["grabs"] <= n + 1
+    row.close()
+
+
+def test_the_card_opens_and_closes_in_one_paint(qapp, fake_win, monkeypatch):
+    """Closing, the card kept its old height a frame with everything moved up, then
+    closed up: the view opens and closes with painting held until it's laid out."""
+    row = shown_row(qapp, App(5, "music.exe", title="Music Thing"))
+    held = []
+    real = row.view.set_open
+    monkeypatch.setattr(row.view, "set_open",
+                        lambda on: (held.append(row.window().updatesEnabled()), real(on)))
+    row.btn_view.click()
+    row.btn_view.click()
+    assert held == [False, False] and row.window().updatesEnabled()
     row.close()
 
 
@@ -177,7 +191,7 @@ def test_restore_only_minimised_source_without_activation(monkeypatch):
 
 
 def test_view_runs_without_focus_but_pauses_when_board_minimised(qapp, fake_win, monkeypatch):
-    from soundboard.ui import appstate
+    from soundboard.ui.kit import appstate
 
     monkeypatch.setattr(appstate, "active", lambda: False)
     row = shown_row(qapp, App(5, "music.exe", title="Music Thing"))

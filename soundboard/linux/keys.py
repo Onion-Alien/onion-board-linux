@@ -1,4 +1,4 @@
-"""Linux side of soundboard.winkeys: global hotkeys, key presses and the overlay's
+"""Linux side of soundboard.control.winkeys: global hotkeys, key presses and the overlay's
 window helpers. Star-imported at the bottom of winkeys.py, so everything here
 replaces the Windows version of the same name; the portable parts of winkeys
 (parse, combo_name, key_sequence, the VK table) are used as they are.
@@ -23,16 +23,16 @@ import threading
 
 from PySide6.QtCore import QObject, Signal
 
-from soundboard import midi
+from soundboard.control import midi
 from soundboard.linux import portal, x11
 
 log = logging.getLogger(__name__)
 
 
 def _w():
-    """soundboard.winkeys, looked up when needed: it star-imports this module at its
+    """soundboard.control.winkeys, looked up when needed: it star-imports this module at its
     end, so importing it from up here would hand it a half-loaded copy."""
-    from soundboard import winkeys
+    from soundboard.control import winkeys
     return winkeys
 
 __all__ = ["Hotkeys", "close_shared", "event_vk", "key_char", "press", "release", "is_down",
@@ -189,7 +189,7 @@ class Hotkeys(QObject):
                             del held[kc]
                             self.released.emit(act)
         except Exception:  # noqa: BLE001
-            from soundboard import applog
+            from soundboard.core import applog
             applog.report(where="hotkey thread")
         finally:
             self._alive = False

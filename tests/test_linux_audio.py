@@ -64,7 +64,7 @@ def test_parse_list_reads_names_rates_and_monitors():
 
 
 def test_lists_defaults_and_names(server):
-    from soundboard import engine
+    from soundboard.audio import engine
     outs = [d["name"] for d in engine.list_devices("output")]
     ins = [d["name"] for d in engine.list_devices("input")]
     # two devices with one description are told apart; monitors aren't mics
@@ -81,8 +81,8 @@ def test_lists_defaults_and_names(server):
 
 
 def test_query_devices_answers_for_the_stand_in_indices(server):
-    from soundboard import engine
-    from soundboard.ui import mainwindow
+    from soundboard.audio import engine
+    from soundboard.ui.window import mainwindow
     assert engine.sd is mainwindow.sd is server.sd
     i = engine.find_device("input", "Blue Yeti Analog Stereo")
     d = engine.sd.query_devices(i)
@@ -102,7 +102,7 @@ class Recorded:
 
 def test_a_stream_opens_on_pulse_aimed_at_its_device(server, monkeypatch):
     import sounddevice
-    from soundboard import engine
+    from soundboard.audio import engine
     sd = engine.sd
     monkeypatch.setattr(sounddevice, "OutputStream", Recorded)   # looked up at each call
     monkeypatch.setattr(sounddevice, "InputStream", Recorded)
@@ -125,7 +125,7 @@ def test_without_a_pulse_device_streams_go_through_pipewires_own(server, monkeyp
     """Fedora has no "pulse" ALSA device (alsa-plugins-pulseaudio isn't installed),
     only PipeWire's "pipewire": aimed with PIPEWIRE_NODE, named with PIPEWIRE_ALSA."""
     import sounddevice
-    from soundboard import engine
+    from soundboard.audio import engine
     seen = []
     assert server._choose(["HDA Intel PCH: ALC892 Analog (hw:0,0)", "pipewire",
                            "default"]) == (1, "pipewire")
@@ -162,7 +162,7 @@ def test_pulseaudios_null_sink_gets_the_safer_buffer(server, monkeypatch, caplog
     2 s after an underrun: at "low" it carried sound in bursts. It opens at "high";
     a sound card, and PipeWire's cable, keep what the user picked."""
     import sounddevice
-    from soundboard import engine
+    from soundboard.audio import engine
     pulse_sinks = (SINKS.replace("\tName: alsa_output", "\tDriver: module-alsa-card.c\n"
                                  "\tName: alsa_output")
                    .replace("\tName: onionboard_cable", "\tDriver: module-null-sink.c\n"
@@ -193,7 +193,7 @@ def test_pulseaudios_null_sink_gets_the_safer_buffer(server, monkeypatch, caplog
 
 
 def test_no_sound_server_means_no_devices(monkeypatch):
-    from soundboard import engine
+    from soundboard.audio import engine
     from soundboard.linux import audio
     monkeypatch.setattr(audio, "_pactl", lambda *a: "")
     monkeypatch.setattr(audio, "_devices", None)
@@ -210,7 +210,7 @@ def _without(listing: str, name: str) -> str:
 def test_a_device_thats_gone_is_never_opened(server, monkeypatch):
     """The lists were read while it was there; opening it now would land the stream on
     the server's default device (the speakers) instead."""
-    from soundboard import engine
+    from soundboard.audio import engine
     monkeypatch.setattr(server, "_pactl", lambda *a: {
         ("list", "sinks"): _without(SINKS, "onionboard_cable"),
         ("list", "sources"): SOURCES}.get(a, ""))
@@ -225,7 +225,7 @@ def test_a_new_stream_gets_time_to_start(server, monkeypatch):
     wait over, so the cable never carried a sound. A stream still silent after its
     start-up time is reopened as before."""
     import time
-    from soundboard import engine
+    from soundboard.audio import engine
     from soundboard.linux import engine as linux_engine
     clock = [1000.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
@@ -282,7 +282,7 @@ def test_the_mics_rings_cover_the_sound_servers_quantum(server):
     """Windows' 15 ms cushion left a three-read burst under 1 ms to spare (on Fedora
     ~10 gaps a minute in the voice others hear, window or not: the burst found 1411
     frames). The Linux cushion leaves it 10 ms or more."""
-    from soundboard import engine
+    from soundboard.audio import engine
     from soundboard.linux import engine as linux_engine
     gaps, low = _quantum_low(engine.Ring(auto_drift=True))       # Windows' cushion
     assert low - 3 * 480 < 48
@@ -302,7 +302,7 @@ def test_an_unplugged_device_is_let_go_and_taken_back_when_it_returns(server, mo
     it plays on: the watchdog closes it, says the device is gone, and reopens it on
     that device once it's back."""
     import time
-    from soundboard import engine
+    from soundboard.audio import engine
     from soundboard.linux import engine as linux_engine
     answers = {("list", "sinks"): SINKS, ("list", "sources"): SOURCES, ("info",): INFO}
     monkeypatch.setattr(server, "_pactl", lambda *a: answers.get(a, ""))
@@ -387,7 +387,7 @@ def test_the_server_is_asked_only_when_a_device_came_or_went(server, monkeypatch
     time on PulseAudio (WSLg: ALSA underruns at "low" every 2-3 s with the app open).
     With a watcher it's asked once per device event, not every few seconds."""
     import time
-    from soundboard import engine
+    from soundboard.audio import engine
     from soundboard.linux import audio
     from soundboard.linux import engine as linux_engine
 
@@ -437,7 +437,7 @@ BLUETOOTH = """Source #80
 def test_a_bluetooth_headsets_mic_gets_the_call_quality_warning(server, monkeypatch):
     # Linux doesn't call it "Hands-Free": the sound server's name says Bluetooth
     from soundboard.linux import wording
-    from soundboard.ui import mainwindow
+    from soundboard.ui.window import mainwindow
     answers = {("list", "sinks"): SINKS, ("list", "sources"): SOURCES + BLUETOOTH,
                ("info",): INFO}
     monkeypatch.setattr(server, "_pactl", lambda *a: answers.get(a, ""))

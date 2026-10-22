@@ -146,6 +146,16 @@ MODEL_BYTES = {"tiny": 75_500_000, "tiny.en": 75_500_000, "base": 147_400_000,
                "base.en": 147_400_000, "small": 485_800_000, "small.en": 485_800_000}
 
 
+def have_model(name: str) -> bool:
+    """The speech model is on this PC already (looked up without going online)."""
+    try:
+        from faster_whisper.utils import download_model
+        download_model(name, local_files_only=True)
+        return True
+    except Exception:  # noqa: BLE001  (not there, or not whole)
+        return False
+
+
 def fetch_model(name: str, progress) -> str:
     """The speech model's folder, downloaded first when it isn't on this PC yet;
     `progress(done, total)` (bytes) every half second meanwhile. The download's own
@@ -219,13 +229,15 @@ class Translator:
         self.sp = sentencepiece.SentencePieceProcessor(model_file=f"{folder}/sentencepiece.model")
         self.model = ctranslate2.Translator(f"{folder}/model", device=device,
                                             compute_type="int8" if device == "cpu" else "auto")
+        # the app's Use less CPU: one guess per word instead of two
+        self.beams = 1 if os.environ.get("ONIONBOARD_LESS_CPU") == "1" else 2
 
     def __call__(self, text: str) -> str:
         parts = [p for p in self.SENTENCE.split(text.strip()) if p]
         if not parts:
             return ""
         res = self.model.translate_batch([self.sp.encode(p, out_type=str) for p in parts],
-                                         beam_size=2, max_decoding_length=256)
+                                         beam_size=self.beams, max_decoding_length=256)
         # joined by hand: some models' target pieces aren't in the source tokenizer
         out = ["".join(r.hypotheses[0]).replace("▁", " ").strip() for r in res]
         text = ""
@@ -268,6 +280,9 @@ def main(argv=None) -> int:
     ap.add_argument("--device", default="cpu", help="cpu or cuda")
     ap.add_argument("--translate", metavar="FOLDER",
                     help="a downloaded translation model: speak each line in its language")
+    ap.add_argument("--lighter", metavar="MODEL",
+                    help="Use less CPU: this smaller model instead, if it's already on "
+                         "this PC (never downloaded for it)")
     ap.add_argument("--fake", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -307,6 +322,9 @@ def main(argv=None) -> int:
         quit_.start()
 
     def transcribe_loop():
+        if args.lighter and not args.fake and have_model(args.lighter):
+            log.info("Use less CPU: %s in place of %s", args.lighter, args.model)
+            args.model = args.lighter
         link.send(type="status", text=f"loading speech model ({args.model})…")
         try:
             t = FakeTranscriber() if args.fake else WhisperTranscriber(

@@ -13,7 +13,9 @@ import pytest
 from platform_hooks import REAL
 from test_linux_ui import server, window  # noqa: F401 - fixtures
 
-from soundboard import directmic, library, updates
+from soundboard.mic import directmic
+from soundboard.sounds import library
+from soundboard.core import updates
 from soundboard.linux import audio
 from soundboard.linux import directmic as ldm
 
@@ -176,7 +178,7 @@ def test_the_default_mic_is_pinned_so_it_never_follows_onto_ours(pa, monkeypatch
 
 
 def test_the_engine_sends_into_the_mic_as_an_output(pa, monkeypatch):
-    from soundboard import engine
+    from soundboard.audio import engine
     directmic.install(None)
     devs = [audio.Device(100_000, "output", "alsa_output.speakers", "Speakers", 48000, 2),
             audio.Device(100_001, "output", ldm.SINK, ldm.SINK_DESC, 48000, 2)]
@@ -199,7 +201,7 @@ def test_routes_and_first_start_follow_windows(app_dir):
 
 
 def test_the_window_offers_the_mic_and_gives_the_users_mic_back(window, pa):  # noqa: F811
-    from soundboard.ui import mainwindow
+    from soundboard.ui.window import mainwindow
     w, toasts = window
     assert "mic" in [k for _t, k in mainwindow.ROUTE_CHOICES]
     directmic.install(None)
@@ -217,7 +219,7 @@ def test_the_guides_last_page_says_default_not_your_old_mic(window, pa):  # noqa
     """Windows apps keep the user's mic (the effect is on it); on Linux an app pinned
     to that mic by name doesn't hear the sounds: the guide's last page says Default,
     and names no Windows-only mixer (found on Fedora)."""
-    from soundboard.ui import setupwizard
+    from soundboard.ui.setup import setupwizard
     w, _ = window
     directmic.install(None)
     w.cfg.route, w.cfg.mic_device = "mic", "Headset Mic"
@@ -312,7 +314,7 @@ def test_update_now_never_takes_the_windows_update_copy(monkeypatch, with_update
 def test_made_as_the_engine_opens_it_it_takes_the_default(pa, monkeypatch):
     """Set up, then a quit took it away: the next start makes it and it's the default
     again (found on Fedora: it was made, but Default stayed on the real mic)."""
-    from soundboard import engine
+    from soundboard.audio import engine
     directmic.install(None)
     ldm.release()
     assert pa.default == USER_MIC
@@ -336,7 +338,7 @@ def test_the_boards_mic_is_reopened_once_ours_is_the_default(pa, monkeypatch):
     (follow-default-target): the board's mic, opened on the user's mic while that was
     the default, followed onto Onion Board's on Fedora. It's opened again after the
     switch, aimed at the user's mic, which isn't the default any more."""
-    from soundboard import engine
+    from soundboard.audio import engine
     devs = [audio.Device(100_001, "output", ldm.SINK, ldm.SINK_DESC, 48000, 2),
             audio.Device(100_002, "input", USER_MIC, "Headset Mic", 48000, 1)]
     monkeypatch.setattr(audio, "refresh", lambda: devs)

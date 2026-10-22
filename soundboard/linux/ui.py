@@ -18,9 +18,8 @@ from __future__ import annotations
 
 import html
 import logging
-import sys
 
-from soundboard.linux import audio, portal, vcable, x11
+from soundboard.linux import portal, vcable, x11
 
 log = logging.getLogger(__name__)
 
@@ -63,14 +62,14 @@ def _open_held(win, held):
         key = _KEYS.get(n)
         if (e.names.get(key) if key else getattr(e, "tap_name", None)) is None:
             getattr(e, n)(name)
-    win._update_status()
+    win.statusctl._update_status()
 
 
 def describe_action(win, action: str) -> str:
     """A hotkey action as Settings words it ("Stop everything"), a sound as "Play
     <its name>", a category's random pick as "Random from <category>"."""
-    from soundboard.settings import HOTKEY_ACTIONS
-    from soundboard.ui.mainwindow import RANDOM
+    from soundboard.ui.settings.settings import HOTKEY_ACTIONS
+    from soundboard.ui.window.mainwindow import RANDOM
     for _attr, act, label, _desc in HOTKEY_ACTIONS:
         if act == action:
             return label
@@ -83,16 +82,23 @@ def describe_action(win, action: str) -> str:
 
 
 def patch_main_window(cls):
+    """`cls` is MainWindow; the parts it hands to its controllers (devices, the route,
+    the mic, hotkeys) are patched on those."""
+    from soundboard.ui.window.appsetupcontrol import AppSetupControl
+    from soundboard.ui.window.devicecontrol import DeviceControl
+    from soundboard.ui.window.hotkeycontrol import HotkeyControl
+    from soundboard.ui.window.miccontrol import MicControl
+    from soundboard.ui.window.routecontrol import RouteControl
     orig_init = cls.__init__
-    orig_init_devices = cls._init_devices
-    orig_heard_device = cls._heard_device
+    orig_init_devices = DeviceControl._init_devices
+    orig_heard_device = AppSetupControl._heard_device
 
     def __init__(self, *a, **k):
         global _held
         # the desktop's "allow these shortcuts?" list (Wayland portal) in words; set
         # first: the window registers its hotkeys while it's being built
         portal.describe = lambda action, win=self: describe_action(win, action)
-        from soundboard.ui import splash
+        from soundboard.ui.bun import splash
         # the app starting (its splash is up; not a test's window): the outputs open
         # once the window is up, see _init_devices
         starting = splash._splash is not None
@@ -118,8 +124,9 @@ def patch_main_window(cls):
         self.tabs.setTabVisible(ti, False)
         if self.tabs.currentIndex() == ti:   # the last tab used, on Windows
             self.tabs.setCurrentIndex(0)
-        from soundboard import appaudio, voicesdk
-        from soundboard.ui import mainwindow
+        from soundboard.audio import appaudio
+        from soundboard.mic import voicesdk
+        from soundboard.ui.window import mainwindow
         # the game in front's voice engine (linux/voicesdk.py): needs X11 / XWayland
         if getattr(self, "voice_watch", 0) is None and x11.available():
             self.voice_watch = voicesdk.Watcher()
@@ -137,12 +144,12 @@ def patch_main_window(cls):
         browsers on Default do), and the cable's far end if there is one; upstream
         looks at the user's own mic, which carries the sounds only on Windows (here an
         app pinned to it hears the voice alone)."""
-        if self.cfg.route != "mic":
+        if self.mw.cfg.route != "mic":
             return orig_heard_device(self)
-        from soundboard import directmic as dm
-        from soundboard import engine as eng
+        from soundboard.audio import engine as eng
         from soundboard.linux import directmic
-        e = self.engine
+        from soundboard.mic import directmic as dm
+        e = self.mw.engine
         if e.main_stream is None or e.names.get("main") != dm.DEVICE:
             return None
         cables = [eng.virtual_mic_for(o) for o in eng.virtual_outputs()]
@@ -151,60 +158,63 @@ def patch_main_window(cls):
     def _cable_tip(self):
         """Upstream's tip, for Linux: the sounds are in Onion Board's mic (Default),
         not in the user's own mic, so that's where to point the app."""
-        from soundboard import engine as eng
-        from soundboard import voicesdk
+        from soundboard.audio import engine as eng
+        from soundboard.mic import voicesdk
         from soundboard.linux import directmic
-        c = self.cfg
-        watch = getattr(self, "_cable_watch", None)
-        if c.cable_tip_done or self.engine.tap is None or watch is None:
+        mw = self.mw
+        c = mw.cfg
+        watch = getattr(mw, "_cable_watch", None)
+        if c.cable_tip_done or mw.engine.tap is None or watch is None:
             return
         apps = set(voicesdk.VOICE_APPS.values())
-        heard = [h for h in watch.poll(eng.virtual_mic_for(self.engine.tap_name))
+        heard = [h for h in watch.poll(eng.virtual_mic_for(mw.engine.tap_name))
                  if h in apps]
         if heard:
             c.cable_tip_done = True
-            self._save_now()
-            self.toast(f"{heard[0][1]} still uses the virtual cable as its mic. It still "
+            mw._save_now()
+            mw.toast(f"{heard[0][1]} still uses the virtual cable as its mic. It still "
                        "hears you, but you can set its input back to Default (or "
                        f"“{directmic.SOURCE_DESC}”): your sounds are in it now.")
 
     def install_cable(self):
+        mw = self.mw
         if vcable.install():
-            self.refresh_devices()
-            self.toast(f"✓ Made the virtual cable. In Discord or your game, pick "
+            mw.devctl.refresh_devices()
+            mw.toast(f"✓ Made the virtual cable. In Discord or your game, pick "
                        f"“{vcable.SOURCE_DESC}” as the microphone.", "ok")
         else:
-            self.toast(html.escape(FAILED), "warn")
+            mw.toast(html.escape(FAILED), "warn")
 
     def open_windows_mic(self):
-        if self.cfg.route == "mic":   # Onion Board's own mic is the default already
+        mw = self.mw
+        if mw.cfg.route == "mic":   # Onion Board's own mic is the default already
             from soundboard.linux import directmic
             if directmic.ensure():
-                self.toast(f"✓ “{directmic.SOURCE_DESC}” is your default microphone: "
+                mw.toast(f"✓ “{directmic.SOURCE_DESC}” is your default microphone: "
                            "restart the game.", "ok")
             else:
-                self.toast("Couldn't make Onion Board's mic the default. Pick "
+                mw.toast("Couldn't make Onion Board's mic the default. Pick "
                            f"“{directmic.SOURCE_DESC}” as the input in the system's "
                            "Sound settings.", "warn")
             return
         if vcable.make_default_mic():
-            self.toast(f"✓ “{vcable.SOURCE_DESC}” is now your default microphone: restart "
+            mw.toast(f"✓ “{vcable.SOURCE_DESC}” is now your default microphone: restart "
                        "the game. To undo, pick your own mic in the system's Sound "
                        "settings.", "ok")
         else:
-            self.toast("Couldn't change the default microphone. Pick "
+            mw.toast("Couldn't change the default microphone. Pick "
                        f"“{vcable.SOURCE_DESC}” as the input in the system's Sound "
                        "settings.", "warn")
 
     # straight into my mic (linux/directmic.py): Onion Board's mic only exists while
     # the board runs and sends into it; the user's own mic is the default again once
     # it's another route, or the board quits (a crash: the mic's holder shell)
-    orig_set_route = cls.set_route
+    orig_set_route = RouteControl.set_route
     orig_shutdown = cls.shutdown
 
-    def set_route(self, route: str, device: str | None = None):
-        orig_set_route(self, route, device)
-        if self.cfg.route != "mic":
+    def set_route(self, *a, **k):
+        orig_set_route(self, *a, **k)
+        if self.mw.cfg.route != "mic":
             from soundboard.linux import directmic
             directmic.release()
 
@@ -223,7 +233,7 @@ def patch_main_window(cls):
         mic opens at once (it fills its own cushion first)."""
         if _held is None:
             return orig_init_devices(self)
-        e = self.engine
+        e = self.mw.engine
         for n in _OUTPUT_SETTERS:   # this engine's calls only; the class's stay
             setattr(e, n, lambda name, _n=n: _held.append((_n, name)))
         try:
@@ -232,47 +242,41 @@ def patch_main_window(cls):
             for n in _OUTPUT_SETTERS:
                 e.__dict__.pop(n, None)
 
-    orig_hotkeys_failed = cls.on_hotkeys_failed
+    orig_hotkeys_failed = HotkeyControl.on_hotkeys_failed
 
     def on_hotkeys_failed(self, failed: list[str]):
         """Upstream says a failed key is another program's; on Linux the desktop may
         not let apps have hotkeys at all, or only while an X11 window is in front:
         say that instead (the X11-only note once a session)."""
-        why = getattr(self.hotkeys, "why", "")
+        mw = self.mw
+        why = getattr(mw.hotkeys, "why", "")
         words = HOTKEY_WORDS.get(why)
-        if words is None or (why == "x11-only" and getattr(self, "_x11_only_told", False)):
+        if words is None or (why == "x11-only" and getattr(mw, "_x11_only_told", False)):
             return orig_hotkeys_failed(self, failed)
         if why != "x11-only" and not failed:
             return
-        self._x11_only_told = True
-        from soundboard import theme
+        mw._x11_only_told = True
         log.warning("keyboard hotkeys (%s): %s", why, failed)
-        self.status.setText(f"<span style='color:{theme.status('warn')}'>"
-                            f"{html.escape(words)}</span>")
+        mw.say(html.escape(words), "warn", key="hotkey")
 
-    cls.on_hotkeys_failed = on_hotkeys_failed
+    HotkeyControl.on_hotkeys_failed = on_hotkeys_failed
     cls.__init__ = __init__
-    cls._init_devices = _init_devices
-    cls._heard_device = _heard_device
-    cls._cable_tip = _cable_tip
-    cls.set_route = set_route
+    DeviceControl._init_devices = _init_devices
+    AppSetupControl._heard_device = _heard_device
+    MicControl._cable_tip = _cable_tip
+    RouteControl.set_route = set_route
     cls.shutdown = shutdown
-    mw = sys.modules[cls.__module__]
-    # picking a Bluetooth headset's mic warns about call quality: Linux doesn't name
-    # it "Hands-Free", the sound server's name for it says Bluetooth
-    upstream_hands_free = mw.is_hands_free
-    mw.is_hands_free = lambda name: upstream_hands_free(name) or audio.bluetooth_mic(name)
     # upstream starts load_triggers' timer while the window is being built and the
     # splash's pump runs pending events before __init__ sets _shut_down: on a slow
     # PC the timer fired first (AttributeError at every start on the Fedora VM)
     cls._shut_down = False
     # ...and it never asks for attention (triggers brought over from Windows)
     cls._nudge_triggers = lambda self, index: None
-    cls.install_cable = install_cable
-    cls.open_windows_mic = open_windows_mic
-    from soundboard.ui.voicepanel import SpeechPanel
+    MicControl.install_cable = install_cable
+    MicControl.open_windows_mic = open_windows_mic
+    from soundboard.ui.voice.voicepanel import SpeechPanel
     patch_speech_panel(SpeechPanel)
-    from soundboard.ui.overlay import OverlayWindow
+    from soundboard.ui.sounds.overlay import OverlayWindow
     patch_overlay(OverlayWindow)
 
 
@@ -283,8 +287,8 @@ def patch_overlay(cls):
 
     def _screen(self, follow_game: bool):
         from PySide6.QtGui import QGuiApplication
-        from soundboard import winkeys
-        from soundboard.ui import overlay
+        from soundboard.control import winkeys
+        from soundboard.ui.sounds import overlay
         if follow_game and self.ov.s.monitor == overlay.MONITOR_GAME \
                 and QGuiApplication.platformName() == "xcb":
             name, rect = winkeys.foreground_monitor_info()
@@ -294,7 +298,7 @@ def patch_overlay(cls):
         return orig_screen(self, follow_game)
 
     cls._screen = _screen
-    from soundboard.ui.overlay import Overlay
+    from soundboard.ui.sounds.overlay import Overlay
     patch_overlay_preview(Overlay)
 
 
@@ -360,7 +364,7 @@ def patch_setup_wizard(cls):
         if vcable.install():
             self.recheck_cable(rescan=True)
         else:
-            from soundboard.ui.setupwizard import _bad
+            from soundboard.ui.setup.setupwizard import _bad
             self.cable_status.setText(f"<span style='color:{_bad()}'>{html.escape(FAILED)}"
                                       "</span>")
 
@@ -368,7 +372,7 @@ def patch_setup_wizard(cls):
     cls.install_cable = install_cable
     # Windows' RunOnce entry that reopens the guide after the cable's restart: no
     # restart here, and no registry
-    from soundboard.ui import setupwizard
+    from soundboard.ui.setup import setupwizard
     setupwizard.resume_after_restart = lambda on: None
 
 
@@ -395,16 +399,20 @@ def _hide_option(box):
 def patch_settings(cls):
     """Privacy & security: no "Virtual cable download" switch, the app makes its own
     cable and downloads nothing for it. Add-ons & help: no Onion Watch card (there's
-    no Triggers tab on Linux)."""
-    orig_switches = cls._switches_card
+    no Triggers tab on Linux). `cls` is SettingsDialog; its pages get the patches."""
+    from soundboard.ui.settings.addons import AddonsPage
+    from soundboard.ui.settings.keys import KeysPage
+    from soundboard.ui.settings.privacy import PrivacyPage
+    orig_switches = PrivacyPage._switches_card
 
-    def _switches_card(self):
-        card = orig_switches(self)
-        if (box := self.net_boxes.get("setup_downloads")) is not None:
+    def _switches_card(self, *a, **k):
+        card = orig_switches(self, *a, **k)
+        if (box := self.dlg.net_boxes.get("setup_downloads")) is not None:
             _hide_option(box)
         return card
 
-    cls._switches_card = _switches_card
+    PrivacyPage._switches_card = _switches_card
+    cls = AddonsPage
     orig_addons = cls._addons_card
 
     def _addons_card(self):   # Onion Watch: the Triggers tab's, hidden (patch_main_window)
@@ -413,6 +421,7 @@ def patch_settings(cls):
         return card
 
     cls._addons_card = _addons_card
+    cls = KeysPage
     orig_hotkeys = cls._hotkeys
 
     def _hotkeys(self):
@@ -423,7 +432,7 @@ def patch_settings(cls):
         if words:
             from PySide6.QtWidgets import QLabel
 
-            from soundboard import theme
+            from soundboard.ui.kit import theme
             note = QLabel(words)
             note.setObjectName("hotkeyslimit")
             note.setWordWrap(True)

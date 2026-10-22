@@ -4,10 +4,10 @@ import pytest
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QPushButton, QTabWidget, QWidget
 
-from soundboard import theme
+from soundboard.ui.kit import theme
 from soundboard.speech import tts
-from soundboard.ui import icons
-from soundboard.ui.livedot import is_tab_live, live_color, set_tab_live, set_tint
+from soundboard.ui.kit import icons
+from soundboard.ui.window.livedot import is_tab_live, live_color, set_tab_live, set_tint
 
 
 def entries(tabs):
@@ -107,7 +107,7 @@ class FakeEngine:
 @pytest.fixture
 def panel(qapp, monkeypatch):
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
-    from soundboard.ui.voicepanel import VoicePanel
+    from soundboard.ui.voice.voicepanel import VoicePanel
     p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}}, {})
     yield p
     p.shutdown()
@@ -131,7 +131,7 @@ def test_voice_panel_reports_when_it_is_changing_your_voice(panel):
 def test_random_voice_is_a_silly_own_mix(panel):
     import random
 
-    from soundboard.ui.voicefxpanel import CUSTOM
+    from soundboard.ui.voice.voicefxpanel import CUSTOM
     for seed in range(20):
         panel.fx.randomize(random.Random(seed))
         on = {t: r.state() for t, r in panel.fx.rows.items()

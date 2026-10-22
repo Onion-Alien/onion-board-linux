@@ -1,12 +1,12 @@
 """*Enjoying Onion Board?*: when it's due (enjoy.py), what it sends (usage.survey) and
-the bar (ui/enjoycontrol.py)."""
+the bar (ui/window/enjoycontrol.py)."""
 import time
 
 from conftest import own_module
 from test_mainwindow import window  # noqa: F401  (the real MainWindow)
 
-from soundboard import enjoy, usage
-from soundboard.library import Config
+from soundboard.core import enjoy, usage
+from soundboard.sounds.library import Config
 
 DAY = 86400.0
 NOON = time.mktime((2026, 10, 1, 12, 0, 0, 0, 0, -1))
@@ -132,7 +132,7 @@ def test_bar_x_closes_it_for_good(window, monkeypatch):  # noqa: F811
 
 
 def test_box_wraps_grows_and_enter_sends(window, monkeypatch):  # noqa: F811
-    from soundboard.ui import enjoycontrol
+    from soundboard.ui.window import enjoycontrol
     w, sent = window, []
     _ready(w, monkeypatch, sent)
     w.resize(1000, 640)
@@ -155,9 +155,9 @@ def test_box_wraps_grows_and_enter_sends(window, monkeypatch):  # noqa: F811
 def test_bar_waits_for_a_calm_moment(window, monkeypatch):  # noqa: F811
     w, sent = window, []
     _ready(w, monkeypatch, sent)
-    w.tip_bar.show()   # another bar up: wait
+    w.lang_bar.show()   # another bar up: wait
     assert not w.enjoyctl.maybe_show() and w.enjoy_bar.isHidden()
-    w.tip_bar.hide()
+    w.lang_bar.hide()
     w.overlay.is_open = True   # a game up: wait
     try:
         assert not w.enjoyctl.maybe_show()

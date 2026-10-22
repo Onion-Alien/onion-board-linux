@@ -6,8 +6,8 @@ and an icon button there. No tooltip that only says "Open folder": the picture s
 it; one that adds something (the crash report's) leads with the name."""
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from soundboard.ui import panel
-from soundboard.settings import SettingsDialog
+from soundboard.ui.kit import panel
+from soundboard.ui.settings.settings import SettingsDialog
 from test_mainwindow import window  # noqa: F401 - the real window, offscreen
 
 
@@ -39,7 +39,7 @@ def test_settings_videos_folder_is_an_icon_button(window):  # noqa: F811
 
 
 def test_addons_folder_is_an_icon_button(qapp):
-    from soundboard.ui.voicepanel import ModulesList
+    from soundboard.ui.voice.voicepanel import ModulesList
     listed = ModulesList()
     folder = [b for b in listed.findChildren(QPushButton)
               if b.objectName() == "iconbutton"]
@@ -49,8 +49,8 @@ def test_addons_folder_is_an_icon_button(qapp):
 
 
 def test_crash_report_folder_is_an_icon_button(qapp):
-    from soundboard import applog
-    from soundboard.ui import crashdialog
+    from soundboard.core import applog
+    from soundboard.ui.kit import crashdialog
     dlg = crashdialog.CrashDialog(applog.Report(title="ValueError: x", text="BODY"), None)
     _assert_icon_only_folder(dlg.folder_btn, more=True)
     dlg.close()
@@ -66,16 +66,21 @@ def _assert_reset(btn: QPushButton):
 
 
 def test_resets_are_one_family(window):  # noqa: F811
-    from soundboard.ui.voicepanel import EffectRow
+    from soundboard.ui.voice.voicepanel import EffectRow
     _assert_reset(panel.reset_button("Back to how it was"))
     pop = window.speed_btn.pop
     resets = [b for b in pop.findChildren(QPushButton) if b.text() == "Reset"]
     assert len(resets) == 1
-    _assert_reset(resets[0])
+    # Live controls has a larger Reset target than the inline effect links.
+    live_reset = resets[0]
+    assert live_reset.objectName() == "liveReset"
+    assert live_reset.minimumWidth() >= 96 and live_reset.minimumHeight() >= 36
+    assert not live_reset.icon().isNull()
+    assert live_reset.toolTip()
     rows = window.voice.fx.findChildren(EffectRow) or window.voice.findChildren(EffectRow)
     assert rows
     _assert_reset(rows[0].btn_reset)
-    from soundboard.ui.dialogs import EditDialog
+    from soundboard.ui.sounds.dialogs import EditDialog
     d = EditDialog(window.meta("s1"), window.hotkeys, window.playctl.preview, window, tab="effects")
     resets = [b for b in d.findChildren(QPushButton) if b.text() == "Reset"]
     assert resets

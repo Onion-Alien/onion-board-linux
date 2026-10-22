@@ -18,22 +18,57 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import shutil
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from soundboard import library, net
-from soundboard.modules import ModuleInfo
+from soundboard.sounds import library
+from soundboard.online import net
+from soundboard.addons.modules import ModuleInfo
 from soundboard.speech.customvoices import VoiceSet
 from soundboard.speech.service import ServiceHost
 from soundboard.speech.tts import Speaker
+from soundboard import voicefx
 from soundboard.voicefx import VoiceChain
 
 if TYPE_CHECKING:
     from soundboard.speech.aivoice import AiVoiceController
 
 log = logging.getLogger(__name__)
+
+
+def speech_model_dirs() -> list[Path]:
+    """The speech recognition models the live voice downloaded: faster-whisper's own
+    (core.backup.SPEECH_MODELS), in the Hugging Face cache. Only those folders, never
+    the rest of the cache (other programs share it)."""
+    from soundboard.core.backup import SPEECH_MODELS
+    hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
+        os.environ.get("HF_HOME") or os.path.join(Path.home(), ".cache", "huggingface"),
+        "hub")
+    dirs = (Path(hub) / f"models--Systran--faster-whisper-{m}" for m in SPEECH_MODELS)
+    return [d for d in dirs if d.exists()]
+
+
+def remove_recognition(module: ModuleInfo | None, langs: Sequence[ModuleInfo]) -> bool:
+    """Take speech recognition back off this PC: the live-voice add-on's Python
+    environment, its speech models and every downloaded translation. The add-on stays
+    (it comes with the app), so Install speech recognition gets it all back. Returns
+    whether everything went. Raises ModuleError when the environment can't be moved."""
+    from soundboard.addons import modules as mods
+    from soundboard.speech import translation
+    if module is not None:
+        mods.remove_env(module)
+    for m in langs:
+        translation.remove(m)
+    for d in speech_model_dirs():
+        shutil.rmtree(d, ignore_errors=True)
+    return ((module is None or not (module.path / ".venv").exists())
+            and not speech_model_dirs()
+            and not any(translation.model_dir(m).exists() for m in langs))
 
 TTS_SID = "tts"
 NO_OUTPUT = "No audio device is open, pick one in Setup"
@@ -60,6 +95,32 @@ def clean_settings(raw) -> dict:
         else:
             out[k] = min(max(round(v) if k == "rate" else float(v), lo), hi)
     return out
+
+
+def helper_env(env: dict[str, str]) -> dict[str, str]:
+    """The speech helper's maths threads (CTranslate2's OpenMP) sleep as soon as a
+    sentence is done instead of spinning for ~200 ms: speech comes in bursts, and the
+    spinning was a third of its CPU (on a slower PC 123 -> 86 % of a core, the
+    sentences ~0.05 s slower). With Use less CPU, two threads instead of one per core,
+    and ONIONBOARD_LESS_CPU=1 (it translates with one guess instead of two; an older
+    helper doesn't know it and carries on as before)."""
+    env = {**env, "OMP_WAIT_POLICY": "PASSIVE", "KMP_BLOCKTIME": "0"}
+    if voicefx.light():
+        env["OMP_NUM_THREADS"] = "2"
+        env["ONIONBOARD_LESS_CPU"] = "1"
+    return env
+
+
+# Use less CPU: the next smaller recognition model, used only when it's downloaded
+# already (the helper looks; --lighter). The Languages card's "small" (any language)
+# takes ~1.3 s a line on a CPU, "base" ~0.4 s but hears other languages a little worse.
+LIGHTER = {"base.en": "tiny.en", "small": "base"}
+
+
+def lighter_args(model: str) -> list[str]:
+    """["--lighter", <smaller model>] for the helper with Use less CPU on, else []."""
+    small = LIGHTER.get(model)
+    return ["--lighter", small] if small and voicefx.light() else []
 
 
 class SpeechController:
@@ -97,7 +158,7 @@ class SpeechController:
             raise RuntimeError("this voice can't read that text")
         if (self.voice_fx or self.fx_always) and self.chain.enabled:
             mono = self.chain.render(mono, rate)
-        from soundboard.engine import resample
+        from soundboard.audio.engine import resample
         mono = resample(np.asarray(mono, np.float32), rate, library.SR)
         return np.ascontiguousarray(np.repeat(mono[:, None], 2, axis=1), np.float32)
 
@@ -127,7 +188,7 @@ class SpeechController:
                    replace: bool | None = None):
         """`replace`: mute your real voice (None: the mute_real_voice setting)."""
         self.stop_live()
-        from soundboard import netlog
+        from soundboard.online import netlog
         netlog.cause("voices", f"You started live voice ({module.name}): it may fetch "
                                "its speech model")
         holder: list[ServiceHost] = []
@@ -137,7 +198,7 @@ class SpeechController:
                            name=module.id,
                            # its speech model download goes through the relay as
                            # "voices"; switched off, it uses only the model it has
-                           env=net.child_env("voices"))
+                           env=helper_env(net.child_env("voices")))
         holder.append(host)
         self._ready = False
         self.host = host        # before start(): its first events must not look stale

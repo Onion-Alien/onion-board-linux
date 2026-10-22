@@ -1,4 +1,4 @@
-"""Putting Discord back the way you talk on quit (soundboard.discordtalk): LevelDB's log
+"""Putting Discord back the way you talk on quit (soundboard.mic.discordtalk): LevelDB's log
 format, the write into a fake Discord folder (never the real one: conftest), what's put
 back and when nothing is touched, and the board remembering how you talk."""
 import json
@@ -6,8 +6,8 @@ import struct
 
 import pytest
 
-from soundboard import discordcfg as dc
-from soundboard import discordtalk as dt
+from soundboard.mic import discordcfg as dc
+from soundboard.mic import discordtalk as dt
 from test_mainwindow import window  # noqa: F401 - the real window, offscreen
 
 SOUND = {"activeInputProfile": "CUSTOM", "noiseCancellation": False,
@@ -164,3 +164,111 @@ def test_quitting_hands_an_open_discord_to_the_helper(window, monkeypatch):  # n
     window.cfg.discord_restore = True
     window.alertctl.discord_quit()
     assert started == [["discord"]]
+
+
+def test_put_back_by_hand_also_does_a_half_set_discord(tmp_path):
+    """the Mic effect card's Put Discord back: quitting leaves a Discord with some clean-up
+    on alone, the button puts the rest back too."""
+    assert not dt.installed()
+    half = dict(SOUND, noiseCancellation=True)
+    make_db(half)
+    assert dt.installed()
+    assert dt.to_restore({}) == ["discord"]
+    dt.restore({}, tmp_path / "bk", running=set())
+    assert not settings().echo                         # on quit: left alone
+    assert dt.restore({}, tmp_path / "bk", running=set(), only={"discord"}, always=True) == []
+    s = settings()
+    assert s.krisp and s.echo and s.agc
+    assert dt.to_restore({}) == []                     # nothing left to put back
+
+
+def test_put_back_waits_for_an_open_discord_to_close(window, monkeypatch, tmp_path):  # noqa: F811
+    """Discord open: the card leaves it to the window, which puts it back once Discord's
+    gone and says so."""
+    from soundboard.ui.setup.audiorecovery import RecoveryCard
+    toasts = []
+    monkeypatch.setattr(window, "toast", lambda text, kind="", *a, **k: toasts.append(text))
+    card = RecoveryCard(window)
+    card._discord_back(["discord"], ["discord"])
+    assert window.alertctl.discord_pending == {"discord"}
+    assert "Close Discord" in toasts[-1]
+    window.alertctl._on_discord(([], None, {}, ["discord"]))
+    assert window.alertctl.discord_pending == set()
+    assert "back the way you talk" in toasts[-1]
+    card._discord_back([], [])
+    assert "already" in toasts[-1]
+    card.deleteLater()
+
+
+def test_set_up_window_puts_discord_back_too(window, monkeypatch):  # noqa: F811
+    """The "set up for your sounds" window shows the Mic effect card's Put Discord back
+    row, and its button really does it (it used to be a picture of the button)."""
+    import time
+    from PySide6.QtWidgets import QApplication
+    from soundboard.ui.setup.chatguide import DiscordFixed
+    toasts, asked = [], []
+    monkeypatch.setattr(window, "toast", lambda text, kind="", *a, **k: toasts.append(text))
+    monkeypatch.setattr(dt, "to_restore", lambda saved: ["discord"])
+    monkeypatch.setattr(dt, "restore", lambda saved, root, **k: asked.append(k) or [])
+    box = DiscordFixed(window, "Discord", [("Echo Cancellation", "On", "Off")], False,
+                       mw=window)
+    assert not box.back.button.isHidden()
+    box.back.button.click()
+    end = time.monotonic() + 5
+    while not toasts and time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    assert asked and asked[0]["only"] == {"discord"} and asked[0]["always"]
+    assert "back the way you talk" in toasts[-1]
+    assert box.result() == DiscordFixed.DialogCode.Accepted   # its news is old now
+    box.deleteLater()
+
+
+# ---------------------------------------------------------------- setting it up for sounds
+
+TALK = {"activeInputProfile": "CUSTOM", "noiseCancellation": True, "echoCancellation": True,
+        "automaticGainControl": True, "bypassSystemInputProcessing": False,
+        "mode": "VOICE_ACTIVITY", "inputDeviceId": "default",
+        "modeOptions": {"vadUseKrisp": True, "autoThreshold": True, "threshold": -50}}
+
+
+def test_set_up_saves_how_you_talk_then_clears_what_chops_sounds(tmp_path):
+    """Discord set for talking: the talking settings are handed back to be saved,
+    then every clean-up that chops sounds goes off; the rest (the mic, the
+    threshold) stays, and a copy of the folder is kept first."""
+    make_db(TALK)
+    res = dt.set_up({}, tmp_path / "bk", on_mic=True, running=set())
+    assert [n for n, _b, _a in res["done"]] == ["Discord"]
+    assert res["talk"]["discord"]["noiseCancellation"] is True   # how they talk, saved
+    s = settings()
+    assert not s.problems(True) and s.profile == "CUSTOM"
+    store = dt.read_store("discord")
+    assert store["default"]["inputDeviceId"] == "default"
+    assert store["default"]["modeOptions"]["threshold"] == -50
+    assert list((tmp_path / "bk" / "discord").iterdir())
+    # ...and putting it back gives the talking settings again (the Mic effect card)
+    dt.restore(res["talk"], tmp_path / "bk", running=set(), always=True)
+    assert dt.talking(settings())
+
+
+def test_set_up_keeps_talking_settings_already_saved(tmp_path):
+    make_db(TALK)
+    res = dt.set_up({"discord": {"echoCancellation": True}}, tmp_path / "bk", on_mic=True,
+                    running=set())
+    assert res["talk"] == {} and res["done"]
+
+
+def test_set_up_leaves_a_right_discord_alone(tmp_path):
+    f = make_db(SOUND)
+    before = (f / "000003.log").read_bytes()
+    res = dt.set_up({}, tmp_path / "bk", on_mic=True, running=set())
+    assert res["done"] == [] and res["running"] == []
+    assert (f / "000003.log").read_bytes() == before
+
+
+def test_set_up_never_writes_into_a_running_discord(tmp_path):
+    f = make_db(TALK)
+    before = (f / "000003.log").read_bytes()
+    res = dt.set_up({}, tmp_path / "bk", on_mic=True, running={"discord"})
+    assert res["running"] == ["discord"] and res["done"] == []
+    assert (f / "000003.log").read_bytes() == before

@@ -1,4 +1,4 @@
-"""Linux side of soundboard.soundux: Soundux for Linux saves its hotkeys as X key
+"""Linux side of soundboard.otherboards.soundux: Soundux for Linux saves its hotkeys as X key
 codes (what its X input listener saw), not Windows virtual-key codes. A config it
 wrote (linux/otherboards.py tells: its sound paths are Linux ones) has them turned
 into Windows codes first; one copied over from Windows is read as it is."""
@@ -11,7 +11,7 @@ from soundboard.linux.otherboards import x_keycodes
 
 __all__ = ["hotkey"]
 
-_upstream_hotkey = sys.modules["soundboard.soundux"].hotkey   # this runs at its end
+_upstream_hotkey = sys.modules["soundboard.otherboards.soundux"].hotkey   # this runs at its end
 
 
 def _vk(code) -> int:

@@ -6,8 +6,8 @@ import time
 
 import pytest
 
-from soundboard import appaudio
-from soundboard import engine as eng
+from soundboard.audio import appaudio
+from soundboard.audio import engine as eng
 from conftest import devices_done, said
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
@@ -67,6 +67,38 @@ def test_the_cable_as_windows_default_isnt_followed(window, monkeypatch):
     assert window.cfg.mon_device == OUTS[1]
 
 
+def test_a_pulled_out_headset_leaves_the_headphones_box(window, monkeypatch):
+    """Windows' default goes back to the speakers when the headset is pulled out; PortAudio's
+    list (from the last scan) still had it, so the box offered a device that's gone."""
+    devs = eng.list_devices("output")
+    windows_default(monkeypatch, "Headphones (Gaming Headset)")
+    window.devctl._follow_default_output()
+    devices_done(window)
+    scans = []
+
+    def rescan():
+        scans.append(1)
+        devs[:] = [d for d in devs if d["name"] != OUTS[0]]
+        return True
+    monkeypatch.setattr(eng, "rescan", rescan)
+    monkeypatch.setattr(appaudio, "endpoint_names", lambda kind: set(OUTS[1:]))   # unplugged
+    windows_default(monkeypatch, "Speakers (Realtek Audio)")
+    window.devctl._follow_default_output()
+    devices_done(window)
+    assert scans and window.cfg.mon_device == OUTS[1]
+    assert window.cb_mon.findData(OUTS[0]) == -1
+    # Windows' default switched by hand, the headset still plugged in: no re-scan
+    scans.clear()
+    devs[:] = [{"index": i, "name": n} for i, n in enumerate(OUTS)]
+    monkeypatch.setattr(appaudio, "endpoint_names", lambda kind: set(OUTS))
+    windows_default(monkeypatch, "Headphones (Gaming Headset)")
+    window.devctl._follow_default_output()
+    windows_default(monkeypatch, "Speakers (Realtek Audio)")
+    window.devctl._follow_default_output()
+    devices_done(window)
+    assert not scans
+
+
 def test_the_default_when_the_app_starts(window, monkeypatch):
     window.cfg.mon_device = OUTS[0]
     window._default_out = "Speakers (Realtek Audio)"   # changed while the app was closed
@@ -77,7 +109,7 @@ def test_the_default_when_the_app_starts(window, monkeypatch):
 def test_a_listed_device_that_wont_open_gets_a_rescan_with_backoff(window, monkeypatch, qapp):
     """Plugged in after the app started, or its format changed in Windows: PortAudio's
     old list can't open it, however often the engine retries."""
-    from soundboard.ui import devicecontrol
+    from soundboard.ui.window import devicecontrol
     from test_idle_cpu import recover
     scans = []
     monkeypatch.setattr(window.devctl, "_refresh_off_ui",
@@ -105,18 +137,17 @@ def test_a_listed_device_that_wont_open_gets_a_rescan_with_backoff(window, monke
     assert window.devctl._recover_n == 0
 
 
-def test_picking_a_bluetooth_hands_free_mic_warns_about_call_quality(window, monkeypatch):
-    from soundboard.ui import routecontrol
+def test_picking_a_bluetooth_hands_free_mic_just_uses_it(window, monkeypatch):
+    """Earbuds picked as the mic are used like any mic: no warning about call quality
+    (people with earbuds know) or about Windows' effects."""
     monkeypatch.setattr(eng.Engine, "set_mic_device", lambda self, n: None)
-    assert routecontrol.is_hands_free("Headset (WH-1000XM4 Hands-Free AG Audio)")
-    assert not routecontrol.is_hands_free("Microphone (USB Mic)")
     cb = window.cb_mic
     cb.addItem("Headset (WH-1000XM4 Hands-Free AG Audio)",
                "Headset (WH-1000XM4 Hands-Free AG Audio)")
     cb.setCurrentIndex(cb.count() - 1)
     window.routectl.on_device(cb, "mic_device")
     devices_done(window)
-    assert "phone-call mic" in said(window)
+    assert "phone-call" not in said(window) and "Bluetooth" not in said(window)
 
 
 def test_a_pick_waits_its_turn_while_a_driver_is_stuck(window, monkeypatch, qapp):
@@ -146,7 +177,7 @@ def test_rescan_runs_on_the_device_thread(window, monkeypatch, qapp):
     from PySide6.QtWidgets import QPushButton
 
     from conftest import process_events
-    from soundboard.ui import busy
+    from soundboard.ui.kit import busy
     devices_done(window)
     stuck, threads = threading.Event(), []
 

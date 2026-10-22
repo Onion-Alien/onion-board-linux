@@ -1,6 +1,7 @@
-"""The red "didn't work" card (ui/oops.py) and the places that show it."""
+"""The red "didn't work" card (ui/kit/oops.py) and the places that show it."""
 from conftest import process_events
-from soundboard.ui import oops
+from soundboard.ui.kit import oops
+from test_mainwindow import window  # noqa: F401  (the real MainWindow fixture)
 
 
 def test_the_card_says_what_and_what_to_do(qapp):
@@ -48,8 +49,8 @@ def test_bun_goes_when_theres_no_room(qapp):
 def test_a_failed_search_shows_the_red_card_and_try_again_runs_it(qapp, monkeypatch):
     """The search can't get through: the red card says why, Try again searches the same
     words once more, and the results take its place."""
-    from soundboard import ytdl
-    from soundboard.ui.ytsearch import SearchResults
+    from soundboard.online import ytdl
+    from soundboard.ui.sounds.ytsearch import SearchResults
     calls = []
 
     def search(query, count=20, source="youtube", direct=False, start=1):
@@ -72,8 +73,8 @@ def test_a_failed_search_shows_the_red_card_and_try_again_runs_it(qapp, monkeypa
 def test_a_site_thats_down_gets_no_restart_the_app_advice(qapp, monkeypatch):
     """The site answered 5xx: waiting fixes that, closing Onion Board doesn't, so the
     card says only the site's trouble and Try again (no "close and open it again")."""
-    from soundboard import ytdl
-    from soundboard.ui.ytsearch import SearchResults
+    from soundboard.online import ytdl
+    from soundboard.ui.sounds.ytsearch import SearchResults
     calls = []
 
     def search(query, count=20, source="youtube", direct=False, start=1):
@@ -96,7 +97,7 @@ def test_a_site_thats_down_gets_no_restart_the_app_advice(qapp, monkeypatch):
 
 def test_the_voice_strip_shows_while_the_voice_cant_work():
     """Logic only: problem() says why the voice that's on can't work, "" when it can."""
-    from soundboard.ui.voicepanel import VoicePanel
+    from soundboard.ui.voice.voicepanel import VoicePanel
 
     class Fake:
         def __init__(self):
@@ -120,3 +121,28 @@ def test_the_voice_strip_shows_while_the_voice_cant_work():
     assert VoicePanel.problem(f).startswith("No mic is open")
     f.on = False
     assert VoicePanel.problem(f) == ""
+
+
+
+def test_a_narrow_short_store_card_never_squeezes_its_words(window, qapp,  # noqa: F811
+                                                            monkeypatch):
+    """The Store tab narrow and short: Bun steps out, and the words keep the lines
+    they wrap to (they were drawn on top of each other); with the room back, Bun too."""
+    from soundboard.online import store
+
+    def down(*_a, **_k):
+        raise store.StoreError("Couldn't reach the sound store.")
+    monkeypatch.setattr(store, "_request", down)
+    w = window
+    w.show()
+    w.tabs.setCurrentWidget(w.store)
+    w.store._problem("Couldn't open the store",
+                     "Couldn't reach the sound store. Check your internet and try again.")
+    card = w.store.oops
+    for height, bun in ((640, True), (470, False)):
+        w.resize(440, height)
+        process_events(qapp, lambda: False, 0.3)
+        assert w.store.stack.currentWidget() is w.store.oops_page
+        for label in (card.title, card.line, card.what):
+            assert label.height() >= label.heightForWidth(label.width()), (height, label.text())
+        assert card.bun.isVisibleTo(card) == bun

@@ -1,11 +1,11 @@
-"""Set up for the app you're using (soundboard.appsetup): the rules, and the bar in the
+"""Set up for the app you're using (soundboard.mic.appsetup): the rules, and the bar in the
 real MainWindow (offscreen). Nothing is really listened to: the detectors are stubs."""
 import pytest
 
-from soundboard import appsetup, profiles
-from soundboard.library import Config
-from soundboard.settings import SettingsDialog
-from soundboard.ui import toast
+from soundboard.mic import appsetup, profiles
+from soundboard.sounds.library import Config
+from soundboard.ui.settings.settings import SettingsDialog
+from soundboard.ui.kit import toast
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
 DISCORD = appsetup.Seen("discord.exe", "Discord", profiles.VOICE.key)
@@ -15,7 +15,7 @@ ZOOM = appsetup.Seen("zoom.exe", "Zoom", profiles.VOICE.key)
 
 @pytest.fixture
 def window(main_window, monkeypatch):  # noqa: F811
-    from soundboard import engine as eng
+    from soundboard.audio import engine as eng
     monkeypatch.setattr(eng, "virtual_mic_for", lambda name: "CABLE Output (fake)")
     main_window.cfg.setup_done = True
     main_window.voice_watch = None
@@ -196,7 +196,7 @@ def test_the_voice_poll_feeds_it(window):
 
 def _discord_warning():
     """Discord's Advanced Voice Activity: a problem the urgent bar names (VAD)."""
-    from soundboard import discordcfg
+    from soundboard.mic import discordcfg
     return [discordcfg.parse({"default": {
         "activeInputProfile": "CUSTOM", "noiseCancellation": False,
         "echoCancellation": False, "automaticGainControl": False,
@@ -206,7 +206,7 @@ def _discord_warning():
 def test_the_offer_stands_down_while_the_discord_warning_shows(window, monkeypatch):
     """The warning (urgent bar) and 'Set up for it?' (setup bar) come from the same
     running Discord: show one, never both."""
-    from soundboard.ui import chatguide
+    from soundboard.ui.setup import chatguide
     monkeypatch.setattr(chatguide, "on_mic", lambda mw: True)
     window.cfg.dest = {"simple": "clean", "mode": "off"}
     window.alertctl._on_discord((_discord_warning(), ("sig",)))
@@ -217,7 +217,7 @@ def test_the_offer_stands_down_while_the_discord_warning_shows(window, monkeypat
 
 
 def test_the_discord_warning_takes_the_offer_down(window, monkeypatch):
-    from soundboard.ui import chatguide
+    from soundboard.ui.setup import chatguide
     monkeypatch.setattr(chatguide, "on_mic", lambda mw: True)
     window.cfg.dest = {"simple": "clean", "mode": "off"}
     hear(window, ("discord.exe", "discord", "Discord"))

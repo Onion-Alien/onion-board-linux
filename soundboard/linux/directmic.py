@@ -1,4 +1,4 @@
-"""Linux side of soundboard.directmic: "Straight into my mic" without a plug-in.
+"""Linux side of soundboard.mic.directmic: "Straight into my mic" without a plug-in.
 
 On Windows it's a capture effect (an APO DLL) put on the real mic with an admin
 prompt. Linux needs no hook in the mic's own path: the board makes a microphone of
@@ -257,7 +257,7 @@ def release():
 # ------------------------------------------------------------------ upstream's API
 def forget_status():
     """Upstream's (its 2 s cache), and what the sound server said last."""
-    sys.modules["soundboard.directmic"]._status_cache.clear()
+    sys.modules["soundboard.mic.directmic"]._status_cache.clear()
     _seen.update(at=None)
 
 

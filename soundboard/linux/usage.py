@@ -1,4 +1,4 @@
-"""Linux side of soundboard.usage: the same anonymous count, told apart from Windows.
+"""Linux side of soundboard.core.usage: the same anonymous count, told apart from Windows.
 
 The daily "still here" goes to /app/linux/<version> (titled "Onion Board <version>
 (Linux)") instead of /app/<version>, and each event gets /linux on the end
@@ -8,7 +8,7 @@ more sent. There's no installer on Linux, so no "Count me in" box: it's on unles
 switched off there, like a new Windows install with the box left ticked."""
 from __future__ import annotations
 
-from soundboard import usage as _usage
+from soundboard.core import usage as _usage
 
 __all__ = ["hits"]
 

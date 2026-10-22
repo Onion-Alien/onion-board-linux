@@ -18,8 +18,10 @@ import pytest
 
 from conftest import process_events
 from fakeproxy import Socks5, no_leaks
-from soundboard import modules, net, updates
-from soundboard.engine import SR
+from soundboard.addons import modules
+from soundboard.online import net
+from soundboard.core import updates
+from soundboard.audio.engine import SR
 from test_net_leaks import REAL_GET, REAL_OPEN, NAMES, Sites
 from test_radio import wav_bytes
 
@@ -63,7 +65,7 @@ def reachable(sites, mode, name, path):
 # ---------------------------------------------------------------- each feature, off
 
 def try_sounds_web(sites, mode, monkeypatch):
-    from soundboard import ytdl
+    from soundboard.online import ytdl
     monkeypatch.setattr(ytdl, "MYINSTANTS", url(sites, mode, "myinstants", "").rstrip("/"))
     with pytest.raises(ytdl.SwitchedOff, match="sounds online is switched off"):
         ytdl.search("bruh", source="myinstants")
@@ -74,7 +76,7 @@ def try_sounds_web(sites, mode, monkeypatch):
 
 
 def try_ytdlp_update(sites, mode, monkeypatch):
-    from soundboard import ytdl
+    from soundboard.online import ytdl
     with pytest.raises(ytdl.SwitchedOff, match="yt-dlp"):
         ytdl.update()
     with pytest.raises(ytdl.SwitchedOff, match="yt-dlp"):
@@ -94,7 +96,7 @@ def try_app_update(sites, mode, monkeypatch):
 
 
 def try_addons(sites, mode, monkeypatch):
-    from soundboard import watchaddon
+    from soundboard.addons import watchaddon
     monkeypatch.setattr(watchaddon, "API", url(sites, mode, "api.github", "/watch/latest"))
     monkeypatch.setattr(watchaddon, "installed", lambda dirs=None: types.SimpleNamespace(
         version="0.1.0"))
@@ -164,7 +166,7 @@ def test_a_switched_off_feature_makes_no_connection(feature, mode, sites, socks,
 @pytest.mark.parametrize("mode", MODES)
 def test_a_switched_off_site_is_refused_and_the_others_still_search(mode, sites, socks,
                                                                      monkeypatch, app_dir):
-    from soundboard import ytdl
+    from soundboard.online import ytdl
     net.configure(mode, socks.url())
     net.configure_features(["sounds_web.youtube", "sounds_web.other"])
     with no_leaks(monkeypatch) as leaks:
@@ -182,7 +184,7 @@ def test_a_switched_off_site_is_refused_and_the_others_still_search(mode, sites,
 
 
 def test_setup_downloads_off_never_starts_the_cable_installer(monkeypatch):
-    from soundboard.ui import setupwizard
+    from soundboard.ui.setup import setupwizard
     net.configure_features(["setup_downloads"])
     monkeypatch.setattr(setupwizard.subprocess, "Popen", lambda *a, **k: pytest.fail("ran"))
     told = []
@@ -282,7 +284,7 @@ def test_qt_in_direct_mode_goes_nowhere_while_its_feature_is_off(feature, qapp, 
 
 
 def play(qapp, u, timeout=15):
-    from soundboard.radio import RadioPlayer, Station
+    from soundboard.online.radio import RadioPlayer, Station
     p = RadioPlayer()
     chunks, errors = [], []
     p.audio.connect(chunks.append)
@@ -358,7 +360,7 @@ def test_a_station_redirecting_to_this_pc_is_refused(mode, qapp, sites, socks, l
 
 
 def test_the_radio_directory_asks_nobody_while_off(qapp, sites, tmp_path):
-    from soundboard.radio import RadioDirectory
+    from soundboard.online.radio import RadioDirectory
     net.configure_features(["radio"])
     d = RadioDirectory(tmp_path, bases=(f"http://radio.test:{sites.port}",))
     failed = []
@@ -437,7 +439,7 @@ def test_the_live_voice_helper_gets_the_voices_login(off, monkeypatch, tmp_path)
 
 
 def test_saved_switches_survive_load_and_unknown_keys_are_kept(app_dir):
-    from soundboard.library import Config
+    from soundboard.sounds.library import Config
     cfg = Config()
     cfg.net_off = ["radio", "a-newer-versions-switch"]
     cfg.net_offline = True

@@ -1,10 +1,10 @@
-"""Bun mode (soundboard/ui/bunmode.py): the mini player as a floating Bun."""
+"""Bun mode (soundboard/ui/bun/bunmode.py): the mini player as a floating Bun."""
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent, QWheelEvent
 
-from soundboard.ui import bunmode
-from soundboard.ui.fitcontrol import MINI_SIZE
+from soundboard.ui.bun import bunmode
+from soundboard.ui.window.fitcontrol import MINI_SIZE
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
 
@@ -108,6 +108,20 @@ def test_bun_keeps_his_size_and_stays_on_screen(window, qapp):
     window.cfg.bun["pos"] = [-99999, -99999]   # a monitor that's gone
     bun.present()
     assert bun.bun_h == 180 and bun._on_a_screen(bun.pos())
+
+
+def test_bun_lands_centred_on_the_window_he_came_from(window, qapp):
+    """Even after he was dragged somewhere else last time: right where the window was."""
+    _mini(window)
+    room = window.screen().availableGeometry()
+    window.move(room.center() - window.rect().center() + QPoint(30, -20))   # off the middle
+    qapp.processEvents()
+    window.cfg.bun["pos"] = [0, 0]
+    was = window.frameGeometry().center()
+    window.bunctl.enter_bun_mode()
+    bun = window.bunctl.bun_mode
+    body = bun._bun_rect().translated(bun.pos()).center()
+    assert abs(body.x() - was.x()) <= 1 and abs(body.y() - was.y()) <= 1
 
 
 def test_hover_shows_the_buttons_and_paints_the_grip(window, qapp):
@@ -232,7 +246,7 @@ def test_tray_item_brings_the_window_back_while_bun_is_up(window, qapp):
     window.tabs.setCurrentWidget(window.sounds_page)   # the mini player's pads
     window.current = None                                # nothing loaded to play
     window.mini_bun.setFocus(Qt.FocusReason.MouseFocusReason)
-    QTest.keyClick(window.mini_bun, Qt.Key.Key_Space)    # Space: not a press of Bun's
+    QTest.keyClick(window.windowHandle(), Qt.Key.Key_Space)   # Space: not a press of Bun's
     assert not window.bunctl.bun_up() and window.isVisible()
     window.bunctl.tray_bun()                             # Bun not up: turns into him
     assert window.bunctl.bun_up()
@@ -269,9 +283,9 @@ def test_mascots_on_screen_dance_to_the_radio(qapp):
 
     import numpy as np
 
-    from soundboard.groove import SR, Groove
-    from soundboard.ui.bunnywidget import BunnyWidget
-    from soundboard.ui.tickcontrol import TickControl
+    from soundboard.audio.groove import SR, Groove
+    from soundboard.ui.bun.bunnywidget import BunnyWidget
+    from soundboard.ui.window.tickcontrol import TickControl
     on = [True]
     eng = SimpleNamespace(radio_tap=None)
     mw = SimpleNamespace(engine=eng, radio=SimpleNamespace(is_active=lambda: on[0]),
@@ -308,3 +322,13 @@ def test_settings_asked_for_from_bun_bring_the_window_back(window, qapp):
     window.setctl.open_settings("appearance")
     assert window.isVisible() and not window.bunctl.bun_up()
     assert window._content.currentWidget() is window.setctl._settings_dlg
+
+
+def test_buttons_sit_close_under_his_feet(window, qapp):
+    window.bunctl.enter_bun_mode()
+    bun = window.bunctl.bun_mode
+    for h in (130, 220):
+        bun.set_size(h)
+        feet = bun._bun_rect().bottom()
+        gap = bun.icons.y() + bun.b_play.y() - feet
+        assert 0 < gap <= round(h * 0.1) + 6, (h, gap)   # (it was 25 px at 130)

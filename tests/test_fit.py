@@ -1,9 +1,9 @@
-"""Dialogs grow to fit their wrapped text (ui/fit.py) instead of clipping it."""
+"""Dialogs grow to fit their wrapped text (ui/kit/fit.py) instead of clipping it."""
 from PySide6.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
 
 from conftest import process_events
-from soundboard.ui import fit
-from test_setupwizard import devices, wizard  # noqa: F401  (fixtures)
+from soundboard.ui.kit import fit
+from test_setupwizard import devices, shown_window, wizard  # noqa: F401  (fixtures)
 
 
 def clipped(label: QLabel) -> bool:
@@ -60,7 +60,7 @@ def test_setup_wizard_last_page_text_is_not_squashed(qapp, wizard):  # noqa: F81
 
 
 def test_setup_wizard_last_page_fits_straight_into_the_mic(qapp, wizard, monkeypatch):  # noqa: F811
-    from soundboard import directmic
+    from soundboard.mic import directmic
     w, wiz = wizard
     w.cfg.route = "mic"
     monkeypatch.setattr(directmic, "status", lambda name=None: "ready")
@@ -71,7 +71,7 @@ def test_setup_wizard_last_page_fits_straight_into_the_mic(qapp, wizard, monkeyp
 def _last_page_fits(qapp, wiz):
     wiz.resize(wiz.minimumSize())
     wiz.show()
-    wiz.go(3)
+    wiz.go(wiz.discord_index)
     assert process_events(qapp, lambda: not clipped(wiz.discord_text), 3)
     assert wiz.height() >= fit.needed_height(wiz, wiz.width())
 

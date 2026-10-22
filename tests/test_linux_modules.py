@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from soundboard import library, modules
+from soundboard.sounds import library
+from soundboard.addons import modules
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux add-on environments")
 
@@ -72,7 +73,7 @@ def test_programs_of_the_system_get_its_own_library_path(monkeypatch):
     """PyInstaller points LD_LIBRARY_PATH at the bundle; Fedora's python3 then loaded
     the bundle's libraries and `python3 -m venv` failed setting up pip (AI voices
     didn't install). Add-on installs and the voice helpers get the user's own path."""
-    from soundboard import net
+    from soundboard.online import net
     from soundboard.linux import host_env
     bundle = "/tmp/_MEI123"
     monkeypatch.setattr(sys, "_MEIPASS", bundle, raising=False)
@@ -147,7 +148,7 @@ def test_every_add_on_with_an_install_bat_has_an_install_sh():
 def test_ai_voices_card_lists_the_voices_once_installed(qapp, tmp_path):
     """test_aivoice.py's card test with the Linux environment (.venv/bin/python)."""
     from soundboard.speech.aivoice import AiVoiceController
-    from soundboard.ui.aivoicepanel import AiVoicePanel
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
     from soundboard.voicefx import VoiceChain
     folder = tmp_path / "ai-voices"
     folder.mkdir()

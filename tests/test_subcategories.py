@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtWidgets import QMessageBox
 
-from soundboard import library
-from soundboard.library import SUB_SEP, Config, SoundMeta
+from soundboard.sounds import library
+from soundboard.sounds.library import SUB_SEP, Config, SoundMeta
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
 
@@ -75,7 +75,7 @@ def test_tidying_only_moves_the_packs_own_categories():
 
 def test_add_filter_rename_and_delete_a_subcategory(window, monkeypatch):
     w = window
-    monkeypatch.setattr("soundboard.ui.mainwindow.QMessageBox.question",
+    monkeypatch.setattr("soundboard.ui.window.mainwindow.QMessageBox.question",
                         lambda *a, **k: QMessageBox.StandardButton.Yes)
     w.catctl.new_category(name="Memes")
     w.meta("s0").tags = ["Memes"]
@@ -97,6 +97,31 @@ def test_add_filter_rename_and_delete_a_subcategory(window, monkeypatch):
     w.catctl.set_category("Funny")
     w.catctl.delete_subcategory("Clips")                         # asks only when it has sounds
     assert w.cfg.subcategories == {} and w.meta("s0").tags == ["Funny"]
+
+
+def test_plus_subcategory_opens_a_name_box_in_the_chip_row(window):
+    """"+ Subcategory" swaps itself for a box where the new chip goes: Enter adds
+    it, Esc doesn't. No pop-up."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    w = window
+    w.tabs.setCurrentWidget(w.sounds_page)
+    w.show()
+    w.catctl.new_category(name="Memes")
+    w.catctl.new_subcategory("Memes", "s0", "Vine")
+    box = w.catctl.sub_name_box
+    box.button.click()
+    QApplication.processEvents()
+    assert box.isVisible() and not box.button.isVisible()
+    QTest.keyClicks(box, "Old")
+    QTest.keyClick(box, Qt.Key.Key_Escape)
+    assert w.cfg.subcategories == {"Memes": ["Vine"]} and box.button.isVisible()
+    box.button.click()
+    QTest.keyClicks(box, "Clips")
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    assert w.cfg.subcategories == {"Memes": ["Vine", "Clips"]}
+    assert w.cfg.subcategory == "Clips"
 
 
 def test_switching_tab_leaves_the_subcategory_and_all_shows_everything(window):
@@ -131,7 +156,7 @@ def test_deleting_a_category_takes_its_subcategories_with_it(window, monkeypatch
     w.catctl.new_category(name="Memes")
     w.meta("s0").tags = ["Memes"]
     w.catctl.new_subcategory("Memes", "s0", "Vine")
-    monkeypatch.setattr("soundboard.ui.mainwindow.QMessageBox.question",
+    monkeypatch.setattr("soundboard.ui.window.mainwindow.QMessageBox.question",
                         lambda *a, **k: QMessageBox.StandardButton.Yes)
     w.catctl.delete_category("Memes")
     assert w.cfg.subcategories == {} and w.meta("s0").tags == []
@@ -141,8 +166,9 @@ def test_deleting_a_category_takes_its_subcategories_with_it(window, monkeypatch
 def test_the_window_starts_on_a_category_with_subcategories(qapp, app_dir, monkeypatch):
     """The category bar is built before the pads: starting on a tab with chips once tried
     to line the toolbar up with a grid that wasn't there yet (2.1.0 start-up crash)."""
-    from soundboard import engine, winkeys
-    from soundboard.ui import mainwindow as main
+    from soundboard.audio import engine
+    from soundboard.control import winkeys
+    from soundboard.ui.window import mainwindow as main
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
         monkeypatch.setattr(engine.Engine, name, lambda self, n, _k=name: None)
     monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)

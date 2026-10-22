@@ -5,7 +5,7 @@
 // that records it. Discord and games hear what Onion Board sends through the real mic:
 // no virtual cable, nothing to pick in the voice app.
 //
-// Board <-> effect: a small shared file (soundboard/directmic.py has the layout).
+// Board <-> effect: a small shared file (soundboard/mic/directmic.py has the layout).
 //  - The effect publishes the clean mic (after the mic's own effect, before anything
 //    of the board's) into a second ring. The board takes its mic from there, so its
 //    meter, mic check and voice changer never hear its own sounds coming back, and it
@@ -28,7 +28,8 @@
 // no file or registry access there. Everything that touches the shared file runs
 // through guarded() (a fault there, say a disk error paging the file in, puts the mic
 // back as it was and rests the effect for a moment instead of taking audiodg down).
-// native/directmic/fuzzhost.cpp hammers it with hostile files (scripts/fuzz_directmic.py).
+// native/directmic/fuzzhost.cpp hammers it with hostile files
+// (scripts/directmic/fuzz_directmic.py).
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -179,13 +180,30 @@ static const PROPERTYKEY PKEY_AudioEndpoint_GUID_ =
 
 // ------------------------------------------------------------------ this effect
 
-// {C55E76FE-6667-4828-81FD-05B393FD649E} (soundboard/directmic.py CLSID)
+// {C55E76FE-6667-4828-81FD-05B393FD649E} (soundboard/mic/directmic.py CLSID)
 static const CLSID CLSID_OnionMic =
     {0xc55e76fe, 0x6667, 0x4828, {0x81, 0xfd, 0x05, 0xb3, 0x93, 0xfd, 0x64, 0x9e}};
 static const wchar_t *STATE_KEY = L"SOFTWARE\\OnionBoard\\MicPlugin\\Endpoints";
+#ifndef OBMIC_STATE_ROOT   // a test build reads the notes from HKEY_CURRENT_USER
+#define OBMIC_STATE_ROOT HKEY_LOCAL_MACHINE
+#endif
 static const uint32_t EFFECT_VERSION = 5;        // directmic.EFFECT_VERSION
 
-// The shared ring file. soundboard/directmic.py writes the same layout and documents it.
+// Equalizer APO works like this effect: it takes a slot and runs the effect it replaced,
+// noted per endpoint under EAPO_KEY\<endpoint>. Put on the mic after this one, it runs
+// this one; this one must not run it back (directmic.py EAPO_*).
+static const wchar_t *EAPO_KEY = L"SOFTWARE\\EqualizerAPO\\Child APOs";
+static const CLSID CLSID_EapoPreMix =    // {EACD2258-FCAC-4FF4-B36D-419E924A6D79}
+    {0xeacd2258, 0xfcac, 0x4ff4, {0xb3, 0x6d, 0x41, 0x9e, 0x92, 0x4a, 0x6d, 0x79}};
+static const CLSID CLSID_EapoPostMix =   // {EC1CC9CE-FAED-4822-828A-82A81A6F018F}
+    {0xec1cc9ce, 0xfaed, 0x4822, {0x82, 0x8a, 0x82, 0xa8, 0x1a, 0x6f, 0x01, 0x8f}};
+
+// Set while this effect starts the mic's own effect. A copy of this effect started inside
+// it (a wrapper that runs this one again) starts no effect of its own: the two would
+// start each other until the audio engine runs out of stack.
+static thread_local int t_loading = 0;
+
+// The shared ring file. soundboard/mic/directmic.py writes the same layout and documents it.
 // Anyone signed in can write this file, so nothing read from it is trusted: sizes are
 // taken once, when it's opened, positions are masked, samples are checked.
 static const uint32_t RING_MAGIC = 0x434d424f;   // "OBMC"
@@ -422,7 +440,7 @@ __attribute__((noinline)) static bool guarded(void (*fn)(void *), void *ctx) {
 #endif
 
 #ifdef OBMIC_FUZZ
-// fuzz build only (scripts/fuzz_directmic.py): how many faults the guard caught
+// fuzz build only (scripts/directmic/fuzz_directmic.py): how many faults the guard caught
 extern "C" __declspec(dllexport) LONG ObmicFuzzFaults(DWORD *code, void **addr) {
     if (code) *code = g_faultCode;
     if (addr) *addr = g_faultAddr;
@@ -579,8 +597,15 @@ public:
         if (m_childConfig) {
             HRESULT hr = m_childConfig->LockForProcess(nIn, in, nOut, out);
             if (FAILED(hr)) {
-                problemf("the mic's own effect failed to lock: 0x%08lx", (unsigned long)hr);
-                return hr;
+                if (!sameShape(in[0], out[0])) {   // it changes the format: can't go without it
+                    problemf("the mic's own effect failed to lock: 0x%08lx", (unsigned long)hr);
+                    return hr;
+                }
+                // a headset maker's effect that won't run inside another one: the mic
+                // without it rather than no mic at all
+                problemf("the mic's own effect failed to lock (0x%08lx): the mic without it",
+                         (unsigned long)hr);
+                dropChild();
             }
         }
         const WAVEFORMATEX *f = out[0]->pFormat ? out[0]->pFormat->GetAudioFormat() : NULL;
@@ -697,18 +722,70 @@ private:
         return S_OK;
     }
 
+    // In and out the same float format: the mic can go on without its own effect.
+    static bool sameShape(const APO_CONNECTION_DESCRIPTOR *in, const APO_CONNECTION_DESCRIPTOR *out) {
+        const WAVEFORMATEX *a = in->pFormat ? in->pFormat->GetAudioFormat() : NULL;
+        const WAVEFORMATEX *b = out->pFormat ? out->pFormat->GetAudioFormat() : NULL;
+        return isFloat32(a) && isFloat32(b) && a->nChannels == b->nChannels
+               && a->nSamplesPerSec == b->nSamplesPerSec;
+    }
+
+    void dropChild() {
+        if (m_childConfig) m_childConfig->Release();
+        if (m_childRT) m_childRT->Release();
+        if (m_child) m_child->Release();
+        m_childConfig = NULL;
+        m_childRT = NULL;
+        m_child = NULL;
+    }
+
     // The mic's own effect, saved by the installer under STATE_KEY\<endpoint>\Original.
+    // Equalizer APO's notes for this endpoint hold this effect: it runs this one already.
+    static bool eapoRunsUs(const wchar_t *endpoint) {
+        wchar_t key[256], ours[64];
+        _snwprintf(key, 256, L"%ls\\%ls", EAPO_KEY, endpoint);
+        key[255] = 0;
+        if (!StringFromGUID2(CLSID_OnionMic, ours, 64)) return false;
+        HKEY h;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &h) != ERROR_SUCCESS) return false;
+        bool found = false;
+        for (DWORD i = 0; !found; i++) {
+            wchar_t name[256], value[64];
+            DWORD nlen = 256, vlen = sizeof value, type = 0;
+            LONG r = RegEnumValueW(h, i, name, &nlen, NULL, &type, (BYTE *)value, &vlen);
+            if (r == ERROR_NO_MORE_ITEMS) break;
+            if (r != ERROR_SUCCESS || type != REG_SZ) continue;
+            value[63] = 0;
+            found = _wcsicmp(value, ours) == 0;
+        }
+        RegCloseKey(h);
+        return found;
+    }
+
     void loadChild(const wchar_t *endpoint, UINT32 cb, BYTE *data) {
         if (!endpoint[0] || m_child) return;
+        if (t_loading) {
+            logf("started inside the mic's own effect: not starting it again");
+            return;
+        }
+        struct Loading {
+            Loading() { t_loading++; }
+            ~Loading() { t_loading--; }
+        } loading;
         wchar_t key[256], value[64];
         _snwprintf(key, 256, L"%ls\\%ls", STATE_KEY, endpoint);
         key[255] = 0;
         DWORD size = sizeof value;
-        if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"Original", RRF_RT_REG_SZ, NULL, value, &size)
+        if (RegGetValueW(OBMIC_STATE_ROOT, key, L"Original", RRF_RT_REG_SZ, NULL, value, &size)
                 != ERROR_SUCCESS || !value[0])
             return;
         CLSID clsid;
         if (FAILED(CLSIDFromString(value, &clsid)) || IsEqualCLSID(clsid, CLSID_OnionMic)) return;
+        if ((IsEqualCLSID(clsid, CLSID_EapoPreMix) || IsEqualCLSID(clsid, CLSID_EapoPostMix))
+                && eapoRunsUs(endpoint)) {
+            logf("Equalizer APO already runs this effect: not starting it again");
+            return;
+        }
         IAudioProcessingObject *child = NULL;
         HRESULT hr = CoCreateInstance(clsid, NULL, CLSCTX_INPROC_SERVER, IID_IAudioProcessingObject_,
                                       (void **)&child);

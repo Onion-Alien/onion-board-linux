@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel, QPushButton, QWi
 
 from test_mainwindow import window  # noqa: F401
 
-from soundboard.ui.sidebar import SideRail, SideTabs
+from soundboard.ui.window.sidebar import SideRail, SideTabs
 
 
 def _rail(qapp, is_open):
@@ -53,7 +53,7 @@ def test_settings_is_its_icon_only_and_selected_round_it(qapp):
     """Open or shut, Settings is just the cog (its name for screen readers); showing its page,
     it gets the current tab's fill and the tabs lose theirs. The arrow stays at the
     far side of the open rail."""
-    from soundboard.ui.sidebar import BUTTON_W
+    from soundboard.ui.window.sidebar import BUTTON_W
     rail, _alert, _live, gear = _rail(qapp, True)
     gear.setProperty("railtext", "Settings")
     rail.set_open(False)
@@ -77,7 +77,7 @@ def test_the_line_over_settings_has_the_same_gap_on_both_sides(qapp):
     """Stop all's icon over the line and Settings' icon under it sit as far from it,
     open and shut (the cog is as tall as the buttons over it: its square is painted)."""
     from PySide6.QtWidgets import QFrame
-    from soundboard.ui.sidebar import ICON
+    from soundboard.ui.window.sidebar import ICON
     tabs = SideTabs()
     tabs.addTab(QWidget(), "One")
     stop, gear = QPushButton("Stop all"), QPushButton()
@@ -156,13 +156,13 @@ def test_ctrl_numbers_and_ctrl_tab_move_between_tabs(window):  # noqa: F811
 
 
 def test_the_header_version_opens_whats_new_and_stop_all_has_its_own_icon(window, monkeypatch):  # noqa: F811
-    from soundboard.ui import whatsnew
+    from soundboard.ui.setup import whatsnew
     shown = []
     monkeypatch.setattr(whatsnew.WhatsNewDialog, "exec", lambda self: shown.append(self.page))
     window.tagline.clicked.emit()
     assert shown == [""]
     assert not window.stop_btn.icon().isNull()
-    from soundboard.ui import icons
+    from soundboard.ui.kit import icons
     assert "stop_all" in icons.SHAPES and icons.SHAPES["stop_all"] is not icons.SHAPES["stop"]
 
 
@@ -174,7 +174,7 @@ def test_an_open_tab_has_room_between_its_icon_and_its_name(qapp):
 
     from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPixmap
 
-    from soundboard import theme
+    from soundboard.ui.kit import theme
     # the app's font: without it (CI has no font folder) the name is drawn as boxes,
     # and the test only passed by counting the open tab's accent edge as the icon
     if (font := Path(os.environ.get("WINDIR", "")) / "Fonts" / "segoeui.ttf").exists():
@@ -230,7 +230,7 @@ def test_a_button_between_settings_and_the_arrow_sits_exactly_in_the_middle(qapp
 def test_the_foot_never_overlaps_at_any_width(qapp):
     """Dragged from open to shut and back: the three never overlap or leave the rail,
     side by side they stay evenly spaced, stacked they stay in one column."""
-    from soundboard.ui.sidebar import BUTTON_W, OPEN_W, SHUT_W
+    from soundboard.ui.window.sidebar import BUTTON_W, OPEN_W, SHUT_W
     rail, gear, onion = _foot_three(qapp)
     for x in [*range(OPEN_W, SHUT_W - 1, -3), SHUT_W, *range(SHUT_W, OPEN_W + 1, 3)]:
         rail.drag_width(x)
@@ -251,25 +251,30 @@ def test_the_foot_never_overlaps_at_any_width(qapp):
     rail.close()
 
 
-def test_the_help_onion_opens_its_menu_and_is_never_left_selected(window):  # noqa: F811
+def test_the_help_bun_opens_its_menu_and_is_never_left_selected(window):  # noqa: F811
     window.show()
     QApplication.processEvents()
     window.btn_about.click()
     QApplication.processEvents()
-    texts = [a.text() for a in window.about_menu.actions() if a.text()]
-    assert texts[:3] == ["Join the Discord", "Send feedback", "Report a problem"]
+    acts = window.about_menu.actions()
+    texts = [a.text() for a in acts if a.text()]
+    assert texts == ["Join the Discord", "Send feedback", "Report a problem", "Turn into Bun"]
+    assert acts[3].isSeparator()   # a line over Turn into Bun
     assert not window.btn_about.isChecked()
-    # up from the rail's foot, its edge over the onion's (down, it ran off the window)
-    menu, onion = window.about_menu.geometry(), window.btn_about
-    top_left = onion.mapToGlobal(onion.rect().topLeft())
+    # up from the rail's foot, its edge over Bun's (down, it ran off the window)
+    menu, bun = window.about_menu.geometry(), window.btn_about
+    top_left = bun.mapToGlobal(bun.rect().topLeft())
     assert menu.bottom() < top_left.y() and menu.left() == top_left.x()
     window.about_menu.hide()
+    acts[4].trigger()
+    assert window.bunctl.bun_up() and not window.isVisible()
+    window.bunctl.leave_bun_mode()
 
 
 def test_a_small_chevron_has_a_solid_tip(qapp):
     """At 12 px (the sidebar card's ›) the tip fell between two pixel rows and came out
     a dim smudge: its corners are snapped to the pixel grid now."""
-    from soundboard.ui import icons
+    from soundboard.ui.kit import icons
     img = icons.pixmap("fold", 12, "#ffffff").toImage()
     tip_x = max(x for x in range(12) for y in range(12) if img.pixelColor(x, y).alpha() > 40)
     assert max(img.pixelColor(tip_x, y).alpha() for y in range(12)) > 200
@@ -281,9 +286,39 @@ def test_settings_showing_draws_its_cog_in_the_accent(window):  # noqa: F811
     from PySide6.QtCore import QSize
     from PySide6.QtGui import QColor, QIcon
 
-    from soundboard import theme
+    from soundboard.ui.kit import theme
     pm = window.gear.icon().pixmap(QSize(20, 20), QIcon.Normal, QIcon.On)
     img = pm.toImage()
     inked = [img.pixelColor(x, y) for x in range(20) for y in range(20)
              if img.pixelColor(x, y).alpha() > 200]
     assert inked and inked[0].rgb() == QColor(theme.T["accent"]).rgb()
+
+
+def test_a_tab_switch_doesnt_lay_the_rail_out_again(window, monkeypatch):  # noqa: F811
+    """Switching tabs recomputed the audio status and laid the rail's status out again
+    (~15 ms of each switch on a slower PC) though nothing on it changed: now only
+    Setup (whose hints those are) brings it up to date, and the same words put on a
+    status button again change nothing. New words still show."""
+    from soundboard.ui.window import sidebar
+    from soundboard.ui.window.tabcontrol import TAB_INDEX
+    window.resize(1200, 800)
+    window.show()
+    QApplication.processEvents()
+    status, shown = [], []
+    real_status, real_show = window.statusctl._update_status, SideRail.show_status
+    monkeypatch.setattr(window.statusctl, "_update_status",
+                        lambda: status.append(1) or real_status())
+    monkeypatch.setattr(SideRail, "show_status",
+                        lambda self, w: shown.append(w) or real_show(self, w))
+    for key in ("apps", "voice", "store", "sounds"):
+        window.tabs.setCurrentIndex(TAB_INDEX[key])
+        QApplication.processEvents()
+    assert not status and not shown
+    window.tabs.setCurrentIndex(TAB_INDEX["setup"])
+    QApplication.processEvents()
+    assert status and not shown        # the same words: the rail stays as it is
+    live = window.btn_air
+    text = live.property("railtext")
+    sidebar.put(live, "Something new")
+    assert shown == [live] and live.accessibleName() == "Something new"
+    sidebar.put(live, text)

@@ -28,6 +28,14 @@ On top of those, for agents:
 - Run `python scripts/check_sensitive.py` (part of `scripts\precommit.ps1`) and fix what
   it reports. Don't add `# sensitive-scan: allow` to silence it without telling the user why.
 
+## Working in a fork or clone
+
+A copy of this repo still sends its usage counts to Onion Board's GoatCounter, reads Onion
+Board's sound store, takes Onion Board's updates and carries its name and logo. If the
+user's repo isn't `Onion-Alien/onion-board`, go through
+[docs/FORKING.md](docs/FORKING.md) before building or releasing anything, and tell the
+user which of those still point here.
+
 ## Text the app shows: every language, in the same change
 
 Onion Board ships in every language in `assets/lang/`. Any change that adds or edits text
@@ -37,7 +45,7 @@ a user can see (labels, buttons, tooltips, dialogs, toasts, errors) does all of 
 1. Wrap it: `_("…")` / `ngettext("…", "…", n)` from `soundboard.i18n`. Whole sentences with
    `{placeholders}`: never an f-string, `+`, or an English word passed into a
    placeholder ("{what}" = "sounds" can't be translated).
-2. `python scripts/i18n_extract.py --update`: adds the new texts (empty) to every
+2. `python scripts/checks/i18n_extract.py --update`: adds the new texts (empty) to every
    catalog and drops the unused ones.
 3. Translate every text you added or changed into **every** catalog: plain, short,
    friendly words for gamers, the same words the catalog already uses (and Onion Watch
@@ -85,7 +93,7 @@ repo says where the author lives. The enforcement:
   (the `gh` merge command, the API's merge call, the Merge button) or *Update branch*:
   GitHub writes those commits in your local time zone, and no hook can touch them.
 - Bring main into a branch with a local `git merge origin/main` (the hook stamps it).
-- A branch whose commits aren't UTC: `sh scripts/utc_fix.sh`, then
+- A branch whose commits aren't UTC: `sh scripts/checks/utc_fix.sh`, then
   `git push --force-with-lease`.
 - The same goes for anything else that records where you are: never write your time
   zone, locale, city or machine names into commits, PR text or files.

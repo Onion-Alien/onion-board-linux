@@ -27,7 +27,8 @@ guide* and *Copy AI prompt* buttons there help you set it up.
 | Endpoint | Does |
 |---|---|
 | `/api/status` | what's playing and queued, the category, live / voice / mic / hear, volume, live speed and effects, sound mode, radio |
-| `/api/sounds[?q=&category=]` | every sound with its hotkey, categories, colour, volume, loop, press mode, plays, length, effects |
+| `/api/sounds[?q=&category=]` | every sound with its hotkey, categories, colour, volume, loop, press mode, plays, length, effects, look |
+| `/api/key_image?id=…[&playing=1&size=144]` | the sound's pad drawn as on the board (theme, picture, name), as a PNG `data:` URL for a Stream Deck key; `look` in `/api/sounds` changes when it would. `?control=stop`, `random`, `live`, `voice`, `mic` or `hotkeys` `[&on=1\|0]` draws that key as the same card (`keys` in `/api/status` changes when those would) |
 | `/api/play?name=` / `?id=` | play a sound |
 | `/api/stop[?name=]` | stop one sound, or everything |
 | `/api/pause`, `/api/random[?category=]`, `/api/last`, `/api/queue` | pause, a random sound, the last one again, the play queue |
@@ -35,13 +36,13 @@ guide* and *Copy AI prompt* buttons there help you set it up.
 | `/api/live`, `/api/mic`, `/api/hear`, `/api/mic_gate` | the Live / Muted panic switch, your mic, *Hear what they hear*, *Mute my mic while a sound plays* |
 | `/api/voice?name=` / `?random=1` `[&seconds=30]` | the voice changer: a voice, a random one, for a while or for good |
 | `/api/voices`, `/api/say?text=` | the voices, a line in the computer voice |
-| `/api/setups`, `/api/setup?name=&tab=` | *My setups* on the Sounds, Radio or Apps live controls |
+| `/api/setups`, `/api/setup?name=&tab=` | *My voice combos* on the Sounds, Radio or Apps live controls |
 | `/api/speed`, `/api/pitch`, `/api/effects`, `/api/reset` | live speed, pitch and effects on every sound |
 | `/api/mode` | who's listening (Game, Voice chat, Clean, Advanced) |
 | `/api/apps`, `/api/app?name=&send=&volume=` | the Apps tab: send one program's sound |
 | `/api/hotkeys` | every global hotkey off (to type) or on |
 | `/api/replay` | save the instant replay as a sound |
-| `/api/stations`, `/api/radio…` | the Radio tab |
+| `/api/stations`, `/api/radio…` | the Radio tab (`loading: true` with no `stations`: the list is still on its way, ask again in a second) |
 
 ## Chat commands: `/api/chat`
 
@@ -129,7 +130,9 @@ not to your PC, so let Streamer.bot or Firebot receive them and forward them her
 - **Firebot:** the *HTTP Request* effect on events and commands.
 - **TikFinity:** *Actions → Call webhook*: `/api/event?type=gift&user={nickname}&reward={giftname}&count={repeatcount}`.
 - **Mix It Up, SAMMI:** their web request command.
-- **Stream Deck:** *System → Website*, ticking *GET request in background*.
+- **Stream Deck:** the [Onion Board plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin) (`streamdeck/`,
+  on every release) needs no links at all. Without it: *System → Website*, ticking *GET
+  request in background*.
 
 URL-encode anything a viewer typed (a space is `%20`).
 

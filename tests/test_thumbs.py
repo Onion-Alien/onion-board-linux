@@ -1,14 +1,14 @@
-"""Pad pictures (soundboard.thumbs) and the playing pad's spectrum visualizer."""
+"""Pad pictures (soundboard.sounds.thumbs) and the playing pad's spectrum visualizer."""
 import json
 
 import numpy as np
 import pytest
 from PySide6.QtGui import QColor, QImage
 
-from soundboard import library, thumbs
-from soundboard import net as thumbs_net
-from soundboard.library import SR, Config, SoundMeta
-from soundboard.ui.widgets import Pad, loudness, spectrum
+from soundboard.sounds import library, thumbs
+from soundboard.online import net as thumbs_net
+from soundboard.sounds.library import SR, Config, SoundMeta
+from soundboard.ui.kit.widgets import Pad, loudness, spectrum
 
 
 def make_image(path, w=800, h=450, color="#ff0000"):
@@ -133,7 +133,7 @@ def test_spectrum_of_silence_is_flat_and_it_shows_what_was_just_played():
 
 def _spectrum_one_band_at_a_time(data, frac, n):
     """The plain version of spectrum(): a loop over the bands (what it used to be)."""
-    from soundboard.ui.widgets import _FREQS, _HANN, FFT_N
+    from soundboard.ui.kit.widgets import _FREQS, _HANN, FFT_N
     pos = max(0, int(min(max(frac, 0.0), 1.0) * len(data)) - FFT_N)
     seg = data[pos:pos + FFT_N]
     if len(seg) < FFT_N:
@@ -220,7 +220,7 @@ from conftest import process_events  # noqa: E402
 
 
 def test_download_asks_for_the_thumbnail_and_never_returns_it(monkeypatch, tmp_path):
-    from soundboard import ytdl
+    from soundboard.online import ytdl
     seen = fake_yt_dlp(monkeypatch, {"title": "Boom", "duration": 3})
     path, _ = ytdl.download_audio("https://youtu.be/x", tmp_path)
     assert seen["writethumbnail"]
@@ -234,7 +234,7 @@ def test_download_asks_for_the_thumbnail_and_never_returns_it(monkeypatch, tmp_p
 
 
 def test_link_add_uses_the_video_thumbnail(qapp, window, monkeypatch, tmp_path):  # noqa: F811
-    from soundboard import ytdl
+    from soundboard.online import ytdl
     fake_link_download(monkeypatch, tmp_path)
     real = ytdl.download_audio
 
@@ -397,7 +397,7 @@ def test_a_youtube_picture_link_is_refused_with_youtube_switched_off(qapp, tmp_p
                                                                      monkeypatch):
     """Switching YouTube off stops its pictures too: a YouTube link, i.ytimg.com itself,
     or a page (another site, still allowed) whose preview picture is on i.ytimg.com."""
-    from soundboard import netlog
+    from soundboard.online import netlog
     png = png_bytes(tmp_path)
     page = b'<html><meta property="og:image" content="https://i.ytimg.com/vi/x/a.jpg"></html>'
     asked = fake_web(monkeypatch, {"https://i.ytimg.com/vi/HEXWRTEbj1I/hqdefault.jpg":
@@ -438,7 +438,7 @@ def test_picture_from_a_link_goes_on_the_pad(qapp, window, tmp_path, monkeypatch
     """Edit… → Picture → the link button: fetched off the UI thread, shown, and put on
     the pad only on Save; a link with no picture says so and changes nothing."""
     from PySide6.QtWidgets import QInputDialog
-    from soundboard.ui.dialogs import EditDialog
+    from soundboard.ui.sounds.dialogs import EditDialog
     img = QImage(str(make_image(tmp_path / "a.png")))
     monkeypatch.setattr(thumbs, "fetch", lambda url: img if url == "https://ex.com/a" else
                         (_ for _ in ()).throw(thumbs.LinkError("There's no picture at that link.")))
@@ -451,7 +451,7 @@ def test_picture_from_a_link_goes_on_the_pad(qapp, window, tmp_path, monkeypatch
     d.apply()
     assert thumbs.Path(m.image).parent == library.THUMBS_DIR
 
-    from soundboard.ui import toast
+    from soundboard.ui.kit import toast
     d2 = EditDialog(window.meta("s1"), window.hotkeys, lambda *a: None, window)
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("https://ex.com/b", True))
     d2.btn_pic_link.click()

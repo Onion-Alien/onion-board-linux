@@ -1,4 +1,4 @@
-"""Linux side of soundboard.updates: the AppImage updates itself.
+"""Linux side of soundboard.core.updates: the AppImage updates itself.
 
 The release check is the same (the project's latest GitHub release, once a day or on
 "Check now"); the file is the release's OnionBoard-x86_64.AppImage, downloaded and
@@ -36,14 +36,14 @@ APPIMAGE_VARS = ("APPDIR", "APPIMAGE", "ARGV0", "OWD")
 
 
 def _u():
-    from soundboard import updates
+    from soundboard.core import updates
     return updates
 
 
 # Windows' version, kept for installer_env() below: this module is imported by the last
-# line of soundboard.updates (import that one, never this directly), which has defined
+# line of soundboard.core.updates (import that one, never this directly), which has defined
 # it by then and replaces it with this module's names right after
-_upstream_installer_env = sys.modules["soundboard.updates"].installer_env
+_upstream_installer_env = sys.modules["soundboard.core.updates"].installer_env
 
 
 def appimage() -> Path | None:

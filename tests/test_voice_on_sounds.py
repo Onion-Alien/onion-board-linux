@@ -1,12 +1,14 @@
-"""Edit sound → Effects → Voice: a voice changer voice, an AI voice or a saved setup
+"""Edit sound → Effects → Voice: a voice changer voice, an AI voice or a saved voice combo
 laid over a sound, picked from cards (ui.voicepicker)."""
 import numpy as np
 from test_mainwindow import window  # noqa: F401  (the real MainWindow)
 
-from soundboard import soundfx, voicefx, voicesetups
+from soundboard.audio import soundfx
+from soundboard import voicefx
+from soundboard.mic import voicesetups
 from soundboard.speech import soundvoice
-from soundboard.ui.dialogs import EffectsPanel
-from soundboard.ui.voicepicker import ALL, FAVS, Catalog, VoicePicker, describe
+from soundboard.ui.sounds.dialogs import EffectsPanel
+from soundboard.ui.sounds.voicepicker import ALL, FAVS, Catalog, VoicePicker, describe
 
 ROBOT = {"robot": {"on": True, "freq": 100, "noise": 0.2, "mix": 1}}
 ECHO = {"echo": {"on": True, "delay": 200, "feedback": 0.3, "mix": 0.3}}
@@ -126,7 +128,7 @@ def test_the_catalog_has_every_built_in_voice(window):  # noqa: F811
     assert all(c["on"] for c in cat.fx[0][2].values())
 
 
-# ---------------------------------------------------------------- the Voice tab's My setups
+# ---------------------------------------------------------------- the Voice tab's My voice combos
 
 def test_the_voice_tab_saves_whats_on_and_turns_a_setup_back_on(window, app_dir):  # noqa: F811
     if not window.tabctl.tab_on("voice"):
@@ -183,7 +185,7 @@ def test_a_setup_can_be_renamed_to_any_name_in_its_place(app_dir):
 def test_the_setup_menu_renames_and_says_when_the_name_is_taken(window, app_dir, monkeypatch):  # noqa: F811
     if not window.tabctl.tab_on("voice"):
         return
-    from soundboard.ui import voicesetupsbar
+    from soundboard.ui.voice import voicesetupsbar
     vp = window.voice
     vp.setups.put("Robo", {"fx": "Robot", "effects": ROBOT})
     vp.setups.put("Echo", {"effects": ECHO})
@@ -194,3 +196,37 @@ def test_the_setup_menu_renames_and_says_when_the_name_is_taken(window, app_dir,
     assert list(vp.setups.setups) == ["Robo", "Echo"] and "Echo" in vp.setups_bar.note.text()
     vp.setups_bar._rename("Robo")
     assert list(vp.setups.setups) == ["My robot", "Echo"] and "My robot" in vp.setups_bar.buttons
+
+
+def test_the_voice_tabs_and_my_setups_scroll_away_with_the_card(window, qapp):  # noqa: F811
+    """On a short window the voice list had a sliver: the part tabs and My voice combos were
+    pinned above it. They're the top of the scrolling part now; the Say bar and the
+    bottom bar stay."""
+    from tests.conftest import process_events
+    w = window
+    w.show()
+    w.tabs.setCurrentWidget(w.voice)
+    w.resize(900, 640)
+    process_events(qapp, lambda: False, 0.3)
+    v = w.voice
+    page = v._scroll.widget()
+    assert page.isAncestorOf(v.setups_bar) and page.isAncestorOf(v._tabs["fx"])
+    assert not page.isAncestorOf(v.speech.say_bar) and not page.isAncestorOf(v.bar)
+
+
+def test_a_short_voice_tab_on_a_tall_window_leaves_no_gap_above_it(window, qapp):  # noqa: F811
+    """The spare height of a tall window went to the tabs and My voice combos (a 200 px gap
+    under the tabs, My voice combos 200 px tall): it goes under the card."""
+    from tests.conftest import process_events
+    w = window
+    w.show()
+    w.tabs.setCurrentWidget(w.voice)
+    w.resize(1400, 1100)
+    v = w.voice
+    for key in ("addons", "speak"):
+        v.show_tab(key)
+        process_events(qapp, lambda: False, 0.3)
+        bar = v.setups_bar
+        assert bar.height() <= bar.sizeHint().height() + 4, key
+        tabs_bottom = v._tabs[key].mapTo(v._body, v._tabs[key].rect().bottomLeft()).y()
+        assert bar.mapTo(v._body, bar.rect().topLeft()).y() - tabs_bottom < 40, key

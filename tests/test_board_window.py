@@ -3,8 +3,9 @@ categories, undo after Remove, export / import, the trim control, the tray."""
 from pathlib import Path
 
 from conftest import process_events, said, unsay
-from soundboard import backup
-from soundboard.ui.dialogs import EditDialog
+from soundboard.core import backup
+from soundboard.ui.sounds.dialogs import EditDialog
+from soundboard.ui.kit import toast
 import pytest
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
@@ -33,6 +34,36 @@ def test_categories_filter_the_pads_and_the_overlay(window):
     assert window.cfg.category == "Memes" and window.catctl.cat_tabs.currentIndex() == 1
     window.overlay.next_category()
     assert window.cfg.category == "" and window.catctl.cat_tabs.currentIndex() == 0
+
+
+def test_plus_opens_a_name_box_right_after_the_tabs(window):
+    """The "+" swaps itself for a box where the new tab will show: Enter adds the
+    category, Esc and an empty Enter just put the "+" back. No pop-up."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    window.tabs.setCurrentWidget(window.sounds_page)
+    window.show()
+    cat = window.catctl
+    box = cat.cat_name_box
+    cat.btn_cat_add.click()
+    QApplication.processEvents()
+    assert box.isVisible() and not cat.btn_cat_add.isVisible()
+    last = cat.cat_tabs.tabRect(cat.cat_tabs.count() - 1)
+    assert box.x() - (cat.cat_tabs.x() + last.right()) < 16   # right after the last tab
+    QTest.keyClicks(box, "Memes")
+    QTest.keyClick(box, Qt.Key.Key_Escape)           # Esc: nothing added
+    assert not box.isVisible() and cat.btn_cat_add.isVisible()
+    assert "Memes" not in window.cfg.categories
+    cat.btn_cat_add.click()
+    assert box.text() == ""                          # starts empty again
+    QTest.keyClick(box, Qt.Key.Key_Return)           # empty Enter: nothing either
+    assert not box.isVisible() and window.cfg.categories == []
+    cat.btn_cat_add.click()
+    QTest.keyClicks(box, "Memes")
+    QTest.keyClick(box, Qt.Key.Key_Return)
+    assert window.cfg.categories == ["Memes"] and window.cfg.category == "Memes"
+    assert not box.isVisible() and cat.btn_cat_add.isVisible()
 
 
 def test_web_results_put_a_back_button_in_place_of_the_category_tabs(window, monkeypatch):
@@ -102,7 +133,7 @@ def test_a_deleted_category_comes_back_with_undo(window, monkeypatch):
     """Deleting a category said nothing and had no way back: its toast's Undo brings
     it back in its place, with its sounds, colour and hotkey."""
     from PySide6.QtWidgets import QMessageBox
-    from soundboard.ui import toast
+    from soundboard.ui.kit import toast
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     window.catctl.new_category("s0", name="Memes")
     window.catctl.new_category("s1", name="Quotes")
@@ -138,7 +169,7 @@ def test_a_sound_played_while_muted_says_only_you_hear_it(window, qapp, monkeypa
 
 
 def test_new_sounds_land_in_the_category_on_show(window):
-    from soundboard.library import SoundMeta
+    from soundboard.sounds.library import SoundMeta
     window.catctl.new_category(name="Clips")
     m = SoundMeta(id="n1", name="new", file="x.wav")
     window.impctl._pending_imports = 1
@@ -151,7 +182,7 @@ def _loaded(window, qapp):
 
 
 def _undo_card(w):
-    from soundboard.ui import toast
+    from soundboard.ui.kit import toast
     return [t for t in toast.shown(w) if t.key == "undo-sounds"]
 
 
@@ -170,6 +201,19 @@ def test_remove_can_be_undone_then_goes_for_good(window, qapp):
     assert len(window.rmctl._removed) == 1 and window.cfg.sounds == []
     window.rmctl._finish_removals()
     assert window.rmctl._removed == [] and not _undo_card(window)
+
+
+def test_undo_says_the_sounds_are_back(window, qapp):
+    """The pad coming back may be off screen: a card says it, for one or several."""
+    _loaded(window, qapp)
+    window.rmctl.remove_sound("s0")
+    next(t for t in toast.shown(window) if t.key == "undo-sounds").card.action.click()
+    back = [t for t in toast.shown(window) if t.text() == "“Boom” is back."]
+    assert back and back[0].kind == "ok" and not _undo_card(window)
+    unsay(window)
+    window.rmctl.remove_sounds(["s0", "s1"])
+    window.rmctl.undo_remove()   # Ctrl+Z
+    assert said(window) == "2 sounds are back."
 
 
 def test_remove_is_finished_on_close(window):
@@ -226,7 +270,7 @@ def test_zip_files_go_to_the_importer(window, qapp, monkeypatch, tmp_path):
 def _wav_bytes(tmp_path, freq):
     import numpy as np
     import soundfile as sf
-    from soundboard.library import SR
+    from soundboard.sounds.library import SR
     t = np.arange(SR // 10) / SR
     p = tmp_path / f"{freq}.wav"
     sf.write(p, np.stack([np.sin(2 * np.pi * freq * t)] * 2, 1) * 0.3, SR)
@@ -251,7 +295,7 @@ def test_a_zip_of_sounds_imports_like_dropped_files(window, qapp, tmp_path):
 
 
 def test_dropped_folders_open_up_into_sounds_and_zips(tmp_path):
-    from soundboard.ui.widgets import expand_dropped
+    from soundboard.ui.kit.widgets import expand_dropped
     d = tmp_path / "pack"
     (d / "sub").mkdir(parents=True)
     for n in ("a.mp3", "sub/b.wav", "c.zip", "notes.txt"):
@@ -264,6 +308,9 @@ def test_effects_tab_has_the_trim(window):
     d = EditDialog(window.meta("s0"), window.hotkeys, lambda *a: None, window, tab="effects")
     tp = d.effects.trim
     assert not tp.isHidden() and abs(tp.length - 0.1) < 1e-3
+    # it only picks the part that plays, and says so: someone hunted for the cut file
+    assert not d.effects.trim_kept.isHidden() and "whole" in d.effects.trim_kept.text()
+    assert d.effects.trim_hint.isHidden()
     tp.set_values(0.02, 0.08, emit=True)
     fx = d.effects.fx()
     assert fx["start"] == 0.02 and fx["end"] == 0.08
@@ -276,8 +323,8 @@ def test_a_maximised_window_stays_maximised(window, qapp):
     """Maximised, it opens maximised next time, and comes back from minimised (the
     taskbar, the tray) maximised: it used to come back as a normal window both times."""
     from PySide6.QtCore import QEvent
-    from soundboard.library import Config
-    from soundboard.ui import mainwindow
+    from soundboard.sounds.library import Config
+    from soundboard.ui.window import mainwindow
     window.show()
     window.showMaximized()
     qapp.processEvents()
@@ -317,8 +364,9 @@ def test_the_tray_menu_offers_the_discord_and_feedback(window, monkeypatch):
     """Near the bottom, above Quit; both only open a page in the browser."""
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-    from soundboard import __version__, feedback
-    from soundboard.ui import busy
+    from soundboard import __version__
+    from soundboard.core import feedback
+    from soundboard.ui.kit import busy
     opened = []
     monkeypatch.setattr(busy.QDesktopServices, "openUrl", lambda u: opened.append(u.toString()))
     monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True))
@@ -352,8 +400,8 @@ def test_a_sound_on_the_undo_bar_isnt_taken_back_in_as_a_loose_file(window, qapp
     import numpy as np
     import soundfile as sf
 
-    from soundboard import library
-    from soundboard.library import SR
+    from soundboard.sounds import library
+    from soundboard.sounds.library import SR
     _loaded(window, qapp)
     m = window.meta("s1")
     library.SOUNDS_DIR.mkdir(parents=True, exist_ok=True)

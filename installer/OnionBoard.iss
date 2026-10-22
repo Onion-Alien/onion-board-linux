@@ -10,24 +10,25 @@
 ;     start, and unticks the boxes below that download things (they can be ticked
 ;     again: the installer downloads those, the app stays offline; Tor is skipped,
 ;     since the app never starts it while offline)
+;   - FFmpeg, which M4A, AAC and video files need: no box, always added through winget
+;     after the files when it's missing (skipped when winget isn't there, in Offline
+;     mode and on the app's own updates; the app gets it itself at start then)
 ;   - a "Pick what you want" page of checkboxes:
 ;       * the free VB-Cable virtual cable, unticked: sounds go straight into the mic
-;         by default (soundboard/directmic.py, set up by the app's Quick setup), and
+;         by default (soundboard/mic/directmic.py, set up by the app's Quick setup), and
 ;         the cable is only the fallback way (downloaded from vb-audio.com,
 ;         signature-checked by install-vbcable.ps1; Windows asks "Yes" once)
-;       * FFmpeg for m4a / aac / video files (via winget; hidden when ffmpeg is
-;         already there or winget isn't)
 ;       * live voice-to-speech's set-up (its module itself always ships, like the
 ;         other add-on modules in ..\modules but ai-voices): OnionBoard.exe
 ;         --install-addon live-voice, which gets the add-on a Python of its own
-;         (soundboard/pyget.py) when the PC has no good one
+;         (soundboard/online/pyget.py) when the PC has no good one
 ;       * Tor, unticked: the installer doesn't carry it. A ticked box runs
 ;         OnionBoard.exe --get-tor, which downloads the Tor Project's Expert Bundle
-;         (soundboard/torget.py: SHA-256 pinned, the saved proxy used) into
+;         (soundboard/online/torget.py: SHA-256 pinned, the saved proxy used) into
 ;         %APPDATA%\OnionBoard\tor\bin (Settings > Connection's "Get Tor" button does
 ;         the same). A failed download says so and leaves the app working without it
 ;       * Keep a history of network activity, unticked: runs OnionBoard.exe
-;         --keep-netlog (config netlog_keep; soundboard/netlog.py keep())
+;         --keep-netlog (config netlog_keep; soundboard/online/netlog.py keep())
 ;       * a Desktop shortcut
 ;   - a "Bring your sounds over" page (ImportPage in [Code]), only when another
 ;     soundboard's board is on this PC: Soundpad's %APPDATA%\Leppsoft\soundlist.spl,
@@ -43,7 +44,7 @@
 ;
 ; Silent installs (/VERYSILENT) use each box's default, or the choices from the
 ; last install. /OFFLINE=1 is the Offline mode box: it also skips the boxes that
-; download (VB-Cable, FFmpeg, live voice, Tor) unless /TASKS= or /MERGETASKS= names
+; download (VB-Cable, live voice, Tor) and FFmpeg unless /TASKS= or /MERGETASKS= names
 ; them. Neither the box nor /OFFLINE ever switches Offline mode off: that's in the app.
 ; Compiled with /DPREVIEW it's a look at the import page only, for screenshots: every
 ; other page is skipped, all four apps are offered, and it can't install.
@@ -103,7 +104,8 @@ CloseApplications=yes
 
 [Messages]
 WelcomeLabel1=Let's set up Onion Board
-WelcomeLabel2=Onion Board plays your sounds straight into your mic, so Discord and your games hear them. Nothing to set up in those apps.%n%nClick Next to start.
+WelcomeLabel2=Onion Board plays your sounds straight into your mic, so Discord and your games hear them. Nothing to set up in those apps.
+ClickNext=
 WizardSelectTasks=Pick what you want
 SelectTasksDesc=Tick what you'd like. If you're not sure, leave the boxes as they are.
 FinishedHeadingLabel=All done!
@@ -111,7 +113,6 @@ FinishedLabel=Onion Board is installed. It will open now and ask you a few easy 
 FinishedRestartLabel=Onion Board is installed. To finish setting up the virtual cable, Windows needs to restart your PC.%n%nAfter the restart, open Onion Board from the Start menu and it will pick up where it left off.
 
 [Tasks]
-Name: "ffmpeg"; Description: "Play M4A, AAC and video files (the free FFmpeg, about 100 MB)"; Check: CanOfferFfmpeg
 Name: "livevoice"; Description: "Live voice-to-speech (about 300 MB)"; Flags: unchecked
 Name: "tor"; Description: "Hide my internet address (Tor), about 22 MB"; Flags: unchecked
 Name: "countme"; Description: "Count me in: anonymous usage stats (features used, crash counts)"
@@ -127,14 +128,20 @@ Type: filesandordirs; Name: "{app}\_internal"
 ; the exe a past update moved aside (MoveOldExeAside), if it was still running then
 Type: files; Name: "{app}\{#AppExeName}.exe.old*"
 
+[Dirs]
+; StartInstallingMark makes {app} before Setup gets to it, so Setup never counts it as
+; its own and the uninstaller left the empty folder behind. Removed when empty, never
+; with anything of someone else's still in it.
+Name: "{app}"; Flags: uninsalwaysuninstall
+
 [Files]
-; Includes the add-ons in {app}\modules (build.ps1 copies them in; see soundboard/modules.py).
+; Includes the add-ons in {app}\modules (build.ps1 copies them in; see soundboard/addons/modules.py).
 ; live-voice's own .venv is made later, by the "livevoice" task or the Voice tab's button.
 #ifndef PREVIEW
 ; In this order, for an app started while the files are replaced (a double-click during
 ; an update): first Python itself (the .dll / .pyd files at the top of _internal and
 ; base_library.zip), so a start gets past the launcher and Python's start-up hooks to
-; main.py's check (soundboard/installmark.py) and quits quietly; then the rest;
+; main.py's check (soundboard/core/installmark.py) and quits quietly; then the rest;
 ; OnionBoard.exe last, after closing any copy running from {app} and moving the old exe
 ; aside (MoveOldExeAside). A copy stuck on the launcher's error box kept the exe open: the
 ; silent update gave up (Abort) and rolled back, leaving no _internal and an app that
@@ -142,7 +149,12 @@ Type: files; Name: "{app}\{#AppExeName}.exe.old*"
 Source: "..\dist\OnionBoard\_internal\*.dll"; DestDir: "{app}\_internal"; Flags: ignoreversion
 Source: "..\dist\OnionBoard\_internal\*.pyd"; DestDir: "{app}\_internal"; Flags: ignoreversion
 Source: "..\dist\OnionBoard\_internal\base_library.zip"; DestDir: "{app}\_internal"; Flags: ignoreversion
-Source: "..\dist\OnionBoard\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "\{#AppExeName}.exe,\_internal\*.dll,\_internal\*.pyd,\_internal\base_library.zip"
+; Files with the same bytes as another (mostly the mic helper's own copy of Python) are
+; stored once: scripts\buildtools\installer_dupes.py gives each copy an entry of its own naming the
+; file kept, which MergeDuplicateFiles stores once, and lists it in DupExcludes for the
+; entry below to skip. Every file still lands where it was. build.ps1 writes the list.
+#include "..\build\installer\dupes.iss"
+Source: "..\dist\OnionBoard\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "\{#AppExeName}.exe,\_internal\*.dll,\_internal\*.pyd,\_internal\base_library.zip{#DupExcludes}"
 Source: "..\dist\OnionBoard\{#AppExeName}.exe"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: MoveOldExeAside
 #endif
 ; The cable step runs first, before the files above are copied (see CurStepChanged), so it
@@ -164,7 +176,7 @@ Filename: "{app}\{#AppExeName}.exe"; Parameters: "--set-offline"; \
 Filename: "{app}\{#AppExeName}.exe"; Parameters: "--keep-netlog"; \
   StatusMsg: "Switching on the network activity history..."; \
   Check: KeepNetlogParam; Flags: runhidden waituntilterminated
-; "Count me in" (soundboard/usage.py): unticked, it's switched off before the first
+; "Count me in" (soundboard/core/usage.py): unticked, it's switched off before the first
 ; start; the only thing ever sent is one anonymous "opt-out/installer" (no ID). Ticked on a page the user saw, it's switched on (an
 ; old install had it off); a silent update never switches it on.
 Filename: "{app}\{#AppExeName}.exe"; Parameters: "--usage-count off"; \
@@ -179,7 +191,7 @@ Filename: "{app}\{#AppExeName}.exe"; Parameters: "--usage-count on{code:HeardArg
 ; FFmpeg, live voice and Tor download from CurStepChanged in [Code] (RunExtra), so the
 ; window keeps working and Cancel can stop them.
 Filename: "{app}\{#AppExeName}.exe"; Description: "Open Onion Board now"; Flags: nowait postinstall skipifsilent; BeforeInstall: EndInstallingMark
-; The app's own updater (soundboard/updates.py) runs this silently with /RELAUNCH=1 after
+; The app's own updater (soundboard/core/updates.py) runs this silently with /RELAUNCH=1 after
 ; closing itself: open it again once the new version is in place.
 ; Through Explorer, so the app starts with the user's own environment like a
 ; double-click does: the updater that started setup is a frozen Python app whose
@@ -231,7 +243,7 @@ var
   ImportTop: Integer;          // where the next box goes
   HeardPage: TWizardPage;      // "Where did you hear about Onion Board?": new installs
   HeardRadios: array of TNewRadioButton;
-  HeardKeys: array of String;  // what each one sends (soundboard/usage.py's HEARD)
+  HeardKeys: array of String;  // what each one sends (soundboard/core/usage.py's HEARD)
   HeardOther: TNewEdit;        // Other's own answer
   DiscordLink: TNewStaticText; // the Finished page's "Join the Onion Board Discord"
 
@@ -508,7 +520,7 @@ begin
 end;
 
 // The last page of a new install with Count me in ticked: where they heard about the
-// app, sent once with the first-start count (soundboard/usage.py heard_tag, which
+// app, sent once with the first-start count (soundboard/core/usage.py heard_tag, which
 // drops a typed answer that doesn't look like a name). "Rather not say" is picked.
 procedure CreateHeardPage;
 var
@@ -631,8 +643,8 @@ procedure InitializeWizard;
 var
   Body, Link, Note: TNewStaticText;
 begin
-  // The box list stops 11 px short of its page: down to the page's bottom, eleven rows
-  // (with FFmpeg offered and Count me in) fit without a scrollbar.
+  // The box list stops 11 px short of its page: down to the page's bottom, ten rows
+  // (with Count me in) fit without a scrollbar.
   WizardForm.TasksList.Height := WizardForm.TasksList.Parent.ClientHeight -
     WizardForm.TasksList.Top;
   // the box list repainted the row under the mouse on every move (a flash): draw it off-screen first
@@ -735,9 +747,7 @@ begin
     WizardSelectTasks('!vbcable');
   CableUnticked := True;
   if OfflineChosen and not OfflineApplied then
-    WizardSelectTasks('!vbcable,!ffmpeg,!livevoice,!tor')
-  else if OfflineApplied and not OfflineChosen then
-    WizardSelectTasks('ffmpeg');
+    WizardSelectTasks('!vbcable,!livevoice,!tor');
   OfflineApplied := OfflineChosen;
   for I := 0 to WizardForm.TasksList.Items.Count - 1 do
     if (Pos('(Tor)', WizardForm.TasksList.ItemCaption[I]) > 0) then
@@ -809,7 +819,7 @@ begin
             FileExists(ExpandConstant('{commonpf64}\WinGet\Links\ffmpeg.exe'));
 end;
 
-// installing.txt beside the exe while the files are replaced (soundboard/bootmark.py
+// installing.txt beside the exe while the files are replaced (soundboard/core/bootmark.py
 // INSTALLING): the app started meanwhile (a double-click mid-update) quits quietly
 // instead of loading half-copied libraries ("Unhandled exception in script", one box per
 // click). Gone before the app is opened again, and whatever way setup ends.
@@ -836,10 +846,15 @@ begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
 
-// Offered only when it's missing and winget (built into Windows 10/11) is there to get it.
-function CanOfferFfmpeg: Boolean;
+// FFmpeg has no box: the app needs it for M4A, AAC and video files, so it's added
+// whenever it's missing and winget (built into Windows 10/11) is there to get it. Not
+// in Offline mode (silent: unless /TASKS= or /MERGETASKS= names ffmpeg), and not on the
+// app's own updates (/RELAUNCH=1), where the app gets it itself at start if it's gone.
+function ShouldGetFfmpeg: Boolean;
 begin
-  Result := (not HasFfmpeg) and FileExists(WingetPath(''));
+  Result := (not HasFfmpeg) and FileExists(WingetPath('')) and not Relaunch;
+  if Result and OfflineChosen then
+    Result := WizardSilent and (ListedIn('TASKS', 'ffmpeg') or ListedIn('MERGETASKS', 'ffmpeg'));
 end;
 
 // install-vbcable.ps1 skips a working cable, installs one otherwise, then checks it:
@@ -1004,7 +1019,7 @@ begin
   Result := CableNeedsRestart;
 end;
 
-// Straight into my mic's effect still on a mic (soundboard/directmic.py's notes)
+// Straight into my mic's effect still on a mic (soundboard/mic/directmic.py's notes)
 function MicEffectLeft: Boolean;
 var
   Root: Integer;
@@ -1022,7 +1037,7 @@ var
   Code, Default: Integer;
 begin
   // Done: one optional question, never in a silent uninstall. Only the browser opens
-  // the page (soundboard/feedback.py's form); nothing is sent unless they submit it.
+  // the page (soundboard/core/feedback.py's form); nothing is sent unless they submit it.
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
   begin
     // "--direct-mic remove" above couldn't take it off the mic (Windows' prompt was
@@ -1042,7 +1057,7 @@ begin
   end;
   if CurUninstallStep <> usUninstall then
     exit;
-  // the anonymous usage count's "uninstall/<version>" (soundboard/usage.py): the app
+  // the anonymous usage count's "uninstall/<version>" (soundboard/core/usage.py): the app
   // sends it only if the count is switched on, and gives up after 15 s offline
   Exec(ExpandConstant('{app}\{#AppExeName}.exe'), '--uninstall-count', '', SW_HIDE,
        ewWaitUntilTerminated, Code);
@@ -1153,7 +1168,7 @@ begin
   Result := True;
 end;
 
-// The FFmpeg box: winget's own package (Gyan.FFmpeg.Essentials).
+// FFmpeg: winget's own package (Gyan.FFmpeg.Essentials).
 procedure GetFfmpeg;
 var
   Code: Integer;
@@ -1167,7 +1182,7 @@ end;
 
 // The live voice box: the app sets the add-on up itself (OnionBoard.exe --install-addon,
 // the same as the Voice tab's Install button), getting a Python of its own into the
-// add-on's folder first when the PC has no good one (soundboard/pyget.py).
+// add-on's folder first when the PC has no good one (soundboard/online/pyget.py).
 procedure GetLiveVoice;
 var
   Code: Integer;
@@ -1305,9 +1320,13 @@ end;
 // is deleted, check the folder can be renamed: Windows refuses that while a file inside
 // is open. Not in PrepareToInstall: that runs before CloseApplications has closed a
 // running Onion Board, which would wrongly fail a normal update.
-// An Onion Board still open after that is closed here (asked first, unless silent):
-// reinstalling is what people try when it's broken, and a silent install over a running
-// one used to just stop (exit code 3) with nothing changed.
+// A running Onion Board doesn't stop the rename (its loaded DLLs aren't open files), so
+// it's looked for by itself: one CloseApplications couldn't close (another Windows
+// session) passed the check, the delete took what it could, replacing its DLLs failed,
+// and the abort left a broken install whose every start hung on the launcher's error.
+// It's closed here (asked first, unless silent): reinstalling is what people try when
+// it's broken, and a silent install over a running one used to just stop (exit code 3)
+// with nothing changed.
 procedure CheckInternalNotInUse;
 var
   Moved: Boolean;
@@ -1315,7 +1334,7 @@ begin
   if not DirExists(ExpandConstant('{app}\_internal')) then
     exit;
   // a scanner often lets go within a second or two, so try for ~10 s
-  Moved := InternalFree(20);
+  Moved := (BoardProcesses(False) = 0) and InternalFree(20);
   if not Moved and (BoardProcesses(False) > 0) then
   begin
     Log('Onion Board is still running from ' + ExpandConstant('{app}'));
@@ -1324,7 +1343,7 @@ begin
          mbConfirmation, MB_YESNO, IDYES) = IDYES then
     begin
       Log('Closing it: ' + IntToStr(BoardProcesses(True)) + ' process(es)');
-      Moved := InternalFree(20);
+      Moved := (BoardProcesses(False) = 0) and InternalFree(20);
     end;
   end;
   if not Moved then
@@ -1356,7 +1375,7 @@ begin
     QueueImports;
   if CurStep = ssPostInstall then
     FinishCable;
-  if (CurStep = ssPostInstall) and MayDownload('ffmpeg') then
+  if (CurStep = ssPostInstall) and ShouldGetFfmpeg then
     GetFfmpeg;
   if (CurStep = ssPostInstall) and MayDownload('livevoice') then
     GetLiveVoice;
