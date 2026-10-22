@@ -65,6 +65,7 @@ HOST_LIBS = ("libasound.so", "libgbm.so", "libstdc++.so", "libgcc_s.so")
 # A kept file needing anything else that isn't in the build is a problem: the
 # AppImage would start only where the user happens to have it.
 FROM_SYSTEM = ("libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so", "libresolv.so",
+               "libutil.so",   # glibc too: a uv-installed Python links it
                "ld-linux", "libGL.so", "libEGL.so", "libGLX.so", "libOpenGL.so", "libdrm.so",
                "libxcb.so", "libxcb-dri3.so", "libwayland-client.so", "libwayland-cursor.so",
                "libwayland-egl.so") + HOST_LIBS

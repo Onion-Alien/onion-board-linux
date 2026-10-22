@@ -239,3 +239,11 @@ def test_a_portaudio_needing_what_isnt_bundled_stops_the_build(tmp_path):
         swap_portaudio.swap(internal.parent, new, lambda p: (
             ["libsndio.so.7", "libasound.so.2"] if p.read_bytes() == b"needs-sndio"
             else needed(p)))
+
+
+def test_glibcs_own_libraries_come_from_the_system(tmp_path):
+    """libutil is glibc's (a uv-installed Python's libpython links it)."""
+    app = make_tree(tmp_path)
+    needs = dict(NEEDED, **{"libQt6Core.so.6": ["libicuuc.so.73", "libc.so.6", "libutil.so.1"]})
+    _drop, problems = pbl.plan(app, needed_of=lambda p: needs.get(p.name, []))
+    assert problems == []
