@@ -593,3 +593,6 @@ class EngineDevices:
 # last, so either module can be imported first: engine imports this one for the
 # mixin, this one only needs engine's names when a method runs
 from soundboard.audio import engine as _eng  # noqa: E402
+
+if __import__("sys").platform != "win32":   # Linux: streams through the sound server
+    from soundboard.linux.audio import sd  # noqa: E402,F811

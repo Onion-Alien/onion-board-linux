@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import sys
 
-from soundboard.linux import x11
-from soundboard.linux.otherboards import x_keycodes
+from soundboard.linux import through_upstream, x11
+
+through_upstream(__name__, "soundboard.otherboards.soundux")
+from soundboard.linux.otherboards import x_keycodes  # noqa: E402
 
 __all__ = ["hotkey"]
 

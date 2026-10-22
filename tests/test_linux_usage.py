@@ -23,7 +23,7 @@ def test_the_daily_count_and_first_start_say_linux(sent):  # noqa: F811
     assert hits[0]["title"] == f"Onion Board {__version__} (Linux)"
     assert hits[1]["title"] == "first-start/linux" and hits[1]["event"]
     assert {h["session"] for h in hits} == {cfg.stats_id}   # the one random ID
-    assert all(set(h) <= {"path", "title", "event", "session"} for h in hits)
+    assert all(set(h) <= {"path", "title", "event", "session", "ref"} for h in hits)
     cfg.stats_sent -= usage.EVERY_S
     usage.maybe_send(cfg)                       # the next day: no first-start again
     assert [h["path"] for h in _hits(sent[1][0])] == [f"/app/linux/{__version__}"]

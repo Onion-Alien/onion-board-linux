@@ -170,8 +170,9 @@ def test_a_missing_voice_points_at_espeak_not_windows_update(qapp, monkeypatch):
     try:
         s = p.speech
         _chinese_without_a_voice(s, qapp)
-        assert s.b_voice_install.isHidden() and s.b_voices.isHidden()
-        assert not s.b_voices_check.isHidden()            # Reload voices stays
+        i = s.installs
+        assert i.b_voice_install.isHidden() and i.b_voices.isHidden()
+        assert not i.b_voices_check.isHidden()            # Reload voices stays
         assert "espeak-ng" in s.lbl_tr.text() and "Windows" not in s.lbl_tr.text()
     finally:
         p.shutdown()

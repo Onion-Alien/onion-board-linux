@@ -47,7 +47,8 @@ log = logging.getLogger(__name__)
 __all__ = ["AVAILABLE", "SINK", "SOURCE", "SINK_DESC", "SOURCE_DESC", "_status",
            "anything_installed", "capture_endpoints", "cli", "default_source", "endpoint_for",
            "ensure", "exists", "forget_status",
-           "install", "installed_on", "is_ours", "registered_dll", "release", "uninstall",
+           "install", "install_on", "installed_on", "is_ours", "registered_dll", "release",
+           "uninstall",
            "user_mic"]
 
 AVAILABLE = True   # the app may offer the mic route
@@ -290,8 +291,11 @@ def _status(mic_name: str | None) -> str:
     return "ready" if _seen["default"] == SOURCE else "other"
 
 
-def install(mic_name: str | None) -> str | None:
-    """The one click: make the mic and make it the default. None when done."""
+def install(mic_name: str | None, *, clean: bool = False,
+            ask_windows: bool = True) -> str | None:
+    """The one click: make the mic and make it the default. None when done. (`clean`
+    and `ask_windows` are for Windows' effect: a fresh copy, and whether Windows may
+    ask for admin; there's nothing to reinstall or ask for here.)"""
     if not _have_pactl():
         return ("Onion Board needs PipeWire or PulseAudio and their pactl tool (the "
                 "pulseaudio-utils package) to make its mic.")
@@ -301,7 +305,16 @@ def install(mic_name: str | None) -> str | None:
     return None
 
 
-def uninstall() -> str | None:
+def install_on(guid: str | None, *, clean: bool = False,
+               ask_windows: bool = True) -> str | None:
+    """install() by Windows' endpoint id: the mic is the board's own here, whatever
+    mic the voice comes from."""
+    return install(None, clean=clean, ask_windows=ask_windows)
+
+
+def uninstall(guid: str | None = None) -> str | None:
+    """Onion Board's mic gone and the user's own the default again (`guid`: Windows
+    takes the effect off one mic; here there's only the one)."""
     release()
     _save(on=False)
     return None

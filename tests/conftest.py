@@ -856,3 +856,9 @@ def _no_tab_tours(monkeypatch, request):
 
 
 from platform_hooks import *  # noqa: E402,F401,F403 - Windows-only tests, Linux guards
+_upstream_collection_modifyitems = pytest_collection_modifyitems
+
+
+def pytest_collection_modifyitems(config, items):   # upstream's order + skips, then Linux's
+    _upstream_collection_modifyitems(config, items)
+    linux_collection_modifyitems(config, items)  # noqa: F405

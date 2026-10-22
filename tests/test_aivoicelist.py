@@ -266,6 +266,8 @@ def ready_panel(app_dir, monkeypatch, settings=None):
     folder = addon_copy(app_dir, all_speakers())
     (folder / ".venv" / "Scripts").mkdir(parents=True)
     (folder / ".venv" / "Scripts" / "python.exe").write_bytes(b"")
+    (folder / ".venv" / "bin").mkdir()   # the Linux layout (linux/modules.py)
+    (folder / ".venv" / "bin" / "python").write_bytes(b"")
     for f in ("stream.onnx", "speaker.onnx"):
         (folder / "model" / f).write_bytes(b"x")
     monkeypatch.setattr(aiaddon, "removable", lambda m, base=None: True)

@@ -25,7 +25,7 @@ engine opens up to four streams on devices the user picked. So:
                 for ~20 ms each time on PulseAudio (WSLg's: ALSA underruns at "low").
 
 `sd` (a SoundDevice) stands in for the sounddevice module in engine.py and
-mainwindow.py (their Linux hooks put it there): it takes the stand-in indices;
+enginedevices.py (their Linux hooks put it there): it takes the stand-in indices;
 real PortAudio indices pass through untouched. engine.py's hook also takes the
 device-list functions from here.
 """

@@ -23,7 +23,10 @@ import re
 import sys
 from pathlib import Path, PureWindowsPath
 
+from soundboard.linux import through_upstream
 from soundboard.linux.wine import DRIVE, in_wine, local_path, prefix_of
+
+through_upstream(__name__, "soundboard.otherboards")
 
 __all__ = ["Entry", "sources"]
 

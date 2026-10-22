@@ -27,7 +27,7 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 __all__ = ["supported", "list_apps", "recording_apps", "default_output_name", "process_path",
-           "is_running", "root_pid", "running", "PeakWatcher", "AppCapture"]
+           "is_running", "root_pid", "running", "PeakWatcher", "AppCapture", "_process_table"]
 
 SR = 48000
 RESCAN_S = 1.0
@@ -81,11 +81,17 @@ _upstream.HELPER_EXES.update(HELPERS)
 _upstream_root_pid = _upstream.root_pid
 
 
-def _process_table(pids) -> dict[int, tuple[int, str]]:
+def _process_table(pids=None) -> dict[int, tuple[int, str]]:
     """pid -> (parent pid, program name in lower case), as the Windows table, for
-    `pids` and their parents up the tree (all root_pid reads). init / systemd are
-    left out, so nothing is taken for a program they started."""
+    `pids` and their parents up the tree (all root_pid reads), or with no `pids` for
+    every process this user can look at (the Discord check asks for all of them).
+    init / systemd are left out, so nothing is taken for a program they started."""
     table: dict[int, tuple[int, str]] = {}
+    if pids is None:
+        try:
+            pids = [int(d) for d in os.listdir("/proc") if d.isdigit()]
+        except OSError:
+            return table
     for pid in pids:
         while pid > 1 and pid not in table:
             name = os.path.basename(process_path(pid)).lower()
@@ -272,6 +278,10 @@ class PeakWatcher:
 
     def peak(self, pid: int) -> float | None:
         return None
+
+    def list_for(self, done) -> bool:
+        """Never running here: the Apps tab lists the programs itself."""
+        return False
 
     def start(self):
         pass

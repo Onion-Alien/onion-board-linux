@@ -102,9 +102,11 @@ def start_install(path: Path, pid: int | None = None) -> None:
 
 
 def cleanup() -> None:
-    """Remove downloaded updates (and half-downloads)."""
+    """Remove downloaded updates and add-on zips (and half-downloads), as upstream's
+    does with its installers."""
     d = _u().UPDATES_DIR
-    for p in (*d.glob("OnionBoard-*.AppImage*"), *d.glob("OnionBoardSetup-*")):
+    for p in (*d.glob("OnionBoard-*.AppImage*"), *d.glob("OnionBoardSetup-*"),
+              *d.glob("*-module-*.zip"), *d.glob("*-module-*.zip.part")):
         try:
             p.unlink()
         except OSError:

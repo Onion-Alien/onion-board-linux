@@ -81,24 +81,23 @@ def test_plan_keeps_what_is_reachable_and_drops_the_rest(tmp_path):
     assert problems == []
     rel = {str(p.relative_to(app / "_internal")) for p in drop}
     names = {p.name for p in drop}
-    # cut: unused Python modules, unreachable libraries, QML, dev tools, locales, extras
+    # cut: unused Python modules, unreachable libraries, QML, the web engine, extras
     assert {"QtQuick.abi3.so", "QtOpenGL.abi3.so", "libQt6Charts.so.6", "libQt63DRender.so.6",
             "libswscale.so.8", "libpyside6qml.abi3.so.6.11", "qml", "qmltooling", "generic",
             "libqeglfs.so", "libqvnc.so", "libqtvirtualkeyboardplugin.so", "libqpdf.so",
-            "libQt6VirtualKeyboard.so.6", "libQt6Pdf.so.6",
-            "qtwebengine_devtools_resources.pak", "qt_de.qm", "de.pak"} <= names
+            "libQt6VirtualKeyboard.so.6", "libQt6Pdf.so.6", "QtWebEngineCore.abi3.so",
+            "libQt6WebEngineCore.so.6", "libQt6Quick.so.6", "libQt6Qml.so.6",
+            "QtWebEngineProcess", "resources", "qtwebengine_locales", "qt_de.qm"} <= names
     # PyInstaller's links to removed files go with them; links to kept ones stay
     assert {"libQt6Charts.so.6", "libpyside6qml.abi3.so.6.11"} <= rel
     assert "libQt6Core.so.6" not in rel
-    # kept: what the app imports and what that needs (Quick via WebEngineCore), the
-    # desktop's platforms, the WebEngine helper
+    # kept: what the app imports and what that needs, the desktop's platforms
     for keep in ("QtCore.abi3.so", "QtWidgets.abi3.so", "QtDBus.abi3.so",
-                 "libpyside6.abi3.so.6.11", "libQt6Quick.so.6", "libQt6Qml.so.6",
+                 "libpyside6.abi3.so.6.11", "libQt6Widgets.so.6",
                  "libQt6Core.so.6", "libicuuc.so.73", "libavcodec.so.61", "libavutil.so.59",
                  "libqxcb.so", "libQt6XcbQpa.so.6", "libqwayland.so", "libqoffscreen.so",
-                 "libffmpegmediaplugin.so", "libqjpeg.so",
-                 "libcomposeplatforminputcontextplugin.so", "qtwebengine_resources.pak",
-                 "icudtl.dat", "en-US.pak", "QtWebEngineProcess"):
+                 "libffmpegmediaplugin.so", "libqjpeg.so", "qt.conf",
+                 "libcomposeplatforminputcontextplugin.so"):
         assert keep not in names, keep
 
 
@@ -118,7 +117,7 @@ def test_alsa_and_mesa_are_the_users_own(tmp_path):
     internal = app / "_internal"
     for name in ("libasound.so.2", "libgbm.so.1"):
         (internal / name).write_bytes(b"x")
-    needs = dict(NEEDED, **{"libQt6WebEngineCore.so.6": ["libQt6Quick.so.6", "libgbm.so.1"],
+    needs = dict(NEEDED, **{"libQt6XcbQpa.so.6": ["libgbm.so.1"],
                             "libgbm.so.1": ["libwayland-server.so.0"]})
     drop, problems = pbl.plan(app, needed_of=lambda p: needs.get(p.name, []))
     assert problems == []
@@ -160,7 +159,7 @@ def test_main_dry_run_deletes_nothing(tmp_path, monkeypatch, capsys):
     internal = app / "_internal"
     assert not (internal / "PySide6" / "Qt" / "qml").exists()
     assert not (internal / "libQt6Charts.so.6").is_symlink()
-    assert (internal / "PySide6" / "Qt" / "lib" / "libQt6Quick.so.6").exists()
+    assert (internal / "PySide6" / "Qt" / "lib" / "libQt6Widgets.so.6").exists()
     assert (internal / "libQt6Core.so.6").exists()
 
 

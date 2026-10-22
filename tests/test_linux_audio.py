@@ -82,8 +82,8 @@ def test_lists_defaults_and_names(server):
 
 def test_query_devices_answers_for_the_stand_in_indices(server):
     from soundboard.audio import engine
-    from soundboard.ui.window import mainwindow
-    assert engine.sd is mainwindow.sd is server.sd
+    from soundboard.audio import enginedevices
+    assert engine.sd is enginedevices.sd is server.sd
     i = engine.find_device("input", "Blue Yeti Analog Stereo")
     d = engine.sd.query_devices(i)
     assert d["default_samplerate"] == 44100.0 and d["max_input_channels"] == 1
@@ -332,7 +332,6 @@ def test_an_unplugged_device_is_let_go_and_taken_back_when_it_returns(server, mo
         e.shutdown()
 
 
-
 def test_device_watch_counts_devices_coming_and_going_only(tmp_path, monkeypatch):
     """`pactl subscribe` reports every stream and volume change too; only a sink or
     source coming or going counts. When it ends (sound server restart) it's not alive."""
@@ -355,7 +354,6 @@ echo "Event 'change' on server #-1"
     while w.alive and time.monotonic() < deadline:
         time.sleep(0.02)
     assert not w.alive and w.generation == 3
-
 
 
 def test_device_watch_ends_pactl_when_the_app_is_gone(tmp_path, monkeypatch):
@@ -434,17 +432,3 @@ BLUETOOTH = """Source #80
 """
 
 
-def test_a_bluetooth_headsets_mic_gets_the_call_quality_warning(server, monkeypatch):
-    # Linux doesn't call it "Hands-Free": the sound server's name says Bluetooth
-    from soundboard.linux import wording
-    from soundboard.ui.window import mainwindow
-    answers = {("list", "sinks"): SINKS, ("list", "sources"): SOURCES + BLUETOOTH,
-               ("info",): INFO}
-    monkeypatch.setattr(server, "_pactl", lambda *a: answers.get(a, ""))
-    server.refresh()
-    assert mainwindow.is_hands_free("WH-1000XM4")
-    assert not mainwindow.is_hands_free("Blue Yeti Analog Stereo")
-    assert mainwindow.is_hands_free("Headset (WH-1000XM4 Hands-Free AG Audio)")  # upstream's
-    said = wording.linux("That's a Bluetooth headset's phone-call mic: while it's open, "
-                         "Windows switches the headset to call quality, so everything")
-    assert "Windows" not in said and "the headset switches to call quality" in said

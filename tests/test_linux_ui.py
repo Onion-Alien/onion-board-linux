@@ -49,9 +49,9 @@ def window(qapp, app_dir, server):
     from soundboard.ui.window import mainwindow
     w = mainwindow.MainWindow()
     toasts = []
-    w.toast = lambda text, kind="": toasts.append((kind, text))
+    w.toast = lambda text, kind="", *a, **k: toasts.append((kind, text))
     yield w, toasts
-    w._load_thread.join(15)
+    w.soundctl._load_thread.join(15)
     w.close()
     w.deleteLater()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
@@ -59,7 +59,7 @@ def window(qapp, app_dir, server):
 
 def test_main_window_makes_the_cable(window, server):
     w, toasts = window
-    w.install_cable()
+    w.micctl.install_cable()
     assert server["installs"] == 1 and server["cable"]
     assert toasts[-1][0] == "ok" and vcable.SOURCE_DESC in toasts[-1][1]
 
@@ -69,27 +69,27 @@ def test_cable_card_says_make_not_install_on_every_refresh(window, server):
     cable it must still say make (Linux makes it), never Windows' install words."""
     w, _ = window
     w.cfg.route = "cable"
-    w.virtual_mic = None
-    w._update_flow()
+    w.statusctl.virtual_mic = None
+    w.statusctl._update_flow()
     assert not w.btn_install.isHidden()
     assert w.btn_install.text() == "Make the virtual cable"
     assert "Install" not in w.btn_install.text()
     w.cfg.route = "mic"   # the same button on the mic route keeps the mic's words
-    w._update_flow()
+    w.statusctl._update_flow()
     assert "cable" not in w.btn_install.text()
 
 
 def test_main_window_says_when_it_cant(window, server):
     w, toasts = window
     server["works"] = False
-    w.install_cable()
+    w.micctl.install_cable()
     assert toasts[-1][0] == "warn" and "PipeWire" in toasts[-1][1]
 
 
 def test_game_with_no_mic_setting_gets_the_cable_as_default_mic(window, server):
     w, toasts = window
     w.cfg.route = "cable"   # (a new user starts on the mic: tests/test_linux_directmic.py)
-    w.open_windows_mic()
+    w.micctl.open_windows_mic()
     assert server["default_mic"] == vcable.SOURCE and toasts[-1][0] == "ok"
 
 
@@ -130,8 +130,7 @@ def test_settings_has_no_cable_download_switch(window):
         [hint] = [lb for lb in d.findChildren(QLabel)
                   if lb.text() == d.NET_HINTS["setup_downloads"]]   # its VB-Cable text
         assert hint.isHidden()
-        assert d.addon_label.text().startswith("Onion Watch") and \
-            not d.addon_label.isVisibleTo(d)   # its card: no Triggers tab here
+        assert not d._addons_card_w.isVisibleTo(d)   # its card: no Triggers tab here
     finally:
         d.close()
         d.deleteLater()
@@ -155,7 +154,7 @@ def test_no_triggers_tab_until_onion_watch_runs_on_linux(window, qapp):
     w._nudge_triggers(i)
     for _ in range(5):
         qapp.processEvents()
-    assert "Onion Watch" not in w.status.text()
+    assert not any("Onion Watch" in text for _kind, text in window[1])
 
 
 class _OverlayHost:
@@ -164,6 +163,7 @@ class _OverlayHost:
         self.cfg = Config()
         self.audio = {}
         self.registered = 0
+        self.hkctl = self
 
     def register_hotkeys(self):
         self.registered += 1
@@ -270,7 +270,7 @@ def test_the_triggers_timer_firing_mid_build_is_no_crash(qapp, app_dir, server, 
     from soundboard.ui.bun import splash
 
     def slow_pump():
-        time.sleep(mainwindow.TRIGGERS_LOAD_MS / 1000 + 0.02)
+        time.sleep(0.07)   # past a 50 ms timer started while building
         qapp.processEvents()
     monkeypatch.setattr(splash, "pump", slow_pump)
     errors = []
@@ -279,7 +279,7 @@ def test_the_triggers_timer_firing_mid_build_is_no_crash(qapp, app_dir, server, 
     try:
         assert errors == []
     finally:
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         w.close()
         w.deleteLater()
         qapp.sendPostedEvents(None, QEvent.DeferredDelete)
@@ -315,7 +315,7 @@ def _wait(qapp, secs):
 
 def _close(qapp, w):
     from PySide6.QtCore import QEvent
-    w._load_thread.join(15)
+    w.soundctl._load_thread.join(15)
     w.close()
     w.deleteLater()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)

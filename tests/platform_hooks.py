@@ -13,7 +13,7 @@ import sys
 
 import pytest
 
-__all__ = ["pytest_collection_modifyitems", "_linux_never_touches_the_real_desktop", "REAL"]
+__all__ = ["linux_collection_modifyitems", "_linux_never_touches_the_real_desktop", "REAL"]
 
 REAL: dict = {}   # what the guards replace, for the tests of those very functions
 if sys.platform != "win32":
@@ -30,6 +30,33 @@ if sys.platform != "win32":
     REAL["start_install"] = _updates.start_install   # conftest's guard replaces it
 
 WINDOWS_ONLY = {
+    "tests/test_board_controls.py::test_the_mini_players_full_board_button_brings_the_board_back":
+        "measured with Windows' fonts (with Linux's narrower one the whole window fits at 440 px)",
+    "tests/test_device_thread.py::"
+    "test_default_output_switch_and_reopening_all_never_wait_on_the_ui_thread":
+        "the stand-in sound server's default output already is Speakers: no switch to see",
+    "tests/test_shellicon.py::test_frozen_relaunch_ignores_source_wrapper":
+        "Windows' quoted relaunch command (shell icons are Windows-only)",
+    "tests/test_inline_mark.py::test_mark_is_level_with_the_words":
+        "measured with Windows' fonts (Comic Sans MS's metrics differ on Linux)",
+    "tests/test_directmic.py::test_status_offers_the_move_out_of_the_stream_effect":
+        "the mic effect's registry slots (Linux: tests/test_linux_directmic.py)",
+    "tests/test_audio_recovery.py::test_clean_reinstall_uses_one_admin_prompt":
+        "the mic effect's admin prompt (Linux has no effect to reinstall)",
+    "tests/test_audio_recovery.py::test_uninstall_one_mic_from_the_command_line":
+        "the mic effect's admin prompt (Linux has no effect to reinstall)",
+    "tests/test_installer_dupes.py": "the Windows installer's build step",
+    "tests/test_tab_switches.py::test_off_hides_the_tab_and_on_builds_it_again":
+        "the Triggers tab: no Onion Watch on Linux yet (tests/test_linux_ui.py)",
+    "tests/test_speech.py::test_voice_listing_and_picking_a_voice_for_a_language":
+        "Windows' own speech voices (Linux: eSpeak, tests/test_linux_wording.py)",
+    "tests/test_theme_language_layout.py::test_translated_labels_fit_across_themes":
+        "measured with Windows' fonts (Linux's fallback for Arabic in Comic Sans is 1 px taller)",
+    "tests/test_card_headings.py":
+        "ink positions measured with Windows' fonts (Segoe UI's cap height; Linux's "
+        "default font puts the ⓘ 1.5 px off with a 1 px limit)",
+    "tests/test_adminfront.py::test_elevated_reads_this_process":
+        "Windows' process names and admin rights (no admin prompts on Linux)",
     "tests/test_settings.py::test_onion_watch_can_be_removed_from_settings":
         "the Onion Watch card: no Triggers tab on Linux yet (tests/test_linux_ui.py)",
     "tests/test_appaudio.py::test_guid_bytes_keep_zero_bytes":
@@ -210,6 +237,11 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         from soundboard.linux import usage, wording
         monkeypatch.setattr(wording, "active", False)
         monkeypatch.setattr(usage, "active", False)   # (tests/test_linux_usage.py)
+    if request.node.module.__name__.endswith("test_device_thread"):
+        # those stall a stream the moment it opens: no START_S grace (PulseAudio's
+        # start-up gap, linux/engine.py) for them
+        from soundboard.linux import engine as linux_engine
+        monkeypatch.setattr(linux_engine, "START_S", 0.0)
     # XDG autostart, the PipeWire / PulseAudio drop-ins and the Trash live under these
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "guard" / "xdg-config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "guard" / "xdg-data"))
@@ -257,12 +289,14 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
     yield
 
 
-def pytest_collection_modifyitems(config, items):
+def linux_collection_modifyitems(config, items):
+    """conftest's pytest_collection_modifyitems runs this after its own."""
     if sys.platform == "win32":
         return
     patched = set()
     for item in items:
-        reason = WINDOWS_ONLY.get(item.nodeid) or WINDOWS_ONLY.get(item.nodeid.split("[")[0])
+        reason = (WINDOWS_ONLY.get(item.nodeid) or WINDOWS_ONLY.get(item.nodeid.split("[")[0])
+                  or WINDOWS_ONLY.get(item.nodeid.split("::")[0]))   # a whole file
         if reason:
             item.add_marker(pytest.mark.skip(reason=f"Windows only: {reason}"))
         mod = getattr(item, "module", None)

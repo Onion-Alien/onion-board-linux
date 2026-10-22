@@ -69,7 +69,7 @@ def describe_action(win, action: str) -> str:
     """A hotkey action as Settings words it ("Stop everything"), a sound as "Play
     <its name>", a category's random pick as "Random from <category>"."""
     from soundboard.ui.settings.settings import HOTKEY_ACTIONS
-    from soundboard.ui.window.mainwindow import RANDOM
+    from soundboard.ui.window.hotkeycontrol import RANDOM
     for _attr, act, label, _desc in HOTKEY_ACTIONS:
         if act == action:
             return label
@@ -328,10 +328,11 @@ def patch_speech_panel(cls):
 
     def _refresh_translation(self):
         orig_refresh(self)
-        if self.b_voice_install.isHidden():
+        i = self.installs   # (the install buttons moved there: ui/voice/speechinstall.py)
+        if i.b_voice_install.isHidden():
             return
-        self.b_voice_install.hide()
-        self.b_voices.hide()
+        i.b_voice_install.hide()
+        i.b_voices.hide()
         m = self._lang()
         name = (m.language_name or m.language) if m is not None else "this language"
         self.lbl_tr.setText(f"\u26a0 There's no {name} voice here yet, so {name} can't be "

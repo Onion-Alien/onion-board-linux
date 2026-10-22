@@ -254,7 +254,7 @@ def test_hotkey_actions_are_described_in_words():
     from types import SimpleNamespace
 
     from soundboard.linux.ui import describe_action
-    from soundboard.ui.window.mainwindow import RANDOM
+    from soundboard.ui.window.hotkeycontrol import RANDOM
     win = SimpleNamespace(cfg=SimpleNamespace(sounds=[SimpleNamespace(id="ab12", name="Airhorn")]))
     assert describe_action(win, "__stop__") == "Stop everything"
     assert describe_action(win, "ab12") == "Play Airhorn"
@@ -344,23 +344,27 @@ def test_the_window_says_why_hotkeys_dont_work(qapp):
     import html
     from types import SimpleNamespace
 
-    from PySide6.QtWidgets import QLabel
-
     from soundboard.linux import ui
-    from soundboard.ui.window.mainwindow import MainWindow
+    from soundboard.ui.window.hotkeycontrol import HotkeyControl
+
+    def control(why):
+        said = []
+        win = SimpleNamespace(hotkeys=SimpleNamespace(why=why),
+                              say=lambda text, kind="", *a, **k: said.append(text))
+        return SimpleNamespace(mw=win), said
     for why in ("no-portal", "declined", "failed"):
-        win = SimpleNamespace(hotkeys=SimpleNamespace(why=why), status=QLabel())
-        MainWindow.on_hotkeys_failed(win, ["f9"])
-        assert html.escape(ui.HOTKEY_WORDS[why]) in win.status.text()
-        assert "Another program" not in win.status.text()
+        ctl, said = control(why)
+        HotkeyControl.on_hotkeys_failed(ctl, ["f9"])
+        assert html.escape(ui.HOTKEY_WORDS[why]) in said[-1]
+        assert "Another program" not in said[-1]
     # only once a session, and before any key fails: X11 grabs on Wayland with no portal
-    win = SimpleNamespace(hotkeys=SimpleNamespace(why="x11-only"), status=QLabel())
-    MainWindow.on_hotkeys_failed(win, [])
-    assert "X11 app is in front" in win.status.text()
-    win.status.setText("")
-    MainWindow.on_hotkeys_failed(win, [])
-    assert win.status.text() == ""
+    ctl, said = control("x11-only")
+    HotkeyControl.on_hotkeys_failed(ctl, [])
+    assert "X11 app is in front" in said[-1]
+    HotkeyControl.on_hotkeys_failed(ctl, [])
+    assert len(said) == 1
     # nothing to say: upstream's words for a key another program holds
-    win = SimpleNamespace(hotkeys=SimpleNamespace(why=""), status=QLabel())
-    MainWindow.on_hotkeys_failed(win, ["f9"])
-    assert "Another program is already using" in win.status.text()
+    ctl, said = control("")
+    HotkeyControl.on_hotkeys_failed(ctl, ["f9"])
+    assert "Another program is already using" in said[-1]
+

@@ -27,8 +27,13 @@ import subprocess
 import sys
 import tempfile
 import time
-import winreg
 from pathlib import Path
+
+if sys.platform == "win32":
+    import winreg
+else:   # Linux: this tool never runs there, but the module imports
+    from soundboard.linux import NoReg
+    winreg = NoReg()
 
 log = logging.getLogger("cleanup")
 

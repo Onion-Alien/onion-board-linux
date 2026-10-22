@@ -162,7 +162,7 @@ def test_ai_voices_card_lists_the_voices_once_installed(qapp, tmp_path):
     p = AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {"voice": "pixie"}, [info])
     try:
         assert not p.ready_box.isHidden() and p.b_get.isHidden()
-        assert p.cb_voice.count() >= 3 and p.cb_voice.currentData() == "pixie"
+        assert len(p.voices) >= 3 and p.current_voice() == "pixie"
     finally:
         p.shutdown()
         p.deleteLater()

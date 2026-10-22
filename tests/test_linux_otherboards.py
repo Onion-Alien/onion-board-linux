@@ -45,7 +45,7 @@ def test_local_path(tmp_path):
 
 
 def test_a_windows_path_gets_its_file_name_even_when_its_file_isnt_here(tmp_path):
-    from soundboard import expboard
+    from soundboard.otherboards import expboard
     p = tmp_path / "b.json"
     p.write_text(json.dumps({"soundboardEntries": [
         {"file": "D:\\Sounds\\airhorn.mp3", "activationKeysNumbers": [17, 49]}]}))
@@ -134,7 +134,7 @@ def test_soundux_config_from_windows_keeps_windows_key_codes(home, tmp_path):
 
 
 def test_exp_board_from_javas_preferences_file(home):
-    from soundboard import expboard
+    from soundboard.otherboards import expboard
     board = home / "boards" / "mine.json"
     board.parent.mkdir()
     board.write_text(json.dumps({"soundboardEntries": []}))

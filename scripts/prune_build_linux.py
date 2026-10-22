@@ -11,8 +11,9 @@ build's 704 MB. This removes what the app never loads:
 - the QML folder, the QML / positioning / input-device plugins, platform plugins
   other than X11, Wayland and offscreen (`--selftest`), eglfs's integrations, the
   touch-screen keyboard and the PDF image reader
-- Chromium's developer-tools resources
-- Qt's translations and every WebEngine locale except en-US
+- the web engine: its helper, resources and locales (the Radio tab's 3D globe used it
+  up to 1.9.7; with them gone WebEngineCore, Quick and QML go too)
+- Qt's translations (the app has its own)
 - PyInstaller's links to removed libraries in `_internal/`
 - ALSA's and Mesa's libraries (`HOST_LIBS`): those must be the user's own
 
@@ -32,8 +33,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from prune_build import KEEP_LOCALES, KEEP_MODULES, closure  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent / "buildtools"))
+from prune_build import KEEP_MODULES, closure  # noqa: E402
 
 # QtDBus: the desktop portal (Wayland hotkeys, file dialogs) talks D-Bus
 KEEP_MODULES_LINUX = KEEP_MODULES | {"QtDBus"}
@@ -42,6 +43,9 @@ KEEP_PLATFORMS = frozenset({"libqxcb.so", "libqwayland.so", "libqoffscreen.so"})
 DROP_PLUGIN_DIRS = ("qmltooling", "position", "generic", "egldeviceintegrations")
 # the touch-screen keyboard (QML) and PDFs as images: Qt Pdf, Virtual Keyboard go too
 DROP_PLUGINS = ("platforminputcontexts/libqtvirtualkeyboardplugin.so", "imageformats/libqpdf.so")
+# the web engine's helper and data (resources/ holds nothing else)
+DROP_FILES = ("libexec/QtWebEngineProcess",)
+DROP_DIRS = ("resources", "translations/qtwebengine_locales")
 
 # Libraries that must be the user's own, never the build machine's: each loads
 # parts of the user's system from a folder compiled into it. libasound: ALSA's
@@ -125,13 +129,9 @@ def plan(app_dir: Path, needed_of: Callable[[Path], list[str]] = elf_needed
     for p in (qt / "plugins" / "platforms").glob("*.so"):
         if p.name not in KEEP_PLATFORMS:
             drop.append(p)
-    for p in (qt / "resources").glob("*"):
-        if ".debug." in p.name or "devtools" in p.name:
-            drop.append(p)
+    drop += [qt / n for n in DROP_DIRS if (qt / n).is_dir()]
+    drop += [qt / n for n in DROP_FILES if (qt / n).exists()]
     drop += list((qt / "translations").glob("*.qm"))
-    for p in (qt / "translations" / "qtwebengine_locales").glob("*.pak"):
-        if p.name not in KEEP_LOCALES:
-            drop.append(p)
     for folder in (internal, qt / "lib"):
         drop += [p for p in folder.glob("*.so*") if p.name.startswith(HOST_LIBS)]
 

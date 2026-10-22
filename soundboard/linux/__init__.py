@@ -42,6 +42,27 @@ class NoDLL:
         return f
 
 
+class NoReg:
+    """Stands in for the winreg module off Windows, so a Windows-only module still
+    imports: its constants (HKEY_CURRENT_USER, KEY_READ…) are 0, any call raises."""
+
+    def __getattr__(self, attr: str):
+        if attr.startswith("__"):
+            raise AttributeError(attr)
+        return 0 if attr.isupper() else _NoFunc(f"winreg.{attr}")
+
+
+def through_upstream(name: str, upstream: str) -> None:
+    """A Linux hook module (`name`) imported on its own, before the upstream module it
+    patches: import that one now; its last line imports `name` afresh, and that copy
+    is the one everyone gets (the import system returns what sys.modules holds)."""
+    if upstream in sys.modules:
+        return
+    import importlib
+    del sys.modules[name]
+    importlib.import_module(upstream)
+
+
 def win_dll(name: str, **kw):
     """ctypes.WinDLL(name, **kw) on Windows, a NoDLL elsewhere."""
     if WIN:

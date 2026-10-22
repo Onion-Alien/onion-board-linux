@@ -201,14 +201,14 @@ def test_routes_and_first_start_follow_windows(app_dir):
 
 
 def test_the_window_offers_the_mic_and_gives_the_users_mic_back(window, pa):  # noqa: F811
-    from soundboard.ui.window import mainwindow
+    from soundboard.ui.window import routecontrol
     w, toasts = window
-    assert "mic" in [k for _t, k in mainwindow.ROUTE_CHOICES]
+    assert "mic" in [k for _t, k in routecontrol.ROUTE_CHOICES]
     directmic.install(None)
     w.cfg.route = "mic"
-    w.open_windows_mic()                        # "game has no mic setting": ours already
+    w.micctl.open_windows_mic()                     # "game has no mic setting": ours already
     assert pa.default == ldm.SOURCE and "Onion Board Mic" in toasts[-1][1]
-    w.set_route("cable")
+    w.routectl.set_route("cable")
     assert pa.default == USER_MIC and not pa.modules
     directmic.ensure()
     w.shutdown()

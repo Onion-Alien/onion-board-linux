@@ -165,7 +165,7 @@ def window(qapp, app_dir, monkeypatch):
     monkeypatch.setattr(appaudio, "supported", lambda: (True, ""))
     w = mainwindow.MainWindow()
     yield w
-    w._load_thread.join(15)
+    w.soundctl._load_thread.join(15)
     w.close()
     w.deleteLater()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
@@ -185,24 +185,24 @@ def test_straight_into_my_mic_watches_onion_board_mic_not_the_users(window, monk
     window.cfg.mic_device = "Blue Yeti Analog Stereo"
     monkeypatch.setattr(eng, "virtual_outputs", lambda: ["Onion Board Cable Input"])
     monkeypatch.setattr(eng, "virtual_mic_for", lambda o: "Onion Board Cable Output")
-    assert window._heard_device() is None   # not sending into it (yet)
+    assert window.appsetctl._heard_device() is None   # not sending into it (yet)
     e.names["main"] = dm.DEVICE
     monkeypatch.setattr(e, "main_stream", object())
-    assert window._heard_device() == ("Onion Board Mic", "Onion Board Cable Output")
+    assert window.appsetctl._heard_device() == ("Onion Board Mic", "Onion Board Cable Output")
     window.cfg.route = "cable"
     window.cfg.main_device = "Onion Board Cable Input"
-    assert window._heard_device() == "Onion Board Cable Output"
+    assert window.appsetctl._heard_device() == "Onion Board Cable Output"
 
 
 def test_the_cable_tip_points_at_default_on_linux(window, monkeypatch):
     toasts = []
-    monkeypatch.setattr(window, "toast", lambda text, kind="": toasts.append(text))
+    monkeypatch.setattr(window, "toast", lambda text, kind="", *a, **k: toasts.append(text))
     monkeypatch.setattr(window, "_save_now", lambda: None)
     monkeypatch.setattr(window.engine, "tap", object())
     window.engine.tap_name = "Onion Board Cable Input"
     window.cfg.cable_tip_done = False
     monkeypatch.setattr(window._cable_watch, "poll", lambda d: (("discord", "Discord"),))
-    window._cable_tip()
+    window.micctl._cable_tip()
     assert toasts and "Default" in toasts[0] and "Onion Board Mic" in toasts[0]
     assert "normal mic" not in toasts[0]
     assert window.cfg.cable_tip_done

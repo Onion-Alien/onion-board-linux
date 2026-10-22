@@ -16,8 +16,8 @@ active = True                 # off: upstream's paths (tests/platform_hooks.py)
 _windows_hits = _usage.hits   # upstream's, before this module replaces it
 
 
-def hits(cfg, now: float, event: str = "") -> list[dict]:
-    out = _windows_hits(cfg, now, event)
+def hits(cfg, now: float, event: str = "", extra=()) -> list[dict]:
+    out = _windows_hits(cfg, now, event, extra)
     if not active:
         return out
     for h in out:
