@@ -12,7 +12,7 @@ import threading
 import pytest
 from PySide6.QtWidgets import QLabel
 
-from conftest import process_events
+from conftest import process_events, said
 from soundboard import backup, modules, remote
 from soundboard.settings import SettingsDialog
 from soundboard.ui.remotehost import RemoteHost
@@ -67,8 +67,8 @@ def addon_dir(tmp_path_factory):
 def loaded(window, addon_dir, monkeypatch):  # noqa: F811
     monkeypatch.setattr(modules, "discover",
                         lambda dirs=None: [modules._read(addon_dir / "test-remote")])
-    window.remote_addons = window._load_remote_addons()
-    (info, addon), = window.remote_addons
+    window.remctl.remote_addons = window.remctl._load_remote_addons()
+    (info, addon), = window.remctl.remote_addons
     assert info.id == "test-remote" and addon is not None, info.error
     yield addon
     addon.stop()
@@ -103,9 +103,9 @@ def test_a_remote_add_on_for_a_newer_app_is_refused(tmp_path):
 def test_it_loads_and_gets_its_card_on_settings(qapp, window, loaded):  # noqa: F811
     d = SettingsDialog(window, "remote")
     texts = [lb.text() for lb in d.tabs.currentWidget().widget().findChildren(QLabel)]
-    assert "TEST ADD-ON" in texts and "the test card" in texts
+    assert "Test add-on" in texts and "the test card" in texts
     d.close()
-    window._stop_remote_addons()
+    window.remctl._stop_remote_addons()
     assert loaded.stopped == 1
 
 
@@ -158,10 +158,10 @@ def test_a_broken_remote_add_on_never_stops_the_app(qapp, window, tmp_path,  # n
     info = _module(tmp_path, "broken", "broken_remote_addon",
                    "__version__ = '1'\ndef create(host):\n    raise RuntimeError('boom')\n")
     monkeypatch.setattr(modules, "discover", lambda dirs=None: [info])
-    loaded = window._load_remote_addons()
+    loaded = window.remctl._load_remote_addons()
     assert [(i.id, a) for i, a in loaded] == [("broken", None)]
     assert "boom" in info.error
-    window.remote_addons = loaded
+    window.remctl.remote_addons = loaded
     d = SettingsDialog(window, "remote")
     texts = " ".join(lb.text() for lb in d.tabs.currentWidget().widget().findChildren(QLabel))
     assert "Broken" not in texts and "boom" not in texts   # optional: just left out
@@ -185,13 +185,20 @@ def test_a_flood_of_connections_cant_pile_up_threads(qapp, loaded, monkeypatch):
     monkeypatch.setattr(remote, "PEER_CONNECTIONS", 3)
     srv = loaded.server
     assert srv.start(0, "add-on-key", "127.0.0.1")
-    before = threading.active_count()
+    server = srv._server
+
+    def handlers():
+        # Only this server's request threads: counting every thread in the process
+        # picked up other tests' workers starting or ending meanwhile (flaky).
+        return sum(getattr(t, "_target", None) == server.process_request_thread
+                   for t in threading.enumerate())
+
     held = [socket.create_connection((srv.host, srv.port), timeout=5) for _ in range(20)]
     for s in held:
         s.sendall(b"GET / HTTP/1.1\r\n")   # half a request: its thread waits for more
-    assert process_events(qapp, lambda: threading.active_count() - before >= 3, timeout=2)
+    assert process_events(qapp, lambda: handlers() >= 3, timeout=2)
     process_events(qapp, lambda: False, timeout=0.3)
-    assert threading.active_count() - before <= 3
+    assert handlers() <= 3
     closed = waiting = 0
     for s in held:
         s.settimeout(0.2)
@@ -232,7 +239,7 @@ def test_never_on_a_network_windows_calls_public(qapp, window, loaded,  # noqa: 
     srv._check_network()
     assert process_events(qapp, lambda: not srv.running, timeout=3)
     assert srv.error == remote.public_network()
-    assert "Public" in window.status.text()
+    assert "Public" in said(window)
     loop = remote.RemoteControl(lambda a, p: (200, {}))   # Stream Deck side: 127.0.0.1
     assert loop.start(0, "k") and loop.running
     loop.stop()
@@ -275,9 +282,33 @@ def test_a_signed_request_never_sends_the_key(qapp, loaded):
     assert call(qapp, srv, "/api/status", {"X-Sig": _sig("guess", "POST /api/status")},
                 "POST")[0] == 401
     srv.succeeded("127.0.0.1")
-    for junk in ("", "x", "1.2.3", "99999999999999.aaaaaaaaaaaaaaaa.x", ". . ."):
+    for junk in ("", "x", "1.2.3", "99999999999999.aaaaaaaaaaaaaaaa.x", ". . .",
+                 "\u00b2.aaaaaaaaaaaaaaaa.x", "1\u0663.aaaaaaaaaaaaaaaa.x"):   # ², Arabic 3:
+        # digits to isdigit(), not to int(): refused, not a dropped connection
         assert not srv.signed(junk, "POST /api/status")
     assert api(qapp, srv, "/api/status", "add-on-key")[0] == 200   # older Pocket pages
+
+
+def test_a_signature_from_before_a_restart_is_refused(qapp, loaded):
+    """Nonces live in memory only, but the key outlives a restart: a request read off
+    the Wi-Fi before it is refused after it, though no nonce of its is remembered."""
+    import time
+    srv = loaded.server
+    before = _sig("add-on-key", "POST /api/status", ts=int(time.time()) - 10)
+    assert srv.start(0, "add-on-key", "127.0.0.1")
+    srv._nonces.clear()                      # a new launch: nothing remembered
+    status, body = call(qapp, srv, "/api/status", {"X-Sig": before}, "POST")
+    assert status == 401 and "now" in json.loads(body)
+    assert not srv.signed(before, "POST /api/status")
+    srv.succeeded("127.0.0.1")
+    assert call(qapp, srv, "/api/status", {"X-Sig": _sig("add-on-key", "POST /api/status")},
+                "POST")[0] == 200            # signed since: fine
+    # a quick restart in the same second: its nonces are still known
+    after = _sig("add-on-key", "POST /api/status")
+    assert srv.signed(after, "POST /api/status")
+    assert srv.start(0, "add-on-key", "127.0.0.1")
+    assert not srv.signed(after, "POST /api/status")
+    srv.stop()
 
 
 def test_remembered_nonces_stay_bounded(loaded, monkeypatch):
@@ -292,7 +323,7 @@ def test_remembered_nonces_stay_bounded(loaded, monkeypatch):
 
 def test_onion_pocket_can_be_removed_from_its_card_and_add_ons(qapp, window,  # noqa: F811
                                                                monkeypatch):
-    """*Remove Onion Pocket…* on its card (Settings → Remote) and on the Add-ons card:
+    """*Remove Onion Pocket* on its card (Settings → Remote) and on the Add-ons card:
     asks first, stops it, deletes its folder, keeps its settings, and the card turns
     back into *Get Onion Pocket*."""
     from PySide6.QtWidgets import QMessageBox
@@ -303,17 +334,17 @@ def test_onion_pocket_can_be_removed_from_its_card_and_add_ons(qapp, window,  # 
     monkeypatch.setattr(modules, "discover", lambda dirs=None: [modules._read(info.path)])
     monkeypatch.setattr(pocketaddon, "offered", lambda: True)
     window.pocket_checked = 1e18          # no update check over the network
-    window.remote_addons = window._load_remote_addons()
-    (info, addon), = window.remote_addons
+    window.remctl.remote_addons = window.remctl._load_remote_addons()
+    (info, addon), = window.remctl.remote_addons
     window.cfg.remote_addons[info.id] = {"token": "kept"}
     d = SettingsDialog(window, "remote", lazy=False)
     assert not d.pocket_remove.isHidden() and not d.pocket_remove_addons.isHidden()
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.No)
     d.pocket_remove.click()
-    assert info.path.is_dir() and window.remote_addons    # said no: nothing happens
+    assert info.path.is_dir() and window.remctl.remote_addons    # said no: nothing happens
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     d.pocket_remove_addons.click()
-    assert not info.path.exists() and window.remote_addons == []
+    assert not info.path.exists() and window.remctl.remote_addons == []
     assert addon.stopped == 1 and window.cfg.remote_addons[info.id] == {"token": "kept"}
     assert d.pocket_remove_addons.isHidden()   # Add-ons: not installed
     assert d.get_pocket.isVisibleTo(d)                     # Remote offers it again
@@ -322,7 +353,7 @@ def test_onion_pocket_can_be_removed_from_its_card_and_add_ons(qapp, window,  # 
 
 def test_add_ons_card_checks_reinstalls_and_reports(qapp, window,  # noqa: F811
                                                     monkeypatch):
-    """Settings → Add-ons & help, Onion Pocket's row: Check for updates turns into
+    """Settings → Add-ons, Onion Pocket's row: Check for updates turns into
     Update to X when GitHub has a newer one, Reinstall swaps in a fresh copy, and
     Report a problem opens a bug report naming the add-on and its version."""
 
@@ -333,7 +364,7 @@ def test_add_ons_card_checks_reinstalls_and_reports(qapp, window,  # noqa: F811
     monkeypatch.setattr(modules, "discover", lambda dirs=None: [modules._read(info.path)])
     monkeypatch.setattr(net, "allowed", lambda feature: True)
     window.pocket_checked = 1e18
-    window.remote_addons = window._load_remote_addons()
+    window.remctl.remote_addons = window.remctl._load_remote_addons()
     d = SettingsDialog(window, "help")
     b = d.pocket_buttons
     assert b["get"].isHidden() and not b["check"].isHidden()
@@ -346,11 +377,11 @@ def test_add_ons_card_checks_reinstalls_and_reports(qapp, window,  # noqa: F811
                         or modules._read(info.path))
     b["reinstall"].click()
     assert process_events(qapp, lambda: got and not busy.is_busy(b["reinstall"]), timeout=3)
-    assert got == [None] and len(window.remote_addons) == 1
+    assert got == [None] and len(window.remctl.remote_addons) == 1
     opened = []
     monkeypatch.setattr(busy, "open_url", lambda url, *a, **k: opened.append(url))
     b["report"].click()
     assert "title=Onion%20Pocket%3A%20" in opened[0] and "Onion%20Pocket%201" in opened[0]
     assert "title" not in feedback.problem_url("1.0")
     d.close()
-    window._stop_remote_addons()
+    window.remctl._stop_remote_addons()

@@ -1,5 +1,5 @@
 """The Apps tab's clip editor: a program's last minute as a live waveform, to
-drag across, play, cut up and save as a sound or send straight back out.
+drag across, preview, trim and save.
 
 It's opt-in and folded away: a card builds one only when its *Clip editor* is
 opened, and nothing listens, keeps audio or draws while it's closed. Live, the
@@ -7,15 +7,16 @@ waveform scrolls (newest on the right). The first press on it freezes what's
 there into a take to edit (soundboard.clipedit.Take); the program keeps being
 kept behind it, and **Live** goes back. Drag selects; Space plays the selection
 in your headphones; Ctrl+X / C / V, Delete, Ctrl+Z work as in any editor; Enter
-keeps it in the tab's Saved clips (soundboard.ui.clipshelf) and **Send** plays it
-to whoever's listening. A copied bit also marks the system clipboard (MIME), so
+keeps it in the tab's Saved clips (soundboard.ui.clipshelf) and returns to live
+capture. A copied bit also marks the system clipboard (MIME), so
 Ctrl+V on the Sounds tab adds it as a sound."""
 from __future__ import annotations
 
+import html
 import itertools
 
 import numpy as np
-from PySide6.QtCore import QLineF, QMimeData, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QLineF, QMimeData, QRectF, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
@@ -25,7 +26,9 @@ from soundboard.clipedit import BIN, LiveBuffer, Take, bin_peaks
 from soundboard.engine import SR
 from soundboard.i18n import _
 from soundboard.library import level_gain
-from soundboard.ui import appstate, icons
+from soundboard.ui import appstate, busy, icons
+from soundboard.ui.panel import CONTROL_H, Flow
+from soundboard.ui.pixels import snap_to_pixels
 
 PAD = 4                 # the waveform's inner margin, px
 EDGE_PX = 6             # how close to a selection edge a press grabs it
@@ -33,9 +36,8 @@ DRAG_PX = 4             # a press that moves less than this is a click: it place
 TICK_MS = 50            # redraw pace while live or playing (20 a second)
 MIN_VIEW = 256          # frames: the furthest it zooms in
 STEP_DB = 3.0           # Louder / Quieter
-NARROW_PX = 380         # below this the buttons keep only their icons
 LIVE_MIN_S = 10         # live, the view shows what's been heard, at least this wide
-WAVE_H = 84             # the waveform's height; in the big view it takes what there is
+WAVE_H = 180            # the waveform's height; in the big view it takes what there is
 _ids = itertools.count(1)
 clipboard: np.ndarray | None = None   # Ctrl+C in one card, Ctrl+V in any other
 MIME = "application/x-onionboard-clip"   # on the system clipboard while `clipboard` is the copy
@@ -87,6 +89,13 @@ def columns(peaks: np.ndarray, v0: float, v1: float, n: int) -> np.ndarray:
     return out
 
 
+def heights(peaks: np.ndarray, half: float) -> np.ndarray:
+    """How far each column's line reaches from the middle. On a fixed scale, so Louder,
+    Quieter and normalising show, and nothing jumps as a loud bit scrolls by; the square
+    root keeps quiet audio readable (-20 dB still reaches a third of the way)."""
+    return np.sqrt(np.clip(peaks, 0.0, 1.0)) * half
+
+
 class ClipWave(QWidget):
     """The waveform: paints what the editor holds and turns the mouse into
     selections. All the state lives in the editor."""
@@ -95,8 +104,8 @@ class ClipWave(QWidget):
         super().__init__(editor)
         self.ed = editor
         self.setMinimumHeight(WAVE_H)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setCursor(Qt.IBeamCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.IBeamCursor)
         self.setAccessibleName(_("Clip waveform"))
         # no tooltip: it covered the waveform being dragged on (the keys are in the
         # Edit menu and the line under it)
@@ -124,9 +133,9 @@ class ClipWave(QWidget):
 
     # ---------------------------------------------------------- mouse
     def mousePressEvent(self, e):
-        if e.button() != Qt.LeftButton:
+        if e.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(e)
-        self.setFocus(Qt.MouseFocusReason)
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
         take = self.ed.freeze(keep_view=True)
         if take is None:
             return
@@ -141,7 +150,7 @@ class ClipWave(QWidget):
         elif take.has_selection and abs(x - self.x_of(take.b)) <= EDGE_PX:
             self._anchor = take.a       # drag the end edge
             self._edge = True
-        elif e.modifiers() & Qt.ShiftModifier:
+        elif e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
             self._anchor = take.a if abs(f - take.a) > abs(f - take.b) else take.b
             take.select(self._anchor, f)
         else:
@@ -155,7 +164,7 @@ class ClipWave(QWidget):
             x = e.position().x()
             near = (take is not None and take.has_selection
                     and min(abs(x - self.x_of(take.a)), abs(x - self.x_of(take.b))) <= EDGE_PX)
-            self.setCursor(Qt.SizeHorCursor if near else Qt.IBeamCursor)
+            self.setCursor(Qt.CursorShape.SizeHorCursor if near else Qt.CursorShape.IBeamCursor)
             return
         x = e.position().x()
         if not self._edge and not self._moved and abs(x - self._press_x) < DRAG_PX:
@@ -178,10 +187,11 @@ class ClipWave(QWidget):
     def wheelEvent(self, e):
         mods = e.modifiers()
         dy = e.angleDelta().y() or e.angleDelta().x()
-        if self.ed.take is None or not dy or not mods & (Qt.ControlModifier | Qt.ShiftModifier):
+        if self.ed.take is None or not dy or not mods & (Qt.KeyboardModifier.ControlModifier
+                                                         | Qt.KeyboardModifier.ShiftModifier):
             e.ignore()   # plain scrolling scrolls the list of programs, as everywhere
             return
-        if mods & Qt.ControlModifier:
+        if mods & Qt.KeyboardModifier.ControlModifier:
             self.ed.zoom(0.8 if dy > 0 else 1.25, self.frame_at(e.position().x()))
         else:
             v0, v1 = self.ed.view
@@ -191,32 +201,34 @@ class ClipWave(QWidget):
     # ---------------------------------------------------------- keys
     def keyPressEvent(self, e):
         ed, take, k = self.ed, self.ed.take, e.key()
-        shift = bool(e.modifiers() & Qt.ShiftModifier)
-        if k == Qt.Key_Space:
+        shift = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if k == Qt.Key.Key_Space:
             ed.toggle_play()
-        elif k in (Qt.Key_Return, Qt.Key_Enter):
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             ed.save()
-        elif k == Qt.Key_Escape and take is not None and take.has_selection:
+        elif k == Qt.Key.Key_Escape and take is not None and take.has_selection:
             take.select(take.a, take.a)
             ed.changed_selection()
-        elif k in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End) and take is not None:
+        elif (k in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End)
+              and take is not None):
             v0, v1 = ed.view
-            step = max(int((v1 - v0) / 100), 1) * (10 if e.modifiers() & Qt.ControlModifier else 1)
+            fast = e.modifiers() & Qt.KeyboardModifier.ControlModifier
+            step = max(int((v1 - v0) / 100), 1) * (10 if fast else 1)
             pos = take.b if shift and take.b != take.a else take.a
-            pos = {Qt.Key_Left: pos - step, Qt.Key_Right: pos + step,
-                   Qt.Key_Home: 0, Qt.Key_End: len(take)}[k]
+            pos = {Qt.Key.Key_Left: pos - step, Qt.Key.Key_Right: pos + step,
+                   Qt.Key.Key_Home: 0, Qt.Key.Key_End: len(take)}[k]
             if shift:   # grow / shrink the selection's end
                 take.select(take.a, pos)
             else:
                 take.select(pos, pos)
             ed.changed_selection()
-        elif k in (Qt.Key_Plus, Qt.Key_Equal):
+        elif k in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
             ed.zoom(0.8)
-        elif k == Qt.Key_Minus:
+        elif k == Qt.Key.Key_Minus:
             ed.zoom(1.25)
-        elif k == Qt.Key_0:
+        elif k == Qt.Key.Key_0:
             ed.fit()
-        elif k == Qt.Key_L:
+        elif k == Qt.Key.Key_L:
             ed.go_live()
         else:
             super().keyPressEvent(e)
@@ -226,12 +238,13 @@ class ClipWave(QWidget):
         T = theme.T
         ed = self.ed
         p = QPainter(self)
+        snap_to_pixels(p)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(QColor(T["accent"] if self.hasFocus() else T["border"]), 1))
         p.setBrush(QColor(T["bg"]))
         p.drawRoundedRect(r, 6, 6)
-        p.setRenderHint(QPainter.Antialiasing, False)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         peaks = ed.peaks()
         n = int(self._span())
         mid, half = r.center().y(), r.height() / 2 - 6
@@ -244,7 +257,7 @@ class ClipWave(QWidget):
             p.fillRect(QRectF(max(x0, r.left()), r.top() + 1,
                               max(min(x1, r.right()) - max(x0, r.left()), 1), r.height() - 2), fill)
         if len(peaks):
-            h = columns(peaks, *ed.view, n) * half
+            h = heights(columns(peaks, *ed.view, n), half)
             xs = PAD + np.arange(n) + 0.5
             if sel is not None:
                 lit = (xs >= x0) & (xs <= x1)
@@ -264,10 +277,10 @@ class ClipWave(QWidget):
                 text = _("Empty")
             elif p.fontMetrics().horizontalAdvance(text) > r.width() - 2 * PAD - 8:
                 text = _("Listening…")   # a small card: the long line ran off both sides
-            p.drawText(r, Qt.AlignCenter, text)
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
         if take is not None and not take.has_selection:   # the cursor: where a paste goes
             x = self.x_of(take.a)
-            p.setPen(QPen(QColor(T["text_hi"]), 1, Qt.DashLine))
+            p.setPen(QPen(QColor(T["text_hi"]), 1, Qt.PenStyle.DashLine))
             p.drawLine(QLineF(x, r.top() + 3, x, r.bottom() - 3))
         play = ed.playhead()
         if play is not None:
@@ -280,13 +293,14 @@ class ClipWave(QWidget):
         p.setFont(f)
         tr = r.adjusted(6, 2, -6, -2)
         if ed.take is None:
-            p.drawText(tr, Qt.AlignLeft | Qt.AlignTop,
+            p.drawText(tr, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
                        _("−{seconds}s", seconds=f"{ed.window_s():.0f}"))
-            p.drawText(tr, Qt.AlignRight | Qt.AlignTop, _("now ●"))
+            p.drawText(tr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop, _("now ●"))
         else:
             v0, v1 = ed.view
-            p.drawText(tr, Qt.AlignLeft | Qt.AlignTop, fmt(max(v0, 0)))
-            p.drawText(tr, Qt.AlignRight | Qt.AlignTop, fmt(min(v1, len(ed.take))))
+            p.drawText(tr, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, fmt(max(v0, 0)))
+            p.drawText(tr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
+                       fmt(min(v1, len(ed.take))))
         p.end()
 
     def focusInEvent(self, e):
@@ -310,13 +324,13 @@ class ClipEditor(QWidget):
         self.engine, self.cfg = engine, cfg
         n = next(_ids)
         self._preview_sid = f"clipedit{n}:preview"   # ":preview": headphones only
-        self._send_sid = f"clipedit{n}-send"
         self.buf: LiveBuffer | None = None
         self.take: Take | None = None
         self._stash: Take | None = None   # the take "Live" left behind (Ctrl+Z brings it back)
         self.view = (0.0, 1.0)
         self._peaks: np.ndarray | None = None   # the take's waveform, made once per edit
         self._live_total = -1
+        self._saved_total = -1   # buf.total when all of it was last saved from live
         self._play: tuple[str, int, int] | None = None   # (sid, start, end) while playing
         self._msg = ""
         self._msg_timer = QTimer(self)
@@ -325,57 +339,64 @@ class ClipEditor(QWidget):
 
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(6)
+        v.setSpacing(8)
+        heading = QHBoxLayout()
+        self.state_label = QLabel()
+        self.state_label.setObjectName("section")
+        heading.addWidget(self.state_label)
+        heading.addStretch(1)
+        v.addLayout(heading)
         self._copied_from: tuple[int, int, int] | None = None   # (take data id, a, b)
         self.wave = ClipWave(self)
         v.addWidget(self.wave)
-        bar = QHBoxLayout()
-        bar.setSpacing(6)
+        bar = Flow(gap=8)
 
-        def button(text, icon, tip, slot, name="small"):
+        def button(text, icon, tip, slot, name=""):
             b = QPushButton(text)
             b.setObjectName(name)
             b.setToolTip(tip)
+            b.setAccessibleName(text)
+            b.setMinimumSize(CONTROL_H, CONTROL_H)
             b.setProperty("full_text", text)
-            icons.set_icon(b, icon, size=13)
+            icons.set_icon(b, icon, size=18)
             b.clicked.connect(slot)
-            b.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+            b.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             bar.addWidget(b)
             return b
 
+        self.btn_save = button(_("Save to clips"), "plus",
+                               _("Keep the selection in Saved clips, under the cards "
+                                 "(Enter). From there: play it, name it, or add it to "
+                                 "your Sounds."), self.save, "primary")
         self.btn_live = button(_("Pause"), "pause",
                                _("Freeze the waveform to pick a bit out of it "
                                  "(it keeps listening behind). L goes back to live."),
                                self._live_clicked)
-        self.btn_play = button(_("Play"), "play",
+        self.btn_play = button(_("Preview"), "play",
                                _("Play the selection in your headphones only (Space)"),
                                self.toggle_play)
-        self.btn_save = button(_("Save clip"), "plus",
-                               _("Keep the selection in Saved clips, under the cards "
-                                 "(Enter). From there: play it, name it, or add it to "
-                                 "your Sounds."), self.save)
-        self.btn_send = button(_("Send"), "live",
-                               _("Play the selection to whoever's listening, right now, "
-                                 "without saving it"), self.toggle_send)
         self.btn_edit = button(_("Edit"), "edit",
                                _("Cut, copy, paste, fades, louder / quieter, reverse, undo"),
                                lambda: None)
         self.btn_edit.setMenu(self._make_menu())
-        bar.addStretch(1)
+        QApplication.clipboard().dataChanged.connect(self._enable_actions)
+        self.btn_trim = button(_("Trim"), "edit", _("Keep only the selection"),
+                               self.trim)
+        self.btn_undo = button(_("Undo"), "back", _("Undo"), self.undo)
         self.btn_big = QPushButton()
-        self.btn_big.setObjectName("small")
+        self.btn_big.setFixedSize(CONTROL_H, CONTROL_H)
         self.btn_big.setCheckable(True)
         self.btn_big.setToolTip(_("Big view: this program's editor takes the whole tab"))
         self.btn_big.setAccessibleName(_("Big view"))
-        icons.set_icon(self.btn_big, "expand", size=13)
+        icons.set_icon(self.btn_big, "expand", size=18)
         self.btn_big.toggled.connect(self.big_toggled)
         bar.addWidget(self.btn_big)
         v.addLayout(bar)
         self.info = QLabel()
         self.info.setObjectName("hint")
-        self.info.setTextFormat(Qt.PlainText)
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
         self.info.setWordWrap(True)   # a long message wraps, never cut off
-        self.info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         v.addWidget(self.info)
 
         self.timer = QTimer(self)
@@ -386,13 +407,16 @@ class ClipEditor(QWidget):
     # ---------------------------------------------------------- menu
     def _make_menu(self) -> QMenu:
         m = QMenu(self)
+        m.setMinimumWidth(280)
+        m.setStyleSheet("QMenu::item { padding: 10px 24px; }")
         self.actions_by_name: dict[str, QAction] = {}
 
         def act(name, text, slot, keys=None, icon=None):
             a = QAction(text, self)
             if keys:
                 a.setShortcut(QKeySequence(keys))
-                a.setShortcutContext(Qt.WidgetWithChildrenShortcut)   # only while it has focus
+                # only while it has focus
+                a.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
                 self.addAction(a)
             if icon:
                 a.setIcon(icons.icon(icon))
@@ -401,13 +425,13 @@ class ClipEditor(QWidget):
             self.actions_by_name[name] = a
             return a
 
-        act("cut", _("Cut"), self.cut, QKeySequence.Cut)
-        act("copy", _("Copy"), self.copy, QKeySequence.Copy, "copy")
-        act("paste", _("Paste"), self.paste, QKeySequence.Paste)
-        act("delete", _("Delete"), lambda: self._edit(Take.delete), QKeySequence.Delete,
+        act("cut", _("Cut"), self.cut, QKeySequence.StandardKey.Cut)
+        act("copy", _("Copy"), self.copy, QKeySequence.StandardKey.Copy, "copy")
+        act("paste", _("Paste"), self.paste, QKeySequence.StandardKey.Paste)
+        act("delete", _("Delete"), lambda: self._edit(Take.delete), QKeySequence.StandardKey.Delete,
             "trash")
-        act("crop", _("Keep only the selection"), lambda: self._edit(Take.crop), "Ctrl+K")
-        act("all", _("Select all"), self.select_all, QKeySequence.SelectAll)
+        act("crop", _("Keep only the selection"), self.trim, "Ctrl+K")
+        act("all", _("Select all"), self.select_all, QKeySequence.StandardKey.SelectAll)
         m.addSeparator()
         act("fade_in", _("Fade in"), lambda: self._edit(Take.fade_in))
         act("fade_out", _("Fade out"), lambda: self._edit(Take.fade_out))
@@ -419,12 +443,13 @@ class ClipEditor(QWidget):
         act("reverse", _("Reverse"), lambda: self._edit(Take.reverse))
         act("silence", _("Silence"), lambda: self._edit(Take.silence))
         m.addSeparator()
-        act("undo", _("Undo"), self.undo, QKeySequence.Undo)
-        act("redo", _("Redo"), self.redo, QKeySequence.Redo)
+        act("undo", _("Undo"), self.undo, QKeySequence.StandardKey.Undo)
+        act("redo", _("Redo"), self.redo, QKeySequence.StandardKey.Redo)
         act("fit", _("Zoom to fit"), self.fit, "Ctrl+0")
         m.aboutToShow.connect(self._enable_actions)
         return m
 
+    @Slot()
     def _enable_actions(self):
         t = self.take
         sel = t is not None and t.has_selection
@@ -434,12 +459,14 @@ class ClipEditor(QWidget):
               "redo": t is not None and t.can_redo, "fit": t is not None}
         for name, a in self.actions_by_name.items():
             a.setEnabled(on.get(name, self.length() > 0))
+        self.btn_edit.setEnabled(any(a.isEnabled() for a in self.actions_by_name.values()))
 
     # ---------------------------------------------------------- buffer / take
     def set_buffer(self, buf: LiveBuffer | None):
         """Listening (a buffer) or not (None: the card's editor was closed)."""
         self.buf = buf
         self._live_total = -1
+        self._saved_total = -1
         if buf is None:
             self.stop_playing()
             if self.take is not None and not self.take.edited:
@@ -555,6 +582,14 @@ class ClipEditor(QWidget):
         self._sync()
         return bool(done)
 
+    def trim(self) -> bool:
+        """Keep only the selection, and show all of what's left: in the live-wide view
+        a short bit was a sliver at the left edge."""
+        if not self._edit(Take.crop):
+            return False
+        self.fit()
+        return True
+
     def changed_selection(self):
         self._sync()
 
@@ -568,16 +603,18 @@ class ClipEditor(QWidget):
         take = self.freeze()
         if take is None or not len(take):
             return False
-        set_clipboard(take.selected())
+        copied = take.selected()
+        set_clipboard(copied)
+        self._enable_actions()
         self._copied_from = (id(take.data), take.a, take.b) if take.has_selection else None
         if take.has_selection:
-            self.flash(_("Copied {length}. Ctrl+V pastes it at the cursor, in another "
+            self.say(_("Copied {length}. Ctrl+V pastes it at the cursor, in another "
                          "program's editor, or on the Sounds tab as a new sound.",
-                         length=fmt(len(clipboard))))
+                         length=fmt(len(copied))), "ok")
         else:
-            self.flash(_("Copied all of it ({length}). Ctrl+V pastes it at the cursor, in "
+            self.say(_("Copied all of it ({length}). Ctrl+V pastes it at the cursor, in "
                          "another program's editor, or on the Sounds tab as a new sound.",
-                         length=fmt(len(clipboard))))
+                         length=fmt(len(copied))), "ok")
         return True
 
     def cut(self) -> bool:
@@ -600,11 +637,11 @@ class ClipEditor(QWidget):
             #                               nothing, so it goes in after it (a copy of it)
         at = take.a
         if not self._edit(lambda t: t.paste(piece)):
-            self.flash(_("Couldn't paste: the clip can't get any longer."), error=True)
+            self.say(_("Couldn't paste: the clip can't get any longer."), "warn")
             return False
         self._copied_from = None
-        self.flash(_("Pasted {length} at {position}: it's {total} long now. Ctrl+Z undoes it.",
-                     length=fmt(len(piece)), position=fmt(at), total=fmt(len(self.take))))
+        self.say(_("Pasted {length} at {position}: it's {total} long now. Ctrl+Z undoes it.",
+                   length=fmt(len(piece)), position=fmt(at), total=fmt(len(take))), "ok")
         return True
 
     def undo(self):
@@ -643,25 +680,9 @@ class ClipEditor(QWidget):
             return
         if self.engine.play(self._preview_sid, data, self._gain(data), mode="restart",
                             preview=True) is None:
-            self.flash(_("No headphones to play it in: pick them on the Setup tab."), error=True)
+            self.say(_("No headphones to play it in: pick them on the Setup tab."), "error")
             return
         self._play = (self._preview_sid, start, start + len(data))
-        self._sync()
-
-    def toggle_send(self):
-        if self._play is not None and self._play[0] == self._send_sid:
-            self.stop_playing()
-            return
-        self.stop_playing()
-        data, start, __ = self._audio()
-        if not len(data):
-            return
-        if self.engine.play(self._send_sid, data, self._gain(data), mode="restart") is None:
-            self.flash(_("Nowhere to send it: pick where your sounds go on the Setup tab."),
-                       error=True)
-            return
-        self._play = (self._send_sid, start, start + len(data))
-        self.flash(_("Sending {length}…", length=fmt(len(data))))
         self._sync()
 
     def stop_playing(self):
@@ -680,11 +701,19 @@ class ClipEditor(QWidget):
         return a + st[0] * (b - a)
 
     def save(self):
+        buf = self.buf if self.take is None else None   # live
+        if buf is not None and buf.total == self._saved_total:   # in Saved clips already
+            self.flash(_("Nothing new since the last save: play something in the "
+                         "program first."))
+            return
+        total = buf.total if buf is not None else -1
         data, _start, whole = self._audio()
         if len(data) < int(0.05 * SR):
             self.flash(_("Select a bit to save first.") if self.take is not None
                        else _("Nothing heard yet."))
             return
+        if buf is not None and whole:
+            self._saved_total = total
         self.save_clip.emit(np.array(data, np.float32), whole)
 
     def set_big(self, on: bool):
@@ -704,6 +733,10 @@ class ClipEditor(QWidget):
         self.info.setText(text)
         self._msg_timer.start(ms)
 
+    def say(self, text: str, kind: str):
+        """A result or a problem, as a corner card; hints stay on the line (flash)."""
+        busy.toast(self, html.escape(text), kind)
+
     def _clear_msg(self):
         self._msg = ""
         theme.set_tone(self.info, "")
@@ -712,21 +745,25 @@ class ClipEditor(QWidget):
     def _sync(self):
         """Buttons, the line under the waveform, the timer."""
         live = self.take is None
+        self.state_label.setText(_("Live") if live else _("Edit"))
         self.btn_live.setProperty("full_text", _("Pause") if live else _("Live"))
-        icons.set_icon(self.btn_live, "pause" if live else "wave", size=13)
+        icons.set_icon(self.btn_live, "pause" if live else "wave", size=18)
         self.btn_live.setToolTip(_("Freeze the waveform to pick a bit out of it (it keeps "
                                    "listening behind)") if live else
                                  _("Back to the live waveform (L)"))
         self.btn_live.setEnabled(self.buf is not None)
         playing = self._play[0] if self._play is not None else None
         self.btn_play.setProperty("full_text",
-                                  _("Stop") if playing == self._preview_sid else _("Play"))
-        icons.set_icon(self.btn_play, "stop" if playing == self._preview_sid else "play", size=13)
-        self.btn_send.setProperty("full_text",
-                                  _("Stop") if playing == self._send_sid else _("Send"))
+                                  _("Stop") if playing == self._preview_sid else _("Preview"))
+        icons.set_icon(self.btn_play, "stop" if playing == self._preview_sid else "play", size=18)
         has = self.length() > 0
-        for b in (self.btn_play, self.btn_save, self.btn_send):
+        for b in (self.btn_play, self.btn_save):
             b.setEnabled(has)
+        self._enable_actions()
+        self.btn_trim.setEnabled(self.actions_by_name["crop"].isEnabled())
+        self.btn_undo.setEnabled(self.actions_by_name["undo"].isEnabled())
+        self.btn_live.setAccessibleName(self.btn_live.toolTip())
+        self.btn_play.setAccessibleName(self.btn_play.property("full_text"))
         self._label_buttons()
         if not self._msg:
             self.info.setText(self._describe())
@@ -750,18 +787,13 @@ class ClipEditor(QWidget):
 
 
     def _label_buttons(self):
-        narrow = self.width() < NARROW_PX
-        for b in (self.btn_live, self.btn_play, self.btn_save, self.btn_send, self.btn_edit):
-            b.setText("" if narrow else b.property("full_text"))
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        if e.size().width() != e.oldSize().width():
-            self._label_buttons()
+        for b in (self.btn_live, self.btn_play, self.btn_save, self.btn_edit,
+                  self.btn_trim, self.btn_undo):
+            b.setText(b.property("full_text"))
+            icons.text_gap(b)
 
     def minimumSizeHint(self):
-        # the buttons' icons alone: with their words it would ask the card to be wider
-        # and squeeze the rest of it (AppRow._fit_width), when they'd just drop the words
+        # The toolbar wraps rather than making the card wider.
         hint = super().minimumSizeHint()
         return QSize(min(hint.width(), 230), hint.height())
 
@@ -787,7 +819,7 @@ class ClipEditor(QWidget):
                 self._live_total = total
                 self.wave.update()
                 if self.btn_play.isEnabled() != (self.length() > 0):
-                    self._sync()   # the first sound heard: Play / Save / Send wake up
+                    self._sync()   # the first sound heard: Preview / Save wake up
                 elif not self._msg:
                     self.info.setText(self._describe())
         else:
@@ -804,4 +836,3 @@ class ClipEditor(QWidget):
     def shutdown(self):
         self.stop_playing()
         self.timer.stop()
-        self.engine.forget(self._send_sid)

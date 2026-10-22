@@ -2,7 +2,8 @@
 
 Where they come from: the video thumbnail yt-dlp saves next to a downloaded link
 (YouTube, TikTok and the other sites it supports), the cover art / first frame of an
-imported file (needs ffmpeg), or any image the user picks, drops or pastes on a pad.
+imported file (needs ffmpeg), any image the user picks, drops or pastes on a pad, or
+one from a link (fetch()).
 
 Everything here uses QImage, which is safe off the UI thread (the download and
 import workers call store()). Only pixmap() and fitted() need the UI thread; they
@@ -11,11 +12,15 @@ read the file on a worker thread and answer None until it's in.
 from __future__ import annotations
 
 import logging
+import html
 import queue
+import re
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 import weakref
 from collections import OrderedDict
@@ -26,6 +31,7 @@ from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPat
 from shiboken6 import isValid as qt_valid
 
 from soundboard import library
+from soundboard.i18n import _
 from soundboard.library import SoundMeta
 
 log = logging.getLogger(__name__)
@@ -41,10 +47,11 @@ def is_image(path: str | Path) -> bool:
 
 
 def find_in(folder: Path) -> Path | None:
-    """The thumbnail yt-dlp wrote into a download folder, if any."""
+    """The thumbnail yt-dlp wrote into a download folder, if any. TikTok's comes as
+    `<id>.image` (its server names no type): Qt reads the JPEG inside all the same."""
     try:
-        return next((p for p in sorted(folder.iterdir()) if p.is_file() and is_image(p)),
-                    None)
+        return next((p for p in sorted(folder.iterdir()) if p.is_file()
+                     and (is_image(p) or p.suffix.lower() == ".image")), None)
     except OSError:
         return None
 
@@ -59,11 +66,14 @@ def store(src: str | Path | QImage, sid: str) -> str:
         log.info("couldn't read %s as a picture", src)
         return ""
     if img.width() > MAX_W or img.height() > MAX_H:
-        img = img.scaled(MAX_W, MAX_H, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        img = img.scaled(MAX_W, MAX_H, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                         Qt.TransformationMode.SmoothTransformation)
     try:
         library.THUMBS_DIR.mkdir(parents=True, exist_ok=True)
         dest = library.THUMBS_DIR / f"{sid}_{uuid.uuid4().hex[:6]}.jpg"
-        if not img.convertToFormat(QImage.Format_RGB888).save(str(dest), "JPG", 88):
+        # a str format: the stubs say bytes, which PySide6 refuses at run time
+        if not img.convertToFormat(QImage.Format.Format_RGB888).save(  # pyright: ignore[reportCallIssue]
+                str(dest), "JPG", 88):   # pyright: ignore[reportArgumentType]
             return ""
         return str(dest)
     except OSError:
@@ -108,6 +118,83 @@ def from_clipboard(mime) -> QImage | None:
                 if not img.isNull():
                     return img
     return None
+
+
+MAX_LINK_BYTES = 15 << 20            # a picture (or the page around one) bigger than this isn't
+_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/140.0 Safari/537.36",
+            "Accept": "image/*,text/html;q=0.9,*/*;q=0.8"}
+_YOUTUBE = re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/)|youtu\.be/)"
+                      r"([\w-]{11})")
+_PAGE_PIC = re.compile(r"<meta\b[^>]*?(?:property|name)\s*=\s*[\"']"
+                       r"(?:og:image(?::secure_url|:url)?|twitter:image(?::src)?)[\"'][^>]*>", re.I)
+_CONTENT = re.compile(r"content\s*=\s*[\"']([^\"']+)", re.I)
+
+
+class LinkError(Exception):
+    """fetch() couldn't make a picture of the link; the message says why, for the user."""
+
+
+def link_picture(page: str, base: str) -> str:
+    """The picture a web page shares itself with (og:image / twitter:image), as an
+    absolute URL; "" when it names none."""
+    for tag in _PAGE_PIC.finditer(page):
+        m = _CONTENT.search(tag.group(0))
+        if m:
+            return urllib.parse.urljoin(base, html.unescape(m.group(1)).strip())
+    return ""
+
+
+def _get(url: str) -> tuple[bytes, str]:
+    """`url`'s answer, under the switch of the site it's on (ytdl.site_feature: a
+    YouTube picture is YouTube's, whatever page named it)."""
+    from soundboard import net, ytdl
+    req = urllib.request.Request(url, headers=_HEADERS)
+    with net.urlopen(req, timeout=20, feature=ytdl.site_feature(url)) as r:
+        body = r.read(MAX_LINK_BYTES + 1)
+        kind = (r.headers.get_content_type() or "").lower()
+    if len(body) > MAX_LINK_BYTES:
+        raise LinkError(_("That picture is too big (over {mb} MB).", mb=MAX_LINK_BYTES >> 20))
+    return body, kind
+
+
+def fetch(url: str) -> QImage:
+    """The picture at a link: an image's own address, or a web page (a YouTube video,
+    a post…) whose preview picture is taken. Blocks (call it off the UI thread);
+    raises LinkError, or net.FeatureOff when links are switched off."""
+    from soundboard import errors, net, netlog, ytdl
+    url = url.strip()
+    if url and "://" not in url:
+        url = "https://" + url
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname or \
+            any(c.isspace() for c in url):
+        raise LinkError(_("That isn't a web link. Copy the picture's address (right-click "
+                          "it → Copy image address) and paste it here."))
+    yt = _YOUTUBE.search(url)
+    if yt:   # straight to the video's thumbnail: YouTube's page can ask for cookies first
+        url = f"https://i.ytimg.com/vi/{yt.group(1)}/hqdefault.jpg"
+    netlog.cause(ytdl.FEATURE, f"You asked for a sound's picture from the link "
+                               f"{netlog.quoted(url)} (Edit > Picture > From a link)")
+    try:
+        body, kind = _get(url)
+        img = QImage.fromData(body)
+        if img.isNull() and ("html" in kind or body[:500].lstrip().lower().startswith(b"<")):
+            pic = link_picture(body.decode("utf-8", "replace"), url)
+            # the page names it, not the user: a file:// one would open a file on this
+            # PC (or a share on another), past the switches and Tor; one on this PC or
+            # the home network would make the page's site reach into the LAN
+            if net.web_url(pic) and not net.home_url(pic):
+                body, kind = _get(pic)
+                img = QImage.fromData(body)
+    except (LinkError, net.FeatureOff):
+        raise
+    except Exception as e:  # noqa: BLE001 - offline, 404, blocked…: say why
+        raise LinkError(_("Couldn't get the picture ({error}).", error=errors.plain(e))) from e
+    if img.isNull():
+        raise LinkError(_("There's no picture at that link. Right-click the picture → Copy "
+                          "image address, and paste that."))
+    return img
 
 
 def set_image(meta: SoundMeta, src: str | Path | QImage) -> bool:
@@ -254,13 +341,28 @@ def fitted(path: str, w: int, h: int, dpr: float,
     pm = _fitted.get(key)
     if pm is not None:
         _fitted.move_to_end(key)
+        if path in _pixmaps:   # its file stays at hand while it's on screen
+            _pixmaps.move_to_end(path)
         return pm
     src = pixmap(path, waiter)
     if src is None:
-        return None
-    big = src.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        # still being read: the last size of it, stretched, until it's in (a resize
+        # needs every pad's file again, more than the cache holds: the cards went
+        # blank and back on each step, a flicker across the board); its other shade
+        # will do too (the mouse over a pad)
+        olds = [(k[4] == shade, v) for k, v in _fitted.items()
+                if k[0] == path and k[3] == key[3] and k[5] == radius]
+        old = max(olds, key=lambda o: o[0])[1] if olds else None
+        if old is None:
+            return None
+        pm = old.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.TransformationMode.FastTransformation)
+        pm.setDevicePixelRatio(dpr)
+        return pm
+    big = src.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                     Qt.TransformationMode.SmoothTransformation)
     pm = QPixmap(w, h)
-    pm.fill(Qt.transparent if radius else Qt.black)
+    pm.fill(Qt.GlobalColor.transparent if radius else Qt.GlobalColor.black)
     p = QPainter(pm)
     p.drawPixmap((w - big.width()) // 2, (h - big.height()) // 2, big)
     if shade:
@@ -273,9 +375,9 @@ def fitted(path: str, w: int, h: int, dpr: float,
         corners.addRect(0, 0, w, h)
         rounded = QPainterPath()
         rounded.addRoundedRect(0, 0, w, h, radius * dpr, radius * dpr)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setCompositionMode(QPainter.CompositionMode_Clear)
-        p.fillPath(corners.subtracted(rounded), Qt.black)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        p.fillPath(corners.subtracted(rounded), Qt.GlobalColor.black)
     p.end()
     pm.setDevicePixelRatio(dpr)
     # the pads are all one size: a new size (Pad size dragged, another screen's

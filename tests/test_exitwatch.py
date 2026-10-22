@@ -36,6 +36,21 @@ def test_a_clean_quit_leaves_nothing_to_explain(app_dir):
     assert not (app_dir / exitwatch.NATIVE).exists()
 
 
+def test_faulthandler_is_armed_early_and_exitwatch_takes_over(app_dir):
+    """app.py reads the last run's native-crash.txt, then arm_faulthandler before the
+    window is built (a native crash while Qt/modules load is caught); ExitWatch's own
+    handle replaces the early one at start()."""
+    (app_dir / exitwatch.NATIVE).write_text("old run's stacks", encoding="utf-8")
+    _, native = exitwatch.read_last(app_dir)
+    assert native == "old run's stacks"        # app.py reads it first...
+    exitwatch.arm_early(app_dir)               # ...then arms faulthandler (a fresh file)
+    assert exitwatch._early_native is not None
+    assert (app_dir / exitwatch.NATIVE).read_text(encoding="utf-8") == ""
+    w = exitwatch.start(app_dir)               # ExitWatch's own handle takes over
+    assert exitwatch._early_native is None and w._native is not None
+    exitwatch.stopped()
+
+
 def test_a_native_crash_names_the_error_and_our_deepest_line():
     assert exitwatch.native_summary(_native()) == ("access-violation",
                                                    "soundboard/engine.py:1090")
@@ -78,6 +93,8 @@ def test_windows_log_events_for_this_pid_only():
     ({"quitting": True}, [{"kind": "not-responding", "code": "", "module": ""}], 0,
      ("not-responding", "")),
     ({"quitting": True, "stuck_s": 30}, [], 0, ("while-closing", "")),
+    ({"quitting": True, "closed_by_windows": True, "alive": 100}, [], 200,
+     ("windows-closed", "")),
     ({"stuck_s": 12.5, "alive": 100}, [], 200, ("frozen", "")),
     ({"stuck_s": 0, "alive": 100}, [], 200, ("pc-restarted", "")),
     ({"stuck_s": 0, "alive": 300}, [], 200, ("ended", "")),
@@ -109,15 +126,45 @@ def test_check_last_counts_it_and_saves_a_report_not_counted_twice(app_dir, monk
     assert usage.problems(app_dir, 0) == ([], path.stat().st_mtime)
 
 
+@pytest.mark.parametrize("closed_by_windows, booted", [(True, 0.0), (False, 1e12)])
+def test_ended_by_windows_or_a_restart_is_not_a_problem(app_dir, monkeypatch,
+                                                        closed_by_windows, booted):
+    """A log-off, a PC restart or the update installer ending the app mid-quit came in
+    as unclean-exit/…/while-closing and …/pc-restarted: false alarms."""
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: booted)
+    w = exitwatch.start(app_dir)
+    if closed_by_windows:   # Windows asked, the quit started, then Windows ended it
+        exitwatch.closed_by_windows()
+        exitwatch.quitting()
+    state, native = exitwatch.read_last(app_dir)
+    assert state.get("closed_by_windows", False) is closed_by_windows
+    w._stop.set()   # ...and the process is ended here, before stopped()
+    assert exitwatch.check_last(app_dir, state, native, "unclean-exit/1.9.8") == ("", None)
+    assert not list((app_dir / applog.REPORTS_DIR).glob("crash-*.txt"))
+
+
+def test_an_installer_that_didnt_start_takes_the_mark_back(app_dir):
+    """Marked before the update installer starts (it can end the app before it's back);
+    when it couldn't start, the app goes on and a later crash counts again."""
+    w = exitwatch.start(app_dir)
+    exitwatch.closed_by_windows()
+    exitwatch.staying()
+    state, _native = exitwatch.read_last(app_dir)
+    assert "closed_by_windows" not in state
+    w.stopped()
+
+
 def test_the_heartbeat_notes_a_stuck_window(app_dir, monkeypatch):
     monkeypatch.setattr(exitwatch, "HEARTBEAT_S", 0.02)
     exitwatch.start(app_dir, lambda: 9.0)
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        if exitwatch.read_last(app_dir)[0].get("stuck_s") == 9.0:
-            break
+    # one read that saw it: a second one can land while the heartbeat swaps the file in,
+    # which Windows refuses (read_last then says {}, as it would for no file)
+    seen, deadline = None, time.time() + 5
+    while seen != 9.0 and time.time() < deadline:
+        seen = exitwatch.read_last(app_dir)[0].get("stuck_s")
         time.sleep(0.02)
-    assert exitwatch.read_last(app_dir)[0]["stuck_s"] == 9.0
+    assert seen == 9.0
 
 
 def test_a_native_error_that_was_caught_is_cleared_at_the_next_heartbeat(app_dir, caplog):
@@ -130,3 +177,29 @@ def test_a_native_error_that_was_caught_is_cleared_at_the_next_heartbeat(app_dir
     assert "caught and survived" in caplog.text
     w._survived()   # nothing new: nothing logged twice
     assert caplog.text.count("caught and survived") == 1
+
+
+_COM = ("Windows fatal exception: code 0x8001010d\n\n"
+        "Thread 0x00004bbc (most recent call first):\n"
+        '  File "threading.py", line 359 in wait\n'
+        '  File "soundboard\\thumbs.py", line 259 in _read_loop\n')
+
+
+def test_a_harmless_windows_code_is_not_a_warning_or_a_crash(app_dir, caplog):
+    """0x8001010d is COM saying "not now" and catching it itself: faulthandler still
+    writes it down, but it's no warning, and no reason a run ended."""
+    w = exitwatch.start(app_dir)
+    w._native.write(_COM)
+    w._native.flush()
+    with caplog.at_level("WARNING"):
+        w._survived()
+    assert "caught and survived" not in caplog.text
+    assert exitwatch.read_last(app_dir)[1] == ""   # cleared all the same
+    assert exitwatch.only_harmless(_COM)
+    assert exitwatch.diagnose({}, _COM, [], 0.0) == ("ended", "")
+    # a real crash alongside it still counts
+    both = _COM + "\n" + _native()
+    assert not exitwatch.only_harmless(both)
+    assert exitwatch.diagnose({}, both, [], 0.0)[0] == "native-crash"
+    assert not exitwatch.only_harmless("Windows fatal exception: code 0xc0000005\n")
+    assert not exitwatch.only_harmless("")

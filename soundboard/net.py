@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import base64
 import collections
+import hashlib
 import http.client
 import ipaddress
 import logging
@@ -55,6 +56,7 @@ import urllib.request
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from soundboard import errors, netlog, without_app_blas
 from soundboard.i18n import _
@@ -73,16 +75,24 @@ HEAD_LIMIT = 64 * 1024              # a request head bigger than this isn't FFmp
 # processes (pip, the live-voice helper)
 ENV_KEYS = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
 LOOPBACK_NAMES = ("localhost", "localhost.")
+RELAY_HEADER = "X-Onion-Relay"   # on the relay's own refusals (see _Relay._refuse)
 DIRECT_LOGIN = "direct-"   # relay login "direct-<feature>": not through the proxy / Tor
 # features with nothing on this PC: the relay refuses them 127.x / localhost in every
 # mode (every station comes from Radio Browser, so one leading here is a redirect)
 NEVER_THIS_PC = frozenset({"radio"})
+# features whose urlopen() may reach this PC / the home network: a custom voice server
+# is one the user typed in, often on their own PC or LAN. For every other feature only
+# a URL the caller names on this PC is (the "explicit loopback" API); a redirect or a
+# LAN address is refused.
+HOME_OK = frozenset({"voice_servers"})
 
 # Everything that goes online, by the key its requests carry: its switch in Settings >
 # Privacy & security (cfg.net_off lists the ones switched off). The names as written
 # (English); feature_name() gives them in the language picked.
 FEATURES = {
     "sounds_web": "Find and download sounds online",
+    "sound_packs": "Download free sound packs",
+    "sound_store": "Sound store",
     "ytdlp_update": "Update the downloader (yt-dlp)",
     "radio": "Radio",
     "app_update": "Check for and download Onion Board updates",
@@ -91,6 +101,7 @@ FEATURES = {
     "voice_servers": "Custom voice servers",
     "setup_downloads": "Install the virtual cable from the app",
     "tor_download": "Download Tor from the app",
+    "ffmpeg_download": "Install FFmpeg from the app",
     "usage_stats": "Anonymous usage count",
 }
 # "sounds_web.<site>": the sites sounds come from, each with its own switch under it
@@ -106,6 +117,8 @@ def feature_name(key: str) -> str:
     """A FEATURES key's name in the language picked."""
     return {
         "sounds_web": _("Find and download sounds online"),
+        "sound_packs": _("Download free sound packs"),
+        "sound_store": _("Community"),
         "ytdlp_update": _("Update the downloader (yt-dlp)"),
         "radio": _("Radio"),
         "app_update": _("Check for and download Onion Board updates"),
@@ -114,6 +127,7 @@ def feature_name(key: str) -> str:
         "voice_servers": _("Custom voice servers"),
         "setup_downloads": _("Install the virtual cable from the app"),
         "tor_download": _("Download Tor from the app"),
+        "ffmpeg_download": _("Install FFmpeg from the app"),
         "usage_stats": _("Anonymous usage count"),
     }.get(key, FEATURES.get(key, key))
 
@@ -128,6 +142,9 @@ def _off_sentence(main: str) -> str:
     return {
         "sounds_web": _("Finding and downloading sounds online is switched off in "
                         "Settings > Privacy & security."),
+        "sound_packs": _("Downloading free sound packs is switched off in "
+                         "Settings > Privacy & security."),
+        "sound_store": _("The sound store is switched off in Settings > Privacy & security."),
         "ytdlp_update": _("Updating the downloader (yt-dlp) is switched off in "
                           "Settings > Privacy & security."),
         "radio": _("Radio is switched off in Settings > Privacy & security."),
@@ -144,6 +161,8 @@ def _off_sentence(main: str) -> str:
                              "from vb-audio.com."),
         "tor_download": _("Downloading Tor from the app is switched off in "
                           "Settings > Privacy & security."),
+        "ffmpeg_download": _("Installing FFmpeg from the app is switched off in "
+                             "Settings > Privacy & security."),
         "usage_stats": _("The anonymous usage count is switched off in "
                          "Settings > Privacy & security."),
     }[main]
@@ -159,6 +178,11 @@ class FeatureOff(ProxyError):
     """Refused because what asked is switched off in Settings > Privacy & security (or
     Offline mode is on, or the request didn't say what it's for). Nothing was looked
     up or sent. The message is fit to show the user."""
+
+
+class LeadsHome(ProxyError):
+    """Refused because a name going direct was looked up and leads into this PC or the
+    home network. Nothing was sent. The message is fit to show the user."""
 
 
 @dataclass(frozen=True)
@@ -358,6 +382,28 @@ def allowed(feature) -> bool:
     return feature.partition(".")[0] not in _off and feature not in _off
 
 
+def web_url(url: str) -> str:
+    """`url` when it's an http(s) link with a host, else "". For any address a web page
+    or a site's answer names (a thumbnail, a preview picture): only web links go through
+    the relay, Tor and the switches."""
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return ""
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return ""
+    return url.strip()
+
+
+def home_url(url: str) -> bool:
+    """Does `url` point at this PC or the home network (loopback, a private, link-local
+    or .lan / .local address)? Without a lookup: for addresses a web page names."""
+    try:
+        return _local_target(urllib.parse.urlsplit(url.strip()).hostname or "")
+    except ValueError:
+        return False
+
+
 def offline() -> bool:
     return _offline
 
@@ -468,9 +514,10 @@ def connect(host: str, port: int, timeout: float | None = CONNECT_TIMEOUT_S,
 
 def _open(host: str, port: int, timeout: float | None = CONNECT_TIMEOUT_S,
           via: Proxy | None = None, feature: str | None = None, direct: bool = False,
-          how: str = netlog.APP) -> tuple[socket.socket, netlog.Entry]:
+          how: str = netlog.APP, away: bool = False) -> tuple[socket.socket, netlog.Entry]:
     """connect(), and its entry in the activity list (netlog) for the caller to add
-    to (bytes, requests) and close."""
+    to (bytes, requests) and close. `away`: going direct, a name that leads into this
+    PC / the home network is refused with LeadsHome (see _connect_away)."""
     host = str(host).strip("[]")
     entry = netlog.begin(feature, host, port, how)
     try:
@@ -483,7 +530,11 @@ def _open(host: str, port: int, timeout: float | None = CONNECT_TIMEOUT_S,
         entry.failed(str(e) or type(e).__name__)
         raise
     try:
-        sock, route = _route(host, port, timeout, via, direct)
+        sock, route = _route(host, port, timeout, via, direct, away)
+    except LeadsHome as e:
+        entry.route = _route_name(via, direct, host)
+        entry.refused(str(e))
+        raise
     except BaseException as e:   # OSError, or e.g. a host name IDNA can't encode
         entry.route = _route_name(via, direct, host)
         entry.failed(str(e) if isinstance(e, ProxyError)
@@ -511,9 +562,11 @@ def _route_name(via: Proxy | None, direct: bool, host: str) -> str:
 
 
 def _route(host: str, port: int, timeout: float | None, via: Proxy | None,
-           direct: bool) -> tuple[socket.socket, str]:
+           direct: bool, away: bool = False) -> tuple[socket.socket, str]:
     if via is None:
         if direct or not active() or is_loopback(host):
+            if away and not is_loopback(host):
+                return _connect_away(host, port, timeout), _route_name(via, direct, host)
             return (socket.create_connection((host, port), timeout),
                     _route_name(via, direct, host))
         if _mode == TOR:
@@ -525,6 +578,28 @@ def _route(host: str, port: int, timeout: float | None, via: Proxy | None,
                             "isn't usable ({error})", error=_bad))
         via = _proxy
     return _via(via, host, port, timeout), _route_name(via, direct, host)
+
+
+def _connect_away(host: str, port: int, timeout: float | None) -> socket.socket:
+    """A direct connection to `host` that never lands on this PC or the home network:
+    the name is looked up once, refused (LeadsHome) if any address it gives is local,
+    and the connection goes to those checked addresses. Never to a second lookup of
+    the name, which could answer differently (DNS rebinding: a public address for the
+    check, then the router's). The name itself stays in what the client sends (the
+    Host header, TLS SNI): those bytes pass through unchanged."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM,
+                               proto=socket.IPPROTO_TCP)
+    ips = [str(info[4][0]) for info in infos]
+    if any(_local_target(ip) for ip in ips):
+        raise LeadsHome(_("Not connecting to {host}: it leads to this PC or your home "
+                          "network", host=host))
+    error: OSError = OSError(f"no address for {host}")
+    for ip in dict.fromkeys(ips):   # in the resolver's order, each once
+        try:
+            return socket.create_connection((ip, port), timeout)
+        except OSError as e:
+            error = e
+    raise error
 
 
 def _via(via: Proxy, host: str, port: int, timeout: float | None,
@@ -747,11 +822,15 @@ class _Response(http.client.HTTPResponse):
     def __init__(self, sock, *a, entry: netlog.Entry | None = None,
                  stale: Callable[[], str] | None = None, **kw):
         super().__init__(sock, *a, **kw)
-        if entry is not None:
-            self.fp = _Counted(self.fp, entry, stale)
+        if entry is not None:   # (a file-like wrapper, as http.client reads it)
+            self.fp = _Counted(self.fp, entry, stale)   # pyright: ignore[reportAttributeAccessIssue]
 
 
-class _Logged:
+# _Logged is mixed into HTTP(S)Connection: type checked as one
+_LoggedBase = http.client.HTTPConnection if TYPE_CHECKING else object
+
+
+class _Logged(_LoggedBase):
     """An http.client connection that adds its requests, answers and bytes to its
     activity entry (netlog)."""
     entry: netlog.Entry | None = None
@@ -796,8 +875,10 @@ class _Logged:
 
     def getresponse(self):
         entry = self.entry
-        self.response_class = (lambda sock, *a, **kw: _Response(sock, *a, entry=entry,
-                                                                 stale=self._stale, **kw))
+        def make(sock, *a, **kw):
+            return _Response(sock, *a, entry=entry, stale=self._stale, **kw)
+        # a factory, not the class: http.client only calls it
+        self.response_class = make   # pyright: ignore[reportAttributeAccessIssue]
         r = super().getresponse()
         self.answered = True
         if entry is not None:
@@ -818,7 +899,8 @@ class _HTTPConnection(_Logged, http.client.HTTPConnection):
     def connect(self):
         self._connecting()
         self.sock, entry = _open(self.host, self.port, _timeout(self.timeout),
-                                 feature=self.feature, direct=self.direct)
+                                 feature=self.feature, direct=self.direct,
+                                 away=self.feature not in HOME_OK)
         self._opened(entry)
 
 
@@ -830,17 +912,21 @@ class _HTTPSConnection(_Logged, http.client.HTTPSConnection):
     def connect(self):
         self._connecting()
         sock, entry = _open(self.host, self.port, _timeout(self.timeout),
-                            feature=self.feature, direct=self.direct)
+                            feature=self.feature, direct=self.direct,
+                            away=self.feature not in HOME_OK)
         self.sock = sock
         self._opened(entry)
         try:
-            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+            ctx = self._context   # pyright: ignore[reportAttributeAccessIssue]  # http.client's
+            self.sock = ctx.wrap_socket(sock, server_hostname=self.host)
         except BaseException as e:
             sock.close()
+            assert self.entry is not None   # _opened set it
             self.entry.failed(f"secure connection failed ({errors.plain(e)})")
             raise
         if not is_loopback(self.host):
             _track_live(self.sock, self.feature)   # the TLS socket now (sock is detached)
+        assert self.entry is not None   # _opened set it
         self.entry.set_tls(_tls_text(self.sock))
 
 
@@ -878,7 +964,8 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         self.feature, self.direct = feature, direct
 
     def https_open(self, req):
-        return self.do_open(_HTTPSConnection, req, context=self._context,
+        return self.do_open(_HTTPSConnection, req,
+                            context=self._context,   # pyright: ignore[reportAttributeAccessIssue]
                             feature=self.feature, direct=self.direct)
 
 
@@ -893,14 +980,46 @@ def _tls_context() -> ssl.SSLContext:
     return ctx
 
 
+def _refuse_home(feature: str, u: urllib.parse.SplitResult) -> ProxyError:
+    """The error (logged, and kept for explain()) for a request to this PC or the
+    home network that `feature` may not make."""
+    host = (u.hostname or "").strip("[]")
+    why = _("Not connecting to {host}: it's on this PC or your home network", host=host)
+    try:
+        port = u.port or (443 if u.scheme.lower() == "https" else 80)
+    except ValueError:
+        port = 0
+    netlog.blocked(feature, host, port, why)
+    return _failed(why)
+
+
+class _RedirectHandler(urllib.request.HTTPRedirectHandler):
+    """A site's redirect never leads into this PC or the home network (except for
+    HOME_OK features), and one to this PC is still checked against the switches:
+    connect() lets loopback through unchecked only because the caller named it."""
+
+    def __init__(self, feature: str):
+        super().__init__()
+        self.feature = feature
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urllib.parse.urlsplit(newurl)
+        host = u.hostname or ""
+        if _local_target(host):
+            if self.feature not in HOME_OK:
+                raise _refuse_home(self.feature, u)
+            check(self.feature)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _opener(feature: str, direct: bool = False) -> urllib.request.OpenerDirector:
     """http / https only, connections made by connect() for `feature`: no ftp:// or
     file:// handler, and environment proxies are ignored (they point at the relay, and
-    a redirect can't step around the setting)."""
+    a redirect can't step around the setting, or into this PC / the home network)."""
     o = urllib.request.OpenerDirector()
     for h in (urllib.request.UnknownHandler(), _HTTPHandler(feature, direct),
               _HTTPSHandler(feature, _tls_context(), direct),
-              urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+              urllib.request.HTTPDefaultErrorHandler(), _RedirectHandler(feature),
               urllib.request.HTTPErrorProcessor()):
         o.add_handler(h)
     return o
@@ -909,10 +1028,13 @@ def _opener(feature: str, direct: bool = False) -> urllib.request.OpenerDirector
 def urlopen(req, timeout: float = 30, feature: str | None = None, direct: bool = False):
     """urllib.request.urlopen for `feature` (a key of FEATURES), the way the Connection
     setting says. Raises FeatureOff, before anything is looked up, when that's switched
-    off or no feature is named (a URL on this PC is always allowed). `direct` connects
+    off or no feature is named (a URL on this PC is always allowed). Any other address
+    on the home network (192.168.x, .lan…) is refused, except for HOME_OK features,
+    and so is a redirect into this PC or the home network. `direct` connects
     straight to the site whatever the Connection setting (the switches still hold):
     only for a click on "Try this one without Tor" (the user's own choice for that one
-    request)."""
+    request). Going direct, a name that leads into this PC / the home network
+    (looked up once, connected to the checked address) is refused too."""
     url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
     if urllib.parse.urlsplit(url).scheme.lower() == "file":   # a file on this PC
         o = urllib.request.OpenerDirector()
@@ -929,12 +1051,61 @@ def urlopen(req, timeout: float = 30, feature: str | None = None, direct: bool =
                 port = 0
             netlog.blocked(feature, u.hostname or "", port, str(e))
             raise
+    assert feature is not None   # check() raised for None
+    if (feature not in HOME_OK and not is_loopback(u.hostname or "")
+            and _local_target(u.hostname or "")):
+        raise _refuse_home(feature, u)
     try:
         return _opener(feature, direct).open(req, timeout=timeout)
     except urllib.error.URLError as e:
         if isinstance(e.reason, FeatureOff):   # a redirect to somewhere switched off
             raise e.reason from None
         raise
+
+
+class TooBig(Exception):
+    """A download is bigger than its cap: ``listed`` is the size its Content-Length
+    gave when that's what said so, 0 when the bytes themselves kept going past it.
+    Not an OSError, so callers' network-error handling doesn't swallow it."""
+
+    def __init__(self, listed: int = 0):
+        super().__init__(f"over the size cap ({listed or 'kept going'})")
+        self.listed = listed
+
+
+def content_length(headers) -> int:
+    """Content-Length as a number; 0 (unknown) when it's missing or isn't one."""
+    try:
+        return max(int(str(headers.get("Content-Length") or 0).strip()), 0)
+    except ValueError:
+        return 0
+
+
+def read_capped(r, out, max_bytes: int, *, chunk: int = 1 << 16, total: int = 0,
+                progress: Callable[[int, int], object] | None = None,
+                check: Callable[[], object] | None = None) -> str:
+    """Copy the response ``r`` into the file ``out``, never more than ``max_bytes``;
+    returns the SHA-256 (hex) of what was written. Raises TooBig before reading when
+    its Content-Length (or the ``total`` given) is over the cap, and as soon as the
+    bytes pass it, so a bad mirror can't fill the disk. ``check`` runs before each
+    chunk (raise from it to stop: cancelled, switched off); ``progress(done, total)``
+    after. The caller deletes the partial file."""
+    total = content_length(r.headers) or total
+    if total > max_bytes:
+        raise TooBig(total)
+    h = hashlib.sha256()
+    done = 0
+    while data := r.read(chunk):
+        if check is not None:
+            check()
+        done += len(data)
+        if done > max_bytes:
+            raise TooBig()
+        h.update(data)
+        out.write(data)
+        if progress is not None:
+            progress(done, total)
+    return h.hexdigest()
 
 
 # --------------------------------------------------------------------------- yt-dlp
@@ -960,9 +1131,9 @@ def apply_qt(nam, feature: str) -> None:
 def qt_proxy(feature: str):
     from PySide6.QtNetwork import QNetworkProxy
     r = _relay_start()
-    p = QNetworkProxy(QNetworkProxy.HttpProxy, "127.0.0.1", r.port, feature, r.secret)
+    p = QNetworkProxy(QNetworkProxy.ProxyType.HttpProxy, "127.0.0.1", r.port, feature, r.secret)
     # names go to the relay unresolved; the relay hands them on (to the proxy)
-    p.setCapabilities(p.capabilities() | QNetworkProxy.HostNameLookupCapability)
+    p.setCapabilities(p.capabilities() | QNetworkProxy.Capability.HostNameLookupCapability)
     return p
 
 
@@ -1055,7 +1226,7 @@ class _Relay:
             headers = [ln for ln in lines[1:] if ln]
             feature = self._authorised(headers)
             direct = feature is not None and feature.startswith(DIRECT_LOGIN)
-            if direct:
+            if direct and feature is not None:
                 feature = feature[len(DIRECT_LOGIN):]
             if feature is None:
                 c.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\n"
@@ -1100,17 +1271,15 @@ class _Relay:
                         host=host)
                 netlog.blocked(feature, host, int(port), why, netlog.RELAY)
                 return self._refuse(c, 403, str(_failed(why)))
-            if (_mode == DIRECT or direct) and _name_leads_home(host):
-                # going direct, the name is looked up on this PC anyway: one that leads
-                # into this PC / the home network (a stream redirecting there) is refused
-                self.seen.append((feature, host, "local"))
-                why = _("Not connecting to {host}: it leads to this PC or your home "
-                        "network", host=host)
-                netlog.blocked(feature, host, int(port), why, netlog.RELAY)
-                return self._refuse(c, 403, str(_failed(why)))
             try:
+                # going direct, the name is looked up on this PC anyway: one that leads
+                # into this PC / the home network (a stream redirecting there) is
+                # refused, and the connection goes to the address that was checked
                 up, entry = _open(host, int(port), feature=feature, direct=direct,
-                                  how=netlog.RELAY)
+                                  how=netlog.RELAY, away=True)
+            except LeadsHome as e:
+                self.seen.append((feature, host, "local"))
+                return self._refuse(c, 403, str(_failed(str(e))))
             except OSError as e:
                 self.seen.append((feature, host, "failed"))
                 return self._refuse(c, 502, str(e))
@@ -1168,7 +1337,10 @@ class _Relay:
         reason = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}[code]
         body = why.encode("utf-8", "replace")[:500]
         try:
+            # RELAY_HEADER: the relay's own answer, not the site's (a 502 here is "couldn't
+            # connect", where a site's 502 is the site being down: radio tells them apart)
             c.sendall(f"HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain; charset=utf-8"
+                      f"\r\n{RELAY_HEADER}: {code}"
                       f"\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
                       .encode() + body)
         except OSError:
@@ -1231,24 +1403,6 @@ def _local_target(host: str) -> bool:
     ip = getattr(ip, "ipv4_mapped", None) or ip
     return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified
             or ip.is_multicast or ip.is_reserved)
-
-
-def _name_leads_home(host: str) -> bool:
-    """Does the name `host` resolve to an address on this PC or the home network? Only
-    for connections that go direct (the lookup is made on this PC either way). An
-    address, "localhost", or a name that doesn't resolve isn't refused here."""
-    if is_loopback(host):
-        return False
-    try:
-        ipaddress.ip_address(host.split("%")[0])
-        return False   # an address: _local_target decides
-    except ValueError:
-        pass
-    try:
-        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
-    except (OSError, UnicodeError):
-        return False
-    return any(_local_target(str(info[4][0])) for info in infos)
 
 
 _relay: _Relay | None = None

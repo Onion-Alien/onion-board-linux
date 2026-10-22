@@ -8,13 +8,15 @@ import zipfile
 import numpy as np
 import pytest
 import soundfile as sf
+from conftest import process_events, said
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QMessageBox
 
-from conftest import process_events
-from soundboard import backup, engine, winkeys
+from soundboard import backup, engine, errors, library, winkeys
 from soundboard.library import SR, Config, SoundMeta
+from soundboard.ui import hotkeycontrol
 from soundboard.ui import mainwindow as main
+from soundboard.ui.dialogs import EditDialog
 
 
 def _tone(path, seconds=0.1):
@@ -25,8 +27,8 @@ def _tone(path, seconds=0.1):
 
 def _close(qapp, w):
     w.close()
-    if w._load_thread:
-        w._load_thread.join(15)
+    if w.soundctl._load_thread:
+        w.soundctl._load_thread.join(15)
     w.deleteLater()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
@@ -48,7 +50,7 @@ def window(qapp, app_dir, quiet):
     Config(sounds=sounds).save()
     w = main.MainWindow()
     w._registered = quiet
-    w._load_thread.join(15)
+    w.soundctl._load_thread.join(15)
     process_events(qapp, lambda: all(p.state == "ready" for p in w.pads.values()), 5)
     yield w
     _close(qapp, w)
@@ -64,51 +66,48 @@ def _pack(path, entry, wav):
 # ------------------------------------------------------------------ categories
 
 def test_a_renamed_category_keeps_its_random_hotkey(window):
-    window.new_category("s0", name="Memes")
-    window.set_category_hotkey("Memes", "f7")
-    window.rename_category("Memes", "Jokes")
-    assert window._registered[-1].get("f7") == main.RANDOM + "Jokes"
+    window.catctl.new_category("s0", name="Memes")
+    window.hkctl.set_category_hotkey("Memes", "f7")
+    window.catctl.rename_category("Memes", "Jokes")
+    assert window._registered[-1].get("f7") == hotkeycontrol.RANDOM + "Jokes"
     played = []
-    window.play = played.append
-    window.on_hotkey(window._registered[-1]["f7"])
+    window.playctl.play = played.append
+    window.hkctl.on_hotkey(window._registered[-1]["f7"])
     assert played == ["s0"]
 
 
 def test_a_deleted_category_lets_go_of_its_hotkey(window, monkeypatch):
-    window.new_category("s0", name="Memes")
-    window.set_category_hotkey("Memes", "f7")
+    window.catctl.new_category("s0", name="Memes")
+    window.hkctl.set_category_hotkey("Memes", "f7")
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
-    window.delete_category("Memes")
+    window.catctl.delete_category("Memes")
     assert "f7" not in window._registered[-1]
 
 
 def test_undo_after_a_rename_or_delete_does_not_bring_the_old_category_back(window,
                                                                            monkeypatch):
-    window.new_category("s0", name="Memes")
-    window.new_category("s1", name="Loud")
-    window.remove_sound("s0")
-    window.rename_category("Memes", "Jokes")
-    window.undo_remove()
+    window.catctl.new_category("s0", name="Memes")
+    window.catctl.new_category("s1", name="Loud")
+    window.rmctl.remove_sound("s0")
+    window.catctl.rename_category("Memes", "Jokes")
+    window.rmctl.undo_remove()
     assert window.cfg.categories == ["Jokes", "Loud"]
     assert window.meta("s0").tags == ["Jokes"]
-    window.remove_sound("s1")
+    window.rmctl.remove_sound("s1")
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
-    window.delete_category("Loud")
-    window.undo_remove()
+    window.catctl.delete_category("Loud")
+    window.rmctl.undo_remove()
     assert window.cfg.categories == ["Jokes"] and window.meta("s1").tags == []
 
 
 def test_save_as_new_sound_stays_in_the_category(window, monkeypatch, qapp):
-    window.new_category("s0", name="Memes")
-    window.set_category("Memes")
+    window.catctl.new_category("s0", name="Memes")
+    window.catctl.set_category("Memes")
     window.meta("s0").fade_in = 1.5
 
-    class AsCopy(main.EditDialog):
-        def exec(self):
-            self.as_copy = True
-            return 1
-    monkeypatch.setattr(main, "EditDialog", AsCopy)
-    window.edit("s0")
+    d = window.editctl.edit("s0")
+    d.as_copy = True
+    d.done(1)
     new = window.cfg.sounds[1]
     assert new.name == "Boom (edit)" and new.tags == ["Memes"] and new.fade_in == 1.5
     assert not window.pads[new.id].property("filtered")
@@ -122,7 +121,7 @@ def test_the_edit_dialog_does_not_nudge_the_volume(window):
     assert drifting
     for pct in drifting[:6]:
         m.volume = pct / 100
-        d = main.EditDialog(m, window.hotkeys, window.preview, window)
+        d = EditDialog(m, window.hotkeys, window.playctl.preview, window)
         d.apply()
         d.deleteLater()
         assert round(m.volume * 100) == pct
@@ -139,16 +138,16 @@ def test_a_backup_restores_sounds_removed_a_moment_ago(window, tmp_path, qapp, m
     window.selection.select_all()
     window.selection.delete()
     assert window.cfg.sounds == []
-    window.import_package(str(out))   # still inside the Undo window
-    process_events(qapp, lambda: window.status.text().startswith("Imported"), 10)
-    window._finish_removals()
+    window.impctl.import_package(str(out))   # still inside the Undo window
+    process_events(qapp, lambda: said(window).startswith("Imported"), 10)
+    window.rmctl._finish_removals()
     assert [m.name for m in window.cfg.sounds] == ["Boom", "Airhorn", "Crash"]
 
 
 def test_an_imported_tag_joins_the_category_spelled_differently(window, tmp_path, qapp):
-    window.new_category("s0", name="Memes")
+    window.catctl.new_category("s0", name="Memes")
     wav = _tone(tmp_path / "w.wav").read_bytes()
-    window.import_package(str(_pack(tmp_path / "p.zip", {"name": "x", "tags": ["memes"]},
+    window.impctl.import_package(str(_pack(tmp_path / "p.zip", {"name": "x", "tags": ["memes"]},
                                     wav)))
     process_events(qapp, lambda: len(window.cfg.sounds) == 4, 10)
     assert window.cfg.categories == ["Memes"]
@@ -156,14 +155,208 @@ def test_an_imported_tag_joins_the_category_spelled_differently(window, tmp_path
 
 
 def test_an_imported_hotkey_does_not_take_a_categorys(window, tmp_path, qapp):
-    window.new_category("s0", name="Memes")
-    window.set_category_hotkey("Memes", "f7")
+    window.catctl.new_category("s0", name="Memes")
+    window.hkctl.set_category_hotkey("Memes", "f7")
     wav = _tone(tmp_path / "w.wav").read_bytes()
-    window.import_package(str(_pack(tmp_path / "p.zip", {"name": "x", "hotkey": "f7"}, wav)))
+    window.impctl.import_package(str(_pack(tmp_path / "p.zip", {"name": "x", "hotkey": "f7"}, wav)))
     process_events(qapp, lambda: len(window.cfg.sounds) == 4, 10)
     assert window.cfg.sounds[-1].hotkey == ""
     assert window.cfg.category_hotkeys == {"Memes": "f7"}
-    assert window._registered[-1]["f7"] == main.RANDOM + "Memes"
+    assert window._registered[-1]["f7"] == hotkeycontrol.RANDOM + "Memes"
+
+
+@pytest.mark.parametrize("take", [False, True])
+def test_a_pack_asks_before_taking_a_sounds_hotkey(window, tmp_path, qapp, monkeypatch,
+                                                   take):
+    window.meta("s0").hotkey = "f8"
+    asked = []
+    monkeypatch.setattr(window.impctl, "_take_pack_hotkeys",
+                        lambda clashes, name: asked.append(clashes) or take)
+    wav = _tone(tmp_path / "w.wav").read_bytes()
+    window.impctl.import_package(str(_pack(tmp_path / "p.zip", {"name": "x", "hotkey": "f8"}, wav)))
+    process_events(qapp, lambda: len(window.cfg.sounds) == 4, 10)
+    assert [(k, o.name, n.name) for k, o, n in asked[0]] == [("f8", "Boom", "x")]
+    assert window.meta("s0").hotkey == ("" if take else "f8")
+    assert window.cfg.sounds[-1].hotkey == ("f8" if take else "")
+
+
+def test_a_pack_with_no_clashing_hotkeys_asks_nothing(window, tmp_path, qapp, monkeypatch):
+    monkeypatch.setattr(window.impctl, "_take_pack_hotkeys", lambda *a: pytest.fail("asked"))
+    wav = _tone(tmp_path / "w.wav").read_bytes()
+    window.impctl.import_package(str(_pack(tmp_path / "p.zip", {"name": "x", "hotkey": "f9"}, wav)))
+    process_events(qapp, lambda: len(window.cfg.sounds) == 4, 10)
+    assert window.cfg.sounds[-1].hotkey == "f9"
+
+
+def _three_pack(tmp_path, fingerprints=True):
+    path = tmp_path / "Dungeon pack.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        for i, name in enumerate(("Door", "Dragon", "Coins")):
+            wav = tmp_path / f"{i}.wav"   # a pitch of its own: not a sound already here
+            t = np.arange(int(SR * 0.1)) / SR
+            sf.write(str(wav), np.sin(2 * np.pi * (300 + 100 * i) * t) * 0.3, SR)
+            z.writestr(f"{i} {name}/sound.json", json.dumps(
+                {"audio": "a.wav", "name": name, "hotkey": f"f{i + 1}", "volume": 0.5,
+                 "fingerprint": library.fingerprint(str(wav)) if fingerprints else ""}))
+            z.writestr(f"{i} {name}/a.wav", wav.read_bytes())
+    return path
+
+
+def _import_three(window, tmp_path, qapp):
+    window.impctl.import_package(str(_three_pack(tmp_path)))
+    process_events(qapp, lambda: len(window.cfg.sounds) == 6, 10)
+    return window.cfg.sounds[3:]
+
+
+def test_a_sound_pack_is_kept_and_its_sounds_know_it(window, tmp_path, qapp):
+    door, dragon, coins = _import_three(window, tmp_path, qapp)
+    (pid, name), = backup.packs().items()
+    assert name == "Dungeon pack"
+    assert [(m.pack, m.pack_item) for m in (door, dragon, coins)] == [
+        (pid, "0 Door"), (pid, "1 Dragon"), (pid, "2 Coins")]
+    # imported again: kept once, nothing added
+    window.impctl.import_package(str(_three_pack(tmp_path)))
+    process_events(qapp, lambda: "already" in said(window), 10)
+    assert len(backup.packs()) == 1 and len(window.cfg.sounds) == 6
+
+
+def test_an_exported_category_is_a_pack_and_a_full_backup_is_not(window, tmp_path):
+    cat, full = tmp_path / "cat.zip", tmp_path / "full.zip"
+    backup.export(cat, window.cfg.sounds[:2])
+    backup.export(full, window.cfg.sounds, window.cfg)
+    assert backup.read(cat).is_pack and not backup.read(full).is_pack
+
+
+def test_a_hand_made_pack_imported_twice_adds_nothing(window, tmp_path, qapp):
+    window.impctl.import_package(str(_three_pack(tmp_path, fingerprints=False)))
+    process_events(qapp, lambda: len(window.cfg.sounds) == 6, 10)
+    window.impctl.import_package(str(_three_pack(tmp_path, fingerprints=False)))
+    process_events(qapp, lambda: "already" in said(window), 10)
+    assert len(window.cfg.sounds) == 6
+
+
+def test_a_sound_pack_resets_to_how_it_came(window, tmp_path, qapp):
+    door, dragon, coins = _import_three(window, tmp_path, qapp)
+    pid = door.pack
+    door.name, door.hotkey, door.volume, door.tags = "My door", "f9", 1.5, ["Mine"]
+    window.rmctl.remove_sounds([dragon.id])
+    window.rmctl._finish_removals()
+    assert [m.name for m in window.cfg.sounds[3:]] == ["My door", "Coins"]
+    window.impctl.reset_pack(pid, ask=False)
+    process_events(qapp, lambda: len(window.cfg.sounds) == 6, 10)
+    # put back in its place, with its own settings; my other sounds untouched
+    assert [m.name for m in window.cfg.sounds] == ["Boom", "Airhorn", "Crash",
+                                                    "Door", "Dragon", "Coins"]
+    door = window.cfg.sounds[3]
+    assert (door.hotkey, door.volume, door.tags) == ("f1", 0.5, [])
+    assert window.cfg.sounds[4].pack == pid and window.cfg.sounds[4].hotkey == "f2"
+
+
+def test_a_reset_asks_before_taking_a_key_given_to_another_sound(window, tmp_path, qapp,
+                                                                 monkeypatch):
+    door, *_rest = _import_three(window, tmp_path, qapp)
+    door.hotkey = ""
+    window.meta("s0").hotkey = "f1"
+    asked = []
+    monkeypatch.setattr(window.impctl, "_take_pack_hotkeys",
+                        lambda clashes, name: asked.append(name) or False)
+    window.impctl.reset_pack(door.pack, ask=False)
+    assert process_events(qapp, lambda: asked, 10)
+    assert asked == ["Dungeon pack"]
+    assert window.meta("s0").hotkey == "f1" and door.hotkey == ""
+
+
+def _held(monkeypatch, name):
+    """backup.<name> made to wait for go.set(), noting the thread it ran on."""
+    import threading
+    go, ran, real = threading.Event(), [], getattr(backup, name)
+
+    def slow(*a, **k):
+        ran.append(threading.current_thread())
+        assert go.wait(10)
+        return real(*a, **k)
+    monkeypatch.setattr(backup, name, slow)
+    return go, ran
+
+
+def test_a_backup_is_read_off_the_ui_thread(window, tmp_path, qapp, monkeypatch):
+    import threading
+    go, ran = _held(monkeypatch, "read")
+    window.impctl.import_package(str(_three_pack(tmp_path)))   # returns while it's still read
+    assert process_events(qapp, lambda: ran, 5)
+    assert ran[0] is not threading.main_thread() and len(window.cfg.sounds) == 3
+    go.set()
+    assert process_events(qapp, lambda: len(window.cfg.sounds) == 6, 10)
+
+
+def test_a_zip_is_looked_into_off_the_ui_thread(window, tmp_path, qapp, monkeypatch):
+    import threading
+    go, ran = _held(monkeypatch, "loose_audio")
+    window.impctl.import_files([str(_three_pack(tmp_path))])
+    assert process_events(qapp, lambda: ran, 5)
+    assert ran[0] is not threading.main_thread() and len(window.cfg.sounds) == 3
+    go.set()
+    assert process_events(qapp, lambda: len(window.cfg.sounds) == 6, 10)
+
+
+def test_a_pack_reset_reads_and_puts_back_off_the_ui_thread(window, tmp_path, qapp,
+                                                            monkeypatch):
+    import threading
+    door, *_rest = _import_three(window, tmp_path, qapp)
+    door.name = "My door"
+    go, ran = _held(monkeypatch, "reset_sounds")
+    window.impctl.reset_pack(door.pack, ask=False)
+    assert process_events(qapp, lambda: ran, 5)
+    assert ran[0] is not threading.main_thread() and door.name == "My door"
+    go.set()
+    assert process_events(qapp, lambda: door.name == "Door", 10)
+
+
+def test_a_pack_gone_while_the_reset_reads_it_is_said(window, tmp_path, qapp, monkeypatch):
+    door, *_rest = _import_three(window, tmp_path, qapp)
+    warned = []
+    monkeypatch.setattr(errors, "warn", lambda parent, title, e: warned.append(title))
+    backup.forget_pack(door.pack)
+    window.impctl.reset_pack(door.pack, ask=False)
+    assert process_events(qapp, lambda: warned, 10)
+    assert warned == ["Can't reset the sound pack"]
+
+
+def test_a_sound_pack_is_removed_in_one_go_and_undone(window, tmp_path, qapp):
+    door, *_rest = _import_three(window, tmp_path, qapp)
+    pid = door.pack
+    window.impctl.remove_pack(pid, ask=False)
+    assert [m.name for m in window.cfg.sounds] == ["Boom", "Airhorn", "Crash"]
+    window.rmctl.undo_remove()
+    assert len(window.cfg.sounds) == 6
+    window.rmctl._finish_removals()
+    window.rmctl._wait_bin()
+    assert pid in backup.packs()   # undone: still kept
+    window.impctl.remove_pack(pid, ask=False)
+    window.rmctl._finish_removals()
+    window.rmctl._wait_bin()
+    assert backup.packs() == {}
+
+
+def test_import_without_provenance_stays_independent(window, tmp_path, qapp):
+    door, *_rest = _import_three(window, tmp_path, qapp)
+    for m in window.cfg.sounds[3:]:   # imported before packs were kept
+        m.pack = m.pack_item = ""
+    backup.forget_pack(door.pack)
+    window.impctl.import_package(str(_three_pack(tmp_path)))
+    process_events(qapp, lambda: "already" in said(window), 10)
+    pid, = backup.packs()
+    assert [m.pack for m in window.cfg.sounds[3:]] == [""] * 3
+    window.impctl.remove_pack(pid, ask=False)
+    assert len(window.cfg.sounds) == 6
+
+
+def test_the_same_hotkeys_box_keeps_mine_on_escape(window, qapp):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    m = window.meta("s0")
+    QTimer.singleShot(0, lambda: QApplication.activeModalWidget().reject())
+    assert window.impctl._take_pack_hotkeys([("f8", m, m)], "p.zip") is False
 
 
 # ------------------------------------------------------------------ settings
@@ -179,8 +372,8 @@ def test_pads_are_built_at_a_size_the_slider_can_show(qapp, app_dir, quiet, monk
     monkeypatch.setattr(main.Config, "load", classmethod(lambda cls: cfg))
     w = main.MainWindow()
     try:
-        w._load_thread.join(10)
-        assert 110 <= w.pads["a"].width() <= 240
+        w.soundctl._load_thread.join(10)
+        assert 110 <= w.grid.pad_w <= 240   # (the pads stretch from it to the edge)
         assert w.cfg.pad_width == (110 if pad_width < 110 else 240)
     finally:
         _close(qapp, w)
@@ -213,9 +406,9 @@ def test_a_backup_with_damaged_settings_still_opens(qapp, app_dir, quiet, tmp_pa
     cfg.save()
     w = main.MainWindow()
     try:
-        w._load_thread.join(10)
+        w.soundctl._load_thread.join(10)
         for _ in range(3):
-            w.tick()
+            w.tickctl.tick()
         assert w.vol_sound.value() == 10.0
     finally:
         _close(qapp, w)

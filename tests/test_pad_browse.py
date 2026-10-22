@@ -11,7 +11,7 @@ from PySide6.QtGui import QWheelEvent
 from soundboard import library
 from soundboard.library import Config, SoundMeta, sorted_sounds
 from soundboard.speech import tts
-from soundboard.ui.widgets import SLIM_PAD_H, Pad, pad_height
+from soundboard.ui.widgets import LIST_ROW_H, PAD_SHRINK, SLIM_PAD_H, Pad, pad_height
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 from tests.conftest import process_events
 
@@ -85,62 +85,120 @@ def test_saved_clips_know_when_they_were_added(app_dir):
 def test_playing_counts_and_most_played_sorts(window, monkeypatch):
     w = window
     monkeypatch.setattr(w.engine, "play", lambda *a, **k: object())
-    w.play("s1")
-    w.play("s1")
+    w.playctl.play("s1")
+    w.playctl.play("s1")
     assert (w.meta("s0").plays, w.meta("s1").plays) == (0, 2)
-    assert w._count_save.isActive()   # saved soon, not on each press
+    assert w.playctl._count_save.isActive()   # saved soon, not on each press
     assert [p.meta.id for p in w.grid.pads] == ["s0", "s1"]   # not re-sorted under the mouse
-    w.set_pad_sort("plays")
+    w.padctl.set_pad_sort("plays")
     assert [p.meta.id for p in w.grid.pads] == ["s1", "s0"]
     assert w.btn_view.text() == "Most played"
-    w.set_pad_sort("name")
+    w.padctl.set_pad_sort("name")
     assert [p.meta.id for p in w.grid.pads] == ["s1", "s0"]   # Airhorn, Boom
     assert [m.id for m in w.cfg.sounds] == ["s0", "s1"]          # own order kept
-    w.set_pad_sort("custom")
+    w.padctl.set_pad_sort("custom")
     assert [p.meta.id for p in w.grid.pads] == ["s0", "s1"]
 
 
 def test_dragging_while_sorted_keeps_the_own_order(window):
     w = window
-    w.set_pad_sort("name")
-    w.on_reorder("s0", 0)
+    w.padctl.set_pad_sort("name")
+    w.soundctl.on_reorder("s0", 0)
     assert [m.id for m in w.cfg.sounds] == ["s0", "s1"]
-    w.set_pad_sort("custom")
-    w.on_reorder("s1", 0)
+    w.padctl.set_pad_sort("custom")
+    w.soundctl.on_reorder("s1", 0)
     assert [m.id for m in w.cfg.sounds] == ["s1", "s0"]
 
 
-def test_view_menu_lists_orders_and_views(window):
+def test_view_menu_lists_only_the_orders(window):
     w = window
     menu = w.btn_view.menu()
-    w._fill_view_menu(menu)
+    w.padctl._fill_view_menu(menu)
     names = [a.text() for a in menu.actions() if a.text()]
-    assert names == ["My order", "A–Z", "Newest", "Most played", "Pads", "List"]
+    assert names == ["My order", "A–Z", "Newest", "Most played"]
     checked = [a.text() for a in menu.actions() if a.isChecked()]
-    assert checked == ["My order", "Pads"]
+    assert checked == ["My order"]
+
+
+def test_cards_or_list_switch_by_the_order_button(window):
+    """Two icons beside the order button: cards or a list, the one in use lit."""
+    w = window
+    t = w.pad_view_toggle
+    assert t.view() == "grid" and t.buttons["grid"].isChecked()
+    t.buttons["list"].click()
+    assert w.grid.listed and w.cfg.pad_view == "list" and t.view() == "list"
+    t.buttons["list"].click()   # clicking the lit one again changes nothing
+    assert w.grid.listed
+    w.padctl.set_pad_view("grid")   # set some other way: the switch follows
+    assert t.view() == "grid" and not w.grid.listed
+    t.set_compact(True)   # a very narrow window: only the other view's icon
+    assert t.buttons["grid"].isHidden() and not t.buttons["list"].isHidden()
+    t.buttons["list"].click()
+    assert w.grid.listed and t.buttons["list"].isHidden() and not t.buttons["grid"].isHidden()
+    t.set_compact(False)
+    assert not any(b.isHidden() for b in t.buttons.values())
+    w.padctl.set_pad_view("grid")
 
 
 def test_list_view_rows_in_columns(window):
     w = window
     w.resize(1200, 800)
     w.grid.resize(900, 600)
-    w.set_pad_view("list")
+    w.padctl.set_pad_view("list")
     assert w.grid.listed and w.cfg.pad_view == "list"
     pad = w.pads["s0"]
     assert pad.height() == SLIM_PAD_H
     cols, width = w.grid.fit_width(900 - 8)
     assert cols >= 3 and width >= 260
-    w.set_pad_view("grid")
+    w.padctl.set_pad_view("grid")
     assert not w.grid.listed
-    assert pad.height() == pad_height(pad.width())
+    # as tall as the picked size, however much the row stretches or squeezes it
+    assert pad.height() == pad_height(min(w.grid.pad_w, round(pad.width() / PAD_SHRINK)))
+
+
+def test_list_view_swaps_card_size_for_row_size(window):
+    """Card size does nothing to the list's rows: there it's a Small / Medium / Large
+    row size instead, kept apart from the cards' size."""
+    w = window
+    w.resize(1500, 800)
+    w.grid.resize(900, 600)
+    w.padctl.set_pad_view("list")
+    assert all(x.isHidden() for x in w._pad_size)
+    assert not any(x.isHidden() for x in w._row_size)
+    assert w.btn_rows.text() == "Medium"
+    pad = w.pads["s0"]
+    for size in ("small", "large", "medium"):
+        w.padctl.set_list_rows(size)
+        assert w.cfg.list_rows == size and pad.height() == LIST_ROW_H[size]
+    w.padctl.set_list_rows("huge")   # not a size: nothing changes
+    assert w.cfg.list_rows == "medium"
+    w.padctl._fill_rows_menu(w.btn_rows.menu())
+    assert [a.text() for a in w.btn_rows.menu().actions() if a.isChecked()] == ["Medium"]
+    w.padctl.set_pad_view("grid")
+    assert not any(x.isHidden() for x in w._pad_size)
+    assert all(x.isHidden() for x in w._row_size)
+    w.padctl._fit_size_picker(True)   # a narrow window: neither
+    assert all(x.isHidden() for x in (*w._pad_size, *w._row_size))
+    w.padctl._fit_size_picker(False)
+
+
+def test_a_newer_view_loads_as_cards():
+    for key in ("pad_view", "app_view", "voice_view"):
+        assert library.clean_setting(key, "gallery") == "grid"
+        assert library.clean_setting(key, "list") == "list"
+
+
+def test_a_newer_row_size_loads_as_medium():
+    assert library.clean_setting("list_rows", "giant") == "medium"
+    assert library.clean_setting("list_rows", "small") == "small"
 
 
 def test_list_view_survives_the_mini_player(window):
     w = window
-    w.set_pad_view("list")
-    w._set_mini(True)
+    w.padctl.set_pad_view("list")
+    w.fitctl._set_mini(True)
     assert w.grid.fit_width(300) == (1, 300)   # one row a line in the mini player
-    w._set_mini(False)
+    w.fitctl._set_mini(False)
     assert w.grid.listed
 
 
@@ -168,7 +226,7 @@ def test_ctrl_wheel_changes_a_pads_volume(window, monkeypatch):
     assert w.meta("s0").volume == 0.0
     wheel(pad, 60)                                   # ...and the other half
     assert w.meta("s0").volume == pytest.approx(0.05)
-    assert w._count_save.isActive()
+    assert w.playctl._count_save.isActive()
 
 
 def test_plain_wheel_still_scrolls(window):
@@ -181,7 +239,7 @@ def test_plain_wheel_still_scrolls(window):
 def test_pad_menu_volume_slider(window):
     w = window
     from PySide6.QtWidgets import QMenu, QSlider
-    act = w._volume_action(QMenu(w), w.meta("s1"))
+    act = w.padctl._volume_action(QMenu(w), w.meta("s1"))
     sl = act.defaultWidget().findChild(QSlider)
     assert sl.value() == 100
     sl.setValue(140)
@@ -191,17 +249,17 @@ def test_pad_menu_volume_slider(window):
 def test_category_colour_on_tab_rename_and_delete(window):
     w = window
     w.cfg.categories.append("Memes")
-    w._fill_categories()
-    assert w.cat_tabs.tabIcon(1).isNull()
-    w.set_category_color("Memes", "#ff5c8a")
+    w.catctl._fill_categories()
+    assert w.catctl.cat_tabs.tabIcon(1).isNull()
+    w.catctl.set_category_color("Memes", "#ff5c8a")
     assert w.cfg.category_colors == {"Memes": "#ff5c8a"}
-    assert not w.cat_tabs.tabIcon(1).isNull()
-    w.rename_category("Memes", "Funny")
+    assert not w.catctl.cat_tabs.tabIcon(1).isNull()
+    w.catctl.rename_category("Memes", "Funny")
     assert w.cfg.category_colors == {"Funny": "#ff5c8a"}
-    w.set_category_color("Funny", "")
+    w.catctl.set_category_color("Funny", "")
     assert w.cfg.category_colors == {}
-    w.set_category_color("Funny", "#13ce66")
-    w.delete_category("Funny")
+    w.catctl.set_category_color("Funny", "#13ce66")
+    w.catctl.delete_category("Funny")
     assert w.cfg.category_colors == {}
 
 
@@ -275,7 +333,10 @@ def test_save_as_sound_says_why_it_failed(speech, qapp, monkeypatch):
     p.clip_ready.connect(lambda data, name: got.append(name))
     p.speech.ed.setText("hi")
     p.speech.b_keep.click()
-    assert process_events(qapp, lambda: not p.speech.tts_err.isHidden()
-                          or "speech engine stopped" in p.speech.tts_err.text())
-    assert "speech engine stopped" in p.speech.tts_err.text()
+    from soundboard.ui import toast
+
+    def said():
+        return [t for t in toast.shown(p.speech) if "speech engine stopped" in t.text()]
+    assert process_events(qapp, said)
+    assert said()[0].kind == "error"
     assert not got

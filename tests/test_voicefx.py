@@ -44,7 +44,7 @@ def test_pitch_zero_is_a_passthrough():
 
 
 @pytest.mark.parametrize("etype", ["pitch", "distortion", "robot", "echo", "reverb", "radio",
-                                   "tone", "chorus"])
+                                   "tone", "chorus", "ringmod", "flanger", "wobble", "harmony"])
 def test_block_size_never_changes_the_sound(etype):
     """The mic delivers whatever block size the driver likes; state must carry over."""
     vals = {**defaults(etype), "noise": 0.0, "semitones": 5, "bass": 3, "presence": -2}
@@ -178,6 +178,7 @@ def test_moving_a_slider_keeps_the_effect_state():
     c.process(np.zeros((64, 2), np.float32), RATE)
     first = c._effects[0]
     c.configure(spec_for(echo={"delay": 200, "mix": 0.9}))
+    c.process(np.zeros((64, 2), np.float32), RATE)
     assert c._effects[0] is first and first.p["mix"] == 0.9
 
 
@@ -187,6 +188,54 @@ def test_rate_change_rebuilds_effects():
     c.process(np.zeros((64, 2), np.float32), 48000)
     c.process(np.zeros((64, 2), np.float32), 44100)
     assert c._effects[0].rate == 44100
+
+
+def test_configure_racing_a_rate_change_ends_at_the_new_rate(monkeypatch):
+    """configure() (UI thread) used to build the effects itself, at the rate it last
+    saw. When the mic changed rate meanwhile (the mic thread rebuilt for it in between),
+    the UI's effects for the old rate went in last, and process() never rebuilt them:
+    the voice played at the wrong pitch until the next change. Now only process()
+    builds, for the rate of the block in hand."""
+    c = VoiceChain()
+    block = np.zeros((64, 2), np.float32)
+
+    class Racy(voicefx.Effect):
+        type, name = "test.racy", "Racy"
+        armed = False
+
+        def __init__(self, rate, values=None):
+            super().__init__(rate, values)
+            if rate == 48000 and Racy.armed:
+                # built at the old rate, and meanwhile the mic's next block comes at 44.1k
+                Racy.armed = False
+                c.process(block, 44100)
+
+        def run(self, x, rate):
+            return x
+
+    monkeypatch.setitem(REGISTRY, "test.racy", Racy)
+    c.configure(spec_for(robot={"mix": 0}))
+    c.process(block, 48000)
+    Racy.armed = True
+    c.configure(spec_for(robot={"mix": 0}, **{"test.racy": {}}))
+    for _ in range(2):
+        c.process(block, 44100)
+        assert [(e.type, e.rate) for e in c._effects] == [("robot", 44100),
+                                                          ("test.racy", 44100)]
+
+
+def test_a_bypass_on_the_mic_thread_isnt_undone_by_the_next_block():
+    c = VoiceChain()
+    c.configure(spec_for(robot={"mix": 0}))
+    c.process(np.zeros((64, 2), np.float32), RATE)
+    c.errors["robot"] = "boom"   # as process() records a failing effect
+    c._effects = ()
+    c.configure(spec_for(robot={"mix": 0.5}))   # a slider moved: still bypassed
+    c.process(np.zeros((64, 2), np.float32), RATE)
+    assert c._effects == ()
+    c.clear_errors()                            # another go
+    c.process(np.zeros((64, 2), np.float32), RATE)
+    assert [e.type for e in c._effects] == ["robot"]
 
 
 def test_a_broken_effect_is_bypassed_not_fatal(monkeypatch):
@@ -205,6 +254,7 @@ def test_a_broken_effect_is_bypassed_not_fatal(monkeypatch):
     assert "kaboom" in c.errors["test.boom"]
     assert [e.type for e in c._effects] == ["robot"]
     c.configure(spec_for(**{"test.boom": {}}))   # stays off until errors are cleared
+    c.process(x, RATE)
     assert c._effects == ()
 
 
@@ -432,6 +482,80 @@ def test_autotune_snaps_to_a_note():
     assert _f0(y) == pytest.approx(123.47, rel=0.01)  # B2
 
 
+@pytest.mark.parametrize("mic_db", [-60, -48, -30, -12])
+def test_autotune_corrects_quiet_headset_speech(mic_db):
+    x = _vowel(f0=120.0)
+    x *= 10 ** (mic_db / 20) / np.max(np.abs(x))
+    y = _run("pitch", {"tune": 1}, x)
+    # Measure at a fixed level so this checks the correction, independently of
+    # the output pitch detector's own silence threshold.
+    assert _f0(y / np.max(np.abs(y))) == pytest.approx(123.47, rel=0.01)
+
+
+@pytest.mark.parametrize("mic_db", [-48, -30, -12])
+@pytest.mark.parametrize("block", [173, 480, 1024])
+def test_autotune_preset_has_character_even_on_an_in_tune_voice(mic_db, block):
+    # A3 needs no correction: hard tuning alone sounded like the unchanged mic.
+    x = sine(220, amp=10 ** (mic_db / 20))
+    chain = VoiceChain()
+    chain.configure(spec_for(**voicefx.PRESETS["Autotune"]))
+    y = chain.render(x, RATE, block)[RATE // 4:3 * RATE // 4]
+    sp = np.abs(np.fft.rfft(y * np.hanning(len(y)))) ** 2
+    freq = np.fft.rfftfreq(len(y), 1 / RATE)
+    assert sp[freq > 400].sum() > 0.001 * sp.sum()
+    assert dominant_hz(y) == pytest.approx(220, abs=3)
+    assert np.all(np.isfinite(y)) and np.max(np.abs(y)) < 1
+
+
+@pytest.mark.parametrize("mic_db", [-48, -30, -12])
+@pytest.mark.parametrize("block", [173, 480, 1024])
+def test_hothead_preset_changes_normal_speech_without_waiting_for_a_shout(mic_db, block):
+    # Equal bass and midrange: the megaphone must audibly narrow the voice from
+    # the first words, even on a mic that never reaches the blowout threshold.
+    x = sine(150, 0.4, amp=0.5) + sine(1500, 0.4, amp=0.5)
+    x *= 10 ** (mic_db / 20)
+    chain = VoiceChain()
+    chain.configure(spec_for(**voicefx.PRESETS["Hothead"]))
+    y = chain.render(x, RATE, block)[RATE // 10:]
+    sp = np.abs(np.fft.rfft(y * np.hanning(len(y)))) ** 2
+    freq = np.fft.rfftfreq(len(y), 1 / RATE)
+    assert sp[freq < 250].sum() < 0.05 * sp[(freq > 1400) & (freq < 1600)].sum()
+    assert np.max(np.abs(y)) > 0.1 * np.max(np.abs(x))
+    assert np.all(np.isfinite(y)) and np.max(np.abs(y)) < 1
+
+
+def test_quiet_pitch_tracker_still_rejects_silence_and_unvoiced_noise():
+    from soundboard.voicefx.builtin import _PitchTracker
+    tracker = _PitchTracker(RATE)
+    rng = np.random.default_rng(7)
+    for x in (np.zeros(tracker.window, np.float32),
+              rng.normal(0, 0.01, tracker.window).astype(np.float32)):
+        assert tracker.measure(x) == 0
+
+
+@pytest.mark.parametrize("name", ["Hothead", "Autotune"])
+@pytest.mark.parametrize("block", [64, 173, 1024])
+def test_hothead_and_autotune_stream_through_mic_rate_changes(name, block):
+    chain = VoiceChain()
+    chain.configure(spec_for(**voicefx.PRESETS[name]))
+    for rate in (48000, 8000, 16000, 44100, 48000):
+        x = sine(120, 0.3, rate=rate, amp=0.01)
+        # Pauses and empty callbacks must not disable an effect or leave noise.
+        x = np.r_[x, np.zeros(rate // 4, np.float32)]
+        out = []
+        for i in range(0, len(x), block):
+            m = np.repeat(x[i:i + block, None], 2, axis=1)
+            y = chain.process(m, rate)
+            assert y.shape == m.shape and np.all(np.isfinite(y))
+            out.append(y)
+            assert chain.process(m[:0], rate).shape == (0, 2)
+        y = np.concatenate(out)
+        assert np.max(np.abs(y)) < 1
+        assert np.max(np.abs(y[:int(rate * 0.3)])) > 0.001
+        assert np.max(np.abs(y[-rate // 20:])) < 0.001
+        assert not chain.errors
+
+
 def test_cleanup_quietens_the_pauses_not_the_voice():
     rng = np.random.default_rng(0)
     voice = _vowel(secs=1.0)
@@ -508,3 +632,470 @@ def test_every_built_in_text_can_be_translated():
     finally:
         i18n.set_language(i18n.ENGLISH)
     assert voicefx.shown("Chipmunk") == "Chipmunk"
+
+
+# ------------------------------------------------- found by the voice stress test
+
+def test_an_empty_mic_block_bypasses_nothing():
+    """A device can hand over an empty block. Six effects failed on one, and a failing
+    effect is bypassed for good: a changed voice turned back into yours mid-call."""
+    chain = VoiceChain()
+    chain.configure(spec_for(**voicefx.PRESETS["Demon"], robot={}, chorus={}))
+    x = np.repeat(sine(150, 0.1)[:, None], 2, 1)
+    for block in (x[:480], x[:0], np.zeros((0, 1), np.float32), x[480:960]):
+        assert chain.process(block, RATE).shape == (len(block), 2)
+    assert chain.errors == {}
+
+
+def _corner(y):
+    """The sharpest bend in the waveform after the warm-up: a click is a sharp corner."""
+    return float(np.abs(np.diff(y[RATE // 2:], 2)).max())
+
+
+def _dragged(etype, key, base, change=None):
+    """`key` dragged end to end and back once a second in the slider's own steps, on a
+    steady tone, the way a hand moves it while you talk."""
+    q = next(q for q in REGISTRY[etype].params if q.key == key)
+    e = REGISTRY[etype](RATE, base)
+    x = sine(220, 2.5)
+    out = []
+    for k, i in enumerate(range(0, len(x), 480)):
+        ph = (k % 100) / 100
+        v = q.lo + (2 * ph if ph < 0.5 else 2 - 2 * ph) * (q.hi - q.lo)
+        if q.step:
+            v = q.lo + round((v - q.lo) / q.step) * q.step
+        e.set_values({**base, key: v})
+        out.append(e.run(x[i:i + 480], RATE))
+    held = max(_corner(run_blocks(REGISTRY[etype](RATE, {**base, key: v}), x, 480))
+               for v in (q.lo, base.get(key, q.default), q.hi))
+    return _corner(np.concatenate(out)), held
+
+
+BLEND = {"semitones": -5, "mix": 0.5, "gap": 0, "size": 4, "under": 1}
+
+
+@pytest.mark.parametrize("etype, key, base", [
+    ("cleanup", "hiss", {"gate": 0}), ("pitch", "semitones", {}), ("pitch", "size", {}),
+    ("pitch", "mix", BLEND), ("pitch", "gap", BLEND), ("pitch", "semitones", BLEND),
+    ("compressor", "boost", {}), ("compressor", "attack", {}), ("radio", "drive", {"noise": 0}),
+    ("distortion", "drive", {}), ("polish", "warmth", {}), ("polish", "ceiling", {}),
+    ("polish", "deess", {}),
+    ("shout", "drive", {"threshold": -40}), ("helmet", "size", {}), ("chorus", "depth", {}),
+    ("echo", "delay", {}), ("echo", "tone", {}), ("reverb", "predelay", {}),
+    ("reverb", "size", {}), ("ringmod", "freq", {}), ("ringmod", "mix", {}),
+    ("flanger", "depth", {}), ("flanger", "feedback", {}), ("wobble", "vibrato", {}),
+    ("wobble", "tremolo", {}), ("harmony", "level", {})])
+def test_dragging_a_slider_while_you_talk_doesnt_click(etype, key, base):
+    """Each of these stepped a gain, jumped a delay or restarted a stage from silence
+    at every block while its slider moved: a crackle for everyone listening."""
+    dragged, held = _dragged(etype, key, base)
+    assert dragged <= max(0.02, 5 * held), (dragged, held)
+
+
+def _syllables(seed, n=24):
+    """Sung-ish syllables: a buzzy vowel at a new pitch each time, gliding up to a
+    semitone, with short pauses between (what autotune keeps snapping on)."""
+    rng = np.random.default_rng(seed)
+    parts, ph = [], 0.0
+    for _ in range(n):
+        m = int(RATE * rng.uniform(0.12, 0.3))
+        f = rng.uniform(100, 220) * 2 ** (rng.uniform(-1, 1) / 12 * np.linspace(0, 1, m))
+        p = ph + 2 * np.pi * np.cumsum(f) / RATE
+        ph = p[-1]
+        parts += [sum(np.sin(k * p) / k for k in range(1, 8)) * 0.15 * np.hanning(m),
+                  np.zeros(int(RATE * rng.uniform(0, 0.08)))]
+    return np.concatenate(parts).astype(np.float32)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_autotune_never_leaves_a_hole(seed):
+    """Snapping up a note sped the reading past what the stretcher had ready, and the
+    gap was filled with silence; now that block is read a touch slower instead."""
+    x = _syllables(seed)
+    for st in (-9, -5):
+        e = REGISTRY["pitch"](RATE, {"semitones": st, "tune": 1})
+        run_blocks(e, x, 480)
+        assert e.pads == 0, st
+
+
+def test_pitch_dragged_up_while_running_never_waits():
+    e = REGISTRY["pitch"](RATE, {"semitones": -12, "size": 4})   # (size: it never stops)
+    x = sine(220, 2.0)
+    for k, i in enumerate(range(0, len(x), 480)):
+        e.set_values({"semitones": min(-12 + k * 0.5, 12), "size": 4})
+        e.run(x[i:i + 480], RATE)
+    assert e.pads == 0 and e.slows > 0
+
+
+def test_walkie_talkie_clicks_stay_in_the_radio_band():
+    # raw white noise on top of the band-limited voice sounded like a hi-hat
+    x = np.concatenate([np.zeros(SR // 2), _vowel(secs=0.5), np.zeros(SR)]).astype(np.float32)
+    y = _run("radio", {"squelch": 1, "noise": 0, "low": 450, "high": 2700}, x)
+    for seg in (y[SR // 2:SR // 2 + 1500], y[SR + int(SR * 0.3):SR + int(SR * 0.6)]):
+        sp = np.abs(np.fft.rfft(seg)) ** 2
+        f = np.fft.rfftfreq(len(seg), 1 / SR)
+        assert sp[f > 5000].sum() < 0.1 * sp.sum()
+
+
+@pytest.mark.parametrize("mic_db", [-36, -12])
+def test_hothead_blows_out_on_shouting_at_any_mic_level(mic_db):
+    # a fixed level alone never went off on a quiet mic: it learns how loud you talk
+    rng = np.random.default_rng(1)
+    words = np.repeat(rng.uniform(0.5, 1.0, 24), SR // 4) * np.tile(
+        np.r_[np.ones(SR // 5), np.zeros(SR // 20)], 24)[:SR * 6]
+    x = (_vowel(secs=6.0) / 0.55 * words * 10 ** (mic_db / 20)).astype(np.float32)
+    x[SR * 4:SR * 5] *= 10 ** (12 / 20)                # one second of shouting
+    e = voicefx.REGISTRY["shout"](SR, {"threshold": -14, "drive": 16})
+    amt = []
+    for i in range(0, len(x), 480):
+        e.run(x[i:i + 480], SR)
+        amt.append(e.amt)
+    amt = np.array(amt)
+    assert amt[200:400].max() < 0.3                   # talking normally: clean
+    assert amt[420:500].max() > 0.9                    # shouting: blown out
+
+
+def test_renamed_voice_keeps_its_pick():
+    assert voicefx.clean_spec({"preset": "Female voice"})["preset"] == "High voice"
+    assert "High voice" in voicefx.PRESETS
+
+
+# ---------------------------------------------------------------- phase 1: quality
+
+def _off_harmonic_db(y, f0):
+    """Energy away from f0's harmonics against the energy on them. A waveshaper's
+    aliasing folds harmonics back to places that aren't multiples of f0."""
+    y = y[RATE // 4:]
+    sp = np.abs(np.fft.rfft(y * np.hanning(len(y))))
+    f = np.fft.rfftfreq(len(y), 1 / RATE)
+    on = np.zeros(len(f), bool)
+    for k in range(1, int(RATE / 2 / f0) + 1):
+        on |= np.abs(f - k * f0) < 12
+    return 10 * np.log10(np.sum(sp[~on & (f > 50)] ** 2) / np.sum(sp[on] ** 2))
+
+
+def test_distortion_crunch_is_harmonics_not_aliasing():
+    """tanh at the mic's rate folded harmonics past Nyquist back down (-29 dB of fizz
+    at full drive); bent at 4x the rate they're cut off on the way back."""
+    f0 = 1037.0        # not a divisor of Nyquist: folded harmonics land off the grid
+    e = REGISTRY["distortion"](RATE, {"drive": 36, "tone": 12000, "level": 0.5})
+    y = run_blocks(e, sine(f0, 1.5), 480)
+    assert _off_harmonic_db(y, f0) < -55
+    plain = np.tanh(sine(f0, 1.5) * 10 ** (36 / 20)) * 0.5
+    assert _off_harmonic_db(plain, f0) > -35
+
+
+def _level_db(y, a, b):
+    return 20 * np.log10(np.max(np.abs(y[a:b])) + 1e-9)
+
+
+def test_compressor_attack_and_release_follow_the_sliders():
+    """-30 dB, then -6 dB for half a second, then -30 again: a snappy attack has the
+    loud part squashed within 20 ms, a soft one hasn't; a quick release lets the
+    quiet part back up within 50 ms, a slow one holds it down."""
+    q, loud = 10 ** (-30 / 20), 0.5
+    x = np.concatenate([sine(300, 0.5, amp=q), sine(300, 0.5, amp=loud), sine(300, 0.5, amp=q)])
+    s = RATE // 2
+    def run(attack, release):
+        e = REGISTRY["compressor"](RATE, {"threshold": -20, "ratio": 4, "boost": 0,
+                                         "attack": attack, "release": release})
+        return run_blocks(e, x, 480)
+    snappy, soft = run(0.5, 20), run(50, 1000)
+    assert _level_db(snappy, s + 960, s + 1056) < -15        # squashed by 20 ms
+    assert _level_db(soft, s + 960, s + 1056) > -10          # still mostly loud at 20 ms
+    assert abs(_level_db(soft, s + 19200, s + 19296) + 16.5) < 1   # both settle to -16.5
+    assert _level_db(snappy, 2 * s + 2400, 2 * s + 2496) > -31      # back up in 50 ms
+    assert _level_db(soft, 2 * s + 2400, 2 * s + 2496) < -34        # still held down
+
+
+def _vowel_then_s():
+    """A buzzy vowel, a 150 ms "sss" (noise in 5-9 kHz), the vowel again."""
+    from soundboard.dsp import butter, sosfilt
+    t = np.arange(int(RATE * 0.4)) / RATE
+    vowel = sum(np.sin(2 * np.pi * 150 * k * t) / k for k in range(1, 20)) * 0.08
+    noise = np.random.default_rng(0).standard_normal(int(RATE * 0.15))
+    ess = sosfilt(butter(4, [5000, 9000], btype="band", fs=RATE), noise) * 0.6
+    return np.concatenate([vowel, ess, vowel]).astype(np.float32)
+
+
+def _rms_db(y, a, b):
+    return 20 * np.log10(np.sqrt(np.mean(y[a:b] ** 2)) + 1e-9)
+
+
+@pytest.mark.parametrize("amount, cut", [(0, 0.5), (0.5, 5), (1, 5)])
+def test_studio_polish_turns_down_an_s_not_the_vowel(amount, cut):
+    x = _vowel_then_s()
+    e = REGISTRY["polish"](RATE, {"deess": amount, "warmth": 0, "ceiling": 0})
+    y = run_blocks(e, x, 480)
+    d = int(e.latency() * RATE)
+    vowel = _rms_db(y, RATE // 10 + d, RATE // 4 + d) - _rms_db(x, RATE // 10, RATE // 4)
+    a, b = int(RATE * 0.42), int(RATE * 0.53)
+    ess = _rms_db(y, a + d, b + d) - _rms_db(x, a, b)
+    assert abs(vowel) < 0.5
+    if amount:
+        assert ess < -cut
+    else:
+        assert abs(ess) < cut
+
+
+@pytest.mark.parametrize("ceiling", [-1, -6])
+def test_studio_polish_limiter_never_passes_the_ceiling(ceiling):
+    """A burst 14 dB over: the output peaks exactly at the ceiling, with no clipped
+    corners (the gain is down before the burst arrives), and the quiet parts stay put."""
+    x = sine(200, 1.0, amp=0.2)
+    x[RATE // 2:RATE // 2 + 2400] *= 5
+    e = REGISTRY["polish"](RATE, {"deess": 0, "warmth": 0, "ceiling": ceiling})
+    y = run_blocks(e, x, 480)
+    assert 20 * np.log10(np.max(np.abs(y))) <= ceiling + 0.01
+    assert 20 * np.log10(np.max(np.abs(y))) > ceiling - 0.3
+    assert abs(_level_db(y, RATE // 8, RATE // 4) - 20 * np.log10(0.2)) < 0.05
+    # a limiter that clipped would leave sharp corners on the loud cycles
+    burst = y[RATE // 2 + 480:RATE // 2 + 2400]
+    assert np.abs(np.diff(burst, 2)).max() < 0.02
+
+
+def test_studio_polish_warmth_is_level_neutral_and_adds_harmonics():
+    x = sine(220, 1.0, amp=0.3)
+    def spec(w):
+        e = REGISTRY["polish"](RATE, {"deess": 0, "warmth": w, "ceiling": 0})
+        y = run_blocks(e, x, 480)[RATE // 4:]
+        sp = np.abs(np.fft.rfft(y * np.hanning(len(y))))
+        f = np.fft.rfftfreq(len(y), 1 / RATE)
+        return y, sp[np.abs(f - 220) < 5].max(), sp[np.abs(f - 660) < 5].max()
+    y0, h1, h3 = spec(0)
+    assert abs(_rms_db(y0, 0, len(y0)) - _rms_db(x, RATE // 4, len(x))) < 0.05
+    assert 20 * np.log10(h3 / h1) < -80
+    y1, h1, h3 = spec(1)
+    assert abs(_rms_db(y1, 0, len(y1)) - _rms_db(x, RATE // 4, len(x))) < 1.5
+    assert 20 * np.log10(h3 / h1) > -30
+
+
+def test_studio_polish_runs_last_and_reports_its_delay():
+    chain = VoiceChain()
+    chain.configure(spec_for(reverb={}, polish={}, compressor={}))
+    x = np.repeat(sine(150, 0.1)[:, None], 2, 1)
+    chain.process(x[:480], RATE)
+    assert [e.type for e in chain._effects] == ["compressor", "reverb", "polish"]
+    assert 0.001 < REGISTRY["polish"](RATE).latency() < 0.003
+
+
+def _monk_pitch(y: np.ndarray, secs: float = 0.5) -> float:
+    """The lowest strong harmonic of the last `secs`: his note."""
+    seg = y[-int(RATE * secs):].astype(np.float64)
+    spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), 8 * len(seg)))
+    fr = np.fft.rfftfreq(8 * len(seg), 1 / RATE)
+    band = (fr > 60) & (fr < 400)
+    peaks = np.flatnonzero(band & (spec > 0.3 * spec[band].max()))
+    return float(fr[peaks[0]])
+
+
+def _monk(x, **cfg):
+    e = REGISTRY["monk"](RATE, {"words": 0, **cfg})
+    return run_blocks(e, x, 480)
+
+
+def test_singing_monk_sings_his_own_low_note():
+    """Talk at any steady pitch and he sings his note (C3), with a voice of his own:
+    a full set of harmonics, not your sine."""
+    for hz in (110, 220):
+        t = np.arange(RATE * 2) / RATE
+        x = (0.1 * np.sin(2 * np.pi * hz * t)).astype(np.float32)
+        y = _monk(x)
+        assert np.all(np.isfinite(y)) and np.max(np.abs(y)) < 1.5
+        assert abs(_monk_pitch(y) / 130.81 - 1) < 0.03
+        spec = np.abs(np.fft.rfft(y[-RATE // 2:]))
+        fr = np.fft.rfftfreq(RATE // 2, 1 / RATE)
+        assert spec[(fr > 600) & (fr < 1500)].max() > 0.1 * spec.max()   # his "a"
+
+
+def test_singing_monk_pitch_slider_moves_his_note():
+    t = np.arange(RATE * 2) / RATE
+    x = (0.1 * np.sin(2 * np.pi * 150 * t)).astype(np.float32)
+    assert abs(_monk_pitch(_monk(x, note=-5)) / (130.81 * 2 ** (-5 / 12)) - 1) < 0.03
+
+
+def test_singing_monk_follows_your_tune_on_his_scale():
+    """Go up and he goes up too, landing on a note of his five-note scale (held
+    long, he slowly takes it as your usual pitch again: talking isn't held notes)."""
+    t = np.arange(int(RATE * 2.38)) / RATE
+    hz = np.where(t < 2, 150.0, 150 * 2 ** (7 / 12))
+    x = (0.1 * np.sin(2 * np.pi * np.cumsum(hz) / RATE)).astype(np.float32)
+    e = REGISTRY["monk"](RATE, {"words": 0, "follow": 1})
+    y = run_blocks(e, x, 480)
+    assert np.max(np.abs(y[-RATE // 10:])) > 0.01           # still singing
+    steps = 12 * np.log2(e.f / 130.81)
+    assert steps > 2 and min(abs(steps - s) for s in (3, 5, 7, 10, 12)) < 0.3
+
+
+def test_singing_monk_is_quiet_when_you_are():
+    x = np.zeros(RATE, np.float32)
+    assert np.max(np.abs(_monk(x))) == 0
+    t = np.arange(RATE) / RATE
+    talk = (0.1 * np.sin(2 * np.pi * 150 * t)).astype(np.float32)
+    y = _monk(np.concatenate([talk, np.zeros(RATE, np.float32)]))
+    assert np.max(np.abs(y[-RATE // 2:])) < 1e-3       # he stops when you do
+
+
+def test_singing_monk_any_block_size_and_rate():
+    for rate in (16000, 44100, 48000, 96000):
+        t = np.arange(rate) / rate
+        x = (0.1 * np.sin(2 * np.pi * 150 * t)).astype(np.float32)
+        for block in (64, 441, 2048):
+            e = REGISTRY["monk"](rate)
+            y = np.concatenate([e.run(x[i:i + block], rate) for i in range(0, len(x), block)]
+                               + [e.run(x[:0], rate)])
+            assert len(y) == len(x) and np.all(np.isfinite(y)) and np.max(np.abs(y)) < 2
+
+
+# ---------------------------------------------------------------- phase 2: the room
+
+def _impulse_response(**cfg):
+    e = REGISTRY["reverb"](RATE, {"tone": 5000, "mix": 1.0, **cfg})
+    x = np.zeros(RATE, np.float32)
+    x[0] = 1.0
+    return run_blocks(e, x, 480)
+
+
+def test_reverb_predelay_holds_the_room_back():
+    """With 60 ms of pre-delay nothing but the dry voice comes out for 60 ms."""
+    ir = _impulse_response(predelay=60, size=0.5)
+    dry_share = 1 - 0.6 * 1.0
+    gap = int(RATE * 0.06)
+    assert abs(ir[0] - dry_share) < 1e-3
+    assert np.max(np.abs(ir[1:gap - 48])) < 1e-4
+    assert np.max(np.abs(ir[gap:gap + RATE // 20])) > 0.05
+
+
+def test_reverb_has_early_reflections_before_the_tail():
+    """The first bounces land within 60 ms, well before the tail has built up."""
+    ir = _impulse_response(predelay=0, size=0.5)
+    early = ir[int(RATE * 0.004):int(RATE * 0.062)]
+    assert np.max(np.abs(early)) > 0.1
+    slots = np.abs(early[:len(early) // 48 * 48]).reshape(-1, 48).max(1)
+    assert np.mean(slots > 1e-3) > 0.5
+
+
+def test_reverb_old_settings_keep_their_tail():
+    """Size, Brightness and Mix mean what they did: the decay at Size 0.5 is still
+    about a second, and highs die faster than lows."""
+    from soundboard.dsp import butter, sosfilt
+    ir = _impulse_response(predelay=0, size=0.5)
+
+    def t60(lo, hi):
+        y = sosfilt(butter(4, [lo, hi], btype="band", fs=RATE), ir[:RATE])
+        e = np.cumsum(y[::-1] ** 2)[::-1]
+        db = 10 * np.log10(e / e[0] + 1e-12)
+        t = np.arange(len(db)) / RATE
+        m = (db < -5) & (db > -25)
+        k, _ = np.polyfit(t[m], db[m], 1)
+        return -60 / k
+    assert 0.8 < t60(500, 2000) < 1.6
+    assert t60(2000, 8000) < t60(500, 2000)
+
+
+# ---------------------------------------------------------------- phase 3: new blocks
+
+def _peak_hz(y, lo, hi):
+    y = y[RATE // 4:]
+    sp = np.abs(np.fft.rfft(y * np.hanning(len(y))))
+    f = np.fft.rfftfreq(len(y), 1 / RATE)
+    m = (f > lo) & (f < hi)
+    return f[m][np.argmax(sp[m])]
+
+
+def test_ring_modulator_splits_a_tone_into_sidebands():
+    """A 1 kHz tone through a 100 Hz ring modulator comes out at 900 and 1100 Hz,
+    and nothing at 1 kHz: the voice's own pitch is gone."""
+    y = run_blocks(REGISTRY["ringmod"](RATE, {"freq": 100, "mix": 1}), sine(1000, 1.0), 480)
+    seg = y[RATE // 4:]
+    sp = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+    f = np.fft.rfftfreq(len(seg), 1 / RATE)
+    at = lambda hz: sp[np.abs(f - hz) < 4].max()   # noqa: E731
+    assert at(900) > 100 * at(1000) and at(1100) > 100 * at(1000)
+
+
+def test_harmony_adds_voices_at_the_intervals():
+    y = run_blocks(REGISTRY["harmony"](RATE, {"first": 4, "second": 7, "level": 1}),
+                   sine(200, 2.0), 480)
+    for st in (4, 7):
+        want = 200 * 2 ** (st / 12)
+        assert abs(_peak_hz(y, want * 0.95, want * 1.05) - want) < want * 0.03
+    assert abs(_peak_hz(y, 150, 250) - 200) < 5          # your own voice is still there
+
+
+def test_wobble_vibrato_moves_the_pitch_and_tremolo_the_volume():
+    x = sine(1000, 2.0)
+    vib = run_blocks(REGISTRY["wobble"](RATE, {"rate": 2, "vibrato": 8, "tremolo": 0}), x, 480)
+    # 8 ms of sway at 2 Hz: the pitch swings about +-5 % (measured in 50 ms slices)
+    hz = [_peak_hz(np.concatenate([np.zeros(RATE // 4, np.float32), vib[i:i + 2400]]), 900, 1100)
+          for i in range(RATE // 2, len(vib) - 2400, 2400)]
+    assert max(hz) - min(hz) > 40
+    trem = run_blocks(REGISTRY["wobble"](RATE, {"rate": 2, "vibrato": 0, "tremolo": 1}), x, 480)
+    env = np.abs(trem[RATE // 2:]).reshape(-1, 480).max(1)
+    assert env.min() < 0.05 and env.max() > 0.25
+
+
+def test_flanger_feedback_is_stable_and_sweeps():
+    x = sine(300, 2.0) + sine(2300, 2.0, amp=0.1)
+    y = run_blocks(REGISTRY["flanger"](RATE, {"rate": 1, "depth": 5, "feedback": 0.9, "mix": 1}),
+                   x.astype(np.float32), 480)
+    assert np.all(np.isfinite(y)) and np.max(np.abs(y)) < 4
+    # the comb notches move: the 2.3 kHz partial's level changes through the sweep
+    lvl = [np.abs(np.fft.rfft(y[i:i + 2400] * np.hanning(2400)))[int(2300 * 2400 / RATE)]
+           for i in range(RATE // 2, len(y) - 2400, 1200)]
+    assert max(lvl) > 3 * min(lvl)
+
+
+@pytest.mark.parametrize("name", ["Singing monk", "Dalek", "Haunted radio", "Underwater"])
+def test_new_voices_keep_speech_about_as_loud(name):
+    x = _vowel(secs=1.0)
+    chain = VoiceChain()
+    chain.configure(spec_for(**voicefx.PRESETS[name]))
+    y = np.concatenate([chain.process(np.repeat(x[i:i + 480, None], 2, 1), SR)[:, 0]
+                        for i in range(0, len(x) - 479, 480)])
+    assert np.all(np.isfinite(y))
+    loss = np.sqrt(np.mean(y[SR // 2:] ** 2)) / np.sqrt(np.mean(x[SR // 2:len(y)] ** 2))
+    assert 0.25 < loss < 4.0, loss
+
+
+def test_every_preset_has_a_group_on_the_voice_tab():
+    from soundboard.ui.voicefxpanel import VOICE_GROUPS
+    grouped = [n for _k, _t, names in VOICE_GROUPS for n in names]
+    assert sorted(grouped) == sorted(voicefx.PRESETS)   # each in one group, none left over
+
+
+def _speech_like(secs=2.0, f0=120.0):
+    """A voice-like test line: a buzzy vowel whose pitch glides, with pauses."""
+    t = np.arange(int(SR * secs)) / SR
+    f = f0 * (1 + 0.15 * np.sin(2 * np.pi * 0.7 * t))
+    ph = 2 * np.pi * np.cumsum(f) / SR
+    x = sum(np.sin(k * ph) / k for k in range(1, 30))
+    x *= (np.sin(2 * np.pi * 1.5 * t) > -0.3)       # words and gaps
+    return (0.3 * x / np.max(np.abs(x))).astype(np.float32)
+
+
+@pytest.mark.parametrize("name", ["Drunk", "Choir", "Goblin", "Fairy", "Zombie", "Evil twin",
+                                  "Giant", "Mecha", "Ship computer", "Pilot",
+                                  "Drive-thru speaker", "Old film", "Cathedral"])
+def test_new_voices_keep_the_loudness_of_your_voice(name):
+    x = _speech_like()
+    ch = VoiceChain()
+    ch.configure(spec_for(**voicefx.PRESETS[name]))
+    y = np.concatenate([ch.process(np.stack([x[i:i + 480]] * 2, 1), SR)[:, 0]
+                        for i in range(0, len(x), 480)])
+    db = 20 * np.log10(np.sqrt(np.mean(y ** 2)) / np.sqrt(np.mean(x ** 2)))
+    assert -7 < db < 7, f"{name}: {db:+.1f} dB"     # a voice, not a whisper or a blast
+    assert np.max(np.abs(y)) < 2.0
+
+
+def test_wobble_goes_deep_enough_to_sway_a_semitone():
+    # Drunk's slow sway: a delay swinging 35 ms at 0.7 Hz moves the pitch about
+    # +-7.7%, more than a semitone (6%); the old 10 ms top was a few cents' worth
+    e = REGISTRY["wobble"](SR, {"rate": 0.7, "vibrato": 35, "tremolo": 0})
+    t = np.arange(SR * 3) / SR
+    x = np.sin(2 * np.pi * 200 * t).astype(np.float32)
+    y = np.concatenate([e.run(x[i:i + 480], SR) for i in range(0, len(x), 480)])
+    z = np.where(np.diff(np.signbit(y[SR // 2:]).astype(np.int8)) != 0)[0]
+    per = np.diff(z[::2]) / SR
+    f = 1 / per
+    assert f.max() / f.min() > 2 ** (2 / 12)            # at least two semitones top to bottom

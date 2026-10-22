@@ -59,6 +59,12 @@ def test_a_done_label_is_never_cut_off(qapp):
     btn = QPushButton("Stop all")
     icons.set_icon(btn, "stop", size=14)
     lay.addWidget(btn)
+    lay.addStretch(1)
+    # a row with room to spare: a shown window never grows to fit a wider label (the
+    # button's minimum width is held, busy._keep_width), so with a font or theme where
+    # "✓ Stopped" is wider than "Stop all" and its icon, a row just wide enough for
+    # the button had no room and got the tick
+    host.resize(300, host.sizeHint().height())
     host.show()
     busy.flash(btn, "✓ Stopped", ms=200)
     assert btn.icon().isNull()
@@ -91,9 +97,33 @@ def test_toast_shows_on_the_window_then_hides(qapp):
     t = w.findChild(busy._Toast)
     assert t is not None and t.isVisibleTo(w) and "Added 3" in t.text()
     assert t.y() + t.height() <= w.height() and t.property("tone") == "ok"
-    busy.toast(w, "again", ms=50)               # reuses the one pill
+    busy.toast(w, "✓ Added 3 sounds", "ok", ms=50)   # the same again: counted, not a 2nd card
     assert len(w.findChildren(busy._Toast)) == 1
-    process_events(qapp, lambda: not t.isVisibleTo(w))
+    process_events(qapp, lambda: not w.findChildren(busy._Toast))   # gone, then deleted
+
+
+def test_toast_keeps_all_its_lines_when_the_window_shrinks_under_it(qapp):
+    """Shown in a wide window, then the window shrank (into the mini player): the pill
+    kept its one-line height and cut the rest of the text off."""
+    from PySide6.QtWidgets import QWidget
+    w = QWidget()
+    w.resize(1280, 800)
+    w.show()
+    busy.toast(w, "Updating Onion Board's part of your mic so every app hears your "
+               "sounds: click Yes when Windows asks.", ms=5000)
+    t = w.findChild(busy._Toast)
+    one_line = t.height()
+    # 300 x 260: the corner card (icon, padding, ✕) wraps a long notice taller than the
+    # old pill did; smaller still, a long notice can't fit in any shape
+    for size in ((300, 260), (300, 400), (1280, 800)):
+        w.resize(*size)
+        qapp.processEvents()
+        assert t.height() >= t.heightForWidth(t.width()), size
+        assert 0 <= t.y() and t.y() + t.height() <= w.height(), size
+    w.resize(300, 260)
+    qapp.processEvents()
+    assert t.height() > one_line
+    w.close()
 
 
 def test_open_url_says_when_it_could_not(qapp, monkeypatch):
@@ -144,3 +174,56 @@ def test_busy_keeps_the_focus_and_ignores_clicks(qapp):
     QTest.mouseClick(btn, Qt.LeftButton)
     assert clicks == [1] and w.focusWidget() is btn
     w.close()
+
+
+def test_emit_from_a_worker_reaches_the_widget_on_the_ui_thread(qapp):
+    """A worker's result is emitted on the UI thread, never on the worker: a widget
+    freed by the UI thread during a worker's emit was a native crash (Settings > Tabs
+    switching a tab off while its thread finished)."""
+    import threading
+
+    from PySide6.QtCore import QObject, Signal
+
+    class Asker(QObject):
+        done = Signal(object)
+
+    got, gone = [], Asker()
+    asker = Asker()
+    asker.done.connect(lambda v: got.append((v, threading.current_thread().name)))
+    gone.done.connect(lambda v: got.append(("freed one", v)))
+    t = threading.Thread(target=lambda: (busy.emit(asker.done, 1), busy.emit(gone.done, 2)),
+                         name="worker")
+    t.start()
+    t.join(5)
+    gone.deleteLater()   # freed before the UI thread hands its result over
+    from PySide6.QtCore import QEvent
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    process_events(qapp, lambda: got)
+    assert got == [(1, threading.main_thread().name)]
+    assert busy.emit(asker.done, 3) and got[-1][0] == 3   # on the UI thread: at once
+
+
+def test_a_worker_result_after_the_app_tore_down_is_dropped_quietly(qapp, monkeypatch):
+    """Closing while a radio station was still connecting: the lookup thread's result
+    went to a carrier Qt had already deleted, and the thread died printing
+    "RuntimeError: Signal source has been deleted"."""
+    import threading
+
+    class Gone:
+        @property
+        def call(self):
+            raise RuntimeError("Signal source has been deleted")
+
+    monkeypatch.setattr(busy, "_carrier", Gone())
+    btn = QPushButton()
+    out, errors = [], []
+    t = threading.Thread(target=lambda: out.append(busy.emit(btn.clicked)))
+    old_hook = threading.excepthook
+    threading.excepthook = lambda a: errors.append(a.exc_value)
+    try:
+        t.start()
+        t.join(5)
+    finally:
+        threading.excepthook = old_hook
+    assert out == [False] and errors == []
+    assert busy._carrier is None                  # made fresh next time

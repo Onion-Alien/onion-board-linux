@@ -20,21 +20,29 @@ from __future__ import annotations
 import html
 import math
 import time
+from collections import deque
+from collections.abc import Iterator
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen,
-                           QPixmap, QTransform)
+from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath,
+                           QPen, QPixmap, QRadialGradient, QTransform)
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QToolTip,
                                QVBoxLayout, QWidget)
 
 from soundboard import theme
 from soundboard.i18n import _, ngettext
+from soundboard.ui import oops
+from soundboard.ui.pixels import snap_to_pixels
 
 LAT_TOP, LAT_BOTTOM = 84.0, -58.0   # the inhabited world: no polar wastes
 ZOOM_MAX = 250.0                    # about street level: a city's stations come apart
 HIT_PX = 7.0                        # how near the pointer a dot counts as under it
 LAND_PART = 400                     # outline points per drawn part (set_land)
+# The parts are made one a step with this long a rest between (set_land). All ~30 in
+# one go were 10-40 ms of back-to-back Qt calls on opening the Radio tab, and the audio
+# threads wait on them: a sound playing came up to 33 ms late, a skip.
+STEP_GAP_MS = 4
 FILL_PX = 1_000_000                 # device pixels per filled band (_fill)
 # The world in tiles: a drag copies the ones in view (well under 1 ms) instead of
 # drawing the map again, which took 10-20 ms a frame zoomed in and made it lag.
@@ -49,13 +57,31 @@ SLICE_S = 0.0015
 SLICE_GAP_MS = 4
 FORGET_MS = 60_000   # hidden this long: let the drawn tiles go (back sooner: no redraw)
 SETTLE_MS = 120                     # zooming: the old tiles, stretched, until this idle
+LABEL_GROW_MAX = 2.2                # country names grow up to this much zoomed in
 TOWN_ZOOM = 2.0                     # city and town names show from this zoom in...
 TOWNS_IN_VIEW = 40                  # ...at most this many at once, only those in view
-SPREAD_ZOOM = 4.0                   # stations on the very same spot fan out from here...
-SPREAD_PX = 2.4                     # ...this far apart (a spiral round the spot)
+TOWN_SLICE_S = 0.0015               # new names drawn a paint, then the rest a moment later
+# The most listened stations (HOT_SHARE of them, at least HOT_MIN plays today) are big
+# glowing dots, bigger the more they're played; the rest are small plain ones.
+HOT_SHARE = 0.1
+HOT_MIN = 10
+QUIET_R = 1.0                       # a quiet station's dot (pixels, before zoom)...
+HOT_R = (2.0, 5.0)                  # ...a popular one's, least to most played
+GLOW = 2.8                          # the glow round a popular dot, times its size
+# Dots that would cover each other move apart (where they are needn't be exact): each
+# takes the nearest free place round its spot, up to ROOM_PX away (more zoomed in, as
+# the dots grow), ROOM_GAP_PX apart. Worked out once per half zoom step (ROOM_STEPS a
+# doubling) and kept, a slice at a time (ROOM_BATCH dots a step, ROOM_SLICE_S a slice)
+# between frames, the dots where they were till it's done.
+ROOM_PX = 14.0
+ROOM_GAP_PX = 0.8
+ROOM_STEPS = 2
+ROOM_BATCH = 32
+ROOM_SLICE_S = 0.004
 NAMES_FIRST_S = 0.35                # the country names alone, before the dots...
 REVEAL_S = 1.4                      # ...then the first stations pop in over this long...
 POP_S = 0.3                         # ...each growing in over this (a little overshoot)
+CORNER_PX = 12                      # the map's rounded corners (like QFrame#stations)
 LOADING_TEXT = _("Tuning in to radio stations around the world…")
 
 
@@ -94,7 +120,7 @@ class _Loading(QFrame):
         from soundboard.ui.bunnywidget import BunnyWidget
         super().__init__(parent)
         self.setObjectName("maploader")
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         box = QHBoxLayout(self)
         box.setContentsMargins(6, 4, 18, 4)
         box.setSpacing(4)
@@ -122,33 +148,91 @@ class _Loading(QFrame):
         super().hideEvent(e)
 
 
-def _fan_out(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
-    """For dots on the same spot (to ~100 m), an offset each in a sunflower spiral
-    round it, in steps of one: the last of them (the most listened, drawn on top)
-    keeps the middle. Dots alone on their spot get (0, 0)."""
-    fan = np.zeros((len(lon), 2))
-    groups: dict[tuple, list[int]] = {}
-    # plain floats: grouping 3000 numpy numbers one by one took ~3 ms a filter change
-    for i, key in enumerate(zip(np.round(lon, 3).tolist(), np.round(lat, 3).tolist())):
-        groups.setdefault(key, []).append(i)
-    golden = np.pi * (3 - np.sqrt(5))
-    for idx in groups.values():
-        if len(idx) < 2:
-            continue   # alone on its spot: stays (0, 0)
-        for n, i in enumerate(reversed(idx)):
-            r = np.sqrt(n)
-            fan[i] = (r * np.cos(n * golden), r * np.sin(n * golden))
-    return fan
+def _sizes(k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Plays today -> each dot's radius (before zoom) and whether it glows: the most
+    listened HOT_SHARE (HOT_MIN plays or more) big, on a log scale up to the most
+    played; the rest all QUIET_R."""
+    if not len(k):
+        return np.zeros(0), np.zeros(0, bool)
+    floor = max(float(HOT_MIN), float(np.quantile(k, 1 - HOT_SHARE)))
+    hot = k >= floor
+    lo, hi = math.log1p(floor), math.log1p(max(floor, float(k.max())))
+    q = np.clip((np.log1p(k) - lo) / max(1e-9, hi - lo), 0.0, 1.0)
+    r = np.where(hot, HOT_R[0] + (HOT_R[1] - HOT_R[0]) * np.sqrt(q), QUIET_R)
+    return r, hot
+
+
+def _make_room(x: np.ndarray, y: np.ndarray, r: np.ndarray, step: float,
+               room: float) -> Iterator[None]:
+    """The steps that work out how many pixels to move each dot by so none covers
+    another (the generator's return value, (n, 2)): from the last (the most listened,
+    which keeps its spot) to the first, each takes the first free place on a
+    sunflower spiral round its own spot (`step` apart), no further than `room`; with
+    none free it stays put. `x`, `y`: where the dots are, in pixels. All ~3000 in one
+    go took ~100 ms zoomed out, a stall: a step every ROOM_BATCH dots."""
+    n = len(x)
+    out = np.zeros((n, 2))
+    if not n:
+        return out
+    gap = ROOM_GAP_PX
+    j = np.arange(int((room / step) ** 2) + 1)
+    d = step * np.sqrt(j)
+    a = j * math.pi * (3 - math.sqrt(5))
+    tx, ty = (d * np.cos(a))[:, None], (d * np.sin(a))[:, None]   # (0, 0) first
+    reach = 2 * (room + float(r.max())) + gap   # two moved dots touching, at most
+    # the dots placed so far, by square (reach a side, by where each started): a dot
+    # looks only at the nine round its own, not at every dot placed
+    gx = np.floor(x / reach).astype(int).tolist()
+    gy = np.floor(y / reach).astype(int).tolist()
+    cells: dict[tuple[int, int], list[int]] = {}
+    px, py = x.copy(), y.copy()
+    for i in range(n - 1, -1, -1):
+        a, b = gx[i], gy[i]
+        near = [q for ca in (a - 1, a, a + 1) for cb in (b - 1, b, b + 1)
+                for q in cells.get((ca, cb), ())]
+        if near:
+            q = np.array(near)
+            lim = (r[i] + r[q] + gap) ** 2
+            free = (((x[i] + tx - px[q]) ** 2 + (y[i] + ty - py[q]) ** 2)
+                    >= lim).all(axis=1)
+            t = int(np.argmax(free))
+            if t and free[t]:   # not free anywhere near enough: it stays on its spot
+                out[i] = (tx[t, 0], ty[t, 0])
+                px[i], py[i] = x[i] + tx[t, 0], y[i] + ty[t, 0]
+        cells.setdefault((a, b), []).append(i)
+        if i % ROOM_BATCH == 0:
+            yield
+    return out
+
+
+def _glow_image(colour: QColor) -> QImage:
+    """A soft round glow in `colour`, fading to nothing at its edge: drawn stretched
+    under each popular dot."""
+    side = 64
+    img = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    g = QRadialGradient(side / 2, side / 2, side / 2)
+    for at, alpha in ((0.0, 0.95), (0.3, 0.6), (0.6, 0.2), (1.0, 0.0)):
+        c = QColor(colour)
+        c.setAlphaF(alpha)
+        g.setColorAt(at, c)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(g)
+    p.drawEllipse(QRectF(0, 0, side, side))
+    p.end()
+    return img
 
 
 class FlatMap(QWidget):
     clicked = Signal(str)       # a station's uuid
+    retry = Signal()            # Try again on the red card (the station list once more)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMouseTracking(True)
-        self.setMinimumSize(120, 80)
-        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.setMinimumSize(120, 80)   # not opaque: the rounded corners show what's behind
         self._land: list[QPainterPath] = []   # in (lon, -lat) degrees, in parts (set_land)
         self._land_box: list[QRectF] = []     # each part's bounds: a tile skips the rest
         self._labels: list[tuple[str, float, float, float]] = []   # name, lon, lat, width°
@@ -156,12 +240,22 @@ class FlatMap(QWidget):
         self._tlon = np.zeros(0)
         self._tlat = np.zeros(0)
         self._town_pm: dict[tuple, QPixmap] = {}   # each name drawn once, outlined
+        self._town_box: dict[tuple, QSizeF] = {}   # ...and its size, known before that
         self._points: list[dict] = []
         self._index: dict[str, int] = {}   # a station's place in _points, by uuid
         self._lon = np.zeros(0)
         self._lat = np.zeros(0)
-        self._r = np.zeros(0)           # dot radius before zoom
-        self._fan = np.zeros((0, 2))    # where a stacked dot goes round its spot (SPREAD_PX)
+        self._r = np.zeros(0)           # dot radius before zoom (_sizes)
+        self._hot = np.zeros(0, bool)   # ...and which glow: the most listened
+        self._buf: QImage | None = None  # the map drawn before its corners are rounded
+        self._room: dict[tuple, np.ndarray] = {}   # dots moved apart, per zoom (_spread)
+        self._room_job: tuple | None = None        # (zoom, its steps): being worked out
+        self._room_shown: np.ndarray | None = None  # ...and what shows meanwhile
+        self._room_timer = QTimer(self)            # works on it a slice more (_room_step)
+        self._room_timer.setSingleShot(True)
+        self._room_timer.setInterval(SLICE_GAP_MS)
+        self._room_timer.timeout.connect(self._room_step)
+        self._look: tuple | None = None  # (accent, quiet, hot, glow picture): _dot_look
         self._current: str | None = None
         self._hover = -1
         self._msg = ""
@@ -180,7 +274,16 @@ class FlatMap(QWidget):
         self._reveal_t0: float | None = None     # when the first stations pop in (REVEAL_S)
         self._reveal_wait = False                # ...stations came before the land did
         self._land_set = False
+        self._rings: deque[list] = deque()          # outlines still to make parts of
+        self._land_new: list[QPainterPath] = []     # ...and the parts made so far
+        self._land_steps = QTimer(self)             # makes the next part (_land_step)
+        self._land_steps.setSingleShot(True)
+        self._land_steps.setTimerType(Qt.TimerType.PreciseTimer)
+        self._land_steps.timeout.connect(self._land_step)
         self._names_pic: tuple | None = None     # (view, picture): the names over the pop-in
+        self._names_build: tuple | None = None   # (view, picture, its steps): being drawn
+        self._dots_pic: tuple | None = None      # (view, picture, which are on it): the
+                                                 # dots done popping in, drawn once
         self._delay = np.zeros(0)                # ...and each one's turn to pop in
         self._reveal = QTimer(self)
         self._reveal.setInterval(16)
@@ -193,9 +296,14 @@ class FlatMap(QWidget):
         self._build: tuple | None = None  # (tile, picture, its steps): being drawn
         self._slice = QTimer(self)        # draws the next slice of it
         self._slice.setSingleShot(True)
-        self._slice.setTimerType(Qt.PreciseTimer)
+        self._slice.setTimerType(Qt.TimerType.PreciseTimer)
         self._slice.setInterval(SLICE_GAP_MS)
         self._slice.timeout.connect(self._draw_slice)
+        self._towns_later = QTimer(self)  # town names left for the next paint
+        self._towns_later.setSingleShot(True)
+        self._towns_later.setTimerType(Qt.TimerType.PreciseTimer)
+        self._towns_later.setInterval(SLICE_GAP_MS)
+        self._towns_later.timeout.connect(self.update)
         self._forget = QTimer(self)       # hidden a while: let the drawn tiles go
         self._forget.setSingleShot(True)
         self._forget.setInterval(FORGET_MS)
@@ -209,13 +317,15 @@ class FlatMap(QWidget):
                                 ("−", _("Zoom out"), lambda: self._zoom_by(1 / 1.5))):
             b = QPushButton(text)
             b.setObjectName("mapbtn")
-            b.setToolTip(tip)
+            b.setAccessibleName(tip)
             b.setFixedSize(30, 30)
-            b.setCursor(Qt.PointingHandCursor)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(slot)
-            box.addWidget(b, 0, Qt.AlignRight)
+            box.addWidget(b, 0, Qt.AlignmentFlag.AlignRight)
             self._buttons.append(b)
         self._loading = _Loading(self)   # until the stations come (set_points)
+        self.oops = oops.OopsPanel(self)   # ... or why they can't (show_message)
+        self.oops.hide()
         self.set_theme()
 
     # ------------------------------------------------------------------ what's shown
@@ -226,19 +336,30 @@ class FlatMap(QWidget):
         # in parts of a few hundred points: Qt holds Python's lock while it draws a
         # path, and the whole world in one took 10-30 ms, long enough to hold up the
         # audio threads (a sound skipped each time the map was redrawn at a new zoom).
-        # A part takes about 1 ms, and all of them less than the one did.
-        self._land = []
-        path, n = None, 0
-        for ring in rings:
-            if path is None or n + len(ring) > LAND_PART:
-                path, n = QPainterPath(), 0
-                path.setFillRule(Qt.WindingFill)
-                self._land.append(path)
+        # A part takes about 1 ms, and all of them less than the one did. They're made
+        # one a step too (STEP_GAP_MS), and shown once they're all made.
+        self._rings = deque(rings)
+        self._land_new = []
+        self._land_steps.stop()
+        self._land_step()   # the first at once: a small map (or none) is done here
+
+    def _land_step(self):
+        """The next part of the land (set_land); the last one puts them all on the map."""
+        path, n = QPainterPath(), 0
+        path.setFillRule(Qt.FillRule.WindingFill)
+        while self._rings and (n == 0 or n + len(self._rings[0]) <= LAND_PART):
+            ring = self._rings.popleft()
             path.moveTo(ring[0][0], -ring[0][1])
             for x, y in ring[1:]:
                 path.lineTo(x, -y)
             path.closeSubpath()
             n += len(ring)
+        if n:
+            self._land_new.append(path)
+        if self._rings:
+            self._land_steps.start(STEP_GAP_MS)
+            return
+        self._land = self._land_new
         self._land_box = [part.boundingRect() for part in self._land]
         self._land_ver += 1
         self._land_set = True
@@ -255,18 +376,21 @@ class FlatMap(QWidget):
         self._lon = np.array([d["lo"] for d in pts], float)
         self._lat = np.array([d["la"] for d in pts], float)
         k = np.array([d.get("k", 0) for d in pts], float)
-        top = max(1.0, float(k.max())) if len(k) else 1.0
-        self._r = 1.1 + 1.7 * np.sqrt(k / top)
-        self._fan = _fan_out(self._lon, self._lat)
+        self._r, self._hot = _sizes(k)
+        self._room = {}
+        self._room_job = None
         self._hover = -1
         if pts:
             self._msg = ""
+            self.oops.hide()
             self._loading.hide()
         if first:
             # the map fills up: the most listened first, the rest in a shuffled wave
             n = len(pts)
             rank = (n - 1 - np.arange(n)) / max(1, n)
-            jitter = np.random.default_rng(7).random(n) * 0.25
+            # a fixed scatter, not np.random: its first use loads numpy's random DLLs,
+            # and a DLL load here waited out the decoder's (radio.preload_decoder)
+            jitter = (np.arange(n) * 0.6180339887 % 1.0) * 0.25
             self._delay = (REVEAL_S - POP_S) * np.clip(rank * 0.8 + jitter, 0, 1)
             if self._land_set:
                 self._start_reveal()
@@ -290,6 +414,8 @@ class FlatMap(QWidget):
         if self._reveal_t0 is None or time.monotonic() - self._reveal_t0 >= REVEAL_S:
             self._reveal_t0 = None
             self._names_pic = None
+            self._drop_names()
+            self._dots_pic = None
             self._reveal.stop()
         self.update()
 
@@ -301,6 +427,7 @@ class FlatMap(QWidget):
         self._tlat = np.array([t["la"] for t in self._towns], float)
         if len(self._town_pm) > 4 * len(self._towns) + 200:
             self._town_pm.clear()   # names the filters no longer show
+            self._town_box.clear()
         self.update()
 
     def select(self, point: dict | None, go: bool = False):
@@ -320,22 +447,28 @@ class FlatMap(QWidget):
         self.update()
 
     def show_message(self, text: str):
+        """Why there are no stations (the list can't be fetched): the red card with sad
+        Bun says it, with Try again (`retry`); "" takes it away."""
         self._msg = text
         if text:
+            self.oops.show_problem(_("The radio couldn't connect"),
+                                   html.escape(text, quote=False), self.retry.emit)
             self._loading.hide()
+        self.oops.setVisible(bool(text))
+        self._place_loading()
         self.update()
 
     def set_loading(self, on: bool):
         """Bun waiting on the map for the stations (on from the start; the first
-        stations or a message take him away)."""
-        self._loading.setVisible(on and not self._points and not self._msg)
+        stations take him away). Not under the red card (show_message)."""
+        self._loading.setVisible(not self._msg and on and not self._points)
         self._place_loading()
 
     def set_theme(self, *_):
         t = theme.T
         self.setStyleSheet(
             f"QPushButton#mapbtn {{ border-radius:8px; border:1px solid {t['border']};"
-            f" background:{t['card']}; color:{t['text']}; font-weight:600; padding:0; }}"
+            f" background:{t['map_btn']}; color:{t['text']}; font-weight:600; padding:0; }}"
             f" QPushButton#mapbtn:hover {{ border-color:{t['accent']}; }}"
             f" QFrame#maploader {{ border-radius:14px; border:1px solid {t['border']};"
             f" background:{t['card']}; }}"
@@ -350,6 +483,13 @@ class FlatMap(QWidget):
         width = min(size.width(), max(120, self.width() - 32))
         w.setGeometry((self.width() - width) // 2, (self.height() - size.height()) // 2,
                       width, size.height())
+        if self.oops.isVisibleTo(self):
+            o = self.oops
+            ow = min(oops.MAX_W, max(200, self.width() - 32))
+            o.setFixedWidth(ow)
+            o.fit_height(self.height() - 24)
+            oh = min(o.height_for(ow), max(60, self.height() - 16))
+            o.setGeometry((self.width() - ow) // 2, max(8, (self.height() - oh) // 2), ow, oh)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -388,17 +528,63 @@ class FlatMap(QWidget):
     def _screen(self) -> tuple[np.ndarray, np.ndarray]:
         """Each dot's spot on screen: its copy of the world nearest the middle."""
         s = self._scale()
-        dx, dy = self._spread()
+        dx, dy = self._spread(s)
         return (self.width() / 2 + ((self._lon - self.cx + 180) % 360 - 180) * s + dx,
                 self.height() / 2 - (self._lat - self.cy) * s + dy)
 
-    def _spread(self) -> tuple[np.ndarray | float, np.ndarray | float]:
-        """Pixels to move each dot by: zoomed in, stations listed at the very same spot
-        (often a whole city's, at its centre) fan out so each can be seen and clicked."""
-        if self.zoom < SPREAD_ZOOM or not len(self._fan):
+    def _spread(self, s: float, wait: bool = False
+                ) -> tuple[np.ndarray | float, np.ndarray | float]:
+        """Pixels to move each dot by at scale `s` so none covers another: stations
+        close together, or listed at the very same spot (often a whole city's, at its
+        centre), move apart so each can be seen and clicked (_make_room). Worked out
+        for the half zoom step at or below `s` and kept: zooming further in only
+        spreads them more. Not worked out yet: it starts (_room_step), and till it's
+        done the dots are where the nearest zoom worked out had them (`wait`: now)."""
+        if not len(self._lon):
             return 0.0, 0.0
-        k = SPREAD_PX * self._grow()
-        return self._fan[:, 0] * k, self._fan[:, 1] * k
+        base = round(self._scale() / self.zoom, 6)
+        b = math.floor(math.log2(max(1.0, s / base)) * ROOM_STEPS + 1e-9)
+        room = self._room.get((b, base))
+        if room is None:
+            if self._room_job is None or self._room_job[0] != (b, base):
+                zoom = 2 ** (b / ROOM_STEPS)
+                grow = self._grow(zoom)
+                self._room_job = ((b, base), _make_room(
+                    self._lon * base * zoom, -self._lat * base * zoom, self._r * grow,
+                    (2 * QUIET_R * grow + ROOM_GAP_PX) * 1.05, ROOM_PX * grow * grow))
+                self._room_timer.start()
+            if wait:
+                self._room_step(math.inf)
+                return self._spread(s)
+            # meanwhile: the nearest zoom out worked out, else the nearest in, else none
+            done = sorted((k[0] for k in self._room if k[1] == base),
+                          key=lambda k: (k > b, abs(k - b)))
+            if not done:
+                self._room_shown = None
+                return 0.0, 0.0
+            room = self._room_shown = self._room[(done[0], base)]
+        return room[:, 0], room[:, 1]
+
+    def _room_step(self, budget: float = ROOM_SLICE_S):
+        """Works on the dots' places (_spread) for `budget` seconds; once they're done,
+        the map is drawn again with them."""
+        if self._room_job is None:
+            return
+        key, steps = self._room_job
+        end = time.perf_counter() + budget
+        try:
+            while time.perf_counter() < end:
+                next(steps)
+        except StopIteration as done:
+            self._room[key] = room = done.value
+            self._room_job = None
+            shown = self._room_shown
+            # drawn again only if they moved: nothing to move (a dot alone) redrew the
+            # whole map for nothing
+            if not (np.array_equal(room, shown) if shown is not None else not room.any()):
+                self._redraw()
+            return
+        self._room_timer.start()
 
     def _redraw(self):
         """What's drawn changed (stations, land, theme): draw it again (a tile at a
@@ -406,6 +592,7 @@ class FlatMap(QWidget):
         self._ver += 1
         self._placed.clear()
         self._town_pm.clear()
+        self._town_box.clear()
         self.update()
 
     def hideEvent(self, e):
@@ -429,10 +616,55 @@ class FlatMap(QWidget):
         self._pics = {key: pic for key, pic in self._pics.items() if key[0] == base}
         self._stable = None
         self._town_pm.clear()
+        self._town_box.clear()
 
     # ------------------------------------------------------------------ painting
-    def _grow(self) -> float:
-        return min(2.0, 1 + (self.zoom - 1) * 0.15)   # dots get a little bigger zoomed in
+    def _grow(self, zoom: float | None = None) -> float:
+        zoom = self.zoom if zoom is None else zoom
+        return min(2.0, 1 + (zoom - 1) * 0.15)   # dots get a little bigger zoomed in
+
+    def _dot_look(self) -> tuple[QColor, QColor, QImage]:
+        """The dots' colours for the theme: a quiet station's, a popular one's (the
+        accent, lit up towards the brightest text: whiter on a dark theme, deeper on
+        a light one) and the glow round it."""
+        accent, hi = theme.T["accent"], theme.T["text_hi"]
+        if self._look is None or self._look[0] != (accent, hi):
+            quiet = QColor(accent)
+            quiet.setAlphaF(0.8)
+            self._look = ((accent, hi), quiet, _mix(accent, hi, 0.3),
+                          _glow_image(QColor(accent)))
+        return self._look[1:]
+
+    def _dots_steps(self, p: QPainter, xs, ys, which: np.ndarray, r: np.ndarray):
+        """Draws dots `which` (in order, most listened last) at `xs`, `ys`, `r` big:
+        the popular ones' glows first, so a glow never hides a dot, then the quiet
+        dots, then the popular ones on top. A step every 200 draws."""
+        quiet, hot, glow = self._dot_look()
+        which = np.asarray(which, int)
+        lit = which[self._hot[which]].tolist()
+        # plain floats for Qt
+        fx, fy, fr = (np.asarray(v, float).tolist() for v in (xs, ys, r))
+        p.save()
+        try:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.setPen(Qt.PenStyle.NoPen)
+            n = 0
+            src = QRectF(glow.rect())
+            for i in lit:
+                g = fr[i] * GLOW
+                p.drawImage(QRectF(fx[i] - g, fy[i] - g, 2 * g, 2 * g), glow, src)
+                n += 1
+                if n % 200 == 0:
+                    yield
+            for brush, part in ((quiet, which[~self._hot[which]].tolist()), (hot, lit)):
+                p.setBrush(brush)
+                for i in part:
+                    p.drawEllipse(QPointF(fx[i], fy[i]), fr[i], fr[i])
+                    n += 1
+                    if n % 200 == 0:
+                        yield
+        finally:
+            p.restore()
 
     def _map_steps(self, p: QPainter, tr: QTransform, s: float, rect: QRectF,
                    land_only: bool = False):
@@ -445,58 +677,60 @@ class FlatMap(QWidget):
         # grid laid over the map
         yield from _fill(p, world.intersected(rect), _mix(t["bg"], t["accent"], 0.06))
         p.save()
-        p.setClipRect(world.intersected(rect))
-        if self._land:
-            seen = tr.inverted()[0].mapRect(rect.adjusted(-2, -2, 2, 2))   # in degrees
-            p.save()
-            p.setTransform(tr, True)
-            p.setPen(QPen(_mix(t["bg"], t["text"], 0.3), 0.8 / s))
-            p.setBrush(_mix(t["bg"], t["text"], 0.14))
-            for part, box in zip(self._land, self._land_box):
-                if box.intersects(seen):   # a tile: just the land on it
-                    p.drawPath(part)
-                    yield
+        # try/finally: a tile dropped half-drawn (_drop_build closes this generator at a
+        # yield) must leave its painter balanced, or ending it warns about saved states
+        try:
+            p.setClipRect(world.intersected(rect))
+            if self._land:
+                seen = tr.inverted()[0].mapRect(rect.adjusted(-2, -2, 2, 2))   # in degrees
+                p.save()
+                try:
+                    p.setTransform(tr, True)
+                    p.setPen(QPen(_mix(t["bg"], t["text"], 0.3), 0.8 / s))
+                    p.setBrush(_mix(t["bg"], t["text"], 0.14))
+                    for part, box in zip(self._land, self._land_box):
+                        if box.intersects(seen):   # a tile: just the land on it
+                            p.drawPath(part)
+                            yield
+                finally:
+                    p.restore()
+            if land_only:
+                return
+            if len(self._points):
+                o = tr.map(QPointF(0, 0))
+                dx, dy = self._spread(s)
+                xs, ys = o.x() + self._lon * s + dx, o.y() - self._lat * s + dy
+                r = self._r * self._grow()
+                pad = r * np.where(self._hot, GLOW, 1.0) + 2
+                on = ((xs > rect.left() - pad) & (xs < rect.right() + pad)
+                      & (ys > rect.top() - pad) & (ys < rect.bottom() + pad))
+                yield from self._dots_steps(p, xs, ys, np.flatnonzero(on), r)
+            # country names last, outlined in the land's colour, so the dots don't hide them
+            font, colour = self._label_style(s)
+            fm = QFontMetricsF(font)
+            halo = QPen(_mix(t["bg"], t["text"], 0.14), 3)
+            halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            corner = tr.map(QPointF(-180, -LAT_TOP))
+            for box, name in self._place_labels(s):
+                box = box.translated(corner)
+                if not box.adjusted(-3, -3, 3, 3).intersects(rect):
+                    continue
+                path = QPainterPath()
+                path.addText(box.left(), box.top() + fm.ascent(), font, name)
+                p.strokePath(path, halo)
+                p.fillPath(path, colour)
+                yield
+        finally:
             p.restore()
-        if land_only:
-            p.restore()
-            return
-        if len(self._points):
-            o = tr.map(QPointF(0, 0))
-            dx, dy = self._spread()
-            xs, ys = o.x() + self._lon * s + dx, o.y() - self._lat * s + dy
-            on = ((xs > rect.left() - 8) & (xs < rect.right() + 8)
-                  & (ys > rect.top() - 8) & (ys < rect.bottom() + 8))
-            accent = QColor(t["accent"])
-            accent.setAlphaF(0.85)
-            p.setPen(Qt.NoPen)
-            p.setBrush(accent)
-            grow = self._grow()
-            for k, i in enumerate(np.flatnonzero(on), 1):
-                r = self._r[i] * grow
-                p.drawEllipse(QPointF(xs[i], ys[i]), r, r)
-                if k % 200 == 0:
-                    yield
-        # country names last, outlined in the land's colour, so the dots don't hide them
-        font, colour = self._label_style()
-        fm = QFontMetricsF(font)
-        halo = QPen(_mix(t["bg"], t["text"], 0.14), 3)
-        halo.setJoinStyle(Qt.RoundJoin)
-        corner = tr.map(QPointF(-180, -LAT_TOP))
-        for box, name in self._place_labels(s):
-            box = box.translated(corner)
-            if not box.adjusted(-3, -3, 3, 3).intersects(rect):
-                continue
-            path = QPainterPath()
-            path.addText(box.left(), box.top() + fm.ascent(), font, name)
-            p.strokePath(path, halo)
-            p.fillPath(path, colour)
-            yield
-        p.restore()
 
-    def _label_style(self) -> tuple[QFont, QColor]:
+    def _label_style(self, s: float) -> tuple[QFont, QColor]:
+        """The country names' font at scale `s`: they grow as the map zooms in, so a
+        country's name stays well above its cities' (the same size, it read as one)."""
         font = QFont(self.font())
-        font.setPointSizeF(max(7.0, font.pointSizeF() * 0.85))
-        font.setWeight(QFont.DemiBold)
+        zoom = s / max(1e-9, self._scale() / self.zoom)
+        grow = min(LABEL_GROW_MAX, max(1.0, 1 + 0.4 * math.log2(max(zoom, 1.0) / 1.5)))
+        font.setPointSizeF(max(7.0, font.pointSizeF() * 0.85) * grow)
+        font.setWeight(QFont.Weight.DemiBold)
         return font, QColor(theme.T["text_hi"])
 
     def _label_boxes(self, tr: QTransform, s: float, rect: QRectF, fm: QFontMetricsF):
@@ -538,9 +772,27 @@ class FlatMap(QWidget):
             tr.translate(180 * s, LAT_TOP * s)
             tr.scale(s, s)
             whole = QRectF(0, 0, 360 * s, (LAT_TOP - LAT_BOTTOM) * s)
-            fm = QFontMetricsF(self._label_style()[0])
+            fm = QFontMetricsF(self._label_style(s)[0])
             got = self._placed[key] = list(self._label_boxes(tr, s, whole, fm))
         return got
+
+    def _town_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPointSizeF(max(7.0, font.pointSizeF() * 0.8))
+        font.setWeight(QFont.Weight.Normal)
+        return font
+
+    def _town_size(self, name: str, dpr: float) -> QSizeF:
+        """How big _town_pixmap's picture of `name` is, without drawing it (a city
+        name that won't fit isn't drawn at all)."""
+        key = (name, dpr)
+        size = self._town_box.get(key)
+        if size is None:
+            fm = QFontMetricsF(self._town_font())
+            w, h = fm.horizontalAdvance(name) + 6, fm.height() + 2
+            size = self._town_box[key] = QSizeF(max(1, round(w * dpr)) / dpr,
+                                                max(1, round(h * dpr)) / dpr)
+        return size
 
     def _town_pixmap(self, name: str, dpr: float) -> QPixmap:
         """A city name drawn once, outlined in the land's colour so it reads over the
@@ -549,20 +801,18 @@ class FlatMap(QWidget):
         pm = self._town_pm.get(key)
         if pm is None:
             t = theme.T
-            font = QFont(self.font())
-            font.setPointSizeF(max(7.0, font.pointSizeF() * 0.8))
-            font.setWeight(QFont.Normal)
+            font = self._town_font()
             fm = QFontMetricsF(font)
-            w, h = fm.horizontalAdvance(name) + 6, fm.height() + 2
-            pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+            size = self._town_size(name, dpr)
+            pm = QPixmap(round(size.width() * dpr), round(size.height() * dpr))
             pm.setDevicePixelRatio(dpr)
-            pm.fill(Qt.transparent)
+            pm.fill(Qt.GlobalColor.transparent)
             q = QPainter(pm)
-            q.setRenderHint(QPainter.Antialiasing)
+            q.setRenderHint(QPainter.RenderHint.Antialiasing)
             path = QPainterPath()
             path.addText(3, 1 + fm.ascent(), font, name)
             halo = QPen(_mix(t["bg"], t["text"], 0.14), 3)
-            halo.setJoinStyle(Qt.RoundJoin)
+            halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             q.strokePath(path, halo)
             q.fillPath(path, _mix(t["bg"], t["text"], 0.68))
             q.end()
@@ -574,7 +824,13 @@ class FlatMap(QWidget):
         Nothing at all until zoomed in; then only the places in view are looked at, the
         ones with the most stations first, each where it doesn't cover a country's name
         or another town's, and at most TOWNS_IN_VIEW of them: a drag costs a few
-        copied pictures. Answers how many it drew."""
+        copied pictures. Answers how many it drew.
+
+        Only the names that fit are drawn (each measured first): drawing every town
+        in view, Europe's hundreds, took 80 ms in one paint as the zoom passed
+        TOWN_ZOOM, and the sound playing skipped (Qt holds Python's lock through each
+        call, and the audio threads wait on it). New names get about TOWN_SLICE_S a
+        paint; the rest keep their place and come a moment later."""
         if not len(self._towns) or self.zoom < TOWN_ZOOM:
             return 0
         s = self._scale()
@@ -591,19 +847,27 @@ class FlatMap(QWidget):
             o = self._origin(k, s)
             taken += [b for b in (box.translated(o).adjusted(-2, -1, 2, 1)
                                   for box, _n in placed) if b.intersects(rect)]
-        drawn = 0
+        drawn, placed, later = 0, 0, False
+        end = time.perf_counter() + TOWN_SLICE_S
         for i in on:   # most stations first, like the list
-            pm = self._town_pixmap(self._towns[i]["n"], dpr)
-            size = pm.deviceIndependentSize()
+            name = self._towns[i]["n"]
+            size = self._town_size(name, dpr)
             box = QRectF(xs[i] - size.width() / 2, ys[i] - 3 - size.height(),
                          size.width(), size.height())
             if any(box.intersects(o) for o in taken):
                 continue
-            taken.append(box)
-            p.drawPixmap(box.topLeft(), pm)
-            drawn += 1
-            if drawn >= TOWNS_IN_VIEW:
+            taken.append(box)   # its place is kept even when it's drawn next time
+            placed += 1
+            pm = self._town_pm.get((name, dpr))
+            if pm is None and time.perf_counter() > end:
+                later = True
+            else:
+                p.drawPixmap(box.topLeft(), pm or self._town_pixmap(name, dpr))
+                drawn += 1
+            if placed >= TOWNS_IN_VIEW:
                 break
+        if later:
+            self._towns_later.start()
         return drawn
 
     # ------------------------------------------------------------------ the tiles
@@ -654,23 +918,31 @@ class FlatMap(QWidget):
         f = s / level[0] / level[1]                # its device pixels to screen pixels
         w, h, _nx, _ny = self._grid(level)
         o = self._origin(k, s)
-        return QRectF(round((o.x() + i * TILE * f) * dpr) / dpr,
-                      round((o.y() + j * TILE * f) * dpr) / dpr,
-                      min(TILE, w - i * TILE) * f, min(TILE, h - j * TILE) * f)
+        left = round((o.x() + i * TILE * f) * dpr) / dpr
+        top = round((o.y() + j * TILE * f) * dpr) / dpr
+        # The rounded cache width can differ from the next world's origin by a
+        # device pixel. End the last tile at that origin, and snap both edges.
+        end = min((i + 1) * TILE, w)
+        right = self._origin(k + 360, s).x() if end == w else o.x() + end * f
+        right = round(right * dpr) / dpr
+        bottom = round((o.y() + min((j + 1) * TILE, h) * f) * dpr) / dpr
+        return QRectF(left, top, right - left, bottom - top)
 
-    def _tile_steps(self, level: tuple, i: int, j: int) -> tuple[QPixmap, object]:
+    def _tile_steps(self, level: tuple, i: int, j: int) -> tuple[QPixmap, Iterator[object]]:
         """A blank tile (i, j) of `level`, and the steps that draw it."""
         s, dpr = level[0], level[1]
         w, h, _nx, _ny = self._grid(level)
         w, h = min(TILE, w - i * TILE), min(TILE, h - j * TILE)
         pm = QPixmap(w, h)
         pm.setDevicePixelRatio(dpr)
-        pm.fill(QColor(theme.T["bg"]))
+        # The geographic world can end inside the last device pixel. Keep that
+        # pixel sea-coloured too, instead of baking a dark edge into the cache.
+        pm.fill(_mix(theme.T["bg"], theme.T["accent"], 0.06))
 
         def steps():
             p = QPainter(pm)
             try:
-                p.setRenderHint(QPainter.Antialiasing)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
                 tr = QTransform()
                 tr.translate(180 * s - i * TILE / dpr, LAT_TOP * s - j * TILE / dpr)
                 tr.scale(s, s)
@@ -706,7 +978,7 @@ class FlatMap(QWidget):
         x1 = max(x + pm.width() for x, _y, pm in parts)
         y1 = max(y + pm.height() for _x, y, pm in parts)
         pic = QPixmap(x1 - x0, y1 - y0)
-        pic.fill(Qt.transparent)
+        pic.fill(Qt.GlobalColor.transparent)
         q = QPainter(pic)
         for x, y, pm in parts:   # device pixel for device pixel
             q.drawPixmap(QRectF(x - x0, y - y0, pm.width(), pm.height()), pm,
@@ -725,7 +997,8 @@ class FlatMap(QWidget):
         view = QRectF(self.rect())
         for k in copies:
             o = self._origin(k, s)
-            target = QRectF(o.x() + x0 * f, o.y() + y0 * f, pic.width() * f,
+            # Overlap adjacent world copies to cover subpixel rasterization gaps.
+            target = QRectF(o.x() + x0 * f, o.y() + y0 * f, pic.width() * f + 0.5,
                             pic.height() * f)
             if target.intersects(view):
                 p.drawPixmap(target, pic, QRectF(pic.rect()))
@@ -734,7 +1007,7 @@ class FlatMap(QWidget):
         """What shows while the view's tiles are drawn: the land of the whole world
         (small, so a little soft), and over it the last whole view, each one picture."""
         p.save()
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         base = self._base_level()
         got = self._picture(base, tuple((0, i, j) for i, j in self._all_tiles(base)))
         if got is not None:
@@ -825,50 +1098,66 @@ class FlatMap(QWidget):
         self._slice.stop()
 
     def busy(self) -> bool:
-        """Tiles still to draw (tests, benches)."""
-        return self._build is not None or bool(self._queue)
+        """Tiles still to draw, or the dots' places still to work out (tests, benches)."""
+        return self._build is not None or bool(self._queue) or self._room_job is not None
 
     def _paint_reveal(self, p: QPainter):
         """The first stations popping in, drawn live over the map (the tiles with
-        them on wait till all are in): just the ones in view, each its turn."""
+        them on wait till all are in): just the ones in view, each its turn. A dot
+        done growing is drawn once, into a picture kept for the view, so a frame
+        draws only the ones still growing: drawing all ~3000 every frame was 4-7 ms
+        of back-to-back draw calls each 16 ms, the most right as the last ones came
+        in, and the sound playing skipped (the audio threads wait on each call)."""
         if self._reveal_t0 is None:   # waiting on the land: no dots yet
             return
         t = time.monotonic() - self._reveal_t0
-        size = _pop((t - self._delay) / POP_S) if len(self._delay) == len(self._r) else 1.0
+        n = len(self._r)
+        if len(self._delay) == n:
+            x = (t - self._delay) / POP_S
+            size, done = _pop(x), x >= 1.0
+        else:
+            size, done = np.ones(n), np.ones(n, bool)
         xs, ys = self._screen()
-        on = np.flatnonzero((size > 0.05) & (xs > -8) & (xs < self.width() + 8)
-                            & (ys > -8) & (ys < self.height() + 8))
-        accent = QColor(theme.T["accent"])
-        accent.setAlphaF(0.85)
-        p.setPen(Qt.NoPen)
-        p.setBrush(accent)
-        r = self._r * self._grow() * size
-        for i in on.tolist():
-            p.drawEllipse(QPointF(xs[i], ys[i]), r[i], r[i])
-
-    def _paint_names(self, p: QPainter):
-        """The country names over the pop-in (the stand-in under it is just land), so
-        they're there before the dots: drawn once for the view, then copied."""
-        if not self._labels:
-            return
+        r = self._r * self._grow()
+        pad = r * np.where(self._hot, GLOW, 1.0) + 2
+        seen = ((xs > -pad) & (xs < self.width() + pad)
+                & (ys > -pad) & (ys < self.height() + pad))
         dpr = self.devicePixelRatioF()
-        s = self._scale()
-        view = (round(s, 6), self.cx, self.cy, self.width(), self.height(), dpr,
-                self._ver)
-        if self._names_pic is None or self._names_pic[0] != view:
-            pic = QPixmap(max(1, round(self.width() * dpr)),
-                          max(1, round(self.height() * dpr)))
+        view = (round(self._scale(), 6), self.cx, self.cy, self.width(), self.height(),
+                dpr, self._ver, n)
+        if self._dots_pic is None or self._dots_pic[0] != view:
+            pic = QImage(max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr)),
+                         QImage.Format.Format_ARGB32_Premultiplied)
             pic.setDevicePixelRatio(dpr)
-            pic.fill(Qt.transparent)
+            pic.fill(Qt.GlobalColor.transparent)
+            self._dots_pic = (view, pic, np.zeros(n, bool))
+        _view, pic, drawn = self._dots_pic
+        new = np.flatnonzero(done & seen & ~drawn)
+        if len(new):
             q = QPainter(pic)
-            q.setRenderHint(QPainter.Antialiasing)
+            q.setRenderHint(QPainter.RenderHint.Antialiasing)
+            for _step in self._dots_steps(q, xs, ys, new, r):
+                pass
+            q.end()
+            drawn[new] = True
+        p.drawImage(0, 0, pic)
+        growing = np.flatnonzero((size > 0.05) & ~done & seen)
+        for _step in self._dots_steps(p, xs, ys, growing, r * size):
+            pass
+
+    def _names_steps(self, pic: QPixmap, s: float):
+        """The steps that draw the country names in view onto `pic`, a name a step."""
+        q = QPainter(pic)
+        try:
+            q.setRenderHint(QPainter.RenderHint.Antialiasing)
             t = theme.T
-            font, colour = self._label_style()
+            font, colour = self._label_style(s)
             fm = QFontMetricsF(font)
             halo = QPen(_mix(t["bg"], t["text"], 0.14), 3)
-            halo.setJoinStyle(Qt.RoundJoin)
+            halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             rect = QRectF(self.rect())
             placed = self._place_labels(s)
+            yield
             for k in self._copies():
                 corner = self._origin(k, s)
                 for box, name in placed:
@@ -879,25 +1168,88 @@ class FlatMap(QWidget):
                     path.addText(box.left(), box.top() + fm.ascent(), font, name)
                     q.strokePath(path, halo)
                     q.fillPath(path, colour)
+                    yield
+        finally:
             q.end()
-            self._names_pic = (view, pic)
+
+    def _drop_names(self):
+        if self._names_build is not None:
+            self._names_build[2].close()   # ends its painter
+            self._names_build = None
+
+    def _paint_names(self, p: QPainter):
+        """The country names over the pop-in (the stand-in under it is just land), so
+        they're there before the dots: drawn once for the view, then copied. Drawn a
+        slice a paint (all at once was ~25 ms, a skip in the sound playing), shown
+        when they're all there."""
+        if not self._labels:
+            return
+        dpr = self.devicePixelRatioF()
+        s = self._scale()
+        view = (round(s, 6), self.cx, self.cy, self.width(), self.height(), dpr,
+                self._ver)
+        if self._names_pic is None or self._names_pic[0] != view:
+            if self._names_build is None or self._names_build[0] != view:
+                self._drop_names()
+                pic = QPixmap(max(1, round(self.width() * dpr)),
+                              max(1, round(self.height() * dpr)))
+                pic.setDevicePixelRatio(dpr)
+                pic.fill(Qt.GlobalColor.transparent)
+                self._names_build = (view, pic, self._names_steps(pic, s))
+            _view, pic, steps = self._names_build
+            end = time.perf_counter() + SLICE_S
+            while time.perf_counter() < end:
+                if next(steps, steps) is steps:   # that was its last step
+                    self._names_build = None
+                    self._names_pic = (view, pic)
+                    break
+            else:
+                self._towns_later.start()   # the rest in a moment
+                return
         p.drawPixmap(0, 0, self._names_pic[1])
 
     def paintEvent(self, _e):
+        # Rounded like the stations card beside it. A clip path or a widget mask is
+        # all-or-nothing per pixel, so its corners come out as stairs: draw the map
+        # into a picture, cut the corners out of that with a smooth (antialiased)
+        # rounded shape, then put the picture on screen.
         self._clamp()
         dpr = self.devicePixelRatioF()
+        size = self.size() * dpr
+        buf = self._buf
+        if buf is None or buf.size() != size or buf.devicePixelRatio() != dpr:
+            buf = self._buf = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
+            buf.setDevicePixelRatio(dpr)
+        buf.fill(Qt.GlobalColor.transparent)
+        q = QPainter(buf)
+        self._paint(q, dpr)
+        corners = QPainterPath()   # odd-even fill: the box minus the rounded card
+        corners.addRect(QRectF(self.rect()))
+        corners.addRoundedRect(QRectF(self.rect()), CORNER_PX, CORNER_PX)
+        q.setRenderHint(QPainter.RenderHint.Antialiasing)
+        q.setClipping(False)
+        q.resetTransform()
+        q.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+        q.fillPath(corners, QColor(0, 0, 0))
+        q.end()
         p = QPainter(self)
+        snap_to_pixels(p)
+        p.drawImage(0, 0, buf)
+        p.end()
+
+    def _paint(self, p: QPainter, dpr: float):
         t = theme.T
         p.fillRect(self.rect(), QColor(t["bg"]))
         cur = self._level()
         slots = self._slots(cur)
-        shown = [(self._tile_rect(cur, k, i, j).topLeft(), self._tiles.get((cur, i, j)))
+        shown = [(self._tile_rect(cur, k, i, j), self._tiles.get((cur, i, j)))
                  for k, i, j in slots]
         complete = all(pm is not None for _at, pm in shown)
         revealing = self.revealing()
         if complete and not revealing:
             for at, pm in shown:
-                p.drawPixmap(at, pm)
+                if pm is not None:   # (all of them: complete)
+                    p.drawPixmap(at, pm, QRectF(pm.rect()))
         else:
             # a new zoom (or new dots) shows all at once when it's all drawn, never a
             # patchwork of sharp and stretched squares; till then the last view
@@ -905,40 +1257,31 @@ class FlatMap(QWidget):
             if not revealing and self._stable is not None and self._stable[0] == cur:
                 for at, pm in shown:   # the same zoom, dragged: the tiles there are
                     if pm is not None:
-                        p.drawPixmap(at, pm)
+                        p.drawPixmap(at, pm, QRectF(pm.rect()))
         self._plan(cur, slots, complete and not revealing)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if revealing:
             self._paint_reveal(p)
             self._paint_names(p)   # on top, as the tiles have them
         self._paint_towns(p, dpr)
-        hover, cur_i = self._hover, self._index.get(self._current, -1)
+        cur = self._current
+        hover, cur_i = self._hover, self._index.get(cur, -1) if cur is not None else -1
         if (0 <= hover < len(self._points)) or cur_i >= 0:
             xs, ys = self._screen()
             if 0 <= hover < len(self._points):
                 r = self._r[hover] * self._grow() + 2
                 p.setPen(QPen(QColor(t["text_hi"]), 1.5))
-                p.setBrush(Qt.NoBrush)
+                p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(QPointF(xs[hover], ys[hover]), r, r)
             if cur_i >= 0:
                 hot = QColor(t["accent2"])
-                c = QPointF(xs[cur_i], ys[cur_i])
+                c = QPointF(float(xs[cur_i]), float(ys[cur_i]))
                 p.setPen(QPen(hot, 2))
-                p.setBrush(Qt.NoBrush)
+                p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(c, 9, 9)
                 p.setPen(QPen(QColor(t["bg"]), 1.5))
                 p.setBrush(hot)
                 p.drawEllipse(c, 5, 5)
-        if self._msg:   # on a card of its own, not over the country names
-            area = QRectF(self.rect().adjusted(24, 24, -24, -24))
-            flags = Qt.AlignCenter | Qt.TextWordWrap
-            box = p.boundingRect(area, flags, self._msg).adjusted(-14, -8, 14, 8)
-            p.setPen(QPen(QColor(t["border"]), 1))
-            p.setBrush(QColor(t["card"]))
-            p.drawRoundedRect(box, 8, 8)
-            p.setPen(QColor(t["text"]))
-            p.drawText(area, flags, self._msg)
-        p.end()
 
     # ------------------------------------------------------------------ input
     def _hit(self, pos: QPointF) -> int:
@@ -969,13 +1312,13 @@ class FlatMap(QWidget):
         e.accept()
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
+        if e.button() == Qt.MouseButton.LeftButton:
             self._drag = e.position()
             self._dragged = False
 
     def mouseMoveEvent(self, e):
         pos = e.position()
-        if self._drag is not None and e.buttons() & Qt.LeftButton:
+        if self._drag is not None and e.buttons() & Qt.MouseButton.LeftButton:
             d = pos - self._drag
             if self._dragged or abs(d.x()) + abs(d.y()) > 3:
                 self._dragged = True
@@ -983,14 +1326,15 @@ class FlatMap(QWidget):
                 self.cx -= d.x() / s
                 self.cy += d.y() / s
                 self._drag = pos
-                self.setCursor(Qt.ClosedHandCursor)
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 QToolTip.hideText()
                 self.update()
             return
         i = self._hit(pos)
         if i != self._hover:
             self._hover = i
-            self.setCursor(Qt.PointingHandCursor if i >= 0 else Qt.ArrowCursor)
+            self.setCursor(Qt.CursorShape.PointingHandCursor if i >= 0
+                           else Qt.CursorShape.ArrowCursor)
             if i >= 0:
                 QToolTip.showText(e.globalPosition().toPoint(), self._tip(self._points[i]), self)
             else:
@@ -998,7 +1342,7 @@ class FlatMap(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, e):
-        if e.button() != Qt.LeftButton:
+        if e.button() != Qt.MouseButton.LeftButton:
             return
         dragged, self._drag = self._dragged, None
         self.unsetCursor()

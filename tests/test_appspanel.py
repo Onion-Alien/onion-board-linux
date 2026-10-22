@@ -9,7 +9,7 @@ from soundboard import appaudio
 from soundboard.appaudio import App
 from soundboard.engine import Engine
 from soundboard.library import Config
-from soundboard.ui import appspanel
+from soundboard.ui import appcapture, appspanel
 from soundboard.ui.appspanel import AppsTab
 from soundboard.ui.widgets import Meter
 
@@ -83,6 +83,44 @@ def test_card_size_reflows_and_survives_reopening(tab, qapp):
     reopened.shutdown()
 
 
+def test_list_view_puts_each_program_on_one_line_and_is_remembered(tab, qapp, monkeypatch):
+    apps = [music(), App(200, "game.exe")]
+    monkeypatch.setattr(appaudio, "list_apps", lambda strict=False, **_: apps)
+    assert tab.view_toggle.isHidden()            # nothing to show as cards or a list yet
+    tab.resize(1200, 640)
+    tab.show()
+    tab._on_apps(apps)
+    qapp.processEvents()
+    row = tab.rows["music.exe"]
+    card_h = row.height()
+    tab.view_toggle.buttons["list"].click()
+    qapp.processEvents()
+    assert tab.cfg.app_view == "list" and tab.saved
+    assert tab.grid.columns(tab.list.width()) == 1
+    assert row.listed and row.height() < card_h
+    assert tab.card_size.isHidden()   # one row the width of the tab: no card size
+    assert row.btn_send.isVisible() and row.vol.isVisible() and row.name.width() >= 100
+    apps.append(App(300, "chat.exe"))
+    tab._on_apps(apps)
+    assert tab.rows["chat.exe"].listed            # a program that turns up later too
+    assert tab.card_size.isHidden()               # and the card size stays away
+    tab.resize(520, 640)                          # too narrow for one line: stacked
+    qapp.processEvents()
+    assert row.listed and not row._as_line
+    for b in (row.btn_send, row.btn_rec, row.btn_view, row.btn_clip):
+        assert b.width() >= b.minimumSizeHint().width()   # never crushed to a sliver
+    tab.resize(1200, 640)
+    qapp.processEvents()
+    assert row._as_line
+    reopened = AppsTab(Engine(), tab.cfg, lambda: None, Meter)
+    assert reopened.view_toggle.view() == "list" and reopened.grid.listed
+    reopened.shutdown()
+    tab.view_toggle.buttons["grid"].click()
+    qapp.processEvents()
+    assert not row.listed and tab.cfg.app_view == "grid"
+    assert abs(row.height() - card_h) <= 2 and not tab.card_size.isHidden()
+
+
 def test_rows_follow_running_programs_and_send_captures_into_the_engine(tab):
     assert tab.empty.isVisibleTo(tab)
     tab._on_apps([music(), App(200, "game.exe")])
@@ -137,6 +175,16 @@ def test_quiet_program_still_running_keeps_its_card(tab):
     assert tab.rows == {}
 
 
+def test_quiet_program_with_open_session_stops_saying_playing_on(tab):
+    tab._on_apps([music()], {100: "music.exe"})
+    row = tab.rows["music.exe"]
+    assert "playing on Speakers" in row.sub.text()
+    tab._on_apps([music(active=False)], {100: "music.exe"})   # paused: session stays open
+    assert "quiet on Speakers" in row.sub.text() and "playing on" not in row.sub.text()
+    tab._on_apps([music()], {100: "music.exe"})               # playing again
+    assert "playing on Speakers" in row.sub.text()
+
+
 def test_quiet_sent_program_keeps_sending(tab):
     tab._on_apps([music()], {100: "music.exe"})
     row = tab.rows["music.exe"]
@@ -144,6 +192,91 @@ def test_quiet_sent_program_keeps_sending(tab):
     cap = row.capture
     tab._on_apps([], {100: "music.exe"})         # its session closed, the process didn't
     assert row.sending and row.capture is cap and not cap.stopped
+
+
+@pytest.mark.parametrize("session_open", [False, True])
+def test_idle_card_expires_and_only_returns_with_sound(tab, monkeypatch, session_open):
+    clock = [0.0]
+    monkeypatch.setattr(appspanel.time, "monotonic", lambda: clock[0])
+    tab._on_apps([music()], {100: "music.exe"})
+    quiet = App(100, "music.exe", music().path, active=True, peak=0.0)
+    apps = [quiet] if session_open else []
+    clock[0] = 599
+    tab._on_apps(apps, {100: "music.exe"})
+    assert "music.exe" in tab.rows
+    clock[0] = 600
+    tab._on_apps(apps, {100: "music.exe"})
+    assert tab.rows == {} and tab.empty.isVisibleTo(tab)
+    assert not tab.cfg.apps_hidden and not tab.cfg.apps
+    tab._on_apps([quiet], {100: "music.exe"})
+    assert tab.rows == {}   # an open audio session alone isn't sound activity
+    tab._on_apps([music()], {100: "music.exe"})
+    assert "music.exe" in tab.rows and not tab.empty.isVisibleTo(tab)
+
+
+def test_sound_resets_each_cards_idle_deadline(tab, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(appspanel.time, "monotonic", lambda: clock[0])
+    tab._on_apps([music(), App(200, "game.exe")])
+    clock[0] = 500
+    tab._on_apps([music()], {100: "music.exe", 200: "game.exe"})
+    clock[0] = 600
+    tab._on_apps([], {100: "music.exe", 200: "game.exe"})
+    assert set(tab.rows) == {"music.exe"}
+    clock[0] = 1100
+    tab._on_apps([], {100: "music.exe"})
+    assert not tab.rows
+
+
+def test_idle_hidden_cards_do_not_keep_scheduling_listing_batches(tab, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(appspanel.time, "monotonic", lambda: clock[0])
+    apps = [App(100 + i, f"player{i}.exe", peak=0.0)
+            for i in range(appspanel.NEW_CARDS + 2)]
+    tab._on_apps(apps)
+    clock[0] = 600
+    tab._on_apps(apps)
+    assert not tab.rows
+    scheduled = []
+    monkeypatch.setattr(appspanel.QTimer, "singleShot", lambda *args: scheduled.append(args))
+    tab._on_listed((apps, None))
+    assert not tab.rows and not scheduled
+
+
+def test_brief_sound_between_list_refreshes_resets_idle_deadline(tab, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(appspanel.time, "monotonic", lambda: clock[0])
+    tab._on_apps([music()])
+    tab.show()
+    clock[0] = 599
+    monkeypatch.setattr(tab.peaks, "peak", lambda pid: 0.1)
+    tab.capctl._meters()
+    monkeypatch.setattr(tab.peaks, "peak", lambda pid: 0.0)
+    clock[0] = 600
+    tab._on_apps([], {100: "music.exe"})
+    assert "music.exe" in tab.rows
+
+
+@pytest.mark.parametrize("using", ["send", "record", "clip", "take", "remembered"])
+def test_idle_timeout_preserves_programs_in_use(tab, monkeypatch, using):
+    clock = [0.0]
+    monkeypatch.setattr(appspanel.time, "monotonic", lambda: clock[0])
+    tab._on_apps([music()])
+    row = tab.rows["music.exe"]
+    if using == "send":
+        row.btn_send.setChecked(True)
+    elif using == "record":
+        row.btn_rec.setChecked(True)
+    elif using == "clip":
+        tab.capctl._on_clip(row, True)
+    elif using == "take":
+        monkeypatch.setattr(tab.capctl, "_has_take", lambda r: True)
+    else:
+        tab.cfg.apps["music.exe"] = {"vol": 1.0}
+    clock[0] = 600
+    tab._on_apps([], {100: "music.exe"})
+    assert tab.rows["music.exe"] is row
+    assert not tab._idle_hidden
 
 
 def test_tab_reports_programs_being_sent_for_the_live_dot(tab):
@@ -172,9 +305,11 @@ def test_remembered_program_is_picked_up_again_when_it_restarts(tab):
     row = tab.rows["music.exe"]
     assert first.stopped and row.capture is None and not row.sending
     assert row.app is None and "Not running" in row.sub.text()
+    assert row.icon.graphicsEffect() is not None   # faded: not a live card
     assert "music.exe" in tab.cfg.apps           # still remembered
     tab._on_apps([music(pid=101)])               # it's back, under a new pid
     assert row.sending and row.capture is not None and row.capture.pid == 101
+    assert row.icon.graphicsEffect() is None
     assert row.capture is not first
 
 
@@ -205,6 +340,18 @@ def test_a_capture_that_errors_says_so_and_stops_sending(tab):
     assert len(FakeCapture.made) == n and "Switch Send on" in row.sub.text()
     row.btn_send.setChecked(True)                # trying again clears it
     assert row.sending and "Switch Send on" not in row.sub.text()
+
+
+def test_cards_use_the_programs_own_name_and_keep_it_once_it_closes(qapp):
+    from soundboard.ui.appspanel import AppRow
+    row = AppRow("vlc.exe", Meter)
+    row.set_app(None)
+    assert row.name.text() == "Vlc"                 # never seen: from the .exe
+    row.set_app(App(5, "vlc.exe", description="VLC media player"))
+    assert row.name.text() == "VLC media player"
+    assert "VLC media player" in row.btn_send.accessibleName()
+    row.set_app(None)
+    assert row.name.text() == "VLC media player"
 
 
 def test_clearing_an_error_line_takes_the_red_off(qapp):
@@ -279,13 +426,13 @@ def test_a_capture_opens_without_freezing_the_window_and_can_fail_later(tab):
     assert row.sending and "Connecting" in row.sub.text()
     assert "music.exe" not in tab.cfg.apps       # remembered once it's really up
     FakeCapture.slow = False
-    tab._meters()
+    tab.capctl._meters()
     assert "Connecting" not in row.sub.text() and "music.exe" in tab.cfg.apps
     row.btn_send.setChecked(False)
     FakeCapture.slow = True
     row.btn_send.setChecked(True)
     row.capture.error = "Windows refused (fake, late)."
-    tab._meters()
+    tab.capctl._meters()
     assert not row.sending and row.capture is None and "late" in row.sub.text()
     assert "music.exe" not in tab.cfg.apps and tab.engine.aux == ()
     FakeCapture.slow = False
@@ -341,17 +488,17 @@ def test_send_off_does_not_wait_for_the_capture_to_end(tab):
     tab.stop_all()
     assert second.stopped and second.waited is False
     tab.shutdown()
-    assert getattr(second, "joined", None) is not None and tab._stopping == []
+    assert getattr(second, "joined", None) is not None and tab.capctl._stopping == []
 
 
-def test_hidden_tab_stops_rereading_when_there_is_nothing_to_watch(tab, qapp):
+def test_hidden_tab_stops_rereading_when_there_is_nothing_to_watch(tab, qapp, monkeypatch):
     """Shown: the list is re-read every 1.5 s. Hidden: every 5 s while a program is
-    remembered or captured, not at all otherwise."""
+    on the list, including an unused card's idle deadline, not at all otherwise."""
     tab._on_apps([music()])
     tab.show()
     assert tab.timer.isActive() and tab.timer.interval() == appspanel.REFRESH_MS
     tab.hide()
-    assert not tab.timer.isActive()                # nothing remembered or sent
+    assert tab.timer.isActive() and tab.timer.interval() == appspanel.REFRESH_HIDDEN_MS
     tab.show()
     tab.rows["music.exe"].btn_send.setChecked(True)
     tab.hide()
@@ -360,7 +507,14 @@ def test_hidden_tab_stops_rereading_when_there_is_nothing_to_watch(tab, qapp):
     tab._on_apps([music()])
     assert tab.timer.isActive()
     tab._on_send(tab.rows["music.exe"], False)     # Send off: forgotten
-    tab._on_apps([music()])                        # the next re-read: nothing left
+    tab._on_apps([music()])                        # unused: still watching for idle timeout
+    assert tab.timer.isActive()
+    row = tab.rows["music.exe"]
+    # a second past the deadline: (t + 600) - t comes out 599.99… for some clock values
+    later = row.last_sound_at + appspanel.IDLE_SECONDS + 1
+    monkeypatch.setattr(appspanel.time, "monotonic", lambda: later)
+    tab._on_apps([], {100: "music.exe"})
+    assert not tab.rows
     assert not tab.timer.isActive()
 
 
@@ -616,7 +770,7 @@ def test_hidden_tab_picks_up_a_remembered_program_on_the_next_check(tab, qapp, m
     assert check() == 0                            # picked up: back to the walk only
 
 
-def test_record_waits_for_sound_then_adds_a_clip_without_sending(tab, monkeypatch, tmp_path):
+def test_record_waits_for_sound_then_keeps_a_clip_without_sending(tab, monkeypatch, tmp_path):
     monkeypatch.setattr(appspanel.library, "APP_DIR", tmp_path)
     clips = []
     tab.clip_ready.connect(lambda data, name: clips.append((data, name)))
@@ -628,20 +782,27 @@ def test_record_waits_for_sound_then_adds_a_clip_without_sending(tab, monkeypatc
     assert cap is not None and cap.started and row.src is None and tab.engine.aux == ()
     for _ in range(50):                          # 0.5 s of silence isn't recorded
         cap.sink(np.zeros((480, 2), np.float32))
-    tab._meters()
+    tab.capctl._meters()
     assert not row.rec.triggered and row.btn_rec.text().startswith("Waiting")
     for _ in range(100):                         # the program starts playing: 1 s
         cap.sink(np.full((480, 2), 0.3, np.float32))
-    tab._meters()
+    tab.capctl._meters()
     assert row.rec.triggered and row.btn_rec.text().startswith("Stop")
 
     row.btn_rec.setChecked(False)                # click again: the clip is handed over
-    assert len(clips) == 1
-    data, name = clips[0]
+    assert not clips
+    assert len(tab.shelf.shelf.clips) == 1
+    c = tab.shelf.shelf.clips[0]
+    data, name = c.audio(), c.name
     assert name.startswith("Music ")
-    assert 0.9 * appspanel.SR < len(data) < 1.4 * appspanel.SR   # the silence isn't in it
-    assert cap.stopped and row.capture is None and "Saved" in row.sub.text()
-    assert not list(tmp_path.iterdir())          # the spool file is gone
+    assert 0.9 * appcapture.SR < len(data) < 1.4 * appcapture.SR   # the silence isn't in it
+    from soundboard.ui import toast
+    assert cap.stopped and row.capture is None
+    assert any("Saved" in t.words() and t.kind == "ok" for t in toast.shown(tab))
+    assert not list(tmp_path.glob("app-recording-*.tmp.wav"))  # the spool file is gone
+    assert c.src == row.app.name
+    tab.shelf.btn_add.click()
+    assert len(clips) == 1 and clips[0][1] == c.name
 
 
 def test_record_that_never_hears_anything_saves_nothing(tab, monkeypatch, tmp_path):
@@ -653,7 +814,23 @@ def test_record_that_never_hears_anything_saves_nothing(tab, monkeypatch, tmp_pa
     row.btn_rec.setChecked(True)
     row.capture.sink(np.zeros((4800, 2), np.float32))
     row.btn_rec.setChecked(False)
-    assert clips == [] and "didn't make a sound" in row.sub.text()
+    from soundboard.ui import toast
+    assert clips == []
+    assert any("didn't make a sound" in t.words() for t in toast.shown(tab))
+
+
+def test_failed_record_save_does_not_claim_success(tab, monkeypatch):
+    tab._on_apps([music()])
+    row = tab.rows["music.exe"]
+    def fail(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(tab.shelf, "add", fail)
+    row.btn_rec.setChecked(True)
+    row.capture.sink(np.full((48000, 2), 0.3, np.float32))
+    row.btn_rec.setChecked(False)
+    from soundboard.ui import toast
+    assert not tab.shelf.shelf.clips
+    assert any("Couldn't save the clip" in t.words() for t in toast.shown(tab))
 
 
 def test_record_and_send_share_one_capture(tab, monkeypatch, tmp_path):
@@ -679,7 +856,7 @@ def test_armed_recorder_keeps_a_short_preroll(tmp_path):
     rec.push(np.full((480, 2), 0.5, np.float32))
     data = rec.stop()
     pre = len(data) - 480
-    want = ArmedRecorder.PREROLL_S * appspanel.SR
+    want = ArmedRecorder.PREROLL_S * appcapture.SR
     assert want <= pre <= want + 480
     assert np.allclose(data[-480:], 0.5, atol=1e-3)
 
@@ -699,7 +876,8 @@ def test_cards_tighten_when_narrow_and_keep_the_meter(qapp):
     assert row.vol.spin.isVisibleTo(row) and row.btn_rec.text() == "Record"
     row.setGeometry(0, 0, 150, 140)
     assert row.meter.isVisibleTo(row) and row.btn_rec.text() == ""
-    assert not row.vol.spin.isVisibleTo(row) and row.chk_hear.text() == "Hear"
+    assert not row.vol.spin.isVisibleTo(row)
+    assert "hear" not in row._TIGHTEN   # Hear it myself is in the card's menu now
     row.set_sending(True)                         # the words stay away when it changes
     assert row.btn_send.text() == ""
     row.setGeometry(0, 0, 800, 140)
@@ -866,3 +1044,94 @@ def test_effects_and_card_size_wait_for_a_program(tab, qapp):
     """Over the empty page the effects button and the card-size slider are hidden:
     nothing to apply them to."""
     assert tab.fx_btn.isHidden() and tab.card_size.isHidden() and tab.size_label.isHidden()
+
+
+def test_a_listing_makes_its_cards_one_go_at_a_time(tab, qapp):
+    """Making every card at once on the first look at the tab held up the audio long
+    enough to skip a sound: a listing makes NEW_CARDS, the rest follow just after; a
+    newer listing takes over from one still going."""
+    import time
+    apps = [App(100 + i, f"player{i}.exe") for i in range(4)]
+    tab._on_listed((apps, None))
+    assert len(tab.rows) == appspanel.NEW_CARDS < len(apps)
+    end = time.monotonic() + 2
+    while len(tab.rows) < len(apps) and time.monotonic() < end:
+        qapp.processEvents()
+    assert set(tab.rows) == {f"player{i}.exe" for i in range(4)}
+    more = apps[:1] + [App(200 + i, f"other{i}.exe") for i in range(3)]
+    tab._on_listed((more, None))
+    tab._on_listed((apps[:1], None))   # the others closed before their cards were made
+    end = time.monotonic() + 0.3
+    while time.monotonic() < end:
+        qapp.processEvents()
+    assert set(tab.rows) == {"player0.exe"}
+
+
+def test_program_icons_are_read_off_the_ui_thread(tab, monkeypatch):
+    """The shell's icon lookup held the GIL on the UI thread (10-70 ms a program): the
+    listing's thread reads them now, and a card only shows what was read."""
+    from PySide6.QtGui import QImage
+
+    from soundboard import exeicon
+    read = []
+
+    def load(paths):
+        for p in paths:
+            read.append(p)
+            img = QImage(32, 32, QImage.Format_ARGB32)
+            img.fill(0xFF00FF00)
+            exeicon._cache[p] = img
+    monkeypatch.setattr(exeicon, "load", load)
+    monkeypatch.setattr(exeicon, "_cache", {})
+    tab.lister._listed([music()], None)
+    assert read == [r"C:\Programs\music.exe"]
+    tab._on_apps([music()])
+    pm = tab.rows["music.exe"].icon.pixmap()
+    assert not pm.isNull() and pm.toImage().pixelColor(12, 12).green() == 255
+
+
+def test_card_menu_ticks_its_category_and_shows_ampersands(tab, monkeypatch):
+    """The card menu's Categories: the current one ticked (it was greyed out), "Music &
+    media" with its "&" (it showed "Music _media"), and Remove in the danger colour."""
+    from PySide6.QtWidgets import QMenu
+    from soundboard.ui import approw
+    seen = []
+
+    class Shown(QMenu):
+        def exec(self, *a):
+            seen.append(self)
+    monkeypatch.setattr(approw, "QMenu", Shown)
+    row = tab._row("spotify.exe")
+    row._show_card_menu(row.rect().center())
+    cats = next(a.menu() for a in seen[0].actions() if a.menu() is not None)
+    acts = cats.actions()
+    assert "Music && media" in [a.text() for a in acts]
+    assert [a.text() for a in acts if a.isChecked()] == [row.category.replace("&", "&&")]
+    assert all(a.isEnabled() and a.isCheckable() for a in acts)
+    moved = []
+    row.move_to_category.connect(lambda r, c: moved.append(c))
+    next(a for a in acts if a.text() == "Games").trigger()
+    assert moved == ["Games"]
+    remove = seen[0].actions()[-1]
+    assert remove.toolTip() == "Take this program off the list" and not remove.icon().isNull()
+
+
+def test_card_menu_has_a_keyboard_way(tab, monkeypatch):
+    """Menu key or Shift+F10 on anything in a card opens its menu (it was right-click
+    only), under the focused control or mid-card."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeySequence, QShortcut
+    from PySide6.QtWidgets import QMenu
+    from soundboard.ui import approw
+    seen = []
+
+    class Shown(QMenu):
+        def exec(self, *a):
+            seen.append(a)
+    monkeypatch.setattr(approw, "QMenu", Shown)
+    row = tab._row("spotify.exe")
+    keys = {sc.key().toString(): sc for sc in row.findChildren(QShortcut)}
+    assert QKeySequence(Qt.Key_Menu).toString() in keys and "Shift+F10" in keys
+    assert all(sc.context() == Qt.WidgetWithChildrenShortcut for sc in keys.values())
+    keys["Shift+F10"].activated.emit()
+    assert len(seen) == 1

@@ -1,8 +1,9 @@
-"""Settings > Tabs: switching the Radio, Apps, Triggers and Voice tabs off and on
+"""Settings > Tabs: switching the Radio, Apps, Triggers, Voice and Store tabs off and on
 (Config.tabs_off, ui/taboff.py). A switched-off tab is hidden and never built."""
 import pytest
-
 from conftest import process_events
+from PySide6.QtCore import QPoint, Qt
+from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
 from soundboard import remote
 from soundboard.library import Config, clean_setting
@@ -11,11 +12,13 @@ from soundboard.ui import mainwindow as main
 from soundboard.ui import taboff
 from soundboard.ui.appspanel import AppsTab
 from soundboard.ui.radiopanel import RadioTab
+from soundboard.ui.storetab import StoreTab
+from soundboard.ui.tabcontrol import TAB_INDEX, TABS
 from soundboard.ui.triggerstab import TriggersTab
 from soundboard.ui.voicepanel import VoicePanel
-from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
-REAL = {"radio": RadioTab, "apps": AppsTab, "triggers": TriggersTab, "voice": VoicePanel}
+REAL = {"radio": RadioTab, "apps": AppsTab, "triggers": TriggersTab, "voice": VoicePanel,
+        "store": StoreTab}
 
 
 @pytest.fixture
@@ -26,52 +29,52 @@ def window(main_window):  # noqa: F811
 def test_off_hides_the_tab_and_on_builds_it_again(window):
     w = window
     for key, cls in REAL.items():
-        i = main.TAB_INDEX[key]
+        i = TAB_INDEX[key]
         assert isinstance(getattr(w, key), cls) and w.tabs.isTabVisible(i)
-        w.set_tab_on(key, False)
+        w.tabctl.set_tab_on(key, False)
         assert not isinstance(getattr(w, key), cls)
         assert not w.tabs.isTabVisible(i)
         assert key in w.cfg.tabs_off
     assert w.engine.voice_chain is None        # the voice chain went with the tab
-    assert w.tabs.count() == len(main.TABS)    # every tab keeps its place
+    assert w.tabs.count() == len(TABS)    # every tab keeps its place
     for key, cls in REAL.items():
-        w.set_tab_on(key, True)
-        i = main.TAB_INDEX[key]
+        w.tabctl.set_tab_on(key, True)
+        i = TAB_INDEX[key]
         assert isinstance(getattr(w, key), cls) and w.tabs.isTabVisible(i)
         page = w.radio_page if key == "radio" else getattr(w, key)
         assert w.tabs.widget(i) is page
         # no description on hover: just the name, and only while the tab is icon-only
-        assert w.tabs.tabToolTip(i) in ("", main.TABS[i][0])
+        assert w.tabs.tabToolTip(i) in ("", TABS[i][0])
     assert w.cfg.tabs_off == []
     assert w.engine.voice_chain is w.voice.chain
 
 
 def test_switching_off_the_open_tab_goes_to_sounds(window):
     w = window
-    w.tabs.setCurrentIndex(main.TAB_INDEX["voice"])
-    w.set_tab_on("voice", False)
+    w.tabs.setCurrentIndex(TAB_INDEX["voice"])
+    w.tabctl.set_tab_on("voice", False)
     assert w.tabs.currentIndex() == 0 and w.cfg.tab == 0
 
 
 def test_switching_another_tab_keeps_the_open_one(window):
     w = window
-    w.tabs.setCurrentIndex(main.TAB_INDEX["setup"])
-    w.set_tab_on("apps", False)
-    w.set_tab_on("apps", True)
-    assert w.tabs.currentIndex() == main.TAB_INDEX["setup"]
+    w.tabs.setCurrentIndex(TAB_INDEX["setup"])
+    w.tabctl.set_tab_on("apps", False)
+    w.tabctl.set_tab_on("apps", True)
+    assert w.tabs.currentIndex() == TAB_INDEX["setup"]
 
 
 def test_stand_ins_answer_the_window(window):
     """What the window does with every tab still works with them off."""
     w = window
     for key in taboff.KEYS:
-        w.set_tab_on(key, False)
-    w.stop_all()
+        w.tabctl.set_tab_on(key, False)
+    w.playctl.stop_all()
     w.retheme() if hasattr(w, "retheme") else None
-    w._set_voice(True)            # the voice hotkey: nothing to switch on
+    w.hkctl._set_voice(True)            # the voice hotkey: nothing to switch on
     assert not w.voice.fx.btn_power.isChecked()
     w.resize(500, 400)
-    w._refit()
+    w.fitctl._refit()
     assert remote.dispatch(w, "voice", {"on": "1"}) == (409, remote.VOICE_OFF)
     assert remote.dispatch(w, "radio", {}) == (409, remote.RADIO_OFF)
 
@@ -84,21 +87,21 @@ def test_a_switched_off_tab_is_never_built(qapp, app_dir, monkeypatch):
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
         monkeypatch.setattr(engine.Engine, name, lambda self, n: None)
     monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)
-    Config(tabs_off=list(taboff.KEYS), tab=main.TAB_INDEX["voice"], mic_first=True).save()
+    Config(tabs_off=list(taboff.KEYS), tab=TAB_INDEX["voice"], mic_first=True).save()
     for cls in REAL.values():
         monkeypatch.setattr(cls, "__init__", lambda *a, **k: pytest.fail("built"))
     w = main.MainWindow()
     try:
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         w.load_triggers()
         assert w.cfg.tabs_off == list(taboff.KEYS)
         assert w.tabs.isTabVisible(w.tabs.currentIndex())   # not the saved, hidden one
         assert [w.tabs.isTabVisible(i) for i in range(w.tabs.count())] == [
-            True, False, False, False, False, True]
+            True, False, False, False, False, True, False]
         assert w.engine.voice_chain is None
     finally:
         w.close()
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         w.deleteLater()
         qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
@@ -108,16 +111,16 @@ def test_settings_page_switches_them(window):
     assert set(d.tab_boxes) == set(taboff.KEYS)
     d.tab_boxes["triggers"].setChecked(False)
     assert "triggers" in window.cfg.tabs_off
-    assert not window.tabs.isTabVisible(main.TAB_INDEX["triggers"])
+    assert not window.tabs.isTabVisible(TAB_INDEX["triggers"])
     d.tab_boxes["triggers"].setChecked(True)
-    assert window.tab_on("triggers")
+    assert window.tabctl.tab_on("triggers")
     d.close()
     d.deleteLater()
 
 
 def test_settings_pages_build_with_every_tab_off(window):
     for key in taboff.KEYS:
-        window.set_tab_on(key, False)
+        window.tabctl.set_tab_on(key, False)
     d = SettingsDialog(window, "tabs")   # not lazy: every page, Add-ons and Audio too
     assert not any(b.isChecked() for b in d.tab_boxes.values())
     d.close()
@@ -157,6 +160,7 @@ def test_an_open_settings_window_follows_the_triggers_tab(window, qapp):
 def test_an_open_settings_window_follows_the_voice_tab(window, qapp, monkeypatch):
     """The Audio page's Custom voices card belongs to the Voice tab: it goes with it,
     comes back with it, and its buttons reach the tab that's there now."""
+    window.cfg.settings_advanced = True   # (an expert card: Show advanced)
     d = SettingsDialog(window, "tabs")
     card = d.voices_card
     assert not card.isHidden()
@@ -177,7 +181,8 @@ def test_an_open_settings_window_follows_the_voice_tab(window, qapp, monkeypatch
 
 
 def test_settings_built_with_voice_off_has_the_card_once_it_is_on(window, qapp):
-    window.set_tab_on("voice", False)
+    window.tabctl.set_tab_on("voice", False)
+    window.cfg.settings_advanced = True   # (an expert card: Show advanced)
     d = SettingsDialog(window, "tabs")
     assert d.voices_card.isHidden()
     d.tab_boxes["voice"].setChecked(True)
@@ -208,20 +213,40 @@ def test_a_long_voice_job_finishing_after_the_tab_is_off(window, qapp, monkeypat
     jobs = 1
     ai._get()
     if sp.module is not None:
-        sp._install()
+        sp.installs._install()
         jobs += 1
     lang = next((m for m in window.voice.modules if m.kind == "translation"), None)
     if lang is not None:
         monkeypatch.setattr(type(sp), "_lang", lambda self: lang)
-        sp._download()
+        sp.installs._download()
         jobs += 1
     assert process_events(qapp, lambda: len(started) >= jobs, timeout=5)
-    window.set_tab_on("voice", False)
+    window.tabctl.set_tab_on("voice", False)
     _flush_deletes(qapp)
     go.set()
     for t in started:
         t.join(10)
     qapp.processEvents()
+
+
+def test_an_ai_voices_download_that_fails_is_said_not_reported(window, qapp, monkeypatch):
+    """The connection dropping mid-download (UpdateError) is said on the tab, never
+    saved as a crash report (2.0.2's error at updates.py:376)."""
+    import threading
+
+    from soundboard import aiaddon, applog, updates
+    reported, ran = [], []
+
+    def offline(*_a, **_k):
+        ran.append(threading.current_thread())
+        raise updates.UpdateError("the download failed (the connection dropped)")
+    monkeypatch.setattr(aiaddon, "latest", offline)
+    monkeypatch.setattr(applog, "report", lambda *a, **k: reported.append(a))
+    window.voice.ai._get()
+    assert process_events(qapp, lambda: bool(ran), timeout=5)
+    ran[0].join(10)
+    qapp.processEvents()
+    assert not reported
 
 
 def test_onion_watch_download_finishing_after_the_tab_is_off(window, qapp, monkeypatch):
@@ -237,24 +262,37 @@ def test_onion_watch_download_finishing_after_the_tab_is_off(window, qapp, monke
     monkeypatch.setattr(watchaddon, "latest", slow)
     window.triggers.get()
     assert process_events(qapp, lambda: bool(started), timeout=5)
-    window.set_tab_on("triggers", False)
+    window.tabctl.set_tab_on("triggers", False)
     _flush_deletes(qapp)
     go.set()
     started[0].join(10)
     qapp.processEvents()
 
 
+def test_the_onion_watch_fix_banner_with_the_tab_off(window):
+    """Onion Watch's updates are checked for while its Triggers tab is switched off: an
+    urgent one's banner shows on that tab only, so it doesn't show at all then (its
+    button once raised AttributeError, reaching for the stand-in tab's offer)."""
+    from types import SimpleNamespace
+    w = window
+    w.tabctl.set_tab_on("triggers", False)
+    w.watch_offer = SimpleNamespace(version="9.9.9", urgent="a fix")
+    assert w.alertctl._urgent_now() is None
+    w.alertctl._show_urgent()
+    assert w.urgent_bar.isHidden()
+
+
 def test_importing_settings_switches_the_tabs_live(window, qapp):
     """A settings backup carries tabs_off: the window follows it at once, never a
     saved list that says one thing while the window shows another."""
-    window._apply_backup_settings({"tabs_off": ["voice", "radio"]})
+    window.impctl._apply_backup_settings({"tabs_off": ["voice", "radio"]})
     assert isinstance(window.voice, taboff.VoiceOff)
     assert not isinstance(window.radio, RadioTab)
-    assert not window.tabs.isTabVisible(main.TAB_INDEX["voice"])
+    assert not window.tabs.isTabVisible(TAB_INDEX["voice"])
     assert window.engine.voice_chain is None
-    window._apply_backup_settings({"tabs_off": []})
+    window.impctl._apply_backup_settings({"tabs_off": []})
     assert isinstance(window.voice, VoicePanel) and isinstance(window.radio, RadioTab)
-    assert window.tabs.isTabVisible(main.TAB_INDEX["voice"])
+    assert window.tabs.isTabVisible(TAB_INDEX["voice"])
     assert window.engine.voice_chain is window.voice.chain
     d = SettingsDialog(window, "tabs")   # every page builds with what's there now
     d.close()
@@ -263,11 +301,11 @@ def test_importing_settings_switches_the_tabs_live(window, qapp):
 
 def test_the_voice_hotkey_beeps_fail_with_the_tab_off(window, monkeypatch):
     cues = []
-    monkeypatch.setattr(window, "cue", lambda kind: cues.append(kind))
-    window.set_tab_on("voice", False)
-    window.on_hotkey("__voice__")
-    window.on_hotkey("__voicehold__")
-    window.on_hotkey_released("__voicehold__")
+    monkeypatch.setattr(window.playctl, "cue", lambda kind: cues.append(kind))
+    window.tabctl.set_tab_on("voice", False)
+    window.hkctl.on_hotkey("__voice__")
+    window.hkctl.on_hotkey("__voicehold__")
+    window.hkctl.on_hotkey_released("__voicehold__")
     assert cues == ["fail"]
     assert not window.voice.fx.btn_power.isChecked()
 
@@ -276,9 +314,9 @@ def test_apps_switched_off_right_after_it_is_built(window, qapp):
     """With remembered programs the Apps tab starts itself 1.5 s after it's made."""
     import time
     window.cfg.apps_paths = {"c:\\games\\x.exe": {"exe": "x.exe"}}
-    window.set_tab_on("apps", False)
-    window.set_tab_on("apps", True)
-    window.set_tab_on("apps", False)
+    window.tabctl.set_tab_on("apps", False)
+    window.tabctl.set_tab_on("apps", True)
+    window.tabctl.set_tab_on("apps", False)
     _flush_deletes(qapp)
     end = time.monotonic() + 2.0
     while time.monotonic() < end:
@@ -287,15 +325,14 @@ def test_apps_switched_off_right_after_it_is_built(window, qapp):
 
 
 def test_keyboard_never_lands_on_a_hidden_tab(window, qapp):
-    from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     for key in taboff.KEYS:
-        window.set_tab_on(key, False)
+        window.tabctl.set_tab_on(key, False)
     window.tabs.setCurrentIndex(0)
     for _ in range(4):
         QTest.keyClick(window.tabs, Qt.Key_Tab, Qt.ControlModifier)
         assert window.tabs.isTabVisible(window.tabs.currentIndex())
-    window.tabs.setCurrentIndex(main.TAB_INDEX["setup"])
+    window.tabs.setCurrentIndex(TAB_INDEX["setup"])
     QTest.keyClick(window.tabs.tabBar(), Qt.Key_Left)
     assert window.tabs.isTabVisible(window.tabs.currentIndex())
 
@@ -303,9 +340,10 @@ def test_keyboard_never_lands_on_a_hidden_tab(window, qapp):
 @pytest.fixture
 def fake_watch(app_dir, request):
     """A made-up Onion Watch installed where the window looks for it."""
-    from soundboard import modules
     from test_triggers_module import make_module
     from test_triggerstab import PANEL
+
+    from soundboard import modules
     name = f"fakewatch_tabs_{abs(hash(request.node.name)) % 10**8}"
     make_module(app_dir / "modules" / "onion-watch", package=name, board=PANEL)
     yield name
@@ -326,26 +364,48 @@ def test_off_on_cycles_leave_nothing_behind(window, qapp, fake_watch):
     from soundboard.ui.voicepanel import SpeechPanel
     from soundboard.voicefx import VoiceChain
     w = window
+    counted = (*REAL.values(), BoardHost, VoiceChain, SpeechPanel, AiVoicePanel,
+               taboff.TabOff, RadioOff)
+    # Only what this test makes is counted. An earlier test's window can still be
+    # around, held by something outside Python's view (a pending timer's lambda keeps
+    # one until it fires), and let go in the middle of this test: its tabs and
+    # listeners going then changed the numbers. So whatever is already here is held
+    # until the end, and left out.
+    gc.collect()
+    already = [o for o in gc.get_objects() if isinstance(o, counted)]
+    already_ids = {id(o) for o in already}
+    old_listeners = list(net._listeners)
+    old_listener_ids = {id(ref) for ref in old_listeners}
     for key in taboff.KEYS:   # once round, so every count below is a settled one
-        w.set_tab_on(key, False)
-        w.set_tab_on(key, True)
-    w.load_triggers()         # (not watching, it would wait to be shown)
+        w.tabctl.set_tab_on(key, False)
+        w.tabctl.set_tab_on(key, True)
+    w.load_triggers()         # (already in: does nothing)
 
     def counts():
-        _flush_deletes(qapp)
-        gc.collect()
-        _flush_deletes(qapp)
-        alive = sum(ref() is not None for ref in net._listeners)
-        objs = gc.get_objects()
-        return {"net listeners": alive, "fit steps": len(w._fit.steps),
-                "stack": len(w._stack_cols), "tabs": w.tabs.count(),
+        # a tab that's just gone can take a few collections to really let go
+        # (how many depends on the machine), so look again until the numbers stop
+        last = None
+        for _ in range(10):
+            _flush_deletes(qapp)
+            gc.collect()
+            _flush_deletes(qapp)
+            now = snapshot()
+            if now == last:
+                break
+            last = now
+        return now
+
+    def snapshot():
+        alive = sum(ref() is not None for ref in net._listeners
+                    if id(ref) not in old_listener_ids)
+        objs = [o for o in gc.get_objects() if id(o) not in already_ids]
+        return {"net listeners": alive, "fit steps": len(w.fitctl._fit.steps),
+                "stack": len(w.fitctl._stack_cols), "tabs": w.tabs.count(),
                 "radio pages": w.radio_page.count(),
                 "watch panels": sum(type(x).__name__ == "Panel"
                                     for x in QApplication.allWidgets()),
                 # nothing still holds an old tab (a hook, a closure, the host)
-                **{cls.__name__: sum(isinstance(o, cls) for o in objs)
-                   for cls in (*REAL.values(), BoardHost, VoiceChain, SpeechPanel,
-                               AiVoicePanel, taboff.TabOff, RadioOff)}}
+                **{cls.__name__: sum(isinstance(o, cls) for o in objs) for cls in counted}}
     before = counts()
     assert before["watch panels"] == 1
     calls = []   # each Onion Watch panel's log (not the panel: that would keep it)
@@ -353,13 +413,12 @@ def test_off_on_cycles_leave_nothing_behind(window, qapp, fake_watch):
         for key in taboff.KEYS:
             if key == "triggers":
                 calls.append(w.triggers.panel.calls)
-            w.set_tab_on(key, False)
+            w.tabctl.set_tab_on(key, False)
             assert w.engine.voice_chain is (None if key == "voice" else w.voice.chain)
-            w.set_tab_on(key, True)
+            w.tabctl.set_tab_on(key, True)
             assert isinstance(getattr(w, key), REAL[key])
-            if key == "triggers":   # not watching: it waits to be shown, or asked for
-                assert w.triggers.pending and w.triggers.panel is None
-                w.load_triggers()
+            if key == "triggers":   # switched back on: Onion Watch is loaded again at once
+                assert not w.triggers.pending and w.triggers.panel is not None
         assert w.engine.voice_chain is w.voice.chain
         assert w.triggers.panel is not None
         assert counts() == before
@@ -372,14 +431,14 @@ def test_the_onion_watch_nudge_is_hooked_once(window, monkeypatch):
     window.cfg.screen = {"on": True, "triggers": [{"id": "a", "name": "Died"}]}
     window.tabs.setCurrentIndex(0)
     for _ in range(3):
-        window.set_tab_on("triggers", False)
-        window.set_tab_on("triggers", True)
+        window.tabctl.set_tab_on("triggers", False)
+        window.tabctl.set_tab_on("triggers", True)
         assert window.triggers.needs_nudge()
     nudged = []
     monkeypatch.setattr(window.triggers, "nudged", lambda: nudged.append(1))
-    window.tabs.setCurrentIndex(main.TAB_INDEX["triggers"])
+    window.tabs.setCurrentIndex(TAB_INDEX["triggers"])
     window.tabs.setCurrentIndex(0)
-    window.tabs.setCurrentIndex(main.TAB_INDEX["triggers"])
+    window.tabs.setCurrentIndex(TAB_INDEX["triggers"])
     assert nudged == [1]
 
 
@@ -393,53 +452,115 @@ def test_off_from_the_start_then_on_and_off_again(qapp, app_dir, monkeypatch, fa
     Config(tabs_off=list(taboff.KEYS), mic_first=True).save()
     w = main.MainWindow()
     try:
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         w.load_triggers()
-        steps = len(w._fit.steps)
+        steps = len(w.fitctl._fit.steps)
         for _ in range(2):
             for key, cls in REAL.items():
-                w.set_tab_on(key, True)
+                w.tabctl.set_tab_on(key, True)
                 assert isinstance(getattr(w, key), cls)
-                assert w.tabs.isTabVisible(main.TAB_INDEX[key])
+                assert w.tabs.isTabVisible(TAB_INDEX[key])
             assert w.engine.voice_chain is w.voice.chain
-            assert w.triggers.pending   # not watching: Onion Watch waits to be shown
-            w.load_triggers()
-            assert w.triggers.panel is not None   # ...and loads on the way back
+            assert not w.triggers.pending   # switched on: Onion Watch loads at once
+            assert w.triggers.panel is not None
             for key in REAL:
-                w.set_tab_on(key, False)
+                w.tabctl.set_tab_on(key, False)
             assert w.engine.voice_chain is None
-            assert len(w._fit.steps) == steps
+            assert len(w.fitctl._fit.steps) == steps
         w.resize(500, 400)
-        w._refit()
+        w.fitctl._refit()
     finally:
         w.close()
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         w.deleteLater()
         qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 def test_a_new_user_starts_with_the_basic_tabs():
     cfg = Config.first_start()
-    assert cfg.tabs_off == ["radio", "apps", "triggers"]   # Sounds, Voice and Setup
+    assert cfg.tabs_off == ["radio", "apps", "triggers", "chat"]   # Sounds, Voice, Store and Setup
     assert Config().tabs_off == []   # settings saved before keep every tab they had
 
 
 def test_more_tabs_lists_the_switched_off_ones_and_adds_one(window, monkeypatch):
     w = window
+    steps = []
+    monkeypatch.setattr(main.usage, "step", lambda cfg, name, saved=None: steps.append(name))
     assert w.btn_more_tabs.isHidden()                      # every tab on: nothing to add
-    w.set_tab_on("radio", False)
-    w.set_tab_on("triggers", False)
+    w.tabctl.set_tab_on("radio", False)
+    w.tabctl.set_tab_on("triggers", False)
     assert not w.btn_more_tabs.isHidden()
-    menu = w.btn_more_tabs.menu()
+    menu = w.more_menu
     menu.aboutToShow.emit()
-    texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+    texts = [a.text() for a in menu.actions() if not a.isSeparator() and a.text()]
     assert texts[0].startswith("Radio: ") and texts[1].startswith("Triggers: ")
-    assert texts[-1] == "Choose tabs in Settings…" and len(texts) == 3
+    assert texts[-1] == "Choose tabs in Settings" and len(texts) == 3
     opened = []
-    monkeypatch.setattr(w, "open_settings", lambda page="privacy": opened.append(page))
+    monkeypatch.setattr(w.setctl, "open_settings", lambda page="privacy": opened.append(page))
     menu.actions()[-1].trigger()
     assert opened == ["tabs"]
-    menu.actions()[1].trigger()                            # Triggers
-    assert w.tab_on("triggers") and w.tabs.currentIndex() == main.TAB_INDEX["triggers"]
-    w.set_tab_on("radio", True)
+    [a for a in menu.actions() if a.text().startswith("Triggers")][0].trigger()
+    assert w.tabctl.tab_on("triggers") and w.tabs.currentIndex() == TAB_INDEX["triggers"]
+    assert steps == ["added-triggers-tab"]   # counted now, not with tomorrow's count
+    w.tabctl.set_tab_on("radio", True)
     assert w.btn_more_tabs.isHidden()
+
+
+def test_right_click_hides_a_tab_and_more_tabs_brings_it_back(window, monkeypatch):
+    w = window
+    shown = []
+    monkeypatch.setattr(w, "toast", lambda text, kind="": shown.append(text))
+    w.tabs.setCurrentIndex(TAB_INDEX["radio"])
+    w.tabctl.hide_tab("radio")
+    assert not w.tabctl.tab_on("radio") and w.tabs.currentIndex() == 0
+    assert "More tabs" in shown[0]
+    assert w.rail.isAncestorOf(w.btn_more_tabs)   # under the tabs on the rail
+    assert not w.btn_more_tabs.isHidden()
+    menu = w.more_menu
+    menu.aboutToShow.emit()
+    [a for a in menu.actions() if a.text().startswith("Radio")][0].trigger()
+    assert w.tabctl.tab_on("radio")
+
+
+def test_more_tabs_counts_opened_added_and_closed(window, qapp, monkeypatch):
+    from soundboard import usage
+    w = window
+    seen = []
+    monkeypatch.setattr(usage, "used", seen.append)
+    w.tabctl.set_tab_on("radio", False)
+    w.tabctl.set_tab_on("voice", False)
+    menu = w.more_menu
+    menu.aboutToShow.emit()                  # looked, closed, added nothing
+    menu.aboutToHide.emit()
+    process_events(qapp, lambda: "more-tabs-closed" in seen)
+    assert seen == ["more-tabs-opened", "more-tabs-closed"]
+    seen.clear()
+    menu.aboutToShow.emit()                  # a card picked: the menu hides first
+    menu.aboutToHide.emit()
+    from soundboard.ui.moretabs import TabCard
+    [c for c in menu.findChildren(TabCard)][0].picked.emit()
+    process_events(qapp, lambda: False, timeout=0.2)   # the closed check runs, and passes
+    assert seen == ["more-tabs-opened", "more-tabs-added-radio"] and w.tabctl.tab_on("radio")
+    w.tabctl.hide_tab("voice")
+    assert seen[-1] == "tab-hidden-voice"
+    assert all(k in usage.FEATURES for k in seen)
+
+
+def test_more_tabs_menu_opens_clear_of_its_button(window, qapp):
+    """+ More tabs' menu opens beside the button on the rail, a few px clear of it, not
+    down over the tabs (and with no menu arrow's room, the + is centred like the rest)."""
+    from soundboard.ui import moretabs
+    w = window
+    w.rail.set_open(False)   # the offscreen screen is small: room for the menu beside
+    w.show()
+    w.tabctl.set_tab_on("radio", False)
+    btn, menu = w.btn_more_tabs, w.more_menu
+    assert isinstance(menu, moretabs.Menu)
+    assert btn.menu() is None
+    btn.click()
+    process_events(qapp, menu.isVisible)
+    try:
+        at = btn.mapToGlobal(QPoint(0, 0))
+        assert menu.x() == at.x() + btn.width() + moretabs.GAP and menu.y() == at.y()
+    finally:
+        menu.close()

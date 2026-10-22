@@ -8,21 +8,24 @@
   returns a ``release(text=None)`` to call when it's over.
 - ``flash(btn, "✓ Copied")`` just swaps the label for a moment.
 - ``toast(window, "✓ Added 3 sounds")`` for a result that isn't about one button: a
-  pill along the bottom of the window (or of the dialog in front) for a few seconds.
-  A child widget, so it never takes focus from a game.
+  card in the bottom corner of the window (or of the dialog in front) for a few
+  seconds (``ui/toast.py``). A child widget, so it never takes focus from a game.
 """
 from __future__ import annotations
 
 import html
+import threading
 from collections.abc import Callable
+from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QIcon, QKeyEvent
+from PySide6.QtWidgets import QApplication, QWidget
+from shiboken6 import isValid as qt_valid
 
-from soundboard import theme
 from soundboard import errors
 from soundboard.i18n import _
+from soundboard.ui import toast as toastmod
 
 FLASH_MS = 2200
 _IDLE = "_busy_idle_text"
@@ -118,11 +121,12 @@ class _ClickBlocker(QObject):
         if not obj.property("busy"):
             return False
         t = ev.type()
-        if t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
-                 QEvent.MouseButtonDblClick):
+        if t in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                 QEvent.Type.MouseButtonDblClick):
             return True
-        return t in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in (
-            Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select)
+        return isinstance(ev, QKeyEvent) and t in (QEvent.Type.KeyPress,
+                                                   QEvent.Type.KeyRelease) and ev.key() in (
+            Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Select)
 
 
 _blocker: _ClickBlocker | None = None
@@ -177,7 +181,7 @@ def hold(btn, text: str) -> Callable[..., None]:
 
 
 def run_busy(btn, text: str, fn: Callable[[], object],
-             done: Callable[[object], str | None] | str | None = None,
+             done: Callable[[Any], str | None] | str | None = None,
              ms: int = FLASH_MS):
     """Run ``fn`` (on the GUI thread) with the button showing ``text`` meanwhile, then
     flash ``done`` — a string, or a function of ``fn``'s result returning one."""
@@ -191,63 +195,22 @@ def run_busy(btn, text: str, fn: Callable[[], object],
             result = fn()
             msg = done(result) if callable(done) else done
         except Exception:
-            release(_("Didn't work — try again"))
+            release(_("Didn't work, try again"))
             raise
         release(msg, ms)
     QTimer.singleShot(0, go)
 
 
-TOAST_MS = 4000
+TOAST_MS = toastmod.TOAST_MS
+_Toast = toastmod._Toast
 
 
-class _Toast(QLabel):
-    """The pill ``toast`` shows: follows its window's size, hides itself."""
-
-    def __init__(self, host: QWidget):
-        super().__init__(host)
-        self.setObjectName("toast")
-        self.setWordWrap(True)
-        self.setTextFormat(Qt.RichText)
-        self.setAlignment(Qt.AlignCenter)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAccessibleName(_("Notice"))
-        self._timer = QTimer(self, singleShot=True, timeout=self.hide)
-        host.installEventFilter(self)
-        self.hide()
-
-    def show_text(self, text: str, kind: str, ms: int):
-        self.setText(text)
-        theme.set_tone(self, kind)
-        self._place()
-        self.show()
-        self.raise_()
-        self._timer.start(ms)
-
-    def _place(self):
-        host = self.parentWidget()
-        w = min(560, max(200, host.width() - 32))
-        self.setFixedWidth(w)
-        self.adjustSize()
-        self.move((host.width() - w) // 2, host.height() - self.height() - 18)
-
-    def eventFilter(self, obj: QObject, ev: QEvent) -> bool:
-        if ev.type() == QEvent.Resize and self.isVisible():
-            self._place()
-        return False
-
-
-def toast(window: QWidget | None, text: str, kind: str = "", ms: int = TOAST_MS):
-    """Show ``text`` (rich text; kind "ok" / "warn" / "error" / "") at the bottom of
-    the dialog in front if there is one (Settings is modal over the window), else of
-    ``window``."""
-    host = QApplication.activeModalWidget() or window
-    if host is None:
-        return
-    host = host.window()
-    t = host.findChild(_Toast, options=Qt.FindDirectChildrenOnly)
-    if t is None:
-        t = _Toast(host)
-    t.show_text(text, kind, ms)
+def toast(window: QWidget | None, text: str, kind: str = "", ms: int = TOAST_MS, **kw):
+    """Show ``text`` (rich text; kind "ok" / "warn" / "error" / "busy" / "") in the
+    bottom corner of the dialog in front if there is one (Settings is modal over the
+    window), else of ``window``. ``action=(label, fn)``, ``key`` and ``progress`` as in
+    ``toast.show``."""
+    return toastmod.show(window, text, kind, ms, **kw)
 
 
 def hold_until(btn, text: str, signal, done: Callable[..., str | None] | None = None):
@@ -260,15 +223,66 @@ def hold_until(btn, text: str, signal, done: Callable[..., str | None] | None = 
     signal.connect(slot)
 
 
-def emit(signal, *args) -> bool:
-    """From a worker thread: hand a result to the widget that started it, unless that
-    widget was deleted meanwhile (its tab switched off in Settings > Tabs, the app
-    closing). Emitting on a deleted one raises, and in a worker that's a crash report."""
+class _Carrier(QObject):
+    """Brings a worker's result over to the UI thread, where it's emitted on the
+    widget that asked. The worker never emits on that widget itself: freed by the UI
+    thread during the emit (its tab switched off, a dialog closed), that was a native
+    access violation or a corrupt heap, not the RuntimeError a widget freed earlier
+    gives. This one lives as long as the app."""
+    call = Signal(object)
+
+    @Slot(object)
+    def _run(self, fn):
+        fn()
+
+
+_carrier: _Carrier | None = None
+_carrier_lock = threading.Lock()
+
+
+def _the_carrier() -> _Carrier:
+    global _carrier
+    with _carrier_lock:
+        if _carrier is None:
+            c = _Carrier()
+            app = QApplication.instance()
+            assert app is not None   # made before any worker
+            c.moveToThread(app.thread())   # (made on a worker)
+            c.call.connect(c._run)
+            _carrier = c
+        return _carrier
+
+
+def _emit_now(signal, args, owner=None) -> bool:
+    if owner is not None and not qt_valid(owner):
+        return False
     try:
         signal.emit(*args)
         return True
-    except RuntimeError:   # "Signal source has been deleted"
+    except (RuntimeError, TypeError):   # "Signal source has been deleted"
         return False
+
+
+def emit(signal, *args, owner=None) -> bool:
+    """From a worker thread: hand a result to the widget that started it, unless that
+    widget (or ``owner``, when the signal is on a helper object) was deleted meanwhile
+    (its tab switched off in Settings > Tabs, the app closing). It's emitted on the UI
+    thread, so the widget can't be freed under it; False when it's gone (known at once
+    on the UI thread, else True)."""
+    if threading.current_thread() is threading.main_thread():
+        return _emit_now(signal, args, owner)
+    try:
+        _the_carrier().call.emit(lambda: _emit_now(signal, args, owner))
+    except (RuntimeError, AttributeError):   # app closing: the carrier (or the app) is gone
+        _forget_carrier()
+        return False
+    return True
+
+
+def _forget_carrier():
+    global _carrier
+    with _carrier_lock:
+        _carrier = None
 
 
 def open_url(url, btn=None, window: QWidget | None = None, opened: str = "",

@@ -1,7 +1,8 @@
 """The Radio tab: internet radio from all over the world, picked on a world map or
 by searching, played through the engine so it can go out to others like your
 sounds do (Send). The directory and player are in radio.py; the map, painted by
-Qt itself, is ui/flatmap.py.
+Qt itself, is ui/flatmap.py; the station list and its filters are
+ui/radiolist.py (RadioTab.listctl).
 
 Nothing touches the network until the tab is first opened.
 """
@@ -11,337 +12,59 @@ import html
 import logging
 import random
 import time
-import zlib
-from string import Template
 
 import numpy as np
-from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QSizePolicy, QSplitter, QStyle,
-                               QStyledItemDelegate, QStyleOptionComboBox, QVBoxLayout,
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QSizePolicy, QSplitter, QVBoxLayout,
                                QWidget)
 
-from soundboard import library, radio, theme
+from soundboard import library, radio, theme, usage
 from soundboard.i18n import _, ngettext
 from soundboard.engine import SR
 from soundboard.library import MAX_SECONDS, trim_silence
 from soundboard.radio import RadioDirectory, RadioPlayer, Station
 from soundboard.ui import appstate, busy, icons
-from soundboard.ui.panel import Flow as _Flow
-from soundboard.ui.panel import VolumeControl, bar, icon_label, vsep
+from soundboard.ui.panel import EmptyList, RoundedFrame, VolumeControl, bar, icon_label, vsep
+# the station list and its filters live in radiolist.py; their names stay importable here
+from soundboard.ui.radiolist import (GENRE_LABELS, GENRES, LIST_MAX,  # noqa: F401
+                                     MAP_CACHE, QUALITIES, ROW_H, SORTS, StationList,
+                                     _FilterRow, _StationDelegate, in_genre)
 from soundboard.ui.speedpitch import SpeedPitchButton
 from soundboard.ui.widgets import paint_now_playing
+from soundboard.ui.pixels import snap_to_pixels
+from soundboard.ui.restyled import on_restyle
 
 log = logging.getLogger(__name__)
 
-CLIP_S = 15
-LIST_MAX = 300             # rows shown at once
 SEARCH_DELAY_MS = 450      # typing pause before the directory is asked
 TYPE_DELAY_MS = 80         # ...and before the list shows the matches already known
 FAV_MAX = 200
 RECENT_MAX = 30
-ROW_H = 54
-MAP_CACHE = 8              # filter combinations whose map points and towns are kept
-
-# genre chips: a station is in a genre when one of its tags contains one of the words
-GENRES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Pop", ("pop", "top 40", "top40", "hits", "charts")),
-    ("Rock", ("rock", "metal", "alternative", "indie", "punk", "grunge")),
-    ("Dance", ("dance", "house", "edm", "club", "techno", "trance", "electro", "dnb",
-               "drum and bass")),
-    ("Hip-hop", ("hip hop", "hip-hop", "hiphop", "rap", "r&b", "rnb", "urban")),
-    ("Jazz & Soul", ("jazz", "blues", "soul", "funk", "swing")),
-    ("Classical", ("classical", "orchestra", "opera", "baroque", "symphon")),
-    ("Chill", ("chill", "lounge", "ambient", "relax", "easy listening", "downtempo", "lofi",
-               "lo-fi")),
-    ("Oldies", ("oldies", "60s", "70s", "80s", "90s", "retro", "classic hits")),
-    ("Country & Folk", ("country", "folk", "bluegrass", "americana")),
-    ("Latin", ("latin", "reggaeton", "salsa", "bachata", "cumbia", "tropical")),
-    ("Reggae", ("reggae", "dancehall", "ska", "dub")),
-    ("News & Talk", ("news", "talk", "sport", "information", "public radio", "politics")),
-)
-_GENRE_WORDS = dict(GENRES)
-GENRE_LABELS = {"Pop": _("Pop"), "Rock": _("Rock"), "Dance": _("Dance"),
-                "Hip-hop": _("Hip-hop"), "Jazz & Soul": _("Jazz & Soul"),
-                "Classical": _("Classical"), "Chill": _("Chill"), "Oldies": _("Oldies"),
-                "Country & Folk": _("Country & Folk"), "Latin": _("Latin"),
-                "Reggae": _("Reggae"), "News & Talk": _("News & Talk")}
-
-# (label, key) — None keeps the list's own order (most listened / starred / most recent)
-SORTS = ((_("Default order"), None),
-         (_("Most listened"), lambda s: -s.clicks),
-         (_("Trending"), lambda s: -s.trend),
-         (_("Most voted"), lambda s: -s.votes),
-         (_("Name A–Z"), lambda s: s.name.lower()),
-         (_("Best quality"), lambda s: -s.bitrate))
-QUALITIES = ((_("Any quality"), 0), (_("{kbps} kbps +", kbps=128), 128),
-             (_("{kbps} kbps +", kbps=192), 192), (_("{kbps} kbps +", kbps=256), 256))
+PRELOAD_MS = 2000          # after the station list is up: the decoder loads (preload_decoder)
 
 
-def in_genre(s: Station, genre: str) -> bool:
-    words = _GENRE_WORDS.get(genre)
-    if not words:
-        return True
-    hay = s.genre_hay
-    return any(w in hay for w in words)
-
-
-def _country(s: Station) -> str:
-    return s.country or s.cc
-
-
-class _StationDelegate(QStyledItemDelegate):
-    """Paints a station row: a country badge (play button on hover), the name over its
-    country and genres, a bitrate pill and a star. Clicking the badge plays or stops
-    the station; clicking the star adds or removes it from Favorites."""
-
-    def __init__(self, tab: RadioTab):
-        super().__init__(tab.list)
-        self.tab = tab
-        self._skip_release = False   # the second release of a double-click on badge/star
-        self._fonts: dict[str, tuple] = {}     # list font (QFont.key()): its fonts below
-        self._badges: dict[str, QColor] = {}   # a country's badge colour
-
-    def _fonts_for(self, base: QFont) -> tuple:
-        """(badge, pill, name, subtitle) fonts and the last three's metrics: made once
-        per list font (the playing row's is bold), not for every row painted."""
-        key = base.key()
-        got = self._fonts.get(key)
-        if got is None:
-            def font(size: float, bold: bool | None) -> QFont:
-                f = QFont(base)
-                f.setPointSizeF(size)
-                if bold is not None:
-                    f.setBold(bold)
-                return f
-            badge, pill, name, sub = (font(8.5, True), font(7.5, True), font(10, True),
-                                      font(8.5, None))
-            if len(self._fonts) > 8:
-                self._fonts.clear()
-            got = self._fonts[key] = (badge, pill, name, sub, QFontMetrics(pill),
-                                      QFontMetrics(name), QFontMetrics(sub))
-        return got
-
-    def _badge(self, key: str) -> QColor:
-        c = self._badges.get(key)
-        if c is None:
-            if len(self._badges) > 2000:
-                self._badges.clear()
-            c = self._badges[key] = QColor.fromHsl(zlib.crc32(key.encode("utf-8")) % 360,
-                                                   95, 88)
-        return c
-
-    def sizeHint(self, opt, idx):
-        return QSize(1, ROW_H if idx.data(Qt.UserRole) else 96)   # as wide as the list
-
-    @staticmethod
-    def _rects(r: QRect):
-        card = r.adjusted(4, 2, -6, -2)
-        cy = card.center().y()
-        avatar = QRect(card.left() + 8, cy - 18, 36, 36)
-        star = QRect(card.right() - 30, cy - 12, 24, 24)
-        return card, avatar, star
-
-    def paint(self, p: QPainter, opt, idx):
-        t = theme.T
-        p.save()
-        p.setRenderHint(QPainter.Antialiasing)
-        uuid = idx.data(Qt.UserRole)
-        s = self.tab._stations.get(uuid) if uuid else None
-        if s is None:
-            p.setPen(QColor(t["muted"]))
-            p.drawText(opt.rect.adjusted(20, 8, -20, -8), Qt.AlignCenter | Qt.TextWordWrap,
-                       idx.data(Qt.DisplayRole) or "")
-            p.restore()
-            return
-        on = self.tab.player.station
-        playing = on is not None and on.uuid == uuid
-        fav = uuid in self.tab._fav_ids
-        hover = bool(opt.state & QStyle.State_MouseOver)
-        sel = bool(opt.state & QStyle.State_Selected)
-        card, avatar, star = self._rects(opt.rect)
-        cardf = QRectF(card)
-        badge_f, pill_f, name_f, sub_f, pill_fm, name_fm, sub_fm = self._fonts_for(opt.font)
-
-        # row background
-        accent = QColor(t["accent"])
-        if sel:
-            bg = QColor(accent)
-            bg.setAlpha(56)
-            p.setPen(QColor(accent.red(), accent.green(), accent.blue(), 150))
-            p.setBrush(bg)
-            p.drawRoundedRect(cardf.adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
-        elif playing or hover:
-            bg = QColor(accent) if playing else QColor(t["card_hi"])
-            if playing:
-                bg.setAlpha(30)
-            p.setPen(Qt.NoPen)
-            p.setBrush(bg)
-            p.drawRoundedRect(cardf, 9, 9)
-        if playing:
-            p.setPen(Qt.NoPen)
-            p.setBrush(accent)
-            p.drawRoundedRect(QRectF(card.left(), card.top() + 10, 3, card.height() - 20), 1.5, 1.5)
-
-        # country badge / play button
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(avatar), 10, 10)
-        if playing or hover:
-            p.fillPath(path, accent)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(t["on_accent"]))
-            c = QRectF(avatar).center()
-            if playing:          # a little equalizer, bouncing (still while tuning in)
-                paint_now_playing(p, QRectF(c.x() - 9, c.y() - 9, 18, 18),
-                                  QColor(t["on_accent"]), n=3,
-                                  paused=self.tab.player.status == "connecting")
-            else:                # ▶
-                tri = QPainterPath()
-                tri.moveTo(c.x() - 5, c.y() - 8)
-                tri.lineTo(c.x() + 8, c.y())
-                tri.lineTo(c.x() - 5, c.y() + 8)
-                tri.closeSubpath()
-                p.fillPath(tri, QColor(t["on_accent"]))
-        else:
-            p.fillPath(path, self._badge(s.cc or _country(s) or s.name))
-            p.setFont(badge_f)
-            p.setPen(QColor("#ffffff"))
-            p.drawText(avatar, Qt.AlignCenter, s.cc or (s.name[:1].upper() or "?"))
-
-        # star
-        if fav:
-            icons.icon("star_filled", "accent").paint(p, star.adjusted(3, 3, -3, -3))
-        elif hover or sel:
-            icons.icon("star", "muted").paint(p, star.adjusted(3, 3, -3, -3))
-
-        # bitrate pill
-        right = star.left() - 6
-        pill_txt = f"{s.bitrate}k" if s.bitrate else (s.codec or "")[:5].upper()
-        if pill_txt:
-            w = pill_fm.horizontalAdvance(pill_txt) + 12
-            pill = QRectF(right - w, card.center().y() - 9, w, 18)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(t["badge"]))
-            p.drawRoundedRect(pill, 9, 9)
-            p.setFont(pill_f)
-            p.setPen(QColor(t["live_text"] if s.bitrate >= 256 else t["badge_text"]))
-            p.drawText(pill, Qt.AlignCenter, pill_txt)
-            right = int(pill.left()) - 8
-
-        # name over country · genres
-        left = avatar.right() + 11
-        width = max(10, right - left)
-        p.setFont(name_f)
-        p.setPen(QColor(t["accent_hi"] if playing else t["text_hi"]))
-        name = name_fm.elidedText(s.name, Qt.ElideRight, width)
-        p.drawText(QRect(left, card.top() + 7, width, 21), Qt.AlignLeft | Qt.AlignVCenter, name)
-        p.setFont(sub_f)
-        p.setPen(QColor(t["muted"]))
-        sub = " · ".join(b for b in (_country(s), ", ".join(s.tags[:3])) if b)
-        sub = sub_fm.elidedText(sub, Qt.ElideRight, width)
-        p.drawText(QRect(left, card.top() + 27, width, 18), Qt.AlignLeft | Qt.AlignVCenter, sub)
-        p.restore()
-
-    def editorEvent(self, ev, model, opt, idx):
-        if (ev.type() in (QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick)
-                and ev.button() == Qt.LeftButton and idx.data(Qt.UserRole)):
-            uuid = idx.data(Qt.UserRole)
-            _card, avatar, star = self._rects(opt.rect)
-            pos = ev.position().toPoint()
-            on_button = star.adjusted(-4, -4, 4, 4).contains(pos) or avatar.contains(pos)
-            if ev.type() == QEvent.MouseButtonDblClick:
-                # the first click already played / starred it: swallow the double-click
-                # (no "activated" play on top) and the release after it (no undo)
-                if on_button:
-                    self._skip_release = True
-                    return True
-                return super().editorEvent(ev, model, opt, idx)
-            if self._skip_release:
-                self._skip_release = False
-                if on_button:
-                    return True
-            # after this event: both rebuild the list this row belongs to
-            if star.adjusted(-4, -4, 4, 4).contains(pos):
-                QTimer.singleShot(0, lambda: self.tab._toggle_fav(uuid))
-                return True
-            if avatar.contains(pos):
-                QTimer.singleShot(0, lambda: self.tab._play_or_stop(uuid))
-                return True
-            if ev.type() == QEvent.MouseButtonRelease and opt.rect.contains(pos):
-                QTimer.singleShot(0, lambda: self.tab.play_uuid(uuid))   # a click plays it
-        return super().editorEvent(ev, model, opt, idx)
-
-
-class _FilterRow(QWidget):
-    """The country / quality / sort boxes: side by side while their words fit, else
-    country on a row of its own above the other two, else one box a row. Squeezed
-    into one row they read "All coun", "Any qua" in a narrow window."""
-
-    GAP = 6
-
-    def __init__(self, combos: list[QComboBox]):
-        super().__init__()
-        self.combos = combos
-        self.rows = 0
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(self.GAP)
-        self._lines = []
-        for _combo in combos:
-            h = QHBoxLayout()
-            h.setSpacing(self.GAP)
-            v.addLayout(h)
-            self._lines.append(h)
-        self._arrange(1)
-        for c in combos:   # a longer choice picked may need another row
-            c.currentIndexChanged.connect(lambda _i: self._arrange(self.rows_for(self.width())))
-
-    @staticmethod
-    def needs(c: QComboBox) -> int:
-        """The width that shows the box's longest choice in full, arrow included (for
-        a long list, like every country, the first choice and the one showing)."""
-        fm = c.fontMetrics()
-        texts = ([c.itemText(i) for i in range(c.count())] if c.count() <= 10
-                 else [c.itemText(0), c.currentText()])
-        text = max((fm.horizontalAdvance(t) for t in texts), default=0)
-        opt = QStyleOptionComboBox()
-        c.initStyleOption(opt)
-        full = c.style().sizeFromContents(QStyle.CT_ComboBox, opt, QSize(text, fm.height()), c)
-        return max(c.minimumSizeHint().width(), full.width())
-
-    def fits(self, idx: list[int], width: int) -> bool:
-        """Whether these boxes side by side in `width` each get their words' room
-        (_arrange shares a row out in proportion to what each box needs)."""
-        return sum(self.needs(self.combos[i]) for i in idx) + self.GAP * (len(idx) - 1) <= width
-
-    def rows_for(self, width: int) -> int:
-        every = list(range(len(self.combos)))
-        if self.fits(every, width):
-            return 1
-        if self.fits(every[1:], width):
-            return 2
-        return len(every)
-
-    def _arrange(self, rows: int):
-        if rows != self.rows:
-            self.rows = rows
-            for h in self._lines:
-                while h.count():
-                    h.takeAt(0)
-            for i, c in enumerate(self.combos):
-                line = 0 if rows == 1 else (min(i, 1) if rows == 2 else i)
-                self._lines[line].addWidget(c)
-            self.updateGeometry()
-        for c in self.combos:   # a box's share of its row: what its words need
-            for h in self._lines:
-                if h.indexOf(c) >= 0:
-                    h.setStretch(h.indexOf(c), self.needs(c))
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self._arrange(self.rows_for(self.width()))
+def _steady_text(btn: QPushButton, text: str, *others: str):
+    """Show `text` on a button that switches between labels (Play / Stop), kept as wide
+    as the widest of them so the buttons beside it don't shift on every click. A
+    checkable one is measured on and off too: its on look has a border."""
+    btn.ensurePolished()                # measured in its stylesheet's (bold) font
+    widest = 0
+    was = btn.isChecked()
+    blocked = btn.blockSignals(True)
+    for on in {was, not was} if btn.isCheckable() else {was}:
+        btn.setChecked(on)
+        for t in (*others, text):
+            btn.setText(t)
+            widest = max(widest, btn.sizeHint().width())
+    btn.setChecked(was)
+    btn.blockSignals(blocked)
+    btn.setText(text)
+    btn.setMinimumWidth(widest if text else 0)
+    if btn.property("steady") is None:   # again in the theme's font (see restyled)
+        on_restyle(btn, lambda: _steady_text(btn, btn.text(), *btn.property("steady")))
+    btn.setProperty("steady", list(others))
 
 
 class NowPlaying(QWidget):
@@ -357,14 +80,15 @@ class NowPlaying(QWidget):
         self.tuning = False
         self.setMinimumWidth(80)
         self.setFixedHeight(34)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAccessibleName(_("Now playing"))
         self.setAccessibleDescription(_("Nothing playing"))
 
     def set_station(self, name: str, title: str = "", tuning: bool = False):
         if (name, title, tuning) != (self.name, self.title, self.tuning):
             self.name, self.title, self.tuning = name, title, tuning
-            self.setCursor(Qt.PointingHandCursor if name else Qt.ArrowCursor)
+            self.setCursor(Qt.CursorShape.PointingHandCursor if name
+                           else Qt.CursorShape.ArrowCursor)
             self.setToolTip(_("Show it in the list") if name else "")
             what = (_("Tuning in to {name}", name=name) if tuning else
                     _("Playing {name}: {title}", name=name, title=title) if title else
@@ -373,7 +97,7 @@ class NowPlaying(QWidget):
         self.update()   # the bars move on every tick while it plays
 
     def mouseReleaseEvent(self, e):
-        if self.name and e.button() == Qt.LeftButton and self.rect().contains(
+        if self.name and e.button() == Qt.MouseButton.LeftButton and self.rect().contains(
                 e.position().toPoint()):
             self.clicked.emit()
         super().mouseReleaseEvent(e)
@@ -381,15 +105,17 @@ class NowPlaying(QWidget):
     def paintEvent(self, _e):
         t = theme.T
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         f = QFont(self.font())
         if not self.name:
             p.setPen(QColor(t["muted"]))
             p.setFont(f)
-            p.drawText(r.adjusted(10, 0, -4, 0), Qt.AlignLeft | Qt.AlignVCenter,
-                       p.fontMetrics().elidedText(_("Nothing playing — click a station"),
-                                                  Qt.ElideRight, int(r.width()) - 14))
+            p.drawText(r.adjusted(10, 0, -4, 0), Qt.AlignmentFlag.AlignLeft
+                       | Qt.AlignmentFlag.AlignVCenter,
+                       p.fontMetrics().elidedText(_("Nothing playing: click a station"),
+                                                  Qt.TextElideMode.ElideRight, int(r.width()) - 14))
             p.end()
             return
         bg = QColor(t["accent"])
@@ -405,28 +131,48 @@ class NowPlaying(QWidget):
         p.setFont(f)
         p.setPen(QColor(t["text_hi"]))
         head = _("Tuning in to {name}…", name=self.name) if self.tuning else self.name
-        head = p.fontMetrics().elidedText(head, Qt.ElideRight, room)
-        p.drawText(QRectF(x, r.top(), room, r.height()), Qt.AlignLeft | Qt.AlignVCenter, head)
+        head = p.fontMetrics().elidedText(head, Qt.TextElideMode.ElideRight, room)
+        p.drawText(QRectF(x, r.top(), room, r.height()), Qt.AlignmentFlag.AlignLeft
+                   | Qt.AlignmentFlag.AlignVCenter, head)
         used = p.fontMetrics().horizontalAdvance(head)
         if self.title and not self.tuning and used + 40 < room:
             f.setBold(False)
             p.setFont(f)
             p.setPen(QColor(t["muted"]))
-            rest = p.fontMetrics().elidedText(f"— {self.title}", Qt.ElideRight,
+            rest = p.fontMetrics().elidedText(f"— {self.title}", Qt.TextElideMode.ElideRight,
                                               room - used - 8)
             p.drawText(QRectF(x + used + 8, r.top(), room - used - 8, r.height()),
-                       Qt.AlignLeft | Qt.AlignVCenter, rest)
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, rest)
         p.end()
 
 
 class RadioTab(QWidget):
     clip_ready = Signal(object, str)   # audio, suggested name (like AppsTab's)
     active_changed = Signal(bool)      # a station started / stopped (for the tab's live dot)
+    # made by the station list (radiolist.StationList._make_station_panel)
+    station_panel: RoundedFrame
+    seg_box: QWidget
+    btn_popular: QPushButton
+    btn_favs: QPushButton
+    btn_recent: QPushButton
+    _mode: QButtonGroup
+    genre_box: QWidget
+    _genres: QButtonGroup
+    _genre_btns: dict[str, QPushButton]
+    filter_box: QWidget
+    cmb_country: QComboBox
+    cmb_quality: QComboBox
+    cmb_sort: QComboBox
+    filter_row: _FilterRow
+    count_label: QLabel
+    btn_clear: QPushButton
+    list: EmptyList
 
     def __init__(self, engine, cfg, save_cb, meter_cls, directory: RadioDirectory | None = None,
                  globe: bool = True):
         super().__init__()
         self.engine, self.cfg, self._save = engine, cfg, save_cb
+        self.listctl = StationList(self)   # the station list and its filters
         if not isinstance(cfg.radio, dict):
             cfg.radio = {}
         self.dir = directory or RadioDirectory(parent=self)
@@ -436,12 +182,12 @@ class RadioTab(QWidget):
         self.dir.failed.connect(self._on_failed)
         self.player = RadioPlayer(self)
         # on the decoding thread: a busy window mustn't hold the radio up
-        self.player.audio.connect(self._on_audio, Qt.DirectConnection)
+        self.player.audio.connect(self._on_audio, Qt.ConnectionType.DirectConnection)
         self.player.state.connect(self._on_state)
         self.player.error.connect(self._on_error)
         self.player.now_playing.connect(self._on_now_playing)
         from soundboard.recorder import Recorder
-        self.recorder = Recorder(library.APP_DIR / "radio-recording.tmp.wav")
+        self.recorder = Recorder(library.APP_DIR / "radio-recording.tmp.wav", seconds=0)
 
         self._want_globe = globe   # a map at all (tests run without one)
         self.flat = None           # the map, made on first show
@@ -488,7 +234,7 @@ class RadioTab(QWidget):
         self._type_timer = QTimer(self)   # the list follows typing after a short pause
         self._type_timer.setSingleShot(True)
         self._type_timer.setInterval(TYPE_DELAY_MS)
-        self._type_timer.timeout.connect(self._show_list)
+        self._type_timer.timeout.connect(self.listctl._show_list)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 8, 0, 0)
@@ -498,41 +244,69 @@ class RadioTab(QWidget):
         top = QHBoxLayout()
         top.setSpacing(8)
         self.search = QLineEdit()
-        self.search.setPlaceholderText(_("Search radio stations, genres, countries or "
-                                         "cities…  (or click a dot on the map)"))
-        self.search.setClearButtonEnabled(True)
+        icons.clear_button(self.search)
         self.search.textChanged.connect(self._on_text)
         self.search.returnPressed.connect(self._search_now)
         top.addWidget(self.search, 1)
         self.btn_refresh = QPushButton()
-        self.btn_refresh.setToolTip(_("Fetch the station list again"))
+        self.btn_refresh.setAccessibleName(_("Fetch the station list again"))
         icons.set_icon(self.btn_refresh, "reload")
         self.btn_refresh.clicked.connect(self._reload)
         top.addWidget(self.btn_refresh)
         v.addLayout(top)
 
         # ---- globe | station list
-        self.split = QSplitter(Qt.Horizontal)
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        # Both ancestors must reveal the window through the map's corner cutouts.
+        self.split.setStyleSheet("QSplitter { background:transparent; }")
         self.split.setChildrenCollapsible(False)
+        # A plain QWidget inherits the window background. QFrame paints a solid
+        # rectangle behind the map's transparent corner cutouts, leaving square
+        # corners even though the map itself is rounded. No mask here: the map
+        # antialiases its own corners.
         self.globe_box = QWidget()
         self.globe_box.setMinimumWidth(200)
         self.globe_layout = QVBoxLayout(self.globe_box)
         self.globe_layout.setContentsMargins(0, 0, 0, 0)
         self.split.addWidget(self.globe_box)
-        self.split.addWidget(self._make_station_panel())
+        self.split.addWidget(self.listctl._make_station_panel())
         self.split.setStretchFactor(0, 3)
         self.split.setStretchFactor(1, 2)
         if not globe:
             self.globe_box.hide()
+        self._search_hint()
         v.addWidget(self.split, 1)
 
         self.info = QLabel()
         self.info.setWordWrap(True)
-        self.info.setTextFormat(Qt.RichText)
+        self.info.setTextFormat(Qt.TextFormat.RichText)
         self.info.setObjectName("muted")
+        self.info.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.info.linkActivated.connect(lambda _link: self._on_live(True))   # Send to others
         v.addWidget(self.info)
 
-        # ---- control bar: play, random, star | live ... record, last 15 s | volume | hear
+        # Who hears the radio: asked once, on the first station, then remembered
+        # (cfg.radio["send"]). The Send button changes it any time after.
+        self.ask_bar = QFrame()
+        self.ask_bar.setObjectName("tipbar")
+        ah = QHBoxLayout(self.ask_bar)
+        ah.setContentsMargins(12, 6, 6, 6)
+        ah.setSpacing(8)
+        ask = QLabel(_("Who should hear the radio?"))
+        ask.setWordWrap(True)
+        ah.addWidget(ask, 1)
+        self.btn_ask_all = QPushButton(_("Me and others"))
+        self.btn_ask_all.setObjectName("primary")
+        self.btn_ask_all.clicked.connect(lambda: self._on_live(True))
+        ah.addWidget(self.btn_ask_all)
+        self.btn_ask_me = QPushButton(_("Just me"))
+        self.btn_ask_me.setObjectName("small")
+        self.btn_ask_me.clicked.connect(lambda: self._on_live(False))
+        ah.addWidget(self.btn_ask_me)
+        self.ask_bar.hide()
+        v.addWidget(self.ask_bar)
+
+        # ---- control bar: play, random, star | live ... record | volume | hear
         bar_, bh = bar()
         self.btn_play = QPushButton(_("Play"))
         icons.set_icon(self.btn_play, "play")
@@ -542,14 +316,12 @@ class RadioTab(QWidget):
         self.btn_random.setObjectName("iconbutton")
         self.btn_random.setAccessibleName(_("Play a random station"))
         icons.set_icon(self.btn_random, "shuffle")
-        self.btn_random.setToolTip(_("Play a random station from the list showing (pick a "
-                                     "genre or country first to narrow it)"))
+        self.btn_random.setToolTip(_("Play a random station"))
         self.btn_random.clicked.connect(self.play_random)
         bh.addWidget(self.btn_random)
         self.btn_fav = QPushButton()
         self.btn_fav.setObjectName("iconbutton")
         self.btn_fav.setAccessibleName(_("Favorite station"))
-        self.btn_fav.setToolTip(_("Add the selected station to Favorites"))
         icons.set_icon(self.btn_fav, "star")
         self.btn_fav.clicked.connect(lambda: self._toggle_fav())
         bh.addWidget(self.btn_fav)
@@ -557,26 +329,21 @@ class RadioTab(QWidget):
         self.btn_live = QPushButton()   # Send, like a program's on the Apps tab
         self.btn_live.setObjectName("live")
         self.btn_live.setCheckable(True)
-        icons.set_icon(self.btn_live, "live", checked_color="#ffffff")
+        icons.set_icon(self.btn_live, "live", checked_color="on_live")
         self.btn_live.toggled.connect(self._on_live)
         bh.addWidget(self.btn_live)
         self.now = NowPlaying()
         self.now.clicked.connect(self._show_playing)
         bh.addWidget(self.now, 1)
+        bh.addStretch(0)   # what Now playing leaves when it's hidden: not into the buttons
         self.btn_rec = QPushButton(_("Record"))
         self.btn_rec.setObjectName("rec")
         self.btn_rec.setCheckable(True)
-        self.btn_rec.setToolTip(_("Record the radio. Click again to stop — the clip is "
+        self.btn_rec.setToolTip(_("Record the radio. Click again to stop and the clip is "
                                   "added to your Sounds."))
-        icons.set_icon(self.btn_rec, "record", "#ff4d4f", "#ffffff", size=14)
+        icons.set_icon(self.btn_rec, "record", "danger_text", "#ffffff", size=14)
         self.btn_rec.toggled.connect(self._on_rec)
         bh.addWidget(self.btn_rec)
-        self.btn_last = QPushButton(_("Last {n}s", n=CLIP_S))
-        self.btn_last.setToolTip(_("Save the last {n} seconds of the radio as a sound",
-                                   n=CLIP_S))
-        icons.set_icon(self.btn_last, "history")
-        self.btn_last.clicked.connect(self.clip_last)
-        bh.addWidget(self.btn_last)
         # Live controls: the radio's pitch and effects (no speed: it's a live stream)
         self.fx_btn = SpeedPitchButton("radio")
         self.fx_btn.changed.connect(lambda _s, p, _k: setattr(self.engine, "radio_pitch", p))
@@ -590,10 +357,12 @@ class RadioTab(QWidget):
         vol = cfg.radio.get("vol", 1.0)
         self.vol = VolumeControl(float(vol) if isinstance(vol, (int, float)) else 1.0,
                                  tip=tip, meter=True)
-        self.meter = self.vol.meter
+        meter = self.vol.meter
+        assert meter is not None   # meter=True
+        self.meter = meter
         self.vol.changed.connect(self._on_vol)
         bh.addWidget(self.vol)
-        self._clip_group = (self.btn_rec, self.btn_last)
+        self._clip_group = (self.btn_rec,)
         self._vol_group = (sep2, vol_icon, self.vol)
         self._play_short = False
         self.chk_hear = QCheckBox(_("Hear it myself"))
@@ -601,8 +370,8 @@ class RadioTab(QWidget):
         bh.addWidget(self.chk_hear)
         v.addWidget(bar_)
 
-        # Send always starts off
-        self._on_live(False)
+        # Send as last chosen (asked on the first station played)
+        self._on_live(cfg.radio.get("send") is True, remember=False)
         self._on_vol(self.vol.value())
         hear = bool(cfg.radio.get("monitor", True))
         self.chk_hear.setChecked(hear)
@@ -611,242 +380,31 @@ class RadioTab(QWidget):
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.timeout.connect(self._search_now)
+        # the stream decoder's DLLs load on a thread once the stations are up (or the
+        # directory failed), not alongside them: see _on_globe_stations
+        self._preload_timer = QTimer(self)
+        self._preload_timer.setSingleShot(True)
+        self._preload_timer.setInterval(PRELOAD_MS)
+        self._preload_timer.timeout.connect(radio.preload_decoder)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)   # runs while shown, or while recording
         appstate.slow_in_background(self, self.timer, 50)   # behind a game: 4 a second
         self._refresh_info()
         self._update_buttons()
 
-    # ------------------------------------------------------------------ station panel
-    _PANEL_STYLE = Template("""
-QFrame#stations { background:$panel; border-radius:12px; }
-QFrame#stations QWidget { background:transparent; }
-QFrame#stations QComboBox QAbstractItemView, QFrame#stations QComboBoxPrivateContainer,
-QFrame#stations QMenu { background:$card; }
-QFrame#stations QListWidget { border:none; outline:0; }
-QFrame#stations QPushButton#seg { border:none; border-radius:7px; padding:5px 10px;
-    background:transparent; color:$muted; font-weight:600; }
-QFrame#stations QPushButton#seg:hover { color:$text_hi; background:$card_hi; }
-QFrame#stations QPushButton#seg:checked { background:$accent; color:$on_accent; }
-QFrame#stations QWidget#segbox { background:$inset; border-radius:9px; }
-QFrame#stations QPushButton#genre { border-radius:12px; padding:3px 10px; font-size:8.5pt;
-    background:$btn; border:1px solid $border; color:$text; }
-QFrame#stations QPushButton#genre:hover { border-color:$border_hi; }
-QFrame#stations QPushButton#genre:checked { background:$accent; border-color:$accent;
-    color:$on_accent; }
-QFrame#stations QComboBox { background:$card; padding:4px 8px; font-size:9pt; }
-QFrame#stations QLabel#count { color:$muted; font-size:8.5pt; }
-QFrame#stations QPushButton#clear { border:none; background:transparent; color:$accent_hi;
-    font-size:8.5pt; padding:0 2px; }
-QFrame#stations QPushButton#clear:hover { text-decoration:underline; }
-QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
-""")
-
-    def _make_station_panel(self) -> QFrame:
-        self.station_panel = panel = QFrame()
-        panel.setObjectName("stations")
-        panel.setMinimumWidth(220)
-        v = QVBoxLayout(panel)
-        v.setContentsMargins(10, 8, 6, 4)
-        v.setSpacing(8)
-
-        # Popular | Favorites | Recent
-        seg = QWidget()
-        seg.setObjectName("segbox")
-        sh = QHBoxLayout(seg)
-        sh.setContentsMargins(3, 3, 3, 3)
-        sh.setSpacing(2)
-        self.btn_popular = QPushButton(_("Popular"))
-        self.btn_favs = QPushButton(_("Favorites"))
-        icons.set_icon(self.btn_favs, "star", "muted")
-        self.btn_recent = QPushButton(_("Recent"))
-        self._mode = QButtonGroup(self)
-        for b in (self.btn_popular, self.btn_favs, self.btn_recent):
-            b.setObjectName("seg")
-            b.setCheckable(True)
-            b.setCursor(Qt.PointingHandCursor)
-            self._mode.addButton(b)
-            sh.addWidget(b, 1)
-        self.btn_popular.setChecked(True)
-        self._mode.buttonClicked.connect(lambda _b: self._show_list())
-        self.seg_box = seg
-        v.addWidget(seg)
-
-        # genre chips
-        self.genre_box = QWidget()
-        self.genre_box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
-        flow = _Flow(self.genre_box, gap=5)
-        self._genres = QButtonGroup(self)
-        self._genre_btns: dict[str, QPushButton] = {}
-        for g in ("", *(name for name, _words in GENRES)):
-            b = QPushButton((GENRE_LABELS.get(g, g) if g else _("All")).replace("&", "&&"))
-            b.setObjectName("genre")
-            b.setCheckable(True)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setChecked(not g)
-            b.clicked.connect(lambda _c=False, g=g: self.set_genre(g))
-            self._genres.addButton(b)
-            self._genre_btns[g] = b
-            flow.addWidget(b)
-        v.addWidget(self.genre_box)
-
-        # country | quality | sort, then "312 of 3,000 stations"  ·  Clear filters
-        self.filter_box = QWidget()
-        fv = QVBoxLayout(self.filter_box)
-        fv.setContentsMargins(0, 0, 0, 0)
-        fv.setSpacing(8)
-        self.cmb_country = QComboBox()
-        self.cmb_country.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.cmb_country.setMinimumContentsLength(8)
-        self.cmb_country.addItem(_("All countries"), "")
-        self.cmb_country.activated.connect(
-            lambda _i: self.set_country(self.cmb_country.currentData() or ""))
-        self.cmb_quality = QComboBox()
-        self.cmb_quality.setToolTip(_("Only stations streaming at least this bitrate"))
-        for label, kbps in QUALITIES:
-            self.cmb_quality.addItem(label, kbps)
-        self.cmb_quality.activated.connect(lambda _i: self._on_filter())
-        self.cmb_sort = QComboBox()
-        for label, _key in SORTS:
-            self.cmb_sort.addItem(label)
-        self.cmb_sort.activated.connect(lambda _i: self._show_list())
-        self.filter_row = _FilterRow([self.cmb_country, self.cmb_quality, self.cmb_sort])
-        fv.addWidget(self.filter_row)
-        row = QHBoxLayout()
-        row.setContentsMargins(2, 0, 4, 0)
-        self.count_label = QLabel()
-        self.count_label.setObjectName("count")
-        row.addWidget(self.count_label, 1)
-        self.btn_clear = QPushButton(_("Clear filters"))
-        self.btn_clear.setObjectName("clear")
-        self.btn_clear.setCursor(Qt.PointingHandCursor)
-        self.btn_clear.clicked.connect(self.clear_filters)
-        self.btn_clear.hide()
-        row.addWidget(self.btn_clear)
-        fv.addLayout(row)
-        v.addWidget(self.filter_box)
-        rule = QFrame()
-        rule.setObjectName("rule")
-        rule.setFixedHeight(1)
-        v.addWidget(rule)
-
-        self.list = QListWidget()
-        self.list.setMinimumSize(160, 48)
-        self.list.setUniformItemSizes(True)
-        self.list.setWordWrap(False)
-        self.list.setMouseTracking(True)
-        self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
-        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list.setItemDelegate(_StationDelegate(self))
-        self.list.itemActivated.connect(self._on_activated)          # double-click / Enter
-        self.list.currentItemChanged.connect(self._on_current)
-        v.addWidget(self.list, 1)
-        self._style_panel()
-        return panel
-
-    def _style_panel(self):
-        self.station_panel.setStyleSheet(self._PANEL_STYLE.substitute(theme.T))
-
-    # -- filters
-    def set_genre(self, genre: str):
-        self._genre = genre if genre in _GENRE_WORDS else ""
-        self._genre_btns[self._genre].setChecked(True)
-        self._on_filter()
-
-    def set_country(self, country: str):
-        self._country = country
-        self._on_filter()
-
-    def _min_kbps(self) -> int:
-        return int(self.cmb_quality.currentData() or 0)
-
-    def filters_on(self) -> bool:
-        return bool(self._genre or self._country or self._min_kbps())
-
-    def clear_filters(self):
-        self._genre, self._country = "", ""
-        self._genre_btns[""].setChecked(True)
-        self.cmb_quality.setCurrentIndex(0)
-        self._on_filter()
-
-    def _on_filter(self):
-        self._show_list()
-        self._push_globe()
-
-    def _filtered(self, stations: list[Station], country: bool = True) -> list[Station]:
-        kbps = self._min_kbps()
-        words = _GENRE_WORDS.get(self._genre)
-        place = self._country if country else ""
-        if not (words or place or kbps):
-            return list(stations)
-        return [s for s in stations
-                if (not words or any(w in s.genre_hay for w in words))
-                and (not place or _country(s) == place)
-                and (not kbps or s.bitrate >= kbps)]
-
-    def _popular_filtered(self, country: bool = True) -> list[Station]:
-        """_filtered(self._globe_list): the genre and quality pass is done once per
-        filter choice and kept (read it, don't change it); the country is picked out of
-        that (cheap)."""
-        if self._popular_of is not self._globe_list:   # a new list: nothing kept is true
-            self._popular_of = self._globe_list
-            self._popular_cache.clear()
-        key = (self._genre, self._min_kbps())
-        got = self._popular_cache.pop(key, None)
-        if got is None:
-            got = self._filtered(self._globe_list, country=False)
-        self._popular_cache[key] = got
-        while len(self._popular_cache) > MAP_CACHE:
-            self._popular_cache.pop(next(iter(self._popular_cache)))
-        if country and self._country:
-            return [s for s in got if _country(s) == self._country]
-        return got
-
-    def _popular_showing(self) -> bool:
-        return not (self._query or self.btn_favs.isChecked() or self.btn_recent.isChecked())
-
-    def _source(self) -> list[Station]:
-        """The list before filters: search results, favourites, recent or popular."""
-        if self._query:
-            local = self._local_matches()
-            if self._results is None:
-                return local
-            ids = {s.uuid for s in self._results}
-            return sorted(self._results + [s for s in local if s.uuid not in ids],
-                          key=lambda s: -s.clicks)
-        if self.btn_favs.isChecked():
-            return list(self.favorites)
-        if self.btn_recent.isChecked():
-            return list(self.recent)
-        return list(self._globe_list)
-
-    def _fill_countries(self, source: list[Station], filtered: bool = False):
-        """The country menu: how many of `source` each country has with the other
-        filters on (`filtered`: they already are)."""
-        counts: dict[str, int] = {}
-        for s in source if filtered else self._filtered(source, country=False):
-            c = _country(s)
-            if c:
-                counts[c] = counts.get(c, 0) + 1
-        if self._country and self._country not in counts:
-            counts[self._country] = 0          # keep the chosen one listed
-        rows = tuple(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower())))
-        cmb = self.cmb_country
-        cmb.blockSignals(True)
-        if rows != self._countries_shown:   # the same counts: the menu is already right
-            self._countries_shown = rows
-            cmb.clear()
-            cmb.addItem(_("All countries"), "")
-            for c, n in rows:
-                cmb.addItem(f"{c}  ({n:,})", c)
-        cmb.setCurrentIndex(max(0, cmb.findData(self._country)))
-        cmb.blockSignals(False)
-
     # ------------------------------------------------------------------ first open
     def showEvent(self, e):
         super().showEvent(e)
+        self._update_buttons()   # Play / Send measured in the font they're shown in
+        self._label_live()
         self.timer.start(appstate.interval(50))
         self.start()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange) and self.isVisible():
+            self._update_buttons()   # a new theme or text size: measure them again
+            self._label_live()
 
     def hideEvent(self, e):
         super().hideEvent(e)
@@ -859,9 +417,6 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         if self._started:
             return
         self._started = True
-        # the stream decoder's DLLs load on a thread now, before a station is picked:
-        # not at every start-up (+22 MB for someone who never opens the radio)
-        radio.preload_decoder()
         if self._want_globe:
             w = max(self.split.width(), 800)
             self.split.setSizes([w * 3 // 5, w * 2 // 5])
@@ -877,13 +432,16 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         from soundboard.ui.flatmap import FlatMap
         self.flat = FlatMap()
         self.flat.clicked.connect(self._on_globe_click)
+        self.flat.retry.connect(self._reload)
         self.globe_layout.addWidget(self.flat)
         if not self._outlines_hooked:
             self._outlines_hooked = True
             self.dir.outlines_ready.connect(self._on_outlines)
         self.dir.load_outlines()
         if self._globe_error:
-            self.flat.show_message(self._no_stations_text())
+            self.flat.show_message(self._globe_error)   # sad Bun on the map says why
+            self.listctl._show_list()                   # ... so the list needn't
+            self._refresh_info()
         self._push_globe(force=True)
         self._select_on_globe(fly=False)
 
@@ -899,7 +457,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
     def _push_globe(self, force: bool = False):
         """Pin the popular stations on the map — only those the filters let through — and
         name the cities and towns they're in."""
-        shown = self._popular_filtered()
+        shown = self.listctl._popular_filtered()
         ids = [s.uuid for s in shown]
         if force or ids != self._globe_shown:
             self._globe_shown = ids
@@ -924,7 +482,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         s = self._stations.get(uuid)
         if s is not None:
             self.play(s)
-            self._highlight(s.uuid)
+            self.listctl._highlight(s.uuid)
 
     # ------------------------------------------------------------------ station lists
     def _remember(self, stations: list[Station]):
@@ -942,6 +500,8 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
 
     def _reload(self):
         self._globe_error = ""
+        self._map("show_message", "")   # the red card goes: Bun tunes in again
+        self._map("set_loading", True)
         self._flash_until = 0.0
         self._reloading = True
         busy.set_busy(self.btn_refresh, True)   # back when the list (or an error) is in
@@ -949,49 +509,54 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         if self._globe_list:
             self._refresh_info(_("Refreshing the station list…"))
         if not self._globe_list:
-            self._show_list()
+            self.listctl._show_list()
             self._refresh_info()
 
     def _on_globe_stations(self, stations: list):
+        # the stream decoder's DLLs, loaded on a thread before a station is picked (not
+        # at every start-up: +22 MB for someone who never opens the radio). Not while
+        # the tab first fills: Windows holds up every DLL load while one loads, and the
+        # map's first draw waited out the decoder's, a freeze. A while after the last
+        # list (the first few, then all of them).
+        self._preload_timer.start()
         self._globe_error = ""
         self._globe_list = stations
         self._map_cache.clear()    # new station data: new points and towns
         self._remember(stations)
         self._push_globe(force=True)
-        self._show_list()
+        self.listctl._show_list()
         if self._reloading:
             self._reloading = False
             busy.set_busy(self.btn_refresh, False)
             stale = getattr(self.dir, "globe_stale", "")
-            self._refresh_info(
-                f"<span style='color:{theme.status('warn')}'>"
-                + _("Couldn't reach the station directory — showing the saved list.")
-                + "</span>" if stale else
-                f"<span style='color:{theme.status('ok')}'>✓ "
-                + ngettext("Station list updated: {n} station.",
-                           "Station list updated: {n} stations.", len(stations))
-                + "</span>")
+            if stale:
+                self._say(_("Couldn't reach the station directory, showing the saved list."),
+                          "warn")
+            else:
+                self._say(ngettext("Station list updated: {n} station.",
+                                   "Station list updated: {n} stations.", len(stations)), "ok")
         else:
             self._refresh_info()
 
     def _on_failed(self, kind: str, msg: str):
         if kind == "globe":
+            self._preload_timer.start()   # (a saved station may still play)
             self._reloading = False
             busy.set_busy(self.btn_refresh, False)
-            self._map("show_message", _("The station directory can't be reached right "
-                                        "now. Check your connection and press ↻."))
-            # stays up (list and info line) until a reload gets through
-            self._globe_error = msg or _("no answer")
+            # plain words from radio (directory_down / _unreachable / a switch's reason);
+            # sad Bun says them on the map, and they stay up (list and info line)
+            # until a reload gets through
+            self._globe_error = msg or radio.directory_unreachable()
+            usage.used("radio-list-down")
+            self._map("show_message", self._globe_error)
             self._flash_until = 0.0
-            self._show_list()
+            self.listctl._show_list()
             self._refresh_info()
         elif self._query:
             self._results, self._search_failed = [], True
-            self._show_list()
-            self._refresh_info(
-                f"<span style='color:{theme.status('error')}'>"
-                + _("Search failed ({error}). Check your connection and press Enter to try "
-                    "again.", error=html.escape(msg)) + "</span>")
+            self.listctl._show_list()
+            self._say((msg or radio.directory_unreachable()) + " "
+                      + _("Press Enter to search again."), "error")
 
     def _on_text(self, text: str):
         self._query = " ".join(text.split())
@@ -999,7 +564,9 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
             self._search_timer.stop()
             self.dir.search("")    # drops any search still on its way
             self._results, self._search_failed = None, False
-            self._show_list()
+            self.listctl._show_list()
+            self._flash_until = 0.0    # no "Searching…" left over from the cleared words
+            self._refresh_info()
             return
         self._results, self._search_failed = None, False
         # soon: matches among the stations already known (not on every keystroke)
@@ -1009,7 +576,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
     def flush_typing(self):
         """Show the list for what's typed now, not after the typing pause."""
         if self._type_timer.isActive():
-            self._show_list()
+            self.listctl._show_list()
 
     def _search_now(self):
         self._search_timer.stop()
@@ -1018,7 +585,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
             self.start()
             if self._search_failed:   # trying again: back to "Searching…"
                 self._results, self._search_failed = None, False
-                self._show_list()
+                self.listctl._show_list()
             self.dir.search(self._query)
             self._refresh_info(_("Searching…"))
 
@@ -1027,7 +594,8 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
             return
         self._remember(stations)
         self._results = [self._stations[s.uuid] for s in stations]
-        self._show_list()
+        self.listctl._show_list()
+        self._flash_until = 0.0        # the results are in: "Searching…" is over
         self._refresh_info()
 
     def _local_matches(self) -> list[Station]:
@@ -1091,122 +659,12 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         if query == self._phone_query:
             self._phone_query = ""            # the same words again: ask again later
 
-    def visible_stations(self, source: list[Station] | None = None) -> list[Station]:
-        return self._sorted(self._filtered(self._source() if source is None else source))
-
-    def _sorted(self, stations: list[Station]) -> list[Station]:
-        key = SORTS[max(0, self.cmb_sort.currentIndex())][1]
-        return sorted(stations, key=key) if key else stations
-
-    def _show_list(self):
-        self._type_timer.stop()    # whatever was typed is in this one
-        source = self._source()    # once: a search goes through every known station
-        others = (self._popular_filtered(country=False) if self._popular_showing()
-                  else self._filtered(source, country=False))
-        self._fill_countries(others, filtered=True)
-        every = self._sorted([s for s in others if _country(s) == self._country]
-                             if self._country else others)
-        stations = every[:LIST_MAX]
-        n, total = len(every), len(source)
-        if n != total:
-            count = ngettext("{n} of {total} station", "{n} of {total} stations", total,
-                             n=f"{n:,}", total=f"{total:,}")
-        elif n > LIST_MAX:
-            count = ngettext("{n} station (top {shown} shown)", "{n} stations (top {shown} shown)",
-                             n, n=f"{n:,}", shown=LIST_MAX)
-        else:
-            count = ngettext("{n} station", "{n} stations", n, n=f"{n:,}")
-        self.count_label.setText(count)
-        self.btn_clear.setVisible(self.filters_on())
-        cur = self.list.currentItem()
-        keep = cur.data(Qt.UserRole) if cur is not None else None
-        playing = self.player.station.uuid if self.player.station else None
-        self._rows_playing = playing
-        fav = self._fav_ids
-        self.list.blockSignals(True)
-        self.list.clear()
-        for s in stations:
-            it = QListWidgetItem(self._row_text(s, playing, fav))
-            it.setData(Qt.UserRole, s.uuid)
-            # station data is community-edited: escape it, or Qt renders it as HTML
-            it.setToolTip(f"<p>{html.escape(s.name)}"
-                          + (f"<br>{html.escape(s.homepage)}" if s.homepage else "") + "</p>")
-            if s.uuid == playing:
-                f = it.font()
-                f.setBold(True)
-                it.setFont(f)
-            self.list.addItem(it)
-            if s.uuid == keep:
-                self.list.setCurrentItem(it)
-        self.list.blockSignals(False)
-        if not stations:
-            if self._query:
-                empty = (_("Searching…") if self._results is None else
-                         _("Search failed — press Enter to try again.") if self._search_failed
-                         else _("No stations found."))
-            elif source and self.filters_on():
-                empty = _("No stations match these filters.\nTry another genre or country.")
-            elif self.btn_favs.isChecked():
-                empty = _("No favorites yet.\nHover a station and click its ☆ to keep it "
-                          "here.")
-            elif self.btn_recent.isChecked():
-                empty = _("Nothing played yet.\nStations you listen to show up here.")
-            else:
-                empty = self._no_stations_text()
-            if empty:
-                it = QListWidgetItem(empty)
-                it.setFlags(Qt.NoItemFlags)
-                self.list.addItem(it)
-        self._update_buttons()
-
-    @staticmethod
-    def _row_text(s: Station, playing: str | None, fav: set[str]) -> str:
-        """A row's text (the delegate paints its own; this is for screen readers)."""
-        star = "★ " if s.uuid in fav else ""
-        return f"{'▶ ' if s.uuid == playing else ''}{star}{s.name}\n{s.subtitle()}"
-
-    def _restate_rows(self, *changed: str, rebuild: bool = False):
-        """Playing, stopping or starring a station changes how its row looks, not which
-        rows there are (unless `rebuild`: Favorites or Recent showing): the rows of the
-        station that was playing, the one playing now and `changed` are relabelled and
-        the list repainted, instead of the whole list being made again."""
-        if rebuild:
-            self._show_list()
-            return
-        playing = self.player.station.uuid if self.player.station else None
-        fav = self._fav_ids
-        todo = {self._rows_playing, playing, *changed} - {None}
-        self._rows_playing = playing
-        for i in range(self.list.count() if todo else 0):
-            it = self.list.item(i)
-            uuid = it.data(Qt.UserRole)
-            s = self._stations.get(uuid) if uuid in todo else None
-            if s is None:
-                continue
-            text = self._row_text(s, playing, fav)
-            if it.text() != text:
-                it.setText(text)
-            if it.font().bold() != (s.uuid == playing):
-                f = it.font()
-                f.setBold(s.uuid == playing)
-                it.setFont(f)
-        self.list.viewport().update()
-        self._update_buttons()
-
-    def _highlight(self, uuid: str):
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            if it.data(Qt.UserRole) == uuid:
-                self.list.setCurrentItem(it)
-                self.list.scrollToItem(it)
-                return
-
     def selected(self) -> Station | None:
         it = self.list.currentItem()
-        return self._stations.get(it.data(Qt.UserRole)) if it is not None else None
+        return self._stations.get(it.data(Qt.ItemDataRole.UserRole)) if it is not None else None
 
     def _on_current(self, it, _prev):
-        s = self._stations.get(it.data(Qt.UserRole)) if it is not None else None
+        s = self._stations.get(it.data(Qt.ItemDataRole.UserRole)) if it is not None else None
         if s is not None and s.lat is not None and self.player.station is None:
             # browsing the list turns the map to the station (play one and it stays put)
             p = radio.globe_points([s])[0]
@@ -1214,7 +672,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         self._update_buttons()
 
     def _on_activated(self, it):
-        self.play_uuid(it.data(Qt.UserRole))
+        self.play_uuid(it.data(Qt.ItemDataRole.UserRole))
 
     def play_uuid(self, uuid: str):
         """Play the station unless it's already the one playing (a click, a
@@ -1227,25 +685,25 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
     def _show_playing(self):
         """The now-playing strip was clicked: the station's row in the list."""
         if self.player.station is not None:
-            self._highlight(self.player.station.uuid)
+            self.listctl._highlight(self.player.station.uuid)
             self._select_on_globe(fly=True)
 
     # ------------------------------------------------------------------ playing
     def play_random(self):
-        """A random station from the ones listed (the filters apply), never the one
-        already playing."""
+        """Any of the popular stations, whatever list, search or filters are showing,
+        never the one already playing."""
         now = self.player.station
-        pool = [s for s in self.visible_stations()[:LIST_MAX]
-                if now is None or s.uuid != now.uuid]
+        pool = [s for s in self._globe_list if now is None or s.uuid != now.uuid]
         if pool:
             self.play(random.choice(pool))
+        elif not self._globe_list:
+            self._refresh_info(self._no_stations_text())   # the directory isn't in yet
 
     def play(self, s: Station):
         self._title = ""
-        if self._fed_by is None or self._fed_by.uuid != s.uuid:
-            self.recorder.clear_replay()   # "Last 15s" is only ever this station
         self._fed_by = s
         self.player.play(s)
+        usage.used("radio-played")
         if self.cfg.radio.get("count_plays", False):   # Settings > Privacy, off by default
             self.dir.count_click(s.uuid)
         self.cfg.radio["last"] = s.to_saved()
@@ -1253,7 +711,9 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         self.cfg.radio["recent"] = [r.to_saved() for r in self.recent]
         self._save()
         self._select_on_globe(fly=True)
-        self._restate_rows(rebuild=self.btn_recent.isChecked() and not self._query)
+        self.listctl._restate_rows(rebuild=self.btn_recent.isChecked() and not self._query)
+        if "send" not in self.cfg.radio:
+            self.ask_bar.show()       # once: who should hear it?
         self._refresh_info()
         self._report_active()
 
@@ -1263,7 +723,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
 
     def live_tip(self) -> str:
         """The "● ON" line for the Radio tab's tooltip while a station plays."""
-        return ("● ON: a station is playing — others hear it" if self.engine.radio_live
+        return ("● ON: a station is playing, others hear it" if self.engine.radio_live
                 else "● ON: a station is playing (only you hear it)")
 
     def _report_active(self):
@@ -1283,7 +743,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         if self.player.station is not None:
             self.player.stop()
             self._select_on_globe(fly=False)
-            self._restate_rows()
+            self.listctl._restate_rows()
         self._report_active()
 
     def toggle_play(self):
@@ -1301,18 +761,27 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         self.engine.feed_radio(x)
         self.recorder.push(x)
 
-    def _on_state(self, _st: str):
+    def _on_state(self, st: str):
+        if st == "stopped":        # what the engine still had queued doesn't play out
+            self.engine.stop_radio()
         self._flash_until = 0.0    # what's playing matters more than an older notice
         self._refresh_info()
         self._update_buttons()
         self._report_active()      # the player gave the station up by itself
 
     def _on_error(self, msg: str):
-        self._restate_rows()
-        red = theme.status("error")
-        self._refresh_info(f"<span style='color:{red}'>"
-                           + _("That station isn't working ({error}). Try another one.",
-                               error=html.escape(msg)) + "</span>")
+        usage.used("radio-failed")
+        self.listctl._restate_rows()
+        # the player's own plain words (radio.station_off_air, a switch's reason), and
+        # Try again on the card: the same station once more
+        st = self._fed_by
+        text = html.escape(msg or radio.station_off_air())
+        if st is not None:
+            busy.toast(self, text, "error", action=(_("Try again"), lambda: self.play(st)))
+        else:
+            busy.toast(self, text, "error")
+        self._flash_until = 0.0
+        self._refresh_info()
         self._select_on_globe(fly=False)
 
     def _on_now_playing(self, title: str):
@@ -1330,7 +799,13 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
     def _update_buttons(self):
         on = self.player.station is not None
         self._update_now()
-        self.btn_play.setText("" if self._play_short else _("Stop") if on else _("Play"))
+        self._nudge_live()
+        if not on:
+            self.ask_bar.hide()       # stopped unanswered: asked again on the next one
+        word = _("Stop") if on else _("Play")
+        _steady_text(self.btn_play, "" if self._play_short else word, _("Stop"), _("Play"))
+        self.btn_play.setAccessibleName(word)     # still named when it's only an icon
+        self.btn_play.setToolTip(word if self._play_short else "")
         icons.set_icon(self.btn_play, "stop" if on else "play")
         self.btn_play.setEnabled(on or self.selected() is not None
                                  or bool(self.cfg.radio.get("last")))
@@ -1338,17 +813,31 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         fav = s is not None and s.uuid in self._fav_ids
         icons.set_icon(self.btn_fav, "star_filled" if fav else "star",
                        "accent" if fav else "text")
-        self.btn_fav.setToolTip(_("Remove from Favorites") if fav else _("Add to Favorites"))
+        self.btn_fav.setAccessibleName(_("Remove from Favorites") if fav
+                                       else _("Add to Favorites"))
         self.btn_fav.setEnabled(s is not None)
 
     def _no_stations_text(self) -> str:
-        if self._globe_error:
-            return _("Can't reach the station directory — press ↻ to try again.")
+        if self._globe_error:   # said once: by sad Bun on the map when it's showing
+            return "" if self._map_says_it() else (self._globe_error + " "
+                                                   + _("Press ↻ to try again."))
         return _("Finding stations…") if self._started else ""
 
-    def _refresh_info(self, msg: str = ""):
+    def _map_says_it(self) -> bool:
+        """The map is showing why there are no stations (sad Bun's card)."""
+        return (self.flat is not None and bool(self.flat._msg)
+                and self.flat.isVisibleTo(self))
+
+    def _say(self, text: str, kind: str):
+        """A result or a problem as a corner card; the info line goes back to what's
+        playing (only "Refreshing…" / "Searching…" stay on it)."""
+        busy.toast(self, html.escape(text), kind)
+        self._flash_until = 0.0
+        self._refresh_info()
+
+    def _refresh_info(self, msg: str = "", secs: float = 4):
         if msg:
-            self._flash_until = time.monotonic() + 4
+            self._flash_until = time.monotonic() + secs
             self.info.setText(msg)
             return
         if time.monotonic() < self._flash_until:
@@ -1356,16 +845,23 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         st, state = self.player.station, self.player.status
         if st is None:
             n = len(self._globe_list)
-            text = (ngettext("{n} popular station — click a dot on the map, or search. "
-                             "Click a station to play it.",
-                             "{n} popular stations — click a dot on the map, or search. "
-                             "Click a station to play it.", n, n=f"{n:,}") if n else
-                    self._no_stations_text())
+            if not n:
+                text = self._no_stations_text()
+            elif self.globe_box.isHidden():   # narrow: no map to click
+                text = ngettext("{n} popular station: search, or click a station to "
+                                "play it.",
+                                "{n} popular stations: search, or click a station to "
+                                "play it.", n, n=f"{n:,}")
+            else:
+                text = ngettext("{n} popular station: click a dot on the map, or search. "
+                                "Click a station to play it.",
+                                "{n} popular stations: click a dot on the map, or search. "
+                                "Click a station to play it.", n, n=f"{n:,}")
             if not n and self._globe_error:
                 red = theme.status("error")
-                text = (f"<span style='color:{red}'>"
-                        + _("Can't reach the station directory ({error}) — press ↻ to try "
-                            "again.", error=html.escape(self._globe_error)) + "</span>")
+                text = (f"<span style='color:{red}'>" + html.escape(
+                    _("Press ↻ to try again.") if self._map_says_it()
+                    else self._no_stations_text()) + "</span>")
         else:
             name = html.escape(st.name)
             where = html.escape(st.country) if st.country else ""
@@ -1379,8 +875,10 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
                 text += (f"  <span style='color:{theme.status('ok')}'>· "
                          + _("others hear it") + "</span>")
             else:
-                text += "  · " + _("only you hear the radio: press “Send” below so others "
-                                   "hear it too")
+                text += "  · " + _("only you hear it")
+                if self.ask_bar.isHidden():   # (while it asks, it asks)
+                    text += (f"  · <a href='send' style='color:{theme.T['accent_link']};'>"
+                             + html.escape(_("Send to others")) + "</a>")
         self.info.setText(text)
 
     # ------------------------------------------------------------------ favourites
@@ -1397,10 +895,16 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         self.cfg.radio["favorites"] = [f.to_saved() for f in self.favorites]
         self._save()
         # searching lists favourites first, so their order there changes too
-        self._restate_rows(s.uuid, rebuild=self.btn_favs.isChecked() or bool(self._query))
+        self.listctl._restate_rows(s.uuid, rebuild=self.btn_favs.isChecked() or bool(self._query))
 
     # ------------------------------------------------------------------ controls
-    def _on_live(self, on: bool):
+    def _on_live(self, on: bool, remember: bool = True):
+        """Others hear the radio (`on`) or only you do. A choice (the button, the ask bar,
+        the hint's link, a phone) is remembered for the next start."""
+        if remember:
+            self.cfg.radio["send"] = on
+            self.ask_bar.hide()
+            self._save()
         self.engine.radio_live = on
         self.btn_live.blockSignals(True)
         self.btn_live.setChecked(on)
@@ -1412,17 +916,48 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
 
     def _label_live(self):
         on = self.btn_live.isChecked()
-        self.btn_live.setText(_("Sending") if on else _("Send"))
+        _steady_text(self.btn_live, _("Others hear it") if on else _("Send to others"),
+                     _("Others hear it"), _("Send to others"))
+        icons.text_gap(self.btn_live)   # (its icon was set before it had words)
+        self._nudge_live()
         self.btn_live.setToolTip(_("Others hear the radio. Click so only you do.") if on else
                                  _("Send the radio out to others, the way your sounds go "
                                    "(Setup tab). Off: only you hear it."))
+
+    def _nudge_live(self):
+        """A station playing to only you: Send gets the accent edge, so it's found."""
+        nudge = self.player.station is not None and not self.btn_live.isChecked()
+        if bool(self.btn_live.property("nudge")) != nudge:
+            self.btn_live.setProperty("nudge", nudge)
+            icons.set_icon(self.btn_live, "live", "accent" if nudge else None,
+                           checked_color="on_live")
+            self.btn_live.style().unpolish(self.btn_live)
+            self.btn_live.style().polish(self.btn_live)
+
+    def _search_hint(self):
+        """The search box's hint, pointing at the map only while it's showing."""
+        self.search.setPlaceholderText(
+            _("Search radio stations, genres, countries or cities…") if self.globe_box.isHidden()
+            else _("Search radio stations, genres, countries or "
+                   "cities…  (or click a dot on the map)"))
 
     def fit_steps(self):
         """What the main window may hide here when it gets small (ui/responsive.py)."""
         from soundboard.ui import responsive as r
         def star_only(compact):
             self.btn_favs.setText("" if compact else _("Favorites"))
+            self.btn_favs.setToolTip(_("Favorites") if compact else "")
+            # again: just the star must drop the gap kept for the words beside it,
+            # or it sits off-centre in a wider pill between Popular and Recent
+            icons.set_icon(self.btn_favs, "star", "muted")
             r.touch(self.btn_favs)
+
+        hide_map = r.hide(self.globe_box)
+
+        def no_map(compact):
+            hide_map(compact)
+            self._search_hint()    # the hints stop pointing at a map that isn't there
+            self._refresh_info()
 
         def play_icon(compact):
             self._play_short = compact
@@ -1434,11 +969,10 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
                 (24, "h", r.hide(self.seg_box)),
                 (30, "w", r.hide(self.chk_hear)),
                 (36, "w", r.icon_only(self.btn_rec)),
-                (36, "w", r.icon_only(self.btn_last)),
                 (36, "w", play_icon),
                 (40, "w", r.hide(*self._vol_group)),
                 (45, "w", r.hide(self.fx_btn)),
-                (46, "w", r.hide(self.globe_box)),      # narrow: just the list
+                (46, "w", no_map),                      # narrow: just the list
                 (50, "w", r.hide(*self._clip_group, self.btn_fav, self.btn_refresh)),
                 (54, "w", r.hide(self.now)),
                 (20, "h", r.hide(self.info))]
@@ -1464,29 +998,20 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         self._emit_clip(self.recorder.stop(),
                         _("Nothing was playing on the radio while you recorded."))
 
-    def clip_last(self) -> bool:
-        return self._emit_clip(self.recorder.last(),
-                               _("Nothing on the radio has played in the last {n} seconds.",
-                                 n=CLIP_S))
-
     def _emit_clip(self, data: np.ndarray, empty_msg: str) -> bool:
         data = trim_silence(data)
         if len(data) < int(0.2 * SR):
-            self._refresh_info(f"<span style='color:{theme.status('warn')}'>{empty_msg}</span>")
+            self._say(empty_msg, "warn")
             return False
         st = self.player.station or self._fed_by or self.selected()
         name = (st.name[:30] if st else _("Radio")) + " " + time.strftime("%H.%M.%S")
         self.clip_error = ""
         self.clip_ready.emit(data, name)   # the window saves it (and sets clip_error if not)
         if self.clip_error:
-            self._refresh_info(f"<span style='color:{theme.status('error')}'>"
-                               + _("Couldn't save the clip: {error}",
-                                   error=html.escape(self.clip_error)) + "</span>")
+            self._say(_("Couldn't save the clip: {error}", error=self.clip_error), "error")
             return False
-        green = theme.status("ok")
-        self._refresh_info(f"<span style='color:{green}'>✓ "
-                           + _("Saved a {secs}s clip to your Sounds.",
-                               secs=f"{len(data) / SR:.1f}") + "</span>")
+        self._say(_("Saved a {secs}s clip to your Sounds.", secs=f"{len(data) / SR:.1f}"),
+                  "ok")
         return True
 
     def _tick(self):
@@ -1503,7 +1028,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
             self.now.update()
             for i in range(self.list.count()):
                 it = self.list.item(i)
-                if it.data(Qt.UserRole) == st.uuid:
+                if it.data(Qt.ItemDataRole.UserRole) == st.uuid:
                     self.list.viewport().update(self.list.visualItemRect(it))
                     break
         if self.recorder.recording:
@@ -1514,7 +1039,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
             self._refresh_info()
 
     def retheme(self):
-        self._style_panel()
+        self.listctl._style_panel()
         self._globe_theme()
 
     def _globe_theme(self):
@@ -1544,13 +1069,13 @@ class RadioOff(QWidget):
         v.addStretch(1)
         title = QLabel(_("Radio is off"))
         title.setObjectName("section")
-        title.setAlignment(Qt.AlignCenter)
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(title)
         note = QLabel(_("It's switched off in Settings > Privacy & security, so the radio "
                         "contacts nobody: no station directory, no stations."))
         note.setObjectName("hint")
         note.setWordWrap(True)
-        note.setAlignment(Qt.AlignCenter)
+        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(note)
         go = QPushButton(_("Privacy && security settings"))
         go.clicked.connect(self.open_settings)

@@ -3,10 +3,12 @@ pads' keyboard and screen-reader side."""
 import pytest
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QAccessible, QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QAccessible, QColor, QKeyEvent, QMouseEvent
+from PySide6.QtWidgets import QApplication, QColorDialog, QMenu
 
-from soundboard.library import SoundMeta
+from soundboard.i18n import _
+from soundboard.library import PAD_COLORS, SoundMeta
+from soundboard.ui.widgets import Pad
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
 
 
@@ -30,19 +32,98 @@ def click(pad, mods=Qt.NoModifier):
                                                 Qt.LeftButton, Qt.LeftButton, mods))
 
 
+def menu_shows(monkeypatch, look):
+    """Menus open as a QMenu subclass that hands itself to `look` instead of blocking
+    (Qt's own exec can't be patched on the class)."""
+    from soundboard.ui import categorycontrol, mainwindow, padbatch
+
+    class Shown(QMenu):
+        def exec(self, *a):
+            look(self)
+    for mod in (mainwindow, padbatch, categorycontrol):
+        monkeypatch.setattr(mod, "QMenu", Shown)
+
+
 def key(pad, k, mods=Qt.NoModifier):
     QApplication.sendEvent(pad, QKeyEvent(QEvent.KeyPress, k, mods))
 
 
-def test_ctrl_click_toggles_and_shift_click_picks_a_range(window):
+@pytest.mark.parametrize("colors", [(PAD_COLORS[0], PAD_COLORS[0]),
+                                   (PAD_COLORS[0], PAD_COLORS[1])])
+def test_bulk_colour_menu_marks_shared_value_and_applies_choice(window, colors):
+    window.selection.picked = {"s0", "s1"}
+    for sid, color in zip(("s0", "s1"), colors):
+        window.meta(sid).color = color
+    menu = QMenu(window)
+    window.selection._fill_colors(menu)
+    actions = [a for a in menu.actions() if not a.isSeparator()][:-1]   # minus Custom colour…
+    assert all(action.isCheckable() for action in actions)
+    # by name, not "#7c5cff"
+    from soundboard.ui.dialogs import COLOUR_NAMES
+    assert [a.text() for a in actions] == [COLOUR_NAMES[c] for c in PAD_COLORS]
+    expected = [COLOUR_NAMES[colors[0]]] if colors[0] == colors[1] else []
+    assert [action.text() for action in actions if action.isChecked()] == expected
+    actions[1].trigger()
+    assert all(window.meta(sid).color == PAD_COLORS[1] for sid in ("s0", "s1"))
+    assert [a.text() for a in actions if a.isChecked()] == [COLOUR_NAMES[PAD_COLORS[1]]]
+
+
+def test_bulk_menu_starts_with_its_actions_not_a_blank_section(window, monkeypatch):
+    window.selection.picked = {"s0", "s1"}
+    seen = []
+    menu_shows(monkeypatch, lambda m: seen.extend(m.actions()))
+    window.selection.menu(window.mapToGlobal(window.rect().center()))
+    assert not seen[0].isSeparator() and seen[0].menu() is not None   # Colour
+
+
+def test_category_colour_menu_is_the_bulk_one_with_no_colour(window, monkeypatch):
+    """A category tab's Colour menu: names and a real tick, like the bulk one (it had
+    a "  âœ“" typed after the name and bold text)."""
+    from soundboard.ui.dialogs import COLOUR_NAMES
+    w = window
+    w.cfg.categories = ["Memes"]
+    w.cfg.category_colors["Memes"] = PAD_COLORS[2]
+    w.catctl._fill_categories()
+    i = next(i for i in range(w.catctl.cat_tabs.count()) if w.catctl.cat_tabs.tabData(i) == "Memes")
+    subs = []
+
+    def grab(m):
+        for act in m.actions():
+            if act.menu() is not None and act.text() == _("Colour"):
+                subs.append(act.menu().actions())
+    menu_shows(monkeypatch, grab)
+    w.catctl._category_menu(w.catctl.cat_tabs.tabRect(i).center())
+    acts = [a for a in subs[0] if not a.isSeparator()]
+    assert [a.text() for a in acts[:-2]] == [COLOUR_NAMES[c] for c in PAD_COLORS]
+    assert acts[-2].text() == _("Custom colour…")
+    assert [a.text() for a in acts if a.isChecked()] == [COLOUR_NAMES[PAD_COLORS[2]]]
+    acts[-1].trigger()                                  # No colour
+    assert not w.cfg.category_colors.get("Memes")
+
+    # Custom colour…: the colour wheel's pick lands on the tab, and shows ticked next time
+    monkeypatch.setattr(QColorDialog, "getColor", staticmethod(lambda *a: QColor("#123456")))
+    acts[-2].trigger()
+    assert w.cfg.category_colors["Memes"] == "#123456"
+    subs.clear()
+    w.catctl._category_menu(w.catctl.cat_tabs.tabRect(i).center())
+    acts = [a for a in subs[0] if not a.isSeparator()]
+    assert [a.text() for a in acts if a.isChecked()] == [_("Custom")]
+    # a cancelled wheel changes nothing
+    monkeypatch.setattr(QColorDialog, "getColor", staticmethod(lambda *a: QColor()))
+    acts[-2].trigger()
+    assert w.cfg.category_colors["Memes"] == "#123456"
+
+
+def test_ctrl_click_toggles_and_shift_click_picks_a_range(window, monkeypatch):
+    monkeypatch.setattr(Pad, "single_click", False)   # (Settings: Play pads with one click, off)
     w = window
     add_sounds(w, "A", "B")
     order = [p.meta.id for p in w.grid.pads]            # s0 s1 x0 x1
     played = []
-    w.play = played.append
+    w.playctl.play = played.append
     for p in w.pads.values():                           # reconnect to the stub
         p.activated.disconnect()
-        p.activated.connect(w.play)
+        p.activated.connect(w.playctl.play)
     click(w.pads["s0"], Qt.ControlModifier)
     assert w.selection.picked == {"s0"} and w.pads["s0"].picked
     assert not w.selection.bar.isHidden()
@@ -76,8 +157,8 @@ def test_batch_colour_volume_fades_and_category(window):
     w.selection.set_fades(0.5, None)
     assert all(m.color == "#123456" and m.volume == 1.5 for m in w.cfg.sounds)
     assert all(m.fade_in == 0.5 and m.fade_out == 0.0 for m in w.cfg.sounds)
-    w.new_category(name="Memes")
-    w.set_category("")
+    w.catctl.new_category(name="Memes")
+    w.catctl.set_category("")
     w.selection.select_all()
     w.selection.set_category("Memes", True)
     assert all("Memes" in m.tags for m in w.cfg.sounds)
@@ -98,8 +179,9 @@ def test_batch_delete_asks_first_then_undoes_in_one_go(window, monkeypatch):
     w.selection.picked = {"s1", "x1"}
     w.selection.delete()
     assert [m.id for m in w.cfg.sounds] == ["s0", "x0"]
-    assert "2 sounds" in w.undo_lbl.text() and not w.selection.picked
-    w.undo_remove()
+    from soundboard.ui import toast
+    assert any("2 sounds" in t.text() for t in toast.shown(w)) and not w.selection.picked
+    w.rmctl.undo_remove()
     assert [m.id for m in w.cfg.sounds] == before
     assert set(w.pads) == set(before)
 
@@ -109,7 +191,7 @@ def test_right_click_on_a_picked_pad_opens_the_batch_menu(window, monkeypatch):
     opened = []
     monkeypatch.setattr(w.selection, "menu", lambda pos: opened.append(pos))
     w.selection.picked = {"s0", "s1"}
-    w.pad_menu("s0", None)
+    w.padctl.pad_menu("s0", None)
     assert len(opened) == 1
 
 
@@ -143,7 +225,8 @@ def test_keyboard_plays_picks_and_moves_focus(window):
     assert moved == [("s0", 1, 0)]
 
 
-def test_click_selects_double_click_plays(window):
+def test_click_selects_double_click_plays(window, monkeypatch):
+    monkeypatch.setattr(Pad, "single_click", False)   # (Settings: Play pads with one click, off)
     from PySide6.QtCore import QPoint
     from PySide6.QtTest import QTest
     w = window
@@ -154,4 +237,5 @@ def test_click_selects_double_click_plays(window):
     QTest.mouseClick(pad, Qt.LeftButton, pos=QPoint(10, 10))
     assert played == [] and w.current == "s0"
     QTest.mouseDClick(pad, Qt.LeftButton, pos=QPoint(10, 10))
+    QTest.mouseRelease(pad, Qt.LeftButton, pos=QPoint(10, 10))   # mouseDClick ends held
     assert played == ["s0"]

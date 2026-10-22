@@ -16,6 +16,10 @@ A restore point is a folder in %APPDATA%\\OnionBoard\\restore-points\\:
 
 so restoring one puts back what the reset took away, files and all. The newest
 MAX_POINTS are kept; an older point's audio goes to the Windows Recycle Bin.
+
+A point is also saved when another version of the app ran here last (an update, or
+going back to an older one): before_update(). It holds only the settings, since an
+update leaves the sounds themselves where they are.
 """
 from __future__ import annotations
 
@@ -27,13 +31,15 @@ import uuid
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-from soundboard import library, trash
+from soundboard import __version__, library, trash
 from soundboard.i18n import _
 from soundboard.library import Config
 
 log = logging.getLogger(__name__)
 
 MAX_POINTS = 5
+UPDATE = "Before update"   # an update's point (label kept in English, like the others)
+UPDATE_POINTS = 2          # ...of which only the newest are kept
 SETTINGS, HOTKEYS, SOUND_KEYS, SOUNDS, BIN, PROGRAMS, DEVICES = (
     "settings", "hotkeys", "sound_keys", "sounds", "bin", "programs", "devices")
 # what each part is called, in English (shown through part_name(): this module can be
@@ -55,9 +61,12 @@ DEVICE_FIELDS = ("main_device", "mon_device", "mic_device", "obs_device", "also_
 PROGRAM_FIELDS = ("apps", "apps_paths", "apps_hidden")
 # what "Settings" leaves alone: the other parts, what the user made (sounds,
 # categories, triggers, radio favourites) and the app's own bookkeeping
-KEEP = {"version", "sounds", "categories", "category", "category_hotkeys", "screen",
-        "setup_done", "ptt_key", "update_checked", "update_pending", "update_skip",
-        "stats_id", "stats_sent", "stats_heard", "mic_first",
+KEEP = {"version", "sounds", "categories", "category", "category_hotkeys", "voice_hotkeys",
+        "screen",
+        "setup_done", "use_mode", "ptt_key", "update_checked", "update_pending", "update_skip",
+        "update_auto_tried",
+        "stats_id", "stats_sent", "stats_heard", "stats_started", "stats_steps", "mic_first",
+        "duck_on", "stats_version", "stats_pending",
         *DEVICE_FIELDS, *PROGRAM_FIELDS}
 RADIO_KEEP = ("favorites", "recent")
 
@@ -89,7 +98,8 @@ class Point:
     def title(self) -> str:
         """The label in the language showing."""
         return {"Before reset": _("Before reset"),
-                "Before restoring": _("Before restoring")}.get(self.label, self.label)
+                "Before restoring": _("Before restoring"),
+                UPDATE: _("Before update")}.get(self.label, self.label)
 
     def describe(self) -> str:
         """"Settings, Hotkeys" / "Everything as it was"."""
@@ -113,10 +123,15 @@ def _write_pending(d: dict) -> None:
     _pending_path().write_text(json.dumps(d), encoding="utf-8")
 
 
+last_ok = False   # run_pending's note says it worked (the toast is green), not a failure
+
+
 def run_pending() -> str:
     """At start-up, before the window reads the settings: do a reset or restore that
     was asked for. Returns what to tell the user ("" for nothing). Never raises: a
     failure is logged and the app starts as it was."""
+    global last_ok
+    last_ok = False
     p = _pending_path()
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
@@ -130,11 +145,43 @@ def run_pending() -> str:
         if isinstance(raw, dict) and isinstance(raw.get("reset"), list):
             return reset([str(x) for x in raw["reset"]])
         if isinstance(raw, dict) and isinstance(raw.get("restore"), str):
-            return restore(raw["restore"])
+            said = restore(raw["restore"])
+            if last_ok:   # counted for the daily usage count (usage.py: that it was used)
+                from soundboard import usage
+                usage.used("restore-point-used")
+            return said
     except Exception:  # noqa: BLE001 - start up anyway, on the settings as they are
         log.exception("the reset / restore failed")
         return _("Couldn't finish that: nothing was changed. The log has the details.")
     return ""
+
+
+def is_update(cfg: Config) -> bool:
+    """Another version ran on these settings last (cfg.stats_version, noted by
+    usage.started after the window is built); versions before it kept none, so a
+    profile with sounds or a finished setup and no version counts too."""
+    last = cfg.stats_version
+    return last != __version__ and bool(last or cfg.sounds or cfg.setup_done)
+
+
+def before_update(cfg: Config) -> Point | None:
+    """At start, before anything moves or changes (library.tidy_files): when another
+    version ran here last, save the settings as they were, so Restore points can put
+    them back. cfg.stats_version is the last version that ran (usage.started notes
+    this one later); versions before it kept none, so a profile with sounds or a
+    finished setup and no version is an update too. Never raises."""
+    last = cfg.stats_version
+    if cfg.read_only or not is_update(cfg):
+        return None
+    try:
+        for old in [p for p in points() if p.label == UPDATE][UPDATE_POINTS - 1:]:
+            _remove(old.path)
+        point = _new_point(UPDATE, [], cfg)
+    except Exception:  # noqa: BLE001 - never in the way of starting
+        log.warning("couldn't save a restore point before the update", exc_info=True)
+        return None
+    log.info("saved restore point %s before the update from %s", point.id, last or "?")
+    return point
 
 
 # --------------------------------------------------------------------------- reset
@@ -168,7 +215,7 @@ def reset(parts: list[str]) -> str:
         fresh = Config()
         for name in hotkey_fields():
             setattr(cfg, name, getattr(fresh, name))
-        cfg.category_hotkeys, cfg.ptt_key = {}, ""
+        cfg.category_hotkeys, cfg.voice_hotkeys, cfg.ptt_key = {}, {}, ""
         cfg.overlay_key_checked = False
     if SOUND_KEYS in parts:
         for m in cfg.sounds:
@@ -185,6 +232,8 @@ def reset(parts: list[str]) -> str:
         return _("Couldn't save the reset settings. Your restore point is in "
                  "Settings > General.")
     log.info("reset %s (restore point %s)", parts, point.id)
+    global last_ok
+    last_ok = True
     return _("Reset: {parts}. Changed your mind? Settings > General > Restore points.",
              parts=", ".join(part_name(p) for p in parts))
 
@@ -202,9 +251,10 @@ def _keep_sounds(cfg: Config, point: Point) -> None:
         for attr, home, sub in (("file", library.SOUNDS_DIR, "sounds"),
                                 ("image", library.THUMBS_DIR, "thumbs")):
             p = Path(getattr(m, attr) or "")
-            if getattr(m, attr) and p.parent == home and p.exists():
-                try:
-                    trash._move(p, point.path / sub)
+            ours = library.owns(p) if attr == "file" else p.parent == home
+            if getattr(m, attr) and ours and p.exists():
+                try:   # in the point as in the library: sounds/YouTube/Song.flac
+                    trash._move(p, point.path / sub / p.parent.relative_to(home))
                 except OSError:
                     log.warning("couldn't keep %s in the restore point", p, exc_info=True)
         library.unlink_cache(m.id)
@@ -221,25 +271,55 @@ def restore(point_id: str) -> str:
     old = Config.from_raw(json.loads((point.path / "config.json").read_text(encoding="utf-8")))
     _new_point("Before restoring", [], now, keep=point.id)   # so this can be undone too
     moved: list[tuple[Path, Path]] = []   # (where it was in the point, where it is now)
+    restored_paths: dict[str, dict[Path, Path]] = {"file": {}, "image": {}}
     whole = True   # everything came out of the point: it can go
     try:
         for sub, home in (("sounds", library.SOUNDS_DIR), ("thumbs", library.THUMBS_DIR)):
             src = point.path / sub
             if src.is_dir():
                 home.mkdir(parents=True, exist_ok=True)
-                for f in src.iterdir():
-                    if (home / f.name).exists():   # left in the point, not lost with it
-                        log.warning("%s is in the library already; kept in the point", f.name)
-                        whole = False
-                        continue
-                    shutil.move(str(f), home / f.name)
-                    moved.append((f, home / f.name))
+                for f in sorted(x for x in src.rglob("*") if x.is_file()):
+                    to = home / f.relative_to(src)   # back into its library folder
+                    to.parent.mkdir(parents=True, exist_ok=True)
+                    original = to
+                    # Claim a destination before moving: a new recording may have
+                    # reused the old readable filename since the reset.
+                    for n in range(1, 10000):
+                        to = (original if n == 1 else original.with_name(
+                            f"{original.stem} ({n}){original.suffix}"))
+                        try:
+                            with to.open("xb"):
+                                pass
+                            break
+                        except FileExistsError:
+                            continue
+                    else:
+                        raise OSError(f"no free restore filename for {original}")
+                    try:
+                        shutil.move(str(f), to)
+                    except BaseException:
+                        to.unlink(missing_ok=True)
+                        raise
+                    moved.append((f, to))
+                    attr = "file" if sub == "sounds" else "image"
+                    restored_paths[attr][original] = to
+        # Rewrite once from each pad's original path. A claimed name can itself
+        # be another old file's name, so rewriting during moves would cascade.
+        for m in old.sounds:
+            for attr, paths in restored_paths.items():
+                if getattr(m, attr) and (to := paths.get(Path(getattr(m, attr)))):
+                    setattr(m, attr, str(to))
         # the pad list as it was, minus sounds whose audio has gone since (deleted after
         # the point was saved: they're in Recently deleted), plus sounds added since
         ids = {m.id for m in old.sounds}
+        files_now = {m.id: m.file for m in now.sounds}
+        for m in old.sounds:   # moved since (an update put it in its library folder)
+            if not Path(m.file).exists() and Path(files_now.get(m.id) or "").is_file():
+                m.file = files_now[m.id]
         old.sounds = [m for m in old.sounds if Path(m.file).exists()]
         old.sounds += [m for m in now.sounds if m.id not in ids]
         library.merge_tags(now.categories, old.categories)   # appends the new ones
+        old.stats_version = now.stats_version   # the version that's running, not a new update
         saved = old.save()
     except Exception:
         if not _put_back(moved):
@@ -269,6 +349,8 @@ def restore(point_id: str) -> str:
     else:   # kept (and listed): what's left in it isn't lost
         log.warning("restored %s, but kept it: some of it is still only in there", point.id)
     log.info("restored %s", point.id)
+    global last_ok
+    last_ok = True
     return _("Restored: {parts} from {ago}.", parts=point.describe(),
              ago=trash.ago(point.when)) + bin_note
 
@@ -316,11 +398,12 @@ def _new_point(label: str, parts: list[str], cfg: Config, keep: str = "") -> Poi
     point = Point(f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}", time.time(),
                   label, list(parts))
     point.path.mkdir(parents=True)
-    (point.path / "config.json").write_text(json.dumps(cfg.to_raw(), indent=2),
-                                            encoding="utf-8")
-    (point.path / "point.json").write_text(
-        json.dumps({"when": point.when, "label": label, "parts": point.parts}),
-        encoding="utf-8")
+    # on the disk before an older point is removed below
+    library.atomic_write_text(point.path / "config.json",
+                              json.dumps(cfg.to_raw(), indent=2))
+    library.atomic_write_text(
+        point.path / "point.json",
+        json.dumps({"when": point.when, "label": label, "parts": point.parts}))
     for old in [p for p in points() if p.id not in (point.id, keep)][MAX_POINTS - 1:]:
         _remove(old.path)
     return point
@@ -330,7 +413,7 @@ def _remove(path: Path, recycle: bool = True) -> None:
     """Delete a restore point: audio still in it goes to the Windows Recycle Bin."""
     if recycle and library.USE_RECYCLE_BIN:
         for sub in ("sounds", "deleted"):
-            for f in (path / sub).glob("*"):
+            for f in (path / sub).rglob("*"):   # its library folders too
                 if f.is_file() and f.suffix.lower() in library.AUDIO_EXTS:
                     library.recycle(f)
     shutil.rmtree(path, ignore_errors=True)

@@ -26,9 +26,9 @@ class Tip:
 
 
 TIPS: tuple[Tip, ...] = (
-    Tip("effects", _("Right-click any pad → Effects… for bass boost, nightcore, slowed + "
-        "reverb, trim and more. The original file is never changed."), "tab:sounds"),
-    Tip("record", _("Record a sound with your mic: the Record button next to Add sounds."),
+    Tip("effects", _("Right-click any pad → Edit → Effects for bass boost, nightcore, "
+        "slowed + reverb, trim and more. The original file is never changed."), "tab:sounds"),
+    Tip("record", _("Record a sound with your mic: Add, then Record."),
         "record"),
     Tip("search", _("Type in the search box and press Enter to find sounds on YouTube, "
         "SoundCloud and Myinstants, then add one with a click."), "search"),
@@ -39,13 +39,11 @@ TIPS: tuple[Tip, ...] = (
     Tip("overlay", _("The in-game overlay shows your pads over the game, played with the "
         "number keys. Set it up in Settings → Overlay."), "settings:overlay"),
     Tip("hold", _("Hold to play: a sound plays only while you hold its key down, like an "
-        "air horn. Right-click a pad → Edit… to switch it on."), "tab:sounds"),
+        "air horn. Right-click a pad → Edit to switch it on."), "tab:sounds"),
     Tip("categories", _("Make categories with the + above your pads, then right-click "
         "one to give it a random-sound hotkey."), "tab:sounds"),
     Tip("scoped", _("Hotkeys per category: one key plays a different sound in each "
         "category. Switch it on in Settings → Hotkeys."), "settings:hotkeys"),
-    Tip("programs", _("Right-click a category → Show this when a program is in front, and "
-        "the board switches to it by itself when you open your game."), "tab:sounds"),
     Tip("tabs", _("Don't use the Radio or Triggers tabs? Switch them off in Settings → "
         "Tabs and they don't load at all."), "settings:tabs"),
     Tip("phone", _("Play your pads from your phone with Onion Pocket: Settings → Remote."),
@@ -56,8 +54,8 @@ TIPS: tuple[Tip, ...] = (
         "computer voice."), "tab:voice", "voice"),
     Tip("apps", _("The Apps tab sends another program's sound (a music player, a video) "
         "to your friends, and can record it."), "tab:apps", "apps"),
-    Tip("radio", _("The Radio tab plays stations from around the world, and can save the "
-        "last 15 seconds as a pad."), "tab:radio", "radio"),
+    Tip("radio", _("The Radio tab plays stations from around the world, and can record "
+        "them as pads."), "tab:radio", "radio"),
     Tip("queue", _("Right-click a pad → Play next to queue it after the sound that's "
         "playing."), "tab:sounds"),
     Tip("deleted", _("Removed a sound by mistake? It waits in Recently deleted for 30 "
@@ -66,7 +64,7 @@ TIPS: tuple[Tip, ...] = (
         "a sound pack: the Backup button."), "settings:general"),
     Tip("themes", _("Onion Board has over 30 themes: Settings → Appearance."),
         "settings:appearance"),
-    Tip("stream", _("Streaming? Setup → Devices → Also send to → Clean, for streaming "
+    Tip("stream", _("Streaming? Setup → Devices → Also play on → Clean, for streaming "
         "gives OBS your sounds on their own track."), "settings:audio"),
     Tip("hotkeys_off", _("One key can switch every other hotkey off while you type in "
         "chat. Set it in Settings → Hotkeys."), "settings:hotkeys"),

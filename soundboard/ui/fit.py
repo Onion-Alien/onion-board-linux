@@ -11,17 +11,22 @@ wrapping) and grows the window to that, moving it up if it would run off the
 bottom of the screen. A dialog already as tall as the screen gets wider instead,
 so its text wraps less.
 
-It never shrinks a dialog: whatever the user (or the code) sized it to is kept.
+It never shrinks a dialog: whatever the code sized it to is kept. The user can't
+drag a watched dialog's edges (on Windows its border is the fixed-size kind), so a
+dialog never ends up stretched around a big empty gap; the code can still resize it.
 Message boxes and file dialogs size themselves and aren't watched.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QTimer
+import sys
+
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 from shiboken6 import isValid as qt_valid
 
 WIDEN_STEP = 80
-WATCHED = (QEvent.Show, QEvent.LayoutRequest, QEvent.Resize)
+LIFTED = "fit_lifted"   # (how far fit() moved a window up, the y it left it at)
+WATCHED = (QEvent.Type.Show, QEvent.Type.LayoutRequest, QEvent.Type.Resize)
 
 
 def needed_height(w: QWidget, width: int) -> int:
@@ -65,7 +70,27 @@ def fit(w: QWidget) -> bool:
     y = min(g.y(), avail.bottom() - g.height() + 1)
     if (x, y) != (g.x(), g.y()):
         w.move(max(x, avail.x()), max(y, avail.y()))
+        # remember how far up it went (and where it landed), so shrinking can put it
+        # back: a fold opened and shut near the bottom walked the window up the screen
+        lifted = (w.property(LIFTED) or (0, 0))[0] + g.y() - w.frameGeometry().y()
+        w.setProperty(LIFTED, (lifted, w.frameGeometry().y()))
     return True
+
+
+def shrink(w: QWidget, height: int):
+    """Make `w` `height` tall, and move it back down by what fit() lifted it to keep
+    a taller step on screen (only while it's still where fit() left it: a window the
+    user dragged stays put)."""
+    w.resize(w.width(), height)
+    lifted, at = w.property(LIFTED) or (0, 0)
+    w.setProperty(LIFTED, None)
+    g = w.frameGeometry()
+    if lifted <= 0 or g.y() != at:
+        return
+    screen = w.screen() or QApplication.primaryScreen()
+    y = min(g.y() + lifted, screen.availableGeometry().bottom() - g.height() + 1)
+    if y > g.y():
+        w.move(g.x(), y)
 
 
 class _Fitter(QObject):
@@ -85,11 +110,16 @@ class _Fitter(QObject):
 
     def _run(self):
         self._pending = False
-        fit(self.parent())
+        dialog = self.parent()
+        assert isinstance(dialog, QWidget)   # made on it
+        fit(dialog)
 
 
 def watch(dialog: QDialog) -> QDialog:
     """Make `dialog` grow to fit its text from now on. Call it in every dialog's
-    __init__ (message boxes and file dialogs size themselves already)."""
+    __init__ (message boxes and file dialogs size themselves already). It also stops
+    the user dragging its edges: it's sized to its content, so a drag only made gaps."""
+    if sys.platform == "win32":   # a thin border: no resize by dragging; resize() works
+        dialog.setWindowFlag(Qt.WindowType.MSWindowsFixedSizeDialogHint, True)
     _Fitter(dialog)
     return dialog

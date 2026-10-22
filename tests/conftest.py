@@ -14,12 +14,44 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# Off Windows (Linux, macOS) Windows' registry and DLLs are stood in for, so the app
+# imports, and tests marked `windows` are skipped (tests/offwindows.py).
+import offwindows  # noqa: E402
+
+offwindows.install()
+
 # Garbage collection on the main thread only, as in the app (soundboard.uigc): a
 # collection on a test server's or the relay's thread freed a leftover Qt object with
 # a running timer there, and its next tick crashed the worker (access violation).
+# The same for what a finished thread lets go of (its target, often a tab's method).
 import gc  # noqa: E402
 
+from soundboard import uigc  # noqa: E402
+
 gc.disable()
+uigc.hand_threads_to_ui()
+
+# A test worker (pytest-xdist) dies with the run that started it. Killing pytest (an
+# editor's or agent's timeout, a closed terminal) used to leave its workers running,
+# each holding ~500 MB, until someone noticed. The run's PID is handed down in the
+# environment; each worker waits on that process and exits the moment it's gone.
+_RUN_PID = "ONIONBOARD_TEST_RUN_PID"
+if "PYTEST_XDIST_WORKER" not in os.environ:
+    os.environ[_RUN_PID] = str(os.getpid())
+elif sys.platform == "win32" and os.environ.get(_RUN_PID, "").isdigit():
+    import ctypes
+    import threading
+
+    def _exit_with_the_run(pid: int):
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        handle = k32.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
+        if handle:
+            k32.WaitForSingleObject(ctypes.c_void_p(handle), 0xFFFFFFFF)   # INFINITE
+        os._exit(1)
+
+    threading.Thread(target=_exit_with_the_run, args=(int(os.environ[_RUN_PID]),),
+                     name="exit-with-the-run", daemon=True).start()
 
 
 class _SilentOutputStream:
@@ -79,12 +111,19 @@ _CLOSED_PORTS: set[int] = set()
 _V4_ONLY_PORTS: set[int] = set()
 
 
+_HELD: list = []   # closed_port()'s sockets: bound, never listening, kept to the end
+
+
 def closed_port() -> int:
+    """A port nothing listens on, refused at once. Its socket stays bound (not
+    listening) for the rest of the run: closed, the system handed the same number to a
+    later test's server (Linux reuses them soon), and every connection to that server
+    was "refused" here."""
     import socket
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
+    _HELD.append(s)
     port = s.getsockname()[1]
-    s.close()
     _CLOSED_PORTS.add(port)
     return port
 
@@ -144,11 +183,38 @@ _refuse_closed_ports_at_once()
 # the only stall.
 real_pc_timing = pytest.mark.skipif(bool(os.environ.get("CI")),
                                     reason="wall-clock audio timing: too noisy on CI")
+# Hover state (underMouse) follows the real cursor: QTest.mouseMove moves it on a PC,
+# but a hosted runner's desktop has no cursor to move, so hover never starts there.
+real_pc_mouse = pytest.mark.skipif(bool(os.environ.get("CI")),
+                                   reason="needs a real cursor: hosted runners have none")
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_this_pc: the relay refuses radio 127.x "
                             "(net.NEVER_THIS_PC) as in the app")
+    config.addinivalue_line("markers", "windows: needs Windows itself (its registry, "
+                            "DLLs or processes); skipped on Linux and macOS")
+    config.addinivalue_line("markers", "fonts: loads Windows' own fonts into Qt, which "
+                            "changes every later test's text in that process: run last")
+    config.addinivalue_line("markers", "host: runs the real mic effect in its test or fuzz "
+                            "host (CI's mic-effect job builds them and runs these, one at a "
+                            "time: side by side they miss real time)")
+
+
+def pytest_collection_modifyitems(config, items):
+    """The `fonts` tests go last: a font they load stays in Qt's caches for the rest of
+    the process (taking it out again doesn't undo it), so the tests after them
+    measured other text (a tick 2 px off level, a window too tall for 800x600) and
+    failed only in some orders. Off Windows the `windows` tests are skipped.
+    `-m windows` / `-m "not windows"` picks either set on any system (on Windows,
+    `-m "not windows"` is what runs elsewhere)."""
+    items.sort(key=lambda item: item.get_closest_marker("fonts") is not None)   # stable
+    if sys.platform == "win32":
+        return
+    skip = pytest.mark.skip(reason="needs Windows")
+    for item in items:
+        if item.get_closest_marker("windows") is not None:
+            item.add_marker(skip)
 
 
 def pytest_xdist_auto_num_workers(config):
@@ -164,15 +230,64 @@ def pytest_xdist_auto_num_workers(config):
     return min(4, os.cpu_count() or 1)
 
 
+def pytest_sessionfinish(session, exitstatus):
+    """Empty the clipboard before Python exits: on the offscreen platform a QMimeData
+    still on it (a test copied a clip) crashed the process at exit, after every test
+    had passed. The real Windows platform doesn't."""
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is not None:
+        QApplication.clipboard().clear()
+
+
 @pytest.fixture(scope="session")
 def qapp():
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
-    app.setStyle("Fusion")
+    from soundboard import wheelguard
+    app.setStyle(wheelguard.AppStyle("Fusion"))   # as the app sets it (app.main)
+    wheelguard.TIP_DELAY = 0   # tests ask for tooltips at once; test_tooltip_wait checks it
+    if not app.styleSheet():   # the app's theme and font, as the window applies them:
+        from soundboard import theme   # without it a worker's first tests measured
+        from soundboard.library import Config   # text in Qt's plain font, and the
+        theme.apply(app, Config().theme)   # ones after a window in the app's
     if not hasattr(app, "_collector"):   # collects while a test spins the event loop
         from soundboard.uigc import UiCollector
-        app._collector = UiCollector(parent=app)
+        app._collector = UiCollector(parent=app, freeze=False)
     return app
+
+
+@pytest.fixture(autouse=True)
+def _limited_themes_on_offer(monkeypatch):
+    """Today is pinned inside every limited-edition theme's offer, so the tests that
+    go through every theme still find them once the real offer has ended."""
+    from soundboard import theme
+    if theme.LIMITED:
+        day = min(theme.LIMITED.values())
+        monkeypatch.setattr(theme, "_today", lambda: day)
+
+
+@pytest.fixture(autouse=True)
+def _theme_back_after():
+    """A test that switched the app's theme (Comic Sans, a highlight colour, textures)
+    puts the one before back: the theme is the whole process's, and the tests after it
+    that read it without a window of their own (theme.stylesheet(), T) drew in it."""
+    theme = sys.modules.get("soundboard.theme")
+    before = None if theme is None else (theme.current_name, theme.live_override,
+                                         theme.textures_on)
+    yield
+    theme = sys.modules.get("soundboard.theme")
+    if theme is None or before is None:
+        return
+    if (theme.current_name, theme.live_override, theme.textures_on) == before:
+        return
+    from PySide6.QtWidgets import QApplication
+    name, theme.live_override, theme.textures_on = before
+    app = QApplication.instance()
+    if app is None:
+        theme.set_current(name)
+    else:
+        theme.apply(app, name)
 
 
 @pytest.fixture(autouse=True)
@@ -180,8 +295,21 @@ def _collect_on_the_main_thread():
     """What a test left in reference cycles is collected here, on the main thread
     (automatic collection is off: see the top of this file)."""
     yield
-    from soundboard.uigc import collect_due
-    collect_due()
+    uigc.let_go()
+    uigc.collect_due()
+
+
+def said(w) -> str:
+    """What the toasts up on window ``w`` say, oldest first, one a line."""
+    from soundboard.ui import toast
+    return "\n".join(t.text() for t in toast.shown(w))
+
+
+def unsay(w):
+    """Take every toast on window ``w`` down at once."""
+    from soundboard.ui import toast
+    for t in toast.shown(w):
+        t.dismiss()
 
 
 def process_events(app, until, timeout=8.0, step=0.02):
@@ -199,7 +327,7 @@ def devices_done(win, timeout=8.0):
     """Until the window's device changes (picks, Re-scan) ran on the device thread
     and came back to the UI thread."""
     from PySide6.QtWidgets import QApplication
-    assert process_events(QApplication.instance(), lambda: not win._dev_waiting
+    assert process_events(QApplication.instance(), lambda: not win.devctl._dev_waiting
                           and not win.engine.devices.busy, timeout)
 
 
@@ -213,6 +341,17 @@ def app_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(library, "THUMBS_DIR", tmp_path / "thumbs")
     monkeypatch.setattr(library, "CONFIG_PATH", tmp_path / "config.json")
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _temp_files_in_the_tests_folder(monkeypatch, tmp_path):
+    """Downloads (ytdl's sb-ytdl-* folders), recordings and the like go in the test's
+    own folder, which pytest clears: the tests that download from a stand-in site
+    left hundreds of them in the real %TEMP%."""
+    import tempfile
+    d = tmp_path.with_name(tmp_path.name + "-temp")   # beside it: tests look inside tmp_path
+    d.mkdir(exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(d))
 
 
 @pytest.fixture(autouse=True)
@@ -232,6 +371,16 @@ def _never_touch_real_appdata(monkeypatch, tmp_path):
         m = sys.modules.get(mod)
         if m is not None and Path(m.APP_DIR).is_relative_to(real):
             monkeypatch.setattr(m, "APP_DIR", tmp_path / "guard" / "app_dir")
+    # ...and a test that first imports soundboard.app in its own body gets the real
+    # folder (the loop above ran before): applog.setup itself never takes it in a test
+    from soundboard import applog
+    real_setup = applog.setup
+
+    def setup(app_dir, *a, **k):
+        if Path(app_dir).is_relative_to(real):
+            app_dir = tmp_path / "guard" / "app_dir"
+        return real_setup(Path(app_dir), *a, **k)
+    monkeypatch.setattr(applog, "setup", setup)
 
 
 @pytest.fixture(autouse=True)
@@ -255,7 +404,7 @@ def _keep_the_test_logging():
 @pytest.fixture(autouse=True)
 def _never_touch_the_real_mic(monkeypatch, tmp_path):
     """Straight into my mic (soundboard.directmic): no test writes the real shared file
-    the mic effect reads, runs the admin step, or sees this PC's own install."""
+    the mic effect reads, runs the admin step, or sees this PC's own install or mics."""
     from soundboard import directmic
 
     def no_admin(*_a, **_k):
@@ -264,17 +413,41 @@ def _never_touch_the_real_mic(monkeypatch, tmp_path):
     monkeypatch.setattr(directmic, "ring_path", lambda: tmp_path / "guard" / "ring2.bin")
     monkeypatch.setattr(directmic, "_elevated", no_admin)
     monkeypatch.setattr(directmic, "installed_on", lambda: [])
+    monkeypatch.setattr(directmic, "capture_endpoints", lambda: [])   # nor this PC's mics
+    monkeypatch.setattr(directmic, "_mic_is_silent", lambda guid: None)   # nor listens to one
+    # nor its mic helper (soundboard.michelper): no real Program Files, task or queue
+    from soundboard import michelper
+
+    def no_task(*_a, **_k):
+        raise AssertionError("a test tried to use Windows' Task Scheduler")
+    monkeypatch.setattr(michelper, "helper_dir", lambda: tmp_path / "guard" / "Helper")
+    # "will Windows ask": known, no helper (like CI), so no check runs on a thread
+    monkeypatch.setattr(michelper, "state",
+                        michelper.HelperState({True: False, False: False}, "test"))
+    monkeypatch.setattr(michelper, "queue_dir", lambda: tmp_path / "guard" / "MicHelper")
+    monkeypatch.setattr(michelper, "_schtasks", no_task)
     directmic.forget_status()
+
+
+@pytest.fixture(autouse=True)
+def _never_watch_the_real_front_window(monkeypatch):
+    """No test looks at this PC's window in front for games run as admin
+    (soundboard.adminfront): a full-screen admin program here would put a notice in it.
+    tests/test_adminfront.py drives the check with fakes."""
+    from soundboard import adminfront
+    monkeypatch.setattr(adminfront.Watcher, "start", lambda self: False)
 
 
 @pytest.fixture(autouse=True)
 def _never_read_the_real_discord(monkeypatch, tmp_path):
     """Discord's voice settings (soundboard.discordcfg) come from an empty folder: the
     developer's own Discord must not put a banner in a test or a screenshot. Tests
-    write a fake store under discordcfg._appdata() when they need one."""
-    from soundboard import discordcfg
+    write a fake store under discordcfg._appdata() when they need one. Nor is it ever
+    written to (discordtalk), and no Discord helper process is started."""
+    from soundboard import discordcfg, discordtalk
     root = tmp_path / "guard" / "discord-appdata"
     monkeypatch.setattr(discordcfg, "_appdata", lambda: root)
+    monkeypatch.setattr(discordtalk, "start_helper", lambda *a, **k: False)
 
 
 @pytest.fixture(autouse=True)
@@ -291,6 +464,16 @@ def _not_a_dev_pc(monkeypatch):
     """The developer's PCs set ONIONBOARD_NO_STATS (no usage count from them): the
     tests run as on anyone's PC, so the usage count tests see it sent."""
     monkeypatch.delenv("ONIONBOARD_NO_STATS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _never_count_for_real(monkeypatch):
+    """No test ever reaches the real GoatCounter: the usage count (and the problem
+    events riding on it) would land in the project's real stats. Tests that send one
+    point usage.ENDPOINT at their own stand-in server; anything else that slips
+    through (a test faking sys.frozen that builds a window) hits a closed local port."""
+    from soundboard import usage
+    monkeypatch.setattr(usage, "ENDPOINT", f"http://127.0.0.1:{closed_port()}/api/v0/count")
 
 
 @pytest.fixture(autouse=True)
@@ -514,7 +697,7 @@ def _no_windows_speech(request, monkeypatch):
 # still handing it something, it crashed the test worker a few tests later (access
 # violation / abort, about 1 run in 100). (module, class, method that stops it)
 _STOP_AFTER_TEST = (("soundboard.radio", "RadioPlayer", "shutdown"),
-                    ("soundboard.ui.appspanel", "_Lister", "stop"))
+                    ("soundboard.ui.approw", "_Lister", "stop"))
 
 
 @pytest.fixture(autouse=True)
@@ -539,6 +722,27 @@ def _stop_what_tests_left_running(monkeypatch):
                 getattr(obj, stop)()
             except RuntimeError:   # its C++ side is already gone (its tab was freed)
                 pass
+
+
+@pytest.fixture(autouse=True)
+def _let_go_of_the_mouse():
+    """Release any mouse button a test left held. QTest keeps the buttons it pressed
+    for the whole process (Qt 6's mouseDClick ends on a press), and with one held
+    every later test's mouseMove is a drag: no widget gets entered or hovered."""
+    yield
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QWidget
+    app = QApplication.instance()
+    if app is None or app.mouseButtons() == Qt.NoButton:
+        return
+    from PySide6.QtTest import QTest
+    spot = QWidget()
+    spot.show()
+    for button in (Qt.LeftButton, Qt.RightButton, Qt.MiddleButton):
+        if app.mouseButtons() & button:
+            QTest.mouseRelease(spot, button)
+    spot.close()
+    spot.deleteLater()
 
 
 @pytest.fixture(autouse=True)
@@ -567,6 +771,41 @@ def _free_test_windows():
             except RuntimeError:   # already gone on the C++ side
                 pass
     app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def _ffmpeg_works(monkeypatch):
+    """The FFmpeg check (start-up and Settings' FFmpeg row) never runs the PC's real
+    ffmpeg: it works, version 7.1. And no test ever runs the real winget or downloads
+    FFmpeg: both steps of ffmpegget.fix fail at once unless a test fakes them. Tests of
+    a missing or broken one patch ``ffmpegget.check`` / ``ffmpegget._check`` themselves."""
+    from soundboard import ffmpegget
+    works = ffmpegget.Health(ffmpegget.OK, "7.1", "ffmpeg.exe")
+
+    def check():
+        monkeypatch.setattr(ffmpegget, "_last", works)
+        return works
+
+    def no(*a, **k):
+        raise ffmpegget.GetError("(tests never install or download FFmpeg)")
+    monkeypatch.setattr(ffmpegget, "_last", None)
+    monkeypatch.setattr(ffmpegget, "_early", None)
+    monkeypatch.setattr(ffmpegget, "_has_winget", True)
+    monkeypatch.setattr(ffmpegget, "check", check)
+    monkeypatch.setattr(ffmpegget, "_with_winget", no)
+    monkeypatch.setattr(ffmpegget, "_own_copy", no)
+    monkeypatch.setattr(ffmpegget, "_winget", no)
+    monkeypatch.setattr(ffmpegget, "_download_once", no)
+
+
+@pytest.fixture(autouse=True)
+def _no_tab_tours(monkeypatch, request):
+    """A tab's first-visit how-to (ui/tabtours.py) dims the window and holds its clicks:
+    only the tests that set TAB_TOURS = True in their module get them."""
+    if getattr(request.module, "TAB_TOURS", False):
+        return
+    from soundboard.ui import tabtours
+    monkeypatch.setattr(tabtours, "maybe_start", lambda win: None)
 
 
 from platform_hooks import *  # noqa: E402,F401,F403 - Windows-only tests, Linux guards

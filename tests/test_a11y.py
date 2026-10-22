@@ -78,3 +78,73 @@ def test_a_focus_change_in_a_tab_goes_over_only_that_tab(qapp):
     assert btns[1].accessibleName() == "" and outside.accessibleName() == ""
     a11y.label_tree(outside)
     assert btns[1].accessibleName() == "Tab 1 button" and outside.accessibleName() == "Outside"
+
+
+def test_every_tab_stop_on_the_main_pages_has_a_name(window):
+    """A screen reader says each Tab stop's name; a bare one is only "scroll area" or
+    "tab bar". Scroll areas whose controls are stops of their own aren't stops."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel
+    buddied = {id(lab.buddy()) for lab in window.findChildren(QLabel) if lab.buddy()}
+
+    def said(w):
+        text = w.text() if isinstance(w, (QAbstractButton, QLineEdit)) else ""
+        return bool(w.accessibleName() or a11y.has_words(text) or id(w) in buddied)
+
+    for page in (window.sounds_page, window.apps, window.voice, window.setup_page):
+        window.tabs.setCurrentWidget(page)
+        a11y.label_tree(window, force=True)
+        stops, w = [], window.nextInFocusChain()
+        while w is not window:
+            if ((w.focusPolicy() & Qt.FocusPolicy.TabFocus) == Qt.FocusPolicy.TabFocus
+                    and w.isEnabled() and w.isVisibleTo(window)):
+                stops.append(w)
+            w = w.nextInFocusChain()
+        assert stops
+        assert [w for w in stops if not said(w)] == [], type(page).__name__
+        assert not [w for w in stops if isinstance(w, QAbstractScrollArea)]
+    assert window.catctl.cat_tabs.accessibleName() == "Categories"
+    assert window._pad_scroll.accessibleName() == "Your sounds"
+
+
+def test_the_sounds_page_and_the_hear_switch_have_names(window, qapp):
+    """The Sounds page takes the focus when switched to (its Ctrl+V), and a narrow
+    window blanks the Hear what they hear switch's words: both still have a name."""
+    assert window.sounds_page.accessibleName() == "Sounds"
+    b = window.btn_check
+    b.setText("")   # what a narrow window does
+    assert b.accessibleName() == "Hear what they hear"
+    b.setChecked(True)
+    qapp.processEvents()
+    assert b.accessibleName() == "Stop hearing it"
+    b.setChecked(False)
+    qapp.processEvents()
+    assert b.accessibleName() == "Hear what they hear"
+
+
+def test_every_tab_stop_in_settings_has_a_name(window):
+    """The same on every Settings page: a drop-down with only a label beside it was read
+    as a bare "combo box" (Audio buffering, the device boxes, quality, the overlay's)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel
+    window.resize(1180, 760)
+    window.show()
+    window.setctl.open_settings("general")
+    dlg = window.setctl._settings_dlg
+    missing = {}
+    for key in [k for k in dlg._page_keys if k != dlg.ADVANCED]:
+        dlg.show_page(key)
+        a11y.label_tree(window, force=True)
+        buddied = {id(lab.buddy()) for lab in window.findChildren(QLabel) if lab.buddy()}
+        w = window.nextInFocusChain()
+        while w is not window:
+            if ((w.focusPolicy() & Qt.FocusPolicy.TabFocus) == Qt.FocusPolicy.TabFocus
+                    and w.isEnabled() and w.isVisibleTo(window)
+                    and not isinstance(w, QAbstractScrollArea)):
+                text = w.text() if isinstance(w, (QAbstractButton, QLineEdit)) else ""
+                if not (w.accessibleName() or a11y.has_words(text) or id(w) in buddied):
+                    shown = getattr(w, "currentText", lambda: "")()
+                    missing.setdefault(key, []).append(f"{type(w).__name__} {shown!r}")
+            w = w.nextInFocusChain()
+    window.setctl.close_settings()
+    assert missing == {}

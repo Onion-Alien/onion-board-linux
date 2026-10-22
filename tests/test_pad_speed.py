@@ -6,7 +6,7 @@ import threading
 import time
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 
@@ -36,6 +36,84 @@ def grid_of(n, width=100):
 
 
 # ---------------------------------------------------------------------- the grid
+
+@pytest.mark.parametrize("width", [400, 800, 1180])
+def test_empty_board_drop_box_matches_populated_board(qapp, width):
+    grid = grid_of(0)
+    grid.resize(width, 600)
+    grid.show()
+    qapp.processEvents()
+    try:
+        empty = grid.drop_area()
+        bunny = grid.bun.geometry().translated(grid.empty.pos())
+        instructions = grid.empty_text.geometry().translated(grid.empty.pos())
+        assert empty.top() > bunny.bottom()
+        assert empty.top() == instructions.top()
+        assert empty.height() == instructions.height()
+        grid.set_pads([Pad(SoundMeta(id="first", name="First sound", file=""), 100)])
+        qapp.processEvents()
+        assert grid.drop_area().size() == empty.size()
+        grid.pads[0].setProperty("filtered", True)
+        grid.relayout(force=True)
+        assert grid.drop_area() is None
+        assert grid.empty_text.text() == grid.NO_MATCH
+        grid.set_pads([])
+        qapp.processEvents()
+        assert grid.drop_area() == empty
+    finally:
+        grid.close()
+
+
+@pytest.mark.parametrize("change", ["grow", "shrink", "filter", "add", "reorder"])
+def test_resizing_cards_repaints_the_entire_drop_hint(qapp, change):
+    """The old dashed box must disappear in the same frame as the cards move."""
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtGui import QRegion
+
+    grid = grid_of(6)
+    grid.show()
+    qapp.processEvents()
+    old = grid.drop_area().toAlignedRect()
+    painted = QRegion()
+
+    class Watch(QObject):
+        def eventFilter(self, obj, event):
+            nonlocal painted
+            if event.type() == QEvent.Paint:
+                painted |= event.region()
+            return False
+
+    watch = Watch()
+    grid.installEventFilter(watch)
+    try:
+        if change == "grow":
+            grid.set_pad_width(105)  # four columns become three; both rows get taller
+        elif change == "shrink":
+            grid.set_pad_width(80)   # all six cards now fit in two shorter rows
+        elif change == "filter":
+            for pad in grid.pads[3:]:
+                pad.setProperty("filtered", True)
+            grid.relayout(force=True)
+        elif change == "add":
+            grid.set_pads(grid.pads + [
+                Pad(SoundMeta(id=f"new{i}", name="New sound", file=""), 100)
+                for i in range(3)])
+        else:
+            grid.set_pads(grid.pads[1:] + grid.pads[:1])
+        new = grid.drop_area().toAlignedRect()
+        qapp.processEvents()
+        background = QRegion(old.united(new))
+        for pad in grid.pads:
+            if not pad.isHidden():
+                background -= QRegion(pad.geometry())
+        assert (background - painted).isEmpty()
+        shown = [p for p in grid.pads if not p.isHidden()]
+        assert all(not new.intersects(p.geometry()) for p in shown)
+        assert all(not a.geometry().intersects(b.geometry())
+                   for i, a in enumerate(shown) for b in shown[i + 1:])
+    finally:
+        grid.close()
+
 
 def test_regrid_adds_pads_with_the_layout_switched_off(qapp):
     """Each pad shown into a live grid laid the whole grid out again: clearing a
@@ -67,10 +145,11 @@ def test_a_new_pad_size_with_the_same_columns_only_resizes(qapp):
     added = []
     real = grid.grid.addWidget
     grid.grid.addWidget = lambda *a: (added.append(a), real(*a))
-    grid.set_pad_width(95)
+    grid.resize(grid.width() - 8, 600)   # a little narrower: still four a row,
+    grid.relayout()                      # stretched to the edge
     assert added == [] and grid.grid.isEnabled()
     a, b, c = grid.pads[0], grid.pads[1], grid.pads[4]
-    assert a.width() == 95 and b.geometry().left() == a.geometry().right() + 1 + 10
+    assert a.width() == 100 and b.geometry().left() == a.geometry().right() + 1 + 10
     assert c.geometry().top() == a.geometry().bottom() + 1 + 10
     grid.pads[2].setProperty("filtered", True)   # another set shown: the ones after
     grid.relayout(force=True)                    # it move up, the first two stay put
@@ -147,6 +226,61 @@ def test_the_grid_is_opaque_in_the_page_colour(qapp):
             assert img.pixelColor(4 + 100 + 5, 30) == QColor(theme.T["bg"])
     finally:
         theme.apply(qapp, old)
+
+
+def test_window_background_is_solid_and_near_the_page_colour(qapp):
+    """Every theme keeps an opaque background for smooth scrolling: Plain a subtle one
+    near the page colour, Textured (a new install's default) its accent glow over it."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QPainter
+    from soundboard import theme
+    old = theme.current_name
+    try:
+        for name in theme.THEMES:
+            theme.set_current(name)
+            bg = QColor(theme.T["bg"])
+            for textured in (False, True):
+                img = QImage(200, 300, QImage.Format_ARGB32)
+                img.fill(Qt.transparent)
+                p = QPainter(img)
+                theme.paint_window_bg(p, QRect(0, 0, 200, 300), QPointF(-50, -100), 1400, 900,
+                                      textured=textured)
+                p.end()
+                for x, y in ((0, 0), (199, 150), (100, 299)):
+                    c = img.pixelColor(x, y)
+                    assert c.alpha() == 255
+                    if not textured:
+                        assert max(abs(c.red() - bg.red()), abs(c.green() - bg.green()),
+                                   abs(c.blue() - bg.blue())) < 12
+    finally:
+        theme.set_current(old)
+
+
+def test_window_background_never_touches_the_disk(qapp, monkeypatch):
+    """The grid paints the window's background on every paint: it used to build all of
+    polish_tokens, whose texture file was checked on disk, and a slow disk froze the
+    window mid-paint for seconds."""
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QPainter
+    from soundboard import theme
+
+    def no_disk(*_a, **_k):
+        raise AssertionError("painting asked the disk")
+    monkeypatch.setattr(theme, "tempfile", SimpleNamespace(gettempdir=no_disk))
+    old = theme.current_name
+    try:
+        for name in ("Light", "Dark"):
+            theme.set_current(name)
+            img = QImage(50, 50, QImage.Format_ARGB32)
+            p = QPainter(img)
+            try:
+                theme.paint_window_bg(p, QRect(0, 0, 50, 50), QPointF(0, 0), 400, 300)
+            finally:
+                p.end()
+    finally:
+        theme.set_current(old)
 
 
 # ---------------------------------------------------------------------- pictures
@@ -258,6 +392,33 @@ def test_pad_picture_is_read_off_the_ui_thread(qapp, tmp_path, monkeypatch):
     thumbs.forget(m.image)
 
 
+def test_a_resized_pad_keeps_its_picture_while_its_file_is_read(qapp, tmp_path,
+                                                                monkeypatch):
+    """A resize needs every pad's file again for the new size, more than the cache
+    holds: the pads read again painted their plain card until it was in, so the
+    cards flickered across the board on each step of a resize. The last size of the
+    picture shows, stretched, until then."""
+    monkeypatch.setattr(thumbs, "LOAD_ASYNC", True, raising=False)
+    m = SoundMeta(id="p", name="Boom", file="f", duration=1.0,
+                  image=make_image(tmp_path / "a.png"))
+    pad = Pad(m, 150)
+    pad.state = "ready"
+    pad.grab()
+    assert process_events(qapp, lambda: not thumbs.loading(m.image), 3)
+    pad.grab()   # its picture at this size
+    thumbs._bytes -= thumbs._size(thumbs._pixmaps.pop(m.image))   # the file let go
+    gate, real = threading.Event(), thumbs.QImage
+    monkeypatch.setattr(thumbs, "QImage", lambda *a: (gate.wait(3), real(*a))[1])
+    pad.setFixedSize(180, widgets.pad_height(180))
+    img = pad.grab().toImage()
+    assert thumbs.loading(m.image)
+    mid = img.pixelColor(img.width() // 2, img.height() // 3)
+    assert mid.blue() > mid.red() + 40                  # the picture, not the plain card
+    gate.set()
+    assert process_events(qapp, lambda: not thumbs.loading(m.image), 3)
+    thumbs.forget(m.image)
+
+
 def test_a_picture_forgotten_while_read_is_not_cached(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(thumbs, "LOAD_ASYNC", True, raising=False)
     path = make_image(tmp_path / "a.png")
@@ -299,16 +460,16 @@ def test_pad_colours_follow_the_theme(qapp, monkeypatch):
 
 def test_typing_in_search_filters_once_it_pauses(qapp, window):  # noqa: F811
     calls = []
-    real = window.apply_filter
-    window.apply_filter = lambda t, lazy=False: (calls.append(t), real(t, lazy))
+    real = window.searchctl.apply_filter
+    window.searchctl.apply_filter = lambda t, lazy=False: (calls.append(t), real(t, lazy))
     QTest.keyClicks(window.search, "boom")
     assert calls == [] and not window.pads["s1"].property("filtered")
     assert process_events(qapp, lambda: calls, 3)
     assert calls == ["boom"] and window.pads["s1"].property("filtered")
     QTest.keyClick(window.search, Qt.Key_Backspace)
-    window.flush_search()          # Enter / Search don't wait for it
+    window.searchctl.flush_search()          # Enter / Search don't wait for it
     assert calls == ["boom", "boo"] and not window._search_wait.isActive()
-    window.flush_search()          # nothing waiting: nothing to do
+    window.searchctl.flush_search()          # nothing waiting: nothing to do
     window.search.setText("")      # set by the app (not typed): filters at once
     assert calls[-1] == "" and not window.pads["s1"].property("filtered")
 
@@ -329,7 +490,7 @@ def test_dragging_a_pad_to_a_new_place_lays_the_grid_out_once(window, monkeypatc
     calls = []
     real = window.grid.relayout
     monkeypatch.setattr(window.grid, "relayout", lambda **k: (calls.append(k), real(**k)))
-    window.on_reorder("s1", 0)
+    window.soundctl.on_reorder("s1", 0)
     assert len(calls) == 1
     assert [p.meta.id for p in window.grid.pads] == ["s1", "s0"]
     at = window.grid.grid.getItemPosition

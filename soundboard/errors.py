@@ -12,7 +12,9 @@ sentence to show, the original message (personal paths scrubbed) for a report, a
 whether it's worth reporting — things the user can't fix themselves, like a
 downloader hiccup or a bug, as opposed to a private video or a full disk.
 `report_url()` / `report_link()` / `warn()` offer such a problem as a pre-filled
-issue on this app's own GitHub; nothing is ever sent by the app itself.
+issue on this app's own GitHub; the app sends nothing itself, though a reportable one
+that `warn` / `html` shows is also counted for the anonymous usage count
+(`usage.warned`: its type and the deepest line of our own code only, never a message).
 """
 from __future__ import annotations
 
@@ -85,6 +87,13 @@ def _scrub(text: str) -> str:
 
 # -- known messages --------------------------------------------------------------
 
+def site_side() -> tuple[str, ...]:
+    """The words for a site that's down or turning requests away: waiting fixes it,
+    closing and opening Onion Board doesn't (the red card leaves that advice out)."""
+    return (_("The site is having trouble right now. Try again later."),
+            _("The site is turning down too many requests. Try again in a few minutes."))
+
+
 # (pattern on the cleaned message, plain words). First match wins. Functions, not
 # tables: this module is imported before the language is picked (app.main), so the
 # words are translated when they're used.
@@ -103,17 +112,19 @@ def _downloader() -> list[tuple[str, str]]:
         (r"copyright", _("That video was taken down over a copyright claim.")),
         (r"not available in your country|geo.?restrict|in your (?:country|region|location)",
          _("That video is blocked in your country.")),
-        (r"video unavailable|not available|has been removed|no longer available|"
+        (r"video (?:is )?unavailable|not available|has been removed|no longer available|"
          r"account .* terminated|does not exist", _("That video isn't available any more.")),
         (r"requested format is not available|no video formats|no formats found",
          _("There's no sound to download at that link.")),
-        (r"unsupported url", _("That link isn't from a site sounds can be added from.")),
+        (r"unsupported url", _("That page has no sound Onion Board can add.")),
         (r"http error 404|not found", _("Nothing was found at that link (404).")),
         (r"http error 429|too many requests",
          _("The site is turning down too many requests. Try again in a few minutes.")),
         (r"http error 403|forbidden", _("The site refused the download (403).")),
         (r"http error 5\d\d", _("The site is having trouble right now. Try again later.")),
         (r"timed? ?out", _("The connection timed out. Check your internet and try again.")),
+        (r"downloaded \d+ bytes, expected \d+ bytes|incomplete ?read",
+         _("The download was cut off before the end. Try again.")),
         (r"getaddrinfo|name resolution|unable to download webpage|connection (?:refused|reset|"
          r"aborted)|network is unreachable|no route to host|urlopen error",
          _("Couldn't reach the site. Check your internet connection.")),
@@ -155,6 +166,9 @@ def _winerr(code: int) -> str:
              "blocked it)."),
         112: _("The disk is full."),
         206: _("The file's path is too long."),
+        448: _("Windows won't follow a folder link (a junction or a drive mounted as a "
+               "folder) on the way to that file. Copy the file to a normal folder and "
+               "try again."),
         1223: _("It was cancelled."),
         1392: _("The file is damaged and can't be read."),
         10054: _("The connection was dropped."),
@@ -202,6 +216,13 @@ def _os_error(e: OSError) -> str:
         return _winerr(11001)
     if isinstance(e, TimeoutError):
         return _winerr(10060)
+    if getattr(e, "winerror", None) == 448 and e.filename:
+        from soundboard import winpath
+        if (link := winpath.first_link(e.filename)) is not None:
+            return _("Windows won't follow the folder link “{link}” (it points to "
+                     "“{target}”). Copy the file to a normal folder (like Desktop) and try "
+                     "again, or make that folder a real folder instead of a link.",
+                     link=link[0], target=link[1])
     words = _winerr(getattr(e, "winerror", None) or 0) or _errno(e.errno or 0)
     if words:
         return words
@@ -264,13 +285,15 @@ def _describe(e: BaseException | str | None, downloader: bool) -> Problem:
             return Problem(words, detail)
         return Problem(_("The downloader ran into a problem: {error}", error=_short(cleaned))
                        if cleaned else _("The downloader ran into a problem."), detail, True)
+    # a device first: PortAudio's "Error opening OutputStream: ..." starts like
+    # libsndfile's "Error opening 'x.mp3': ...", and isn't about a sound file
+    if mod.startswith("sounddevice") or "PaErrorCode" in raw:
+        words = _match(_audio_device(), cleaned)
+        return Problem(words or _("The audio device reported a problem."), detail, not words)
     if mod.startswith("soundfile") or "libsndfile" in raw or raw.startswith("Error opening"):
         return Problem(_match(_audio_file(), cleaned)
                        or _("It isn't a sound file that can be read, or it's damaged."),
                        detail)
-    if mod.startswith("sounddevice") or "PaErrorCode" in raw:
-        words = _match(_audio_device(), cleaned)
-        return Problem(words or _("The audio device reported a problem."), detail, not words)
     import json
     import urllib.error
     import zipfile
@@ -346,7 +369,21 @@ def html(e: BaseException | str | None, before: str = "", where: str = "") -> st
     """Rich text for a label: `before` + the plain words, escaped, + a report link."""
     import html as _html
     p = describe(e)
+    _count(p, e)
     return _html.escape(f"{before}{p.text}") + report_link(p, where)
+
+
+def _count(p: Problem, e) -> None:
+    """A reportable problem the app handled itself (warn / html): tell the usage count
+    it happened (usage.warned), so a bug the user can carry on past still shows up.
+    Type and place only, never the message. Counting never breaks a warning."""
+    if not p.reportable:
+        return
+    try:
+        from soundboard import usage
+        usage.warned(e)
+    except Exception:  # noqa: BLE001 - counting must never raise in a warning
+        log.debug("couldn't count the problem", exc_info=True)
 
 
 def linkify(label) -> None:
@@ -360,23 +397,18 @@ def linkify(label) -> None:
 
 def warn(parent, title: str, e: BaseException | str | None, before: str = "",
          after: str = "", where: str = "") -> None:
-    """A warning box with the plain words; a reportable problem gets a *Report it*
-    button that opens the pre-filled issue in the browser."""
+    """An error toast (ui/toast.py) with the plain words, on ``parent``'s window; a
+    problem in the app gets a *Report it* button that opens the pre-filled issue in the
+    browser."""
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QDesktopServices
-    from PySide6.QtWidgets import QMessageBox
+
+    from soundboard.ui import busy, toast
     p = describe(e)
-    text = f"{before}{p.text}{after}"
-    if not p.reportable:
-        QMessageBox.warning(parent, title, text)
-        return
-    box = QMessageBox(QMessageBox.Icon.Warning, title,
-                      text + "\n\n" + _(
-                          "This looks like a problem in Onion Board. Reporting it opens a "
-                          "page on our GitHub with the details filled in; you choose what "
-                          "to send."), QMessageBox.StandardButton.NoButton, parent)
-    report = box.addButton(_("Report it"), QMessageBox.ButtonRole.HelpRole)
-    box.addButton(QMessageBox.StandardButton.Close)
-    box.exec()
-    if box.clickedButton() is report:
-        QDesktopServices.openUrl(QUrl(report_url(p, where or title)))
+    _count(p, e)
+    action = None
+    if p.reportable:
+        url = report_url(p, where or title)
+        action = (_("Report it"), lambda: QDesktopServices.openUrl(QUrl(url)))
+    busy.toast(parent, toast.titled(title, f"{before}{p.text}{after}"), "error",
+               action=action)

@@ -1,19 +1,22 @@
 """Builds the real MainWindow on Qt's offscreen platform (no window appears, no
 audio device is opened, no global hotkey is registered) and exercises the UI
 plumbing: pad syncing, the metadata index, the mic-check pulse, the wheel guard."""
+import time
+
 import numpy as np
 import pytest
 import soundfile as sf
+from conftest import said, unsay
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
-from PySide6.QtWidgets import QApplication, QScrollArea, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QSlider, QVBoxLayout, QWidget
 
-from soundboard import engine
-from soundboard import library
-from soundboard.ui import mainwindow as main
-from soundboard import winkeys
+from soundboard import __version__, engine, library, winkeys
 from soundboard.library import SR, Config, SoundMeta
+from soundboard.ui import mainwindow as main
+from soundboard.ui import windowbuild
 from soundboard.ui.livedot import is_tab_live
+from soundboard.ui.tabcontrol import TABS
 from soundboard.wheelguard import no_wheel
 
 
@@ -29,17 +32,18 @@ def window(qapp, app_dir, monkeypatch):
         t = np.arange(SR // 10) / SR
         sf.write(p, np.stack([np.sin(2 * np.pi * 440 * t)] * 2, 1) * 0.3, SR)
         sounds.append(SoundMeta(id=f"s{i}", name=name, file=str(p)))
-    Config(sounds=sounds, mic_first=True).save()   # (on the cable)
+    # (on the cable; this version ran last: no update restore point in every test)
+    Config(sounds=sounds, mic_first=True, stats_version=__version__).save()
     w = main.MainWindow()
     # the loader thread writes the cache and prunes orphans: it must finish while the
     # temp paths are still patched in, never after the fixture is torn down
-    w._load_thread.join(15)
-    assert not w._load_thread.is_alive()
+    w.soundctl._load_thread.join(15)
+    assert not w.soundctl._load_thread.is_alive()
     w.load_triggers()   # now, not on its timer in the middle of a test
     yield w
     w.close()
-    w._load_thread.join(15)   # a test may have started another load (e.g. Undo) just now
-    assert not w._load_thread.is_alive()
+    w.soundctl._load_thread.join(15)   # a test may have started another load (e.g. Undo) just now
+    assert not w.soundctl._load_thread.is_alive()
     # a closed top-level window isn't freed by Qt; left alive, every later test's
     # theme / stylesheet change restyles all of them and the suite crawls
     from PySide6.QtCore import QEvent
@@ -48,8 +52,10 @@ def window(qapp, app_dir, monkeypatch):
 
 
 def test_triggers_timer_during_start_up(qapp, app_dir, monkeypatch):
-    """The splash pumps events while the window is built: the load_triggers timer can
-    run before __init__ ends, and threw AttributeError (_shut_down) when it did."""
+    """The splash pumps events while the window is built: a timer can run before
+    __init__ ends (load_triggers' once threw AttributeError, _shut_down). So can the
+    Discord check's answer on a slow start (_setup_app, CI 2026-10-11): it comes in at
+    every pump here. Onion Watch loads during the build, behind the loading screen."""
     import sys
     import time
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
@@ -60,22 +66,50 @@ def test_triggers_timer_during_start_up(qapp, app_dir, monkeypatch):
     calls = []
     real = main.MainWindow.load_triggers
     monkeypatch.setattr(main.MainWindow, "load_triggers",
-                        lambda self, now=True: (calls.append(now), real(self, now)))
+                        lambda self: (calls.append(self), real(self)))
+
+    building = []
+    from soundboard.ui.windowbuild import WindowBuilder
+    real_build = WindowBuilder._build_ui
+    monkeypatch.setattr(WindowBuilder, "_build_ui",
+                        lambda self: (building.append(self.mw), real_build(self))[1])
 
     def slow_pump():   # a slow start with the splash up
-        time.sleep(main.TRIGGERS_LOAD_MS / 1000 + 0.03)
+        time.sleep(0.08)
+        for w in building:   # Discord isn't running: what its check says then
+            w.bridge.discord.emit(([], None))
         qapp.processEvents()
     monkeypatch.setattr(main.splash, "pump", slow_pump)
     Config(sounds=[]).save()
     w = main.MainWindow()
     try:
         assert calls and not errors
+        assert not w.triggers.pending   # loaded while the window was built
     finally:
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         w.close()
         from PySide6.QtCore import QEvent
         w.deleteLater()
         qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_deleting_the_window_with_the_download_bar_up(qapp, app_dir, monkeypatch):
+    """Quitting mid-download: the download bar hides while the window is deleted, after
+    the window's C++ side is gone. Fitting the window for it then raised RuntimeError
+    and the crash reporter came up (the autouse guard fails the test on that)."""
+    from PySide6.QtCore import QEvent
+    for name in ("set_main_device", "set_mon_device", "set_mic_device"):
+        monkeypatch.setattr(engine.Engine, name, lambda self, n, _k=name: None)
+    monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)
+    Config(sounds=[], mic_first=True, stats_version=__version__).save()
+    w = main.MainWindow()
+    w.soundctl._load_thread.join(15)
+    w.show()
+    w.download_bar.show()
+    qapp.processEvents()
+    assert w.download_bar.isVisible()
+    w.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 def test_window_builds_with_pads_and_index(window):
@@ -98,7 +132,7 @@ def test_rebuild_keeps_existing_pad_widgets(window):
 
 def test_reorder_moves_without_recreating(window):
     old = dict(window.pads)
-    window.on_reorder("s1", 0)
+    window.soundctl.on_reorder("s1", 0)
     assert [m.id for m in window.cfg.sounds] == ["s1", "s0"]
     assert window.pads["s1"] is old["s1"]
     assert [p.meta.id for p in window.grid.pads] == ["s1", "s0"]
@@ -117,7 +151,7 @@ def test_mic_check_pulse_runs_only_while_on(window):
 
 def test_tick_runs_without_devices(window):
     for _ in range(31):        # crosses the once-a-second watchdog branch
-        window.tick()
+        window.tickctl.tick()
 
 
 def wheel(widget):
@@ -154,11 +188,13 @@ def test_window_uses_only_the_temp_config(window, app_dir):
 
 def test_overlapping_sounds_each_get_a_stop_chip(window, monkeypatch):
     stopped = []
+    window.playctl._update_chips({})
+    assert window.playing_row.isHidden() and not window._chips   # nothing playing
     monkeypatch.setattr(window.engine, "stop", stopped.append)
-    window._update_chips({"s0": (0.2, False)})
-    assert window.playing_row.isHidden() and not window._chips   # one sound: no chips
-    window.select("s1")
-    window._update_chips({"s0": (0.2, False), "s1": (0.1, False)})
+    window.playctl._update_chips({"s0": (0.2, False)})
+    assert not window.playing_row.isHidden() and set(window._chips) == {"s0"}  # one: a chip
+    window.playctl.select("s1")
+    window.playctl._update_chips({"s0": (0.2, False), "s1": (0.1, False)})
     assert not window.playing_row.isHidden() and set(window._chips) == {"s0", "s1"}
     name, stop = window._chips["s0"].findChildren(main.QPushButton)
     name.click()                        # takes s0 into the player, no restart
@@ -172,33 +208,58 @@ def test_a_web_search_sound_gets_a_chip_and_the_player_follows_it(window, monkey
     the search's sound was in no chip and the player stayed on the stopped pad, so
     only Stop all could reach it."""
     import numpy as np
+
     from soundboard.ui.linkbar import PLAY_ID
     live = {"s0": (0.2, False)}
     monkeypatch.setattr(window.engine, "playing", lambda: dict(live))
     monkeypatch.setattr(window.engine, "stop", lambda sid: live.pop(sid, None))
-    window.on_link_played("Search hit", np.zeros(4800, np.int16), 1.0)
+    window.searchctl.on_link_played("Search hit", np.zeros(4800, np.int16), 1.0)
     live[PLAY_ID] = (0.1, False)
     assert window.current == PLAY_ID
-    window._update_chips(live)
+    window.playctl._update_chips(live)
     assert not window.playing_row.isHidden() and set(window._chips) == {"s0", PLAY_ID}
-    window.select("s0")       # back on the board: pick the pad, stop it
-    window.stop_current()
+    window.playctl.select("s0")       # back on the board: pick the pad, stop it
+    window.playctl.stop_current()
     assert window.current == PLAY_ID   # the player moved to what's still playing
-    window._update_chips(live)
-    assert window.playing_row.isHidden()   # one sound, and the player shows it
-    window.select("s1")       # another pad picked while it plays: its chip stays
-    window._update_chips(live)
+    window.playctl._update_chips(live)
+    # one sound left, the player shows it: its chip stays (the row going made it
+    # look like ■ had stopped both)
     assert not window.playing_row.isHidden() and set(window._chips) == {PLAY_ID}
+    window.playctl.select("s1")       # another pad picked while it plays: its chip stays
+    window.playctl._update_chips(live)
+    assert not window.playing_row.isHidden() and set(window._chips) == {PLAY_ID}
+
+
+def test_a_stopped_web_song_leaves_the_player(window, monkeypatch):
+    """A web search's song played, then another site picked: its card went, ■ only
+    stopped it and its name stayed in the player bar for good."""
+    import numpy as np
+
+    from soundboard.ui.linkbar import PLAY_ID
+    live = {}
+    monkeypatch.setattr(window.engine, "playing", lambda: dict(live))
+    monkeypatch.setattr(window.engine, "stop", lambda sid: live.pop(sid, None))
+    window.searchctl.on_link_played("Trap Queen", np.zeros(4800, np.int16), 1.0)
+    live[PLAY_ID] = (0.1, False)
+    window.searchctl._on_site_picked("soundcloud")   # still playing: the player keeps it
+    assert window.current == PLAY_ID
+    window.playctl.stop_current()
+    assert window.current is None and window.meta(PLAY_ID) is None
+    assert window.np_name.text() == "Pick a sound"
+    # over by itself, then another site picked: it goes too
+    window.searchctl.on_link_played("Trap Queen", np.zeros(4800, np.int16), 1.0)
+    window.searchctl._on_site_picked("youtube")
+    assert window.current is None and window.meta(PLAY_ID) is None
 
 
 def test_now_playing_label_lines_up_with_its_chips(window, qapp):
     """The row's "Now playing" label sat at the chips' top edge, higher than them."""
     window.show()
     window.tabs.setCurrentWidget(window.sounds_page)
-    window.select("s1")
-    window._update_chips({"s0": (0.2, False), "s1": (0.1, False)})
+    window.playctl.select("s1")
+    window.playctl._update_chips({"s0": (0.2, False), "s1": (0.1, False)})
     qapp.processEvents()
-    lbl = next(w for w in window.playing_row.findChildren(main.QLabel)
+    lbl = next(w for w in window.playing_row.findChildren(QLabel)
                if w.text() == "Now playing")
     for chip in window._chips.values():
         assert abs(lbl.geometry().center().y() - chip.geometry().center().y()) <= 1
@@ -226,7 +287,7 @@ def test_seek_bar_starts_right_after_a_short_name(window, qapp):
 
 def test_no_pad_hint_line_under_the_player(window):
     window.tabs.setCurrentWidget(window.sounds_page)
-    assert "click to play" not in window.status.text()
+    assert "click to play" not in said(window)
 
 
 def test_sounds_only_toggle_leaves_the_mic_open(window, monkeypatch):
@@ -241,24 +302,78 @@ def test_sounds_only_toggle_leaves_the_mic_open(window, monkeypatch):
     assert window.engine.mic_enabled is True
 
 
-@pytest.mark.parametrize("size", [(480, 420), (800, 600)])
+# (480 x 450: every tab on, including Chat, takes one more button on the rail than 420 holds)
+@pytest.mark.parametrize("size", [(480, 450), (800, 600)])
 def test_window_shrinks_and_still_fits(window, size, qapp):
     """The less important controls give way and what's left fits (every tab counts:
     the tab widget's minimum is the largest page's)."""
     window.show()                            # offscreen: nothing appears
     window.tabs.setCurrentWidget(window.sounds_page)
     window.resize(*size)
-    window._refit()
-    assert not window.is_mini()
+    window.fitctl._refit()
+    assert not window.fitctl.is_mini()
     need = window._full.minimumSizeHint()
     assert need.width() <= size[0] and need.height() <= size[1]
     assert window.grid.isVisibleTo(window) and window.btn_pp.isVisibleTo(window)
-    small = window._fit.compact_count()
+    small = window.fitctl._fit.compact_count()
     assert small > 0
     window.resize(1800, 1000)                # and it comes back (tests have no real
-    window._refit()                          # fonts, so text is wider than in the app)
-    assert window._fit.compact_count() < small
+    window.fitctl._refit()                          # fonts, so text is wider than in the app)
+    assert window.fitctl._fit.compact_count() < small
     assert window.mixer.isVisibleTo(window) and window.np_name.isVisibleTo(window)
+
+
+def test_long_download_list_folds_before_the_mini_player(window, qapp):
+    """A queue of picks makes the download list tall: at 800x600 it folds (to its running
+    row, then its summary line) instead of the window turning into the mini player,
+    and it opens again once the window is big enough."""
+    from PySide6.QtTest import QTest
+    window.show()
+    window.tabs.setCurrentWidget(window.sounds_page)
+    bar = window.download_bar
+    links = [f"https://www.youtube.com/watch?v={c}" for c in "abcd"]
+    window.resize(1400, 1000)
+    window.fitctl._refit()
+    bar.set_active(links[0], "One", "add", None, "Someone", 90)
+    bar.set_queue([{"url": u, "title": "x", "kind": "add", "seconds": 60} for u in links[1:]])
+    QTest.qWait(50)   # the bar asks for a refit once it's laid out
+    assert bar._room == "open" and bar.scroll_area.isVisibleTo(bar)
+    window.resize(800, 600)
+    window.fitctl._refit()
+    assert not window.fitctl.is_mini() and bar.isVisibleTo(window)
+    assert bar._room in ("row", "line")
+    need = window._full.minimumSizeHint()
+    assert need.height() <= 600
+    window.resize(1400, 1000)
+    window.fitctl._refit()
+    assert bar._room == "open" and bar.scroll_area.isVisibleTo(bar)
+    bar._clear_and_hide()
+
+
+def test_a_failed_link_after_a_few_adds_folds_the_bar_not_the_window(window, qapp):
+    """A link failing after a few added ones gives the bar a long list (the failed row,
+    then the added ones). It folds for the room, and the window stays the whole board:
+    the folded bar's old height used to stay counted, so nothing seemed to fit and a
+    roomy window turned into the mini player, the search box gone with it."""
+    from PySide6.QtTest import QTest
+    window.show()
+    window.tabs.setCurrentWidget(window.sounds_page)
+    bar = window.download_bar
+    window.resize(1100, 600)
+    window.fitctl._refit()
+    links = [f"https://www.youtube.com/watch?v={c}" for c in "abcde"]
+    for u in links[:4]:
+        bar.set_active(u, "Added one", "add", None, "Someone", 60)
+        bar.set_done(u, "add", True)
+        QTest.qWait(1100)   # each end holds a second for its flash
+    bar.set_active(links[4], "Cut off", "add", None, "Someone", 60)
+    bar.set_failed(links[4], "add")
+    bar.set_done(links[4], "add", False)
+    QTest.qWait(1200)   # the flash, then the bar asks for a refit once it's laid out
+    assert not window.fitctl.is_mini()
+    assert window.search.isVisibleTo(window) and bar.isVisibleTo(window)
+    assert window._full.minimumSizeHint().height() <= 600
+    bar._clear_and_hide()
 
 
 def test_tiny_window_becomes_mini_player_and_back(window, qapp):
@@ -267,27 +382,27 @@ def test_tiny_window_becomes_mini_player_and_back(window, qapp):
     assert window.minimumSize().width() <= 260 and window.minimumSize().height() <= 120
     window.show()
     window.tabs.setCurrentWidget(window.sounds_page)
-    window.select("s1")
+    window.playctl.select("s1")
     window.resize(260, 120)
-    window._refit()
-    assert window.is_mini()
+    window.fitctl._refit()
+    assert window.fitctl.is_mini()
     assert window.mini_pp.isVisibleTo(window) and window.mini_air.isVisibleTo(window)
     assert window.mini_name.text() == "Airhorn"
     assert not window.grid.isVisibleTo(window)    # no room for pads
     window.resize(540, 180)                        # short: one-line rows, not cards
-    window._refit()
-    assert window.is_mini() and window.grid.isVisibleTo(window) and window.grid.slim
+    window.fitctl._refit()
+    assert window.fitctl.is_mini() and window.grid.isVisibleTo(window) and window.grid.slim
     assert window.pads["s0"].height() <= 30
     window.resize(360, 700)                        # tall and narrow: the pads come along
-    window._refit()
-    assert window.is_mini() and window.grid.isVisibleTo(window) and not window.grid.slim
+    window.fitctl._refit()
+    assert window.fitctl.is_mini() and window.grid.isVisibleTo(window) and not window.grid.slim
     window.mini_air.setChecked(False)              # one switch, both buttons
     assert not window.btn_air.isChecked() and window.engine.sending is False
     window.btn_air.setChecked(True)
     assert window.mini_air.isChecked()
     window.resize(1100, 760)
-    window._refit()
-    assert not window.is_mini()
+    window.fitctl._refit()
+    assert not window.fitctl.is_mini()
     assert window._pads_scroll.parentWidget().parentWidget() is window.sounds_page.parentWidget() \
         or window.grid.isVisibleTo(window)
     assert window._pads_home[0].indexOf(window._pads_scroll) == window._pads_home[1]
@@ -297,15 +412,16 @@ def test_refit_leaves_widgets_alone_when_nothing_crosses_an_edge(window, qapp):
     """Resizing only touches the steps at the edge it crossed, so a border drag
     doesn't show and hide half the window on every mouse move (it flashed)."""
     window.show()
-    window.resize(950, 700)
-    window._refit()
+    window.resize(930, 700)   # 950-932 held the cards / list switch's own edge
+    window.fitctl._refit()
     flips = []
-    orig = [s[2] for s in window._fit.steps]
-    window._fit.steps = [(p, a, (lambda c, f=f, i=i: (flips.append((i, c)), f(c))))
-                         for i, ((p, a, _), f) in enumerate(zip(window._fit.steps, orig))]
-    for w in range(950, 930, -2):                  # small moves, no edge crossed
+    orig = [s[2] for s in window.fitctl._fit.steps]
+    window.fitctl._fit.steps = [(p, a, (lambda c, f=f, i=i: (flips.append((i, c)), f(c))))
+                         for i, ((p, a, _), f) in enumerate(zip(window.fitctl._fit.steps, orig))]
+    for w in range(930, 916, -2):                  # small moves, no edge crossed (914:
+        # the radio's Send button at its narrowest)
         window.resize(w, 700)
-        window._refit()
+        window.fitctl._refit()
     # New controls may move an edge into this interval. Each step may tighten once;
     # repeatedly undoing/reapplying it is the flashing this test guards against.
     assert len(flips) == len({i for i, _ in flips})
@@ -320,21 +436,21 @@ def test_maximizing_doesnt_grow_what_the_window_needs(window, qapp):
     window.show()
     window.tabs.setCurrentWidget(window.sounds_page)
     window.resize(1180, 720)
-    window._refit()
-    page = window.tabs.widget([t for t, _ in main.TABS].index("Radio"))
+    window.fitctl._refit()
+    page = window.tabs.widget([t for t, _ in TABS].index("Radio"))
     assert page.isAncestorOf(window.radio)
     small = page.minimumSizeHint().height()
     for _ in range(2):
         window.resize(1920, 1040)                  # maximize...
-        window._refit()
+        window.fitctl._refit()
         qapp.processEvents()
         assert not window.radio.genre_box.isHidden()   # (its tab isn't the one showing)
         assert page.minimumSizeHint().height() < small + 120
         assert window._full.minimumSizeHint().height() <= 720
         window.resize(1180, 720)                   # ...and restore
-        window._refit()
+        window.fitctl._refit()
         qapp.processEvents()
-        assert not window.is_mini() and window.tabs.isVisibleTo(window)
+        assert not window.fitctl.is_mini() and window.tabs.isVisibleTo(window)
 
 
 def test_flow_asks_for_its_lines_at_its_width_not_one_chip_a_line(qapp):
@@ -362,12 +478,38 @@ def test_mainwindow_effects_rerender(qapp, window):
     m = window.meta("s0")
     before = len(window.audio["s0"])
     m.fx = {"speed": 2.0}
-    window._rerender(m)
+    window.editctl._rerender(m)
     assert window.pads["s0"].state == "rendering" and "s0" not in window.audio
     assert process_events(qapp, lambda: "s0" in window.audio, 15)
     assert abs(len(window.audio["s0"]) - before / 2) < 10
     assert window.pads["s0"].state == "ready"
     assert abs(m.duration - before / 2 / SR) < 0.01
+
+
+def test_saving_effects_again_stops_the_render_still_going(qapp, window, monkeypatch):
+    from conftest import process_events
+    assert process_events(qapp, lambda: "s0" in window.audio, 10)
+    m = window.meta("s0")
+    before = len(window.audio["s0"])
+    stopped = []
+    from soundboard.ui import editcontrol
+    real = editcontrol.load_sound
+
+    def slow(meta, cancel=None, **_k):
+        if meta.fx.get("speed") == 2.0:   # the first save: still going when the next comes
+            deadline = time.monotonic() + 10
+            while not cancel() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            stopped.append(cancel())
+            raise main.library.Cancelled
+        return real(meta, cancel)
+    monkeypatch.setattr(editcontrol, "load_sound", slow)
+    m.fx = {"speed": 2.0}
+    window.editctl._rerender(m)
+    m.fx = {"speed": 0.5}
+    window.editctl._rerender(m)
+    assert process_events(qapp, lambda: "s0" in window.audio and stopped, 15)
+    assert stopped == [True] and abs(len(window.audio["s0"]) - before * 2) < 10
 
 
 def test_mainwindow_live_speed_button_drives_the_engine(window):
@@ -386,8 +528,8 @@ def test_live_effects_drive_the_engine(window):
     assert e.sound_fx == {"bass": 9} and "FX" in b.text()
     b.fx_presets["Concert hall"].click()                     # a preset replaces them all
     assert e.sound_fx == {"reverb": 0.55} and b.fx_presets["Concert hall"].isChecked()
-    b.fx_presets["Concert hall"].click()                     # clicked again: off
-    assert e.sound_fx == {}
+    b.fx_presets["Concert hall"].click()                     # clicked again: as before it
+    assert e.sound_fx == {"bass": 9}
     b.set_fx({"echo": 0.5})
     b.set_values(1.5, 2, True)
     b.reset()                                                # Reset all clears the effects
@@ -419,7 +561,8 @@ def test_speed_popup_shrinks_back_when_redline_locks(window, qapp):
     closed = b.pop.height()
     b.redline.click()
     qapp.processEvents()
-    assert b.pop.height() > closed                           # room for the rev meter
+    assert b.pop.height() >= closed                          # room for the rev meter
+    assert b.red_box.geometry().bottom() < b.red_box.parentWidget().height()
     b.redline.click()
     qapp.processEvents()
     assert b.pop.height() == closed                          # and gives it back
@@ -428,30 +571,91 @@ def test_speed_popup_shrinks_back_when_redline_locks(window, qapp):
 
 def test_every_tab_has_its_own_label(window):
     texts = [window.tabs.tabText(i) for i in range(window.tabs.count())]
-    assert texts == [t for t, _ in main.TABS] and len(set(texts)) == len(texts)
+    assert texts == [t for t, _ in TABS] and len(set(texts)) == len(texts)
     assert window.tabs.tabToolTip(2) == ""   # the name says it: no hover tip
-    window._tab_icons_only(True)
-    assert window.tabs.tabText(1) == "" and window.tabs.tabToolTip(1) == "Radio"
-    window._tab_icons_only(False)
-    assert window.tabs.tabText(2) == "Apps" and window.tabs.tabToolTip(2) == ""
+
+
+def test_the_tabs_are_a_rail_down_the_left(window, qapp):
+    """Icons only (no hover tips); the button at the bottom opens it out to the names
+    and the onion (saved); a narrow window shuts it again."""
+    window.show()
+    window.resize(1200, 760)
+    window.fitctl._refit()
+    rail = window.rail
+    assert window.tabs.tabBar().isHidden()   # the rail shows the tabs, not the bar
+    assert rail.is_open() and window.cfg.sidebar_open   # open by default: names, not just icons
+    rail.toggle.click()
+    assert not rail.is_open() and rail.width() == main.sidebar.SHUT_W
+    b = rail.buttons[1]
+    # shut, the icon is all there is: the hover tip gives its name and its Ctrl+number
+    assert b.text() == "" and b.toolTip().startswith("Radio  (Ctrl+") and \
+        b.accessibleName() == "Radio"
+    assert not rail.buttons[0].icon().isNull()
+    assert rail.buttons[0].isChecked() == (window.tabs.currentIndex() == 0)
+    assert window.wordmark.isHidden()
+    rail.toggle.click()
+    assert rail.is_open() and window.cfg.sidebar_open
+    assert b.text().strip() == "Radio" and b.toolTip() == ""
+    assert not window.wordmark.isHidden() and not window.tagline.isHidden()
+    rail.buttons[5].click()
+    assert window.tabs.currentIndex() == rail.buttons[5].index and rail.buttons[5].isChecked()
+    window.tabs.setTabVisible(2, False)
+    assert rail.buttons[2].isHidden()
+    window.tabs.setTabVisible(2, True)
+    rail.squeeze(True)   # a narrow window
+    assert not rail.is_open() and rail.width() == main.sidebar.SHUT_W
+    rail.squeeze(False)
+    assert rail.is_open()
+    rail.toggle.click()
+    assert not window.cfg.sidebar_open
 
 
 def test_sounds_tab_lights_up_while_a_sound_plays(window, monkeypatch):
     tabs, i = window.tabs, window.tabs.indexOf(window.sounds_page)
     playing = {}
     monkeypatch.setattr(window.engine, "playing", lambda: dict(playing))
-    window.tick()
+    window.tickctl.tick()
     assert not is_tab_live(tabs, i)
     playing["s0"] = (0.3, False)
-    window.tick()
+    window.tickctl.tick()
     assert is_tab_live(tabs, i) and tabs.tabToolTip(i).startswith("● ON")
     playing["s0"] = (0.3, True)                  # paused: not live
-    window.tick()
+    window.tickctl.tick()
     assert not is_tab_live(tabs, i)
     playing.clear()
     playing["__test__"] = (0.1, False)           # the mic test's playback isn't a sound
-    window.tick()
+    window.tickctl.tick()
     assert not is_tab_live(tabs, i) and not tabs.tabToolTip(i).startswith("●")
+    from soundboard.ui.linkbar import PLAY_ID  # a web search's Play lights it too
+    playing.clear()
+    playing[PLAY_ID] = (0.1, False)
+    window.tickctl.tick()
+    assert is_tab_live(tabs, i)
+
+
+def test_player_bar_follows_to_other_tabs_while_a_sound_plays(window, monkeypatch):
+    """Off the Sounds tab the player is there only while a sound plays (or is paused),
+    so it can be stopped from anywhere."""
+    playing = {}
+    monkeypatch.setattr(window.engine, "playing", lambda: dict(playing))
+    bar = window.transport
+    assert bar.parent() is not window.sounds_page   # under the tabs, not in the page
+    window.tabs.setCurrentWidget(window.sounds_page)
+    assert not bar.isHidden()                        # always on the Sounds tab
+    window.tabs.setCurrentWidget(window.setup_page)
+    assert bar.isHidden()                            # nothing playing: out of the way
+    playing["s0"] = (0.3, False)
+    window.transctl._show_transport(window.engine.playing())
+    assert not bar.isHidden()
+    playing["s0"] = (0.3, True)                      # paused: still there to resume
+    window.transctl._show_transport(window.engine.playing())
+    assert not bar.isHidden()
+    playing.clear()
+    playing["__test__"] = (0.1, False)               # the mic test's playback isn't a sound
+    window.transctl._show_transport(window.engine.playing())
+    assert bar.isHidden()
+    window.tabs.setCurrentWidget(window.sounds_page)
+    assert not bar.isHidden()
 
 
 def test_radio_and_apps_light_their_tabs_while_they_send_sound(window):
@@ -467,16 +671,20 @@ def test_radio_and_apps_light_their_tabs_while_they_send_sound(window):
 
 def test_mute_switch_silences_what_others_hear(window, monkeypatch):
     # a send device, so Live is Live even on a PC (CI) with no cable
-    monkeypatch.setattr(window, "_main_name", lambda: "CABLE Input")
+    monkeypatch.setattr(window.routectl, "_main_name", lambda: "CABLE Input")
     e = window.engine
     assert window.btn_air.isChecked() and e.sending
     window.btn_air.click()
-    assert not e.sending and "Muted" in window.btn_air.text()
+    # your plain mic still goes out (tests/test_mic_only.py) unless it isn't sent
+    assert not e.sending and "only your mic" in window.btn_air.accessibleName()
+    window.routectl.on_mic_toggle(False)
+    assert "Muted" in window.btn_air.accessibleName()
     out = np.ones((64, 2), np.float32)
     e._main(out, 64)
     assert not out.any()
     window.set_sending(True)
-    assert e.sending and window.btn_air.isChecked() and "Live" in window.btn_air.text()
+    assert e.sending and window.btn_air.isChecked()
+    assert "others hear" in window.btn_air.accessibleName()
 
 
 def test_closing_the_window_ends_its_computer_voice_thread(window):
@@ -529,26 +737,62 @@ def test_an_installer_or_log_off_really_closes_the_app(window, monkeypatch):
 
 
 def test_pads_fit_the_width_with_no_sideways_scrolling(window, qapp):
-    """Big pads in a narrow window get narrower instead of running off the edge, and
-    the mini player puts two a row while they're still a usable size."""
+    """Big pads in a narrow window get narrower instead of running off the edge, a row
+    of them stretches to the right edge, and the mini player puts two a row while
+    they're still a usable size."""
     window.show()
     window.set_pad_width(240)
     window.resize(1000, 700)
-    window._refit()
-    assert window.pads["s0"].width() == 240
+    window.fitctl._refit()
+    near_240_to_the_edge(window)
     window.resize(270, 600)
-    window._refit()
+    window.fitctl._refit()
     qapp.processEvents()
     scroll = window._pads_scroll
-    assert window.is_mini() and scroll.isVisibleTo(window)
+    assert window.fitctl.is_mini() and scroll.isVisibleTo(window)
     assert scroll.horizontalScrollBar().maximum() == 0
     assert window.grid.width() <= scroll.viewport().width()
     a, b = window.pads["s0"], window.pads["s1"]
     assert a.geometry().right() <= scroll.viewport().width()
     assert a.y() == b.y() and a.width() < 240          # two a row
     window.resize(1000, 700)
-    window._refit()
-    assert not window.is_mini() and window.pads["s0"].width() == 240
+    window.fitctl._refit()
+    assert not window.fitctl.is_mini()
+    near_240_to_the_edge(window)
+
+
+def near_240_to_the_edge(window):
+    """About the picked size, stretched so the row of pads ends at the right edge."""
+    grid = window.grid
+    cols, w = grid._shape
+    assert 240 * 0.8 <= w < 240 * 2 and window.pads["s0"].width() == w
+    m = grid.grid.contentsMargins()
+    right = m.left() + cols * w + (cols - 1) * grid.grid.spacing()
+    assert grid.width() - m.right() - right < cols   # no strip left over on the right
+
+
+@pytest.mark.windows   # Segoe UI's text widths: with another font the columns fit side by side
+def test_setup_stacks_long_controls_without_sideways_scrolling(window, qapp):
+    """Long translated controls must fit the viewport, then unfold at a wider size."""
+
+    window.rail.set_open(False)   # the widths below assume the shut rail
+    window.cfg.route = "mic"
+    window.statusctl._update_flow()
+    window.btn_install.setText("Meine Sounds direkt in mein Mikro legen für Discord und Spiele")
+    window.btn_install.setMinimumWidth(650)  # a long translated action
+    window.btn_install.show()
+    # The offscreen test font needs wider cards than the shipped Segoe UI font.
+    window._setup_cols.parentWidget().setMaximumWidth(1500)
+    window.tabs.setCurrentWidget(window.setup_page)
+    window.show()
+    for width in (900, 1600, 900):
+        window.resize(width, 700)
+        for _ in range(6):
+            qapp.processEvents()
+            window.fitctl._refit()
+        assert not window.fitctl.is_mini()
+        assert window.setup_page.horizontalScrollBar().maximum() == 0
+        assert window._setup_stacked == (width == 900)
 
 
 def test_an_empty_board_shrinks_with_the_window(window, qapp):
@@ -559,12 +803,12 @@ def test_an_empty_board_shrinks_with_the_window(window, qapp):
     window._rebuild_pads()
     window.show()
     window.resize(1400, 800)
-    window._refit()
+    window.fitctl._refit()
     window.resize(265, 520)
-    window._refit()
+    window.fitctl._refit()
     qapp.processEvents()
     scroll = window._pads_scroll
-    assert window.is_mini() and window.grid.empty.isVisibleTo(window)
+    assert window.fitctl.is_mini() and window.grid.empty.isVisibleTo(window)
     assert window.grid.width() <= scroll.viewport().width()
     assert window.grid.empty.geometry().right() <= scroll.viewport().width()
 
@@ -575,29 +819,30 @@ def test_the_whole_window_comes_back_after_the_mini_player(window, qapp):
     window.show()
     window.tabs.setCurrentWidget(window.sounds_page)
     window.resize(1000, 700)
-    window._refit()
+    window.fitctl._refit()
     for size in ((300, 600), (430, 600), (520, 600)):
         window.resize(*size)
-        window._refit()
-    assert not window.is_mini()
+        window.fitctl._refit()
+    assert not window.fitctl.is_mini()
 
 
+@pytest.mark.windows   # Segoe UI's text widths
 def test_every_tab_stays_the_whole_window_down_to_the_mini_size(window, qapp):
     """The icon-only tabs' padding alone needed ~480 px, so a window the rest fits
     (480 px is a 600 px window at 125 %) turned into the mini player."""
-    from soundboard.ui.mainwindow import MINI_SIZE
+    from soundboard.ui.fitcontrol import MINI_SIZE
 
     window.show()
     window.resize(1000, 700)
-    window._refit()
+    window.fitctl._refit()
     for page in (window.sounds_page, window.radio_page, window.apps, window.voice,
                  window.setup_page):
         window.tabs.setCurrentWidget(page)
         window.resize(MINI_SIZE.width() + 10, 700)
-        window._refit()
-        assert not window.is_mini(), type(page).__name__
+        window.fitctl._refit()
+        assert not window.fitctl.is_mini(), type(page).__name__
         window.resize(1000, 700)
-        window._refit()
+        window.fitctl._refit()
 
 
 def test_the_mini_player_shows_the_pads_whatever_is_in_the_search_box(window, qapp):
@@ -609,7 +854,7 @@ def test_the_mini_player_shows_the_pads_whatever_is_in_the_search_box(window, qa
     window.show()
     window.tabs.setCurrentWidget(window.apps)
     window.resize(1000, 700)
-    window._refit()
+    window.fitctl._refit()
     window.search.setText("idiot test")             # matches none of the sounds
     assert not any(p.isVisibleTo(window) for p in window.grid.pads)
     window.tabs.setCurrentWidget(window.sounds_page)
@@ -618,13 +863,13 @@ def test_the_mini_player_shows_the_pads_whatever_is_in_the_search_box(window, qa
     assert window.grid.empty_text.text() == PadGrid.NO_MATCH
     window.tabs.setCurrentWidget(window.apps)
     window.resize(360, 700)
-    window._refit()
-    assert window.is_mini()
+    window.fitctl._refit()
+    assert window.fitctl.is_mini()
     assert all(p.isVisibleTo(window) for p in window.grid.pads)
     assert not window.grid.empty.isVisibleTo(window)
     window.resize(1000, 700)
-    window._refit()
-    assert not window.is_mini()
+    window.fitctl._refit()
+    assert not window.fitctl.is_mini()
     assert window.search.text() == "idiot test"     # still filtering the whole window
     assert not any(p.property("filtered") is False and p.isVisibleTo(window)
                    for p in window.grid.pads)
@@ -655,12 +900,12 @@ def test_restoring_a_large_window_keeps_search_results(window, qapp, theme_name)
             qapp.processEvents()
             # the offscreen screen is 800 x 800: be as big as a real maximized window
             window.resize(1920, 1040)
-            window._refit()
+            window.fitctl._refit()
             qapp.processEvents()
-            assert not window.is_mini()
+            assert not window.fitctl.is_mini()
             window.showNormal()
             qapp.processEvents()
-            assert not window.is_mini()
+            assert not window.fitctl.is_mini()
             assert window.ytresults.isVisibleTo(window)
             assert window.tabs.isVisibleTo(window)
     finally:
@@ -690,7 +935,7 @@ def test_card_titles_and_the_typed_percent_fit_the_themes_font(qapp, theme_name)
         qapp.processEvents()
         assert title.height() == 2 * title.fontMetrics().lineSpacing() + 2
         spin = vol.spin
-        assert spin.width() >= spin.fontMetrics().horizontalAdvance("1000 %") + 10
+        assert spin.width() >= spin.fontMetrics().horizontalAdvance("1000%") + 10
         assert not spin.keyboardTracking()   # typing "150" isn't 1 %, 15 %, 150 %
         host.deleteLater()
     finally:
@@ -703,9 +948,9 @@ def test_a_whole_row_of_pads_before_the_mixer(window, qapp):
     window.show()
     window.tabs.setCurrentWidget(window.sounds_page)
     window.resize(700, 400)
-    window._refit()
+    window.fitctl._refit()
     qapp.processEvents()
-    if not window.is_mini():
+    if not window.fitctl.is_mini():
         assert window._pads_scroll.height() >= window.pads["s0"].height()
 
 
@@ -716,65 +961,59 @@ def test_the_mini_player_keeps_the_pads_while_one_row_fits(window, qapp):
     window.tabs.setCurrentWidget(window.sounds_page)
     window.set_pad_width(240)
     window.resize(1100, 330)
-    window._refit()
+    window.fitctl._refit()
     size = window._pages.size()
-    assert window.is_mini()
-    assert window._mini_row(size) <= window._mini_pad_room(size) < 2 * window._mini_row(size)
+    assert window.fitctl.is_mini()
+    fit = window.fitctl
+    assert fit._mini_row(size) <= fit._mini_pad_room(size) < 2 * fit._mini_row(size)
     assert window.grid.isVisibleTo(window)
 
 
 def test_the_window_shows_which_version_is_running(window, monkeypatch):
     from soundboard import __version__
     from soundboard.ui import mainwindow
-    assert window.windowTitle() == f"Onion Board {__version__} from source"
-    assert window.tagline.text().endswith(f"v{__version__} from source")
+    assert window.windowTitle() == "Onion Board"   # no version in the title bar
+    # the rail: who made it and the version, no "from source"
+    assert window.tagline.text() == f"by Onion Alien · v{__version__}"
+    assert "from source" in window.wordmark.toolTip()
     window.on_mic_check(True)          # the red banner says it; the title stays the app's name
-    assert window.windowTitle() == f"Onion Board {__version__} from source"
+    assert window.windowTitle() == "Onion Board"
     window.on_mic_check(False)
-    assert window.windowTitle() == f"Onion Board {__version__} from source"
+    assert window.windowTitle() == "Onion Board"
     monkeypatch.setattr("sys.frozen", True, raising=False)
     assert mainwindow.version_text() == __version__     # the installed app: just the number
 
 
-def test_empty_status_line_takes_no_room(window):
-    """No message, no row: the mixer sits at the bottom with only the margin under it."""
+def test_an_empty_board_has_no_status_row(window):
+    """No message, no row: the mixer sits at the bottom with only the margin under it,
+    and a notice is a toast over the page, never a row of its own."""
     window.resize(1200, 800)
     window.show()
     QApplication.processEvents()
-    st = window.status
-    window.status.setText("")
-    QApplication.processEvents()
-    assert not st.isVisible()
     gap = window._full.height() - window.mixer.geometry().bottom()
     assert gap <= 12
-    st.setText("1 audio drop-out since start")
-    assert st.isVisible()
-    st.set_room(True)            # window too short: stays hidden, even for a new message
-    st.setText("Category: All")
-    assert not st.isVisible()
-    st.set_room(False)
-    assert st.isVisible()
-    st.setText("")
-    st.set_room(False)           # room again, but nothing to say
-    assert not st.isVisible()
+    window.toast("1 audio drop-out since start", "warn")
+    QApplication.processEvents()
+    assert window._full.height() - window.mixer.geometry().bottom() == gap
+    unsay(window)
 
 
 def test_ctrl_v_pastes_a_copied_picture_on_the_selected_pad(window):
     from PySide6.QtGui import QColor, QImage
-    window.select("s1")
+    window.playctl.select("s1")
     QApplication.clipboard().setText("just words")
-    window.paste_picture()
-    assert not window.meta("s1").image and "copy a picture first" in window.status.text()
+    window.padctl.paste_picture()
+    assert not window.meta("s1").image and "copy a picture first" in said(window)
     img = QImage(200, 120, QImage.Format_RGB32)
     img.fill(QColor("#ff00ff"))
     QApplication.clipboard().setImage(img)
-    window.paste_picture()
+    window.padctl.paste_picture()
     pic = window.meta("s1").image
     assert pic and library.Path(pic).is_file() and not window.meta("s0").image
-    assert "Airhorn" in window.status.text()
+    assert "Airhorn" in said(window)
     window.selection.on_pick("s0", False)   # picked pads win over the selected one
     window.selection.on_pick("s1", False)
-    window.paste_picture()
+    window.padctl.paste_picture()
     assert window.meta("s0").image and window.meta("s1").image != pic
     assert not library.Path(pic).exists()   # the old picture's file is gone
 
@@ -786,11 +1025,11 @@ def test_ctrl_v_adds_a_clip_copied_in_the_clip_editor_as_a_sound(window):
     n = len(window.cfg.sounds)
     clipeditor.set_clipboard(np.zeros((int(0.23 * 48000), 2), np.float32))   # even silence
     try:
-        window.paste_picture()
+        window.padctl.paste_picture()
         assert len(window.cfg.sounds) == n + 1
         assert window.cfg.sounds[-1].name.startswith("Clip ")
         QApplication.clipboard().setText("words")      # copied something since: not again
-        window.paste_picture()
+        window.padctl.paste_picture()
         assert len(window.cfg.sounds) == n + 1
         # the real key, after switching to the Sounds tab from another one
         from PySide6.QtTest import QTest
@@ -842,15 +1081,15 @@ def test_the_mic_banner_and_a_row_of_playing_sounds_dont_force_the_mini_player(w
     window.show()
     window.tabs.setCurrentWidget(window.sounds_page)
     window.resize(800, 600)
-    window._refit()
-    assert not window.is_mini()
+    window.fitctl._refit()
+    assert not window.fitctl.is_mini()
     window.mic_banner.show()
     ids = list(window.pads)
-    window._queue[:] = ids * 3
-    window._update_chips(set(ids))
-    window._refit()
+    window.playctl._queue[:] = ids * 3
+    window.playctl._update_chips(set(ids))
+    window.fitctl._refit()
     assert window.playing_row.isVisibleTo(window)
-    assert not window.is_mini()
+    assert not window.fitctl.is_mini()
     assert window.mic_banner.width() <= 800 and window.mic_banner.text()
     # every playing sound keeps its chip (to stop it): the row wraps instead
     assert set(window._chips) == set(ids)
@@ -881,7 +1120,7 @@ def test_windows_language_is_offered_in_that_language(window, monkeypatch):
     monkeypatch.setattr(i18n, "windows_language", lambda: "de-DE")
     restarts = []
     monkeypatch.setattr(window, "restart_app", lambda: restarts.append(1))
-    window._offer_language()
+    window.langctl._offer_language()
     assert window.lang_bar.isVisibleTo(window)
     assert window.lang_lbl.text() == ("Onion Board gibt es auch auf Deutsch. Du kannst die "
                                       "Sprache jederzeit unter Einstellungen → Aussehen → "
@@ -890,37 +1129,485 @@ def test_windows_language_is_offered_in_that_language(window, monkeypatch):
     window.lang_btn.click()
     assert window.cfg.language == "de" and restarts == [1]
     assert not window.lang_bar.isVisibleTo(window)
-    window._offer_language()                     # picked: never offered again
+    window.langctl._offer_language()                     # picked: never offered again
     assert not window.lang_bar.isVisibleTo(window)
 
 
 def test_turning_down_the_language_offer_is_remembered(window, monkeypatch):
     from soundboard import i18n
     monkeypatch.setattr(i18n, "windows_language", lambda: "ja-JP")
-    window._offer_language()
+    window.langctl._offer_language()
     assert window.lang_bar.isVisibleTo(window) and window.lang_btn.text() == "日本語に切り替えます"
     window.lang_hide.click()
     assert not window.lang_bar.isVisibleTo(window) and window.cfg.language == ""
-    window._offer_language()
+    window.langctl._offer_language()
     assert not window.lang_bar.isVisibleTo(window)
 
 
 def test_no_language_offer_on_an_english_windows(window, monkeypatch):
     from soundboard import i18n
     monkeypatch.setattr(i18n, "windows_language", lambda: "en-GB")
-    window._offer_language()
+    window.langctl._offer_language()
     assert not window.lang_bar.isVisibleTo(window)
 
 
-def test_setup_not_done_yet_is_one_orange_step_not_red_crosses(window):
+def test_setup_not_done_yet_is_one_orange_step_not_red_crosses(window, monkeypatch):
     """Cable route, no cable, mic closed: the card's two lines say what's still to
     do in the warn colour; the red cross is for things that are wrong."""
+    from soundboard import engine as eng
     from soundboard import theme
+    # the real device list: a PC with a virtual cable installed isn't "no cable"
+    monkeypatch.setattr(eng, "virtual_outputs", lambda: [])
     w = window
     w.cfg.route = "cable"
-    w._update_flow()
-    assert w.setup_state == "missing"
+    w.statusctl._update_flow()
+    assert w.statusctl.setup_state == "missing"
     text = w.flow_mic.text() + w.flow_out.text()
-    assert "✗" not in text and theme.status("error") not in text
+    from soundboard.ui import icons
+    dpr = w.flow_out.devicePixelRatioF()
+    assert icons.inline("cross", theme.status("error"), dpr=dpr) not in text
     assert "after the setup below" in w.flow_mic.text()
     assert "not installed yet" in w.flow_out.text()
+
+
+def test_mic_card_status_uses_painted_marks_on_one_line(window, monkeypatch):
+    """The mic card's status lines show the app's own tick and cross (not the font's
+    ✓ / ✗), and "not running" fits beside "Into your mic" at 1180x720."""
+    from PySide6.QtWidgets import QApplication
+
+    from soundboard import directmic as dm
+    from soundboard import engine as eng
+    from soundboard import theme
+    from soundboard.ui import icons
+    w = window
+    dead = {"on": True}
+    monkeypatch.setattr(dm, "status", lambda name=None: "ready")
+    monkeypatch.setattr(eng, "virtual_outputs", lambda: [])
+    monkeypatch.setattr(type(w.engine), "effect_alive", lambda self: True)
+    monkeypatch.setattr(w.micctl, "_direct_not_running", lambda: dead["on"])
+    monkeypatch.setattr(w.engine, "main_stream", object())
+    w.cfg.route = "mic"
+    w.cfg.mic_device = "Microphone (Example Gaming Headset)"
+    w.resize(1180, 720)
+    w.show()
+    w.tabs.setCurrentWidget(w.setup_page)
+    w.statusctl._update_flow()
+    for _ in range(6):
+        QApplication.processEvents()
+    out = w.flow_out
+    assert "✗" not in out.text() and "✓" not in w.flow_mic.text() + out.text()
+    dpr = out.devicePixelRatioF()
+    assert icons.inline("cross", theme.status("error"), dpr=dpr, font=out.font()) in out.text()
+    assert out.height() < 2 * out.fontMetrics().lineSpacing()   # one line
+    dead["on"] = False
+    w.statusctl._update_flow()
+    assert icons.inline("check", theme.status("ok"), dpr=dpr, font=out.font()) in out.text()
+
+
+def test_sounds_toolbar_dropdown_menus_open_with_gap(window, qapp):
+    """Dropdown menus on the sound page toolbar open with a short pixel gap from their button."""
+    from soundboard.ui.widgets import DropdownMenu
+    from soundboard.wheelguard import DROP_GAP
+    w = window
+    w.show()
+    for _ in range(4):   # laid out first, as before any real click
+        qapp.processEvents()
+    for btn in (w.btn_more, w.btn_keys, w.btn_view):
+        menu = btn.menu()
+        assert isinstance(menu, DropdownMenu)
+        btn.showMenu()
+        qapp.processEvents()
+        try:
+            bottom = btn.mapToGlobal(btn.rect().bottomLeft()).y()
+            assert menu.y() - bottom >= DROP_GAP
+        finally:
+            menu.close()
+            qapp.processEvents()
+
+
+
+@pytest.mark.parametrize("size", [(800, 600), (1180, 720)])
+def test_audit_normal_navigation_returns_from_mini(window, qapp, size):
+    window.show()
+    window.resize(360, 320)
+    qapp.processEvents()
+    assert window.fitctl.is_mini()
+    window.resize(*size)
+    for _ in range(3):
+        qapp.processEvents()
+    for i in range(window.tabs.count()):
+        window.tabs.setCurrentIndex(i)
+        window.fitctl._refit()
+        assert not window.fitctl.is_mini()
+        assert window.rail.isVisibleTo(window)
+
+
+def test_audit_mini_mic_controls_share_the_mixer_state(window, qapp):
+    window.show()
+    window.resize(360, 320)
+    qapp.processEvents()
+    assert window.mini_connection.isVisibleTo(window)
+    assert window.mini_connection.text()
+    assert window.mini_connection.accessibleName() == window._pill_long
+    window.mini_mic.setChecked(False)
+    assert not window.cfg.mic_enabled and not window.chk_mic.isChecked()
+    assert window.mini_mic.text() == "Mic muted"
+    window.chk_mic.setChecked(True)
+    assert window.cfg.mic_enabled and window.mini_mic.isChecked()
+    window.mini_connection.click()
+    qapp.processEvents()
+    assert not window.fitctl.is_mini() and window.tabs.currentWidget() is window.setup_page
+
+
+def test_audit_expanded_sidebar_labels_status(window, qapp):
+    window.show()
+    window.resize(1180, 720)
+    window.rail.set_open(True)
+    qapp.processEvents()
+    for button in (window.btn_air, window.mode_btn, window.stop_btn, window.pill):
+        if not button.isHidden():
+            assert button.text() and button.accessibleName()
+
+
+def test_audit_setup_cards_fit_the_first_screen_open(window, qapp):
+    """Setup on a 1080p screen: your mic, who's listening, Devices (its boxes showing)
+    and the EQ all start on the first screen, open: nothing folds away."""
+    window._setup_cols.parentWidget().setMaximumWidth(1500)   # (the offscreen font)
+    window.show()
+    window.resize(1920, 1080)
+    window.tabs.setCurrentWidget(window.setup_page)
+    for _ in range(5):
+        qapp.processEvents()
+        window.fitctl._refit()
+    view = window.setup_page.viewport()
+    for card in (*window._setup_top, window.dev_card, window.eq_card):
+        top = card.mapTo(view, QPoint()).y()
+        assert 0 <= top < view.height()
+    assert window.cb_route.isVisible() and window.eq.isVisible()
+    assert not hasattr(window, "btn_rec")   # the local mix test card is gone
+
+
+def test_setup_columns_side_by_side_and_stack_when_narrow(window, qapp):
+    """Wide: your mic and who's listening side by side and the same height, Devices and
+    Connect your chat under your mic, the EQ under who's listening. Narrow: one column,
+    mic, who's listening, then the rest. Never a sideways scroll bar."""
+    window.themectl.apply_theme("Dark")
+    body = window._setup_cols.parentWidget()
+    body.setMaximumWidth(1500)   # the offscreen fallback font needs wider columns
+    window.tabs.setCurrentWidget(window.setup_page)
+    window.show()
+    mic, dest = window.how_title.parentWidget(), window.dest_panel.parentWidget()
+    cards = (window.dev_card, window.helpcard, window.eq_card)
+    for width, height in ((1920, 1080), (1180, 720), (800, 600), (1920, 1080)):
+        window.resize(width, height)
+        for _ in range(5):
+            qapp.processEvents()
+            window.fitctl._refit()
+        assert not window.fitctl.is_mini()
+        assert window.setup_page.horizontalScrollBar().maximum() == 0
+        shown = [w for w in (mic, *cards) if not w.isHidden()]
+        if not window._setup_stacked:
+            assert mic.y() == dest.y() and mic.geometry().right() < dest.x()
+            assert mic.height() == dest.height()   # the top cards line up
+            for a, b in window._setup_pairs:   # each pair: same top, same bottom
+                assert a.y() == b.y() and a.height() == b.height()
+            for w, over in ((window.dev_card, mic), (window.helpcard, mic),
+                            (window.eq_card, dest)):   # each as wide as the card above
+                if not w.isHidden():
+                    assert w.x() == over.x() and w.width() == over.width()
+                    assert w.y() > over.geometry().bottom()
+        else:
+            tops = [w.mapTo(body, QPoint()).y() for w in (mic, dest, *shown[1:])]
+            assert tops == sorted(tops) and len(set(tops)) == len(tops)
+        card = window.dev_card
+        for combo in (window.cb_mon, window.cb_mic, window.cb_route):
+            assert card.rect().contains(combo.mapTo(card, combo.rect().bottomRight()))
+    assert not window._setup_stacked   # (at 1920)
+    window.resize(800, 600)
+    for _ in range(5):
+        qapp.processEvents()
+        window.fitctl._refit()
+    assert window._setup_stacked
+
+
+def test_setup_two_columns_never_shut_the_rail(window, qapp):
+    """Two columns that only fit with the rail shut: Setup stacks them instead. The
+    page asked for their width and the narrow-window step shut the rail for it (open
+    it, and it shut again)."""
+    window.themectl.apply_theme("Dark")
+    window.tabs.setCurrentWidget(window.setup_page)
+    window.resize(1180, 720)
+    window.show()
+    rail = window.rail
+    for _ in range(2):
+        rail.set_open(False)
+        qapp.processEvents()
+        rail.set_open(True)
+        qapp.processEvents()
+        assert rail.is_open()
+        assert window._setup_stacked
+        assert window.setup_page.horizontalScrollBar().maximum() == 0
+
+
+def test_drop_target_keeps_the_full_board_width(window, qapp):
+    window.show()
+    window.tabs.setCurrentIndex(0)
+    window.resize(1180, 720)
+    qapp.processEvents()
+    rect = window.grid.drop_area()
+    margins = window.grid.grid.contentsMargins()
+    assert rect is not None and rect.height() >= 90
+    assert rect.width() == window.grid.width() - margins.left() - margins.right() - 4
+
+
+def test_toolbar_tabs_and_pads_share_their_edges(window, qapp):
+    """The toolbar, the first category tab and the first pad start on one line, and
+    the toolbar ends where a full row of pads does (the pads widen to fill the row)."""
+    from PySide6.QtTest import QTest
+    window.show()
+    window.tabs.setCurrentIndex(0)
+    g = window.grid
+    m = g.grid.contentsMargins()
+    for w in (1700, 1275, 1003, 777):
+        window.resize(w, 760)
+        QTest.qWait(80)
+        x = lambda wid, px=0: wid.mapTo(window, QPoint(px, 0)).x()
+        bar, tabs = window.sounds_toolbar, window.catctl.cat_tabs
+        assert x(bar) == x(tabs, tabs.tabRect(0).x()) == x(g.pads[0]), w
+        cols, pw = g._shape
+        row_end = x(g) + m.left() + cols * pw + g.grid.horizontalSpacing() * (cols - 1)
+        assert x(bar) + bar.width() == row_end, w
+        assert 0 <= g.slack() < cols, w
+
+
+def test_pads_keep_their_height_when_a_row_loses_one(window, qapp):
+    """A row losing a pad as the window narrows keeps the pads' height: it followed
+    the width, so each re-wrap jolted every row below."""
+    from PySide6.QtTest import QTest
+    window.show()
+    window.tabs.setCurrentIndex(0)
+    g = window.grid
+    window.resize(1700, 760)
+    QTest.qWait(80)
+    h, seen = g.pads[0].height(), set()
+    for w in range(1700, 1000, -7):
+        window.resize(w, 760)
+        qapp.processEvents()
+        seen.add(g._shape[0])
+        assert g.pads[0].height() == h, w
+    assert len(seen) > 2   # it did re-wrap, more than once
+
+
+def test_a_long_name_stays_on_one_line(window, qapp):
+    """A name too long for the pad is cut with "…" on one line (hover shows it all):
+    wrapped, it jumped between one line and two as a resize changed the width."""
+    from PySide6.QtCore import QRectF
+    pad = window.grid.pads[0]
+    pad.meta.name = "Goldeneye 007 (N64) Rap Beat - Straight Outta Hyrule"
+    _f, flags, text = pad._fit_name(QRectF(0, 0, 120, 60))
+    assert text.endswith("…") and "\n" not in text and pad.name_cut
+    assert flags & Qt.AlignmentFlag.AlignTop
+    pad.meta.name = "Boom"
+    assert pad._fit_name(QRectF(0, 0, 120, 60))[2] == "Boom" and not pad.name_cut
+
+
+def test_full_screen_caps_only_the_search_box(window, qapp):
+    """At 1920x1080 the search box stops at SEARCH_MAX_W (the library tools stay at
+    the right); the seek bar and the drop box still follow the window."""
+    from PySide6.QtTest import QTest
+    window.show()
+    window.tabs.setCurrentIndex(0)
+    window.resize(1920, 1080)
+    QTest.qWait(150)   # the window's re-fit runs on a timer
+    assert window.search.width() == windowbuild.SEARCH_MAX_W
+    last = window._pad_size[1]   # Pad size: the toolbar's last control
+    right = last.mapTo(window.sounds_toolbar, last.rect().topRight()).x()
+    assert window.sounds_toolbar.width() - right < 40
+    assert window._name_seek.width() > 720   # its old cap: it follows the window now
+    margins = window.grid.grid.contentsMargins()
+    assert window.grid.drop_area().width() == (
+        window.grid.width() - margins.left() - margins.right() - 4)
+
+
+def test_volume_percent_sits_beside_its_slider_on_the_row_line(window, qapp):
+    """The bottom row's 100% / 70% were right-aligned in a box as wide as "1000%":
+    25-30 px from their slider, and 1 px under the labels beside them."""
+    from PySide6.QtTest import QTest
+    window.show()
+    window.resize(1180, 720)
+    QTest.qWait(150)
+    for vol in (window.vol_mic, window.vol_mon):
+        spin = vol.spin
+        assert spin.alignment() & Qt.AlignLeft and spin.alignment() & Qt.AlignVCenter
+        text_x = spin.mapTo(vol, spin.lineEdit().geometry().topLeft()).x()
+        assert text_x - vol.slider.geometry().right() <= 12
+        assert spin.lineEdit().textMargins().bottom() == 2
+
+
+def test_medium_footer_uses_the_width_without_empty_control_gaps(window, qapp):
+    window.themectl.apply_theme("Dark")
+    window.tabs.setCurrentIndex(0)
+    window.show()
+    for size in ((360, 320), (440, 380), (600, 450), (800, 600)):
+        window.resize(*size)
+        for _ in range(5):
+            qapp.processEvents()
+    assert not window.fitctl.is_mini()
+    assert window.mixer.height() < 100
+    assert window.btn_check.isVisibleTo(window)
+    last = window._deck_tabs[2]   # the headphones' icon, after what others hear
+    assert last.isVisibleTo(window)
+    right = last.mapTo(window.mixer, last.rect().topRight()).x()
+    assert window.mixer.width() - right <= 20
+    window.np_name.hide()
+    qapp.processEvents()
+    seek_left = window.seek.mapTo(window.btn_skip.parentWidget(), QPoint()).x()
+    assert seek_left - window.btn_skip.geometry().right() <= 24
+    buttons = window.rail.buttons
+    assert all(b.height() >= 34 for b in buttons)
+    assert all(b.y() - a.geometry().bottom() >= 4
+               for a, b in zip(buttons, buttons[1:]))
+
+
+def test_narrow_levels_strip_shows_one_group_and_icons_for_the_others(window, qapp):
+    """Too narrow for all three groups, none is dropped: what others hear shows whole
+    and your mic and headphones are icons beside it; clicking one brings its group up."""
+    window.tabs.setCurrentWidget(window.setup_page)
+    window.show()
+    window.resize(1700, 800)
+    qapp.processEvents()
+    assert not window._mixer_one   # room for all three
+    assert not any(t.isVisibleTo(window) for t in window._deck_tabs)
+    decks = [g[-1] for g in window._decks]
+    for width in (900, 640):   # (narrower is the mini player with the tests' wider font)
+        window.resize(width, 800)
+        qapp.processEvents()
+        assert not window.fitctl.is_mini() and window.mixer.isVisibleTo(window)
+        assert window._mixer_one
+        assert [d.isVisibleTo(window) for d in decks] == [False, True, False]
+        assert [t.isVisibleTo(window) for t in window._deck_tabs] == [True, False, True]
+        right = window.mixer.mapFromGlobal(window._deck_tabs[2].mapToGlobal(
+            window._deck_tabs[2].rect().topRight())).x()
+        assert right <= window.mixer.width()
+        for i in (0, 2, 1):
+            window._deck_tabs[i].click()
+            qapp.processEvents()
+            assert [d.isVisibleTo(window) for d in decks] == [j == i for j in range(3)]
+            for c in decks[i].findChildren(QWidget):
+                if c.isVisibleTo(window):   # inside the strip, nothing cut off
+                    br = c.mapTo(window.mixer, c.rect().bottomRight())
+                    assert window.mixer.rect().contains(br)
+    window.resize(1700, 800)
+    qapp.processEvents()
+    assert not window._mixer_one
+    assert all(d.isVisibleTo(window) for d in decks)
+    assert window.chk_mic.text() and window.vol_mon.spin.isVisibleTo(window)
+
+
+def test_others_hear_it_keeps_its_words_in_the_tightest_levels_strip(window, qapp):
+    """The mic group open in a tight strip (side rail open): the % boxes go, never the
+    "Others hear it" words. An empty box beside the mic icon said nothing, and it's the
+    switch the mute warning sends you to."""
+    window.tabs.setCurrentWidget(window.sounds_page)
+    window.show()
+    window.rail.set_open(True)
+    squeezed = False
+    for width in (1100, 900, 700, 600):
+        window.resize(width, 720)
+        qapp.processEvents()
+        window._focus_deck(0)
+        qapp.processEvents()
+        if window.fitctl.is_mini() or not window.chk_mic.isVisibleTo(window):
+            continue
+        assert window.chk_mic.text() == "Others hear it"
+        br = window.chk_mic.mapTo(window.mixer, window.chk_mic.rect().bottomRight())
+        assert window.mixer.rect().contains(br)
+        squeezed = squeezed or not window.vol_mic.spin.isVisibleTo(window)
+    assert squeezed   # the % boxes went at the tightest width: the case is reached
+
+
+@pytest.mark.parametrize("page", [0, -1])   # Sounds, and the last tab (Setup)
+def test_the_tab_key_goes_from_the_side_rail_into_the_page(window, qapp, page):
+    """Tab walked the rail and its buttons, then stuck on the rail's last button (the
+    hidden tab bar was the next stop): a keyboard user never reached the page."""
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    window.resize(1100, 750)
+    window.show()
+    window.tabs.setCurrentIndex(page % window.tabs.count())
+    qapp.processEvents()
+    window.rail.toggle.setFocus(Qt.TabFocusReason)
+    QTest.keyClick(window.rail.toggle, Qt.Key_Tab)
+    qapp.processEvents()
+    now = QApplication.focusWidget()
+    assert now is not window.rail.toggle
+    assert window.tabs.currentWidget().isAncestorOf(now)
+
+
+def test_the_seek_sliders_have_a_name_a_screen_reader_can_say(window):
+    assert window.seek.accessibleName() and window.mini_seek.accessibleName()
+
+
+def test_add_is_a_menu_of_every_way_in(window, monkeypatch):
+    """Add opens a menu (a stray click adds nothing); From a link takes a copied link."""
+    from soundboard.i18n import _
+    menu = window.btn_add.menu()
+    assert menu is not None
+    assert [a.text() for a in menu.actions()] == [
+        _("Sound files"), _("A whole folder"), _("Record"), _("From a link"),
+        _("Free sound packs")]
+    shown = []
+    monkeypatch.setattr(window.searchctl, "_show_link", lambda: shown.append(window.search.text()))
+    QApplication.clipboard().setText("https://www.youtube.com/watch?v=abc")
+    window.impctl.add_from_link()
+    assert window.search.text() == "https://www.youtube.com/watch?v=abc" and shown
+    window.search.clear()
+    QApplication.clipboard().setText("not a link")
+    window.impctl.add_from_link()
+    assert window.search.text() == ""
+
+
+def test_a_link_pasted_in_offline_mode_says_why_nothing_happens(window, monkeypatch):
+    """Offline, a pasted link showed nothing at all: now one note names Offline mode."""
+    from soundboard import net
+    said = []
+    monkeypatch.setattr(window, "toast", lambda text, *a, **k: said.append(text))
+    window.show()                            # offscreen: nothing appears
+    window.resize(800, 600)
+    window.fitctl._refit()
+    assert not window.fitctl.is_mini()
+    net.configure_features(offline=True)
+    try:
+        window.search.setText("https://www.youtube.com/watch?v=abc")
+        window.searchctl.on_search_enter()
+        window.searchctl.on_search_enter()   # Enter again: still the one note
+    finally:
+        net.configure_features()
+    assert len(said) == 1 and "Offline mode" in said[0]
+    assert window.ytresults.isHidden()
+
+
+@pytest.mark.parametrize("page", ["sounds_page", "radio_page"])
+def test_resize_transactions_finish_before_painting(window, qapp, monkeypatch, page):
+    window.show()
+    window.tabs.setCurrentWidget(getattr(window, page))
+    qapp.processEvents()
+    original = window.fitctl._fit.fit
+    calls = []
+
+    def fit(size):
+        assert not window.updatesEnabled()
+        result = original(size)
+        assert not window.updatesEnabled()
+        calls.append(size)
+        return result
+
+    monkeypatch.setattr(window.fitctl._fit, "fit", fit)
+    for width, height in ((440, 600), (360, 220), (800, 600), (450, 390),
+                          (1180, 720), (800, 320), (1700, 1000)):
+        window.resize(width, height)
+        qapp.processEvents()
+        assert window.updatesEnabled()
+    assert calls
+    assert not window.fitctl.is_mini()
+    assert window.tabs.currentWidget() is getattr(window, page)

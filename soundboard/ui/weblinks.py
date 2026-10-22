@@ -27,7 +27,9 @@ SCHEMES = ("http", "https", "mailto")
 def opener(url: str) -> list[str]:
     """The command that hands `url` to the default browser / mail program."""
     if sys.platform == "win32":
-        return ["explorer.exe", url]
+        # not explorer.exe: it can't take a link with ?/& in it and opens the
+        # Documents folder instead (Send feedback, Report a problem)
+        return ["rundll32.exe", "url.dll,FileProtocolHandler", url]
     if sys.platform == "darwin":
         return ["open", url]
     return ["xdg-open", url]
@@ -48,7 +50,7 @@ def open_clean(url: str) -> bool:
 class _Handler(QObject):
     @Slot(QUrl)
     def open(self, url: QUrl) -> None:
-        open_clean(bytes(url.toEncoded()).decode("ascii"))
+        open_clean(bytes(url.toEncoded().data()).decode("ascii"))
 
 
 _handler: _Handler | None = None
@@ -59,4 +61,4 @@ def install() -> None:
     if _handler is None:
         _handler = _Handler()
     for scheme in SCHEMES:
-        QDesktopServices.setUrlHandler(scheme, _handler, "open")
+        QDesktopServices.setUrlHandler(scheme, _handler, "open")   # pyright: ignore[reportArgumentType]  # PySide takes a str

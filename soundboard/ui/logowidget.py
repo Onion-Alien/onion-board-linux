@@ -5,10 +5,12 @@ Feed it the level of whatever is playing (`set_level`, 0..1: sounds, the radio,
 captured programs; not your mic) and it reacts: the glow flares and warms
 towards flame orange, and embers drift up off the onion while sounds play.
 
+A click gives it a little wobble.
+
 It always paints in the current theme's accent colours, so theme switches recolour
 it on the next frame. The widget is a little bigger than the mark to leave room for
-the glow. The timer only runs while it's on screen, and slows to a few frames a
-second at rest (only the breathing moves then).
+the glow. The timer only runs while it's on screen, always at the same pace (a slower
+idle pace made the breathing judder next to the smooth sheen).
 """
 from __future__ import annotations
 
@@ -24,13 +26,13 @@ from PySide6.QtWidgets import QWidget
 
 from soundboard import theme
 from soundboard.ui import appstate
+from soundboard.ui.pixels import snap_to_pixels
 
 FLAME = QColor("#ff8a2b")
 EMBER_COLORS = ("#ffcf40", "#ff8a2b", "#ff5a36")
 SHEEN_PERIOD = 4.5   # seconds between sheen sweeps
 SHEEN_TIME = 0.9     # how long one sweep takes
-FAST_MS = 33         # frame interval with sound, embers or the sheen sweeping
-IDLE_MS = 125        # at rest only the slow breathing moves: a few frames a second do
+FAST_MS = 33         # frame interval, ~30 fps
 
 
 def _mix(a: QColor, b: QColor, t: float) -> QColor:
@@ -50,9 +52,9 @@ def glow_icon(c1: str, c2: str, amount: float) -> QIcon:
     icon = QIcon()
     for sz in (16, 24, 32, 48, 64, 128, 256):
         pm = QPixmap(sz, sz)
-        pm.fill(Qt.transparent)
+        pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         c = sz / 2
         rg = QRadialGradient(QPointF(c, c), c)
         col = _mix(QColor(c2), FLAME, 0.6 + 0.4 * amount)
@@ -60,7 +62,7 @@ def glow_icon(c1: str, c2: str, amount: float) -> QIcon:
         rg.setColorAt(0.5, col)
         col.setAlpha(0)
         rg.setColorAt(1.0, col)
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(rg)
         p.drawEllipse(QPointF(c, c), c, c)
         m = sz * (0.86 - 0.08 * amount)   # the halo needs room at the edge
@@ -76,24 +78,35 @@ class LogoWidget(QWidget):
         self.mark = mark
         self.pad = pad
         self.setFixedSize(QSize(mark + 2 * pad, mark + 2 * pad))
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.level = 0.0          # smoothed output level, 0..1
         self._target = 0.0
         self.embers: list[list[float]] = []   # [x, y, vx, vy, life, size, colour index]
         self._cache: tuple | None = None      # (key, pixmap)
+        self.squish = 0.0         # a click's wobble, 1 just clicked, easing to 0
         self._t0 = time.monotonic()
         self._last = self._t0
         self._timer = QTimer(self)
-        self._timer.setTimerType(Qt.CoarseTimer)
+        self._timer.setTimerType(Qt.TimerType.CoarseTimer)
         self._timer.timeout.connect(self._step)
         appstate.pause_in_background(self, self._resume, self._timer.stop)
+
+    def set_mark(self, mark: int):
+        """A new size for the onion (the tab rail's, shut or open)."""
+        if mark != self.mark:
+            self.mark = mark
+            self.setFixedSize(QSize(mark + 2 * self.pad, mark + 2 * self.pad))
+            self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.squish = 1.0
+            self._resume()
+        super().mousePressEvent(e)
 
     # ---- feeding
     def set_level(self, v: float):
         self._target = max(0.0, min(1.0, float(v)))
-        if self._target >= 0.01 and self._timer.isActive() \
-                and self._timer.interval() != FAST_MS:
-            self._timer.start(FAST_MS)   # a sound started: back to full speed at once
 
     # ---- lifecycle
     def showEvent(self, e):
@@ -115,17 +128,6 @@ class LogoWidget(QWidget):
         self._last = now
         self.advance(dt)
         self.update()
-        want = FAST_MS if self.busy() else IDLE_MS
-        if self._timer.interval() != want:
-            self._timer.setInterval(want)
-
-    def busy(self) -> bool:
-        """Anything moving faster than the slow idle breathing: sound, embers, or
-        the sheen mid-sweep (or about to start one)."""
-        if self.level >= 0.01 or self._target >= 0.01 or self.embers:
-            return True
-        ph = ((time.monotonic() - self._t0) % SHEEN_PERIOD) / SHEEN_TIME
-        return ph < 1.0 or ph > (SHEEN_PERIOD - IDLE_MS / 1000) / SHEEN_TIME
 
     def advance(self, dt: float):
         """Move the animation on by dt seconds (separate from the timer for tests)."""
@@ -143,6 +145,7 @@ class LogoWidget(QWidget):
             em[1] += em[3] * dt
             em[4] -= dt * 1.1
         self.embers = [em for em in self.embers if em[4] > 0][-16:]
+        self.squish = max(0.0, self.squish - dt * 4)
 
     # ---- painting
     def _mark_pixmap(self, c1: str, c2: str) -> QPixmap:
@@ -159,10 +162,16 @@ class LogoWidget(QWidget):
         t = time.monotonic() - self._t0
         lv = self.level
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         c = self.width() / 2
         s = float(self.mark)
         x0 = y0 = float(self.pad)
+        if self.squish > 0:   # a click's wobble, from the bottom of the tile
+            k = self.squish * math.cos((1 - self.squish) * 14)
+            p.translate(c, y0 + s)
+            p.scale(1 + 0.08 * k, 1 - 0.1 * k)
+            p.translate(-c, -(y0 + s))
 
         # glow: breathes at rest, flares and flickers warm with the sound
         breathe = 0.5 + 0.5 * math.sin(t * 1.6)
@@ -175,7 +184,7 @@ class LogoWidget(QWidget):
         rg.setColorAt(0.45, col)
         col.setAlpha(0)
         rg.setColorAt(1.0, col)
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(rg)
         p.drawEllipse(QPointF(c, c), c, c)
 
@@ -201,7 +210,7 @@ class LogoWidget(QWidget):
 
         # embers
         for x, y, _vx, _vy, life, size, ci in self.embers:
-            ec = QColor(EMBER_COLORS[ci])
+            ec = QColor(EMBER_COLORS[int(ci)])
             ec.setAlpha(int(255 * min(1.0, life * 1.5)))
             p.setBrush(ec)
             r = size * (0.5 + 0.5 * life)

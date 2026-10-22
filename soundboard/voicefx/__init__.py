@@ -60,6 +60,8 @@ class Effect:
     name: str = ""
     description: str = ""
     params: tuple[Param, ...] = ()
+    # one of the Effects pop-up's copies, on top of the voice (no card in Edit voice)
+    extra: bool = False
 
     def __init__(self, rate: int, values: dict | None = None):
         self.rate = rate
@@ -79,11 +81,17 @@ class Effect:
         the Voice tab). Most effects work sample by sample: 0."""
         return 0.0
 
+    @classmethod
+    def clean_extra(cls, cfg: dict) -> dict:
+        """Settings of this effect that aren't numbers (lists, names), cleaned from a
+        saved one (`clean_spec`). Most effects have none: {}."""
+        return {}
+
 
 REGISTRY: dict[str, type[Effect]] = {}
 
 
-def register(cls: type[Effect]) -> type[Effect]:
+def register[E: Effect](cls: type[E]) -> type[E]:
     """Make an effect type available (usable as a class decorator)."""
     if not cls.type or not cls.name:
         raise ValueError(f"{cls.__name__} needs a `type` and a `name`")
@@ -101,6 +109,11 @@ def register(cls: type[Effect]) -> type[Effect]:
     return cls
 
 
+# built-in voices that were renamed: old saved name -> new name (an older version
+# reading the new name shows Custom with the same effects, so nothing is lost)
+RENAMED = {"Female voice": "High voice"}
+
+
 def _number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
@@ -116,16 +129,28 @@ def clean_spec(raw) -> dict:
     if isinstance(raw.get("enabled"), bool):
         out["enabled"] = raw["enabled"]
     if isinstance(raw.get("preset"), str):
-        out["preset"] = raw["preset"]
+        out["preset"] = RENAMED.get(raw["preset"], raw["preset"])
     def effects(v):
-        return {t: {k: x for k, x in cfg.items()
-                    if isinstance(k, str) and (isinstance(x, bool) if k == "on" else _number(x))}
-                for t, cfg in (v.items() if isinstance(v, dict) else ())
-                if isinstance(t, str) and isinstance(cfg, dict)}
+        out = {t: {k: x for k, x in cfg.items()
+                   if isinstance(k, str) and (isinstance(x, bool) if k == "on" else _number(x))}
+               for t, cfg in (v.items() if isinstance(v, dict) else ())
+               if isinstance(t, str) and isinstance(cfg, dict)}
+        for t, cfg in out.items():
+            cls = REGISTRY.get(t)
+            if cls is not None:
+                try:
+                    cfg.update(cls.clean_extra(v[t]))
+                except Exception as ex:  # noqa: BLE001 - an add-on's: its extras are dropped
+                    log.warning("effect %r: its other settings couldn't be read: %s", t, ex)
+        return out
     out["effects"] = effects(raw.get("effects"))
     if isinstance(raw.get("custom"), dict):   # "My own mix", kept while a preset is on
         out["custom"] = effects(raw["custom"])
-    size = raw.get("panel_size")   # the Make it yours window's [width, height]
+    favs = raw.get("favorites")   # the starred voices, in the order they were starred
+    if isinstance(favs, list):
+        out["favorites"] = list(dict.fromkeys(n for n in favs
+                                               if isinstance(n, str) and n))[:200]
+    size = raw.get("panel_size")   # the Edit voice window's [width, height]
     if isinstance(size, list) and len(size) == 2 and all(
             isinstance(n, int) and not isinstance(n, bool) for n in size):
         out["panel_size"] = [min(max(size[0], 360), 4000), min(max(size[1], 300), 4000)]
@@ -156,21 +181,29 @@ class VoiceChain:
         self._spec: dict = {}
         self._effects: tuple[Effect, ...] = ()
         self._rate = 0
+        # Only the audio thread builds the effects (process). The UI thread posts a new
+        # spec and bumps _gen; process() rebuilds when _gen moved past _built. (Built on
+        # both threads, the UI could install effects made for the mic's old rate, which
+        # process() then never rebuilt, or undo the mic thread's bypass of a broken one.)
+        self._gen = 0
+        self._built = 0
         self.tap: Callable[[np.ndarray, int], None] | None = None
         self.replace = False
         self.source = None
         self.errors: dict[str, str] = {}      # effect type -> message (effect bypassed)
+        self.beds = None    # voicefx.backdrop.Beds: the Background's loops, made ahead
 
     # ------------------------------------------------------------ UI thread
     def configure(self, spec: dict):
-        self._spec = spec or {}
-        self.enabled = bool(self._spec.get("enabled"))
-        self._rebuild(self._rate)
+        """Post new settings: the next mic block (process) builds the effects for them."""
+        spec = spec or {}
+        self._spec = spec   # first the spec, then the bump: process() never misses it
+        self.enabled = bool(spec.get("enabled"))
+        self._gen += 1
 
     def _rebuild(self, rate: int):
+        """(Audio thread, in process.) The effects the spec asks for, made for `rate`."""
         if not rate:
-            # no mic block yet: effects need the rate, so process() builds them on the
-            # first block (building now could fail and bypass them for good)
             self._effects = ()
             return
         wanted = self._spec.get("effects", {})
@@ -192,8 +225,18 @@ class VoiceChain:
                 self.errors[etype] = errors.plain(ex)
                 log.error("voice effect %r failed to start; bypassed", etype, exc_info=ex)
                 continue
+            if hasattr(e, "beds"):
+                e.beds = self.beds  # pyright: ignore[reportAttributeAccessIssue] - the Background's
             new.append(e)
         self._effects = tuple(new)
+
+    def set_beds(self, beds):
+        """(Any thread.) The Background's loops, made by voicefx.backdrop.Maker: handed
+        to the effect now and to any it's rebuilt as later (one attribute write each)."""
+        self.beds = beds
+        for e in self._effects:
+            if hasattr(e, "beds"):
+                e.beds = beds  # pyright: ignore[reportAttributeAccessIssue] - the Background's
 
     @property
     def active(self) -> bool:
@@ -225,7 +268,7 @@ class VoiceChain:
 
     def clear_errors(self):
         self.errors.clear()
-        self._rebuild(self._rate)
+        self._gen += 1   # the next mic block gives the bypassed effects another go
 
     def render(self, mono: np.ndarray, rate: int, block: int = 1024) -> np.ndarray:
         """A whole clip (the computer voice's line) through the voice changer, with its
@@ -238,7 +281,10 @@ class VoiceChain:
             cfg = self._spec.get("effects", {}).get(etype)
             if cfg and cfg.get("on") and etype not in self.errors:
                 try:
-                    effects.append(cls(rate, cfg))
+                    effect = cls(rate, cfg)
+                    if hasattr(effect, "beds"):
+                        effect.beds = self.beds  # pyright: ignore[reportAttributeAccessIssue] - Background loops
+                    effects.append(effect)
                 except Exception:  # noqa: BLE001
                     log.warning("voice effect %r couldn't start for the computer voice",
                                 etype, exc_info=True)
@@ -277,8 +323,15 @@ class VoiceChain:
     # ------------------------------------------------------------ audio thread
     def process(self, x: np.ndarray, rate: int) -> np.ndarray:
         """(n, 2) float32 mic block -> (n, 2) float32. Called by the mic callback."""
-        if rate != self._rate:          # first block, or the mic changed rate
-            self._rate = rate
+        if not len(x):
+            # an empty block (a device can hand one over): many effects measure the
+            # block's level or last sample and would fail on it, which bypasses them
+            # for good (a changed voice would turn back into yours mid-call)
+            return np.zeros((0, 2), np.float32)
+        gen = self._gen
+        if rate != self._rate or gen != self._built:   # first block, new rate or settings
+            # (the bump is read before the spec: a configure meanwhile rebuilds next block)
+            self._rate, self._built = rate, gen
             self._rebuild(rate)
         tap, replace, src = self.tap, self.replace, self.source
         effects = self._effects if self.enabled else ()

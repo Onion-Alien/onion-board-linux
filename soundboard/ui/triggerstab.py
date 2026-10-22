@@ -2,7 +2,8 @@
 itself is the Onion Watch add-on (soundboard.watchaddon); this is Onion Board's
 side of it:
 
-  * Until the add-on is installed, Hoot and a *Get Onion Watch* button. One click
+  * Until the add-on is installed, the tab is Hoot's card: what Onion Watch does
+    and a *Get Onion Watch* button (no window popping up on entering). One click
     downloads it (nothing is fetched before that), installs it into
     %APPDATA%\\OnionBoard\\modules and loads it into this tab, no restart needed.
     Triggers made before the add-on existed are kept in Config.screen meanwhile,
@@ -14,23 +15,25 @@ side of it:
 An add-on that fails to load shows Hoot again with why, and a button to get it
 afresh: a broken add-on never stops the app.
 
-*Remove Onion Watch…* (last in the add-on's More menu, or beside *Get Onion Watch
+*Remove Onion Watch* (last in the add-on's More menu, or beside *Get Onion Watch
 again* when it's broken) uninstalls it after asking, and Hoot is back; the triggers are kept.
 """
 from __future__ import annotations
 
+import html
+import inspect
 import logging
 import threading
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QHBoxLayout, QMessageBox, QProgressBar, QPushButton,
-                               QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtWidgets import (QBoxLayout, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+                               QPushButton, QVBoxLayout, QWidget)
 
-from soundboard import modules, net, netlog, theme, updates, watchaddon
+from soundboard import modules, net, netlog, theme, updates, usage, watchaddon
 from soundboard.i18n import _, ngettext
-from soundboard.ui import busy, icons
-from soundboard.ui.owl import OwlWidget
-from soundboard.ui.panel import card, hint_label, section_label
+from soundboard.ui import art, busy, icons
+from soundboard.style.owl import OwlWidget
+from soundboard.ui.panel import Flow, HoverCard, ShownStack, hint_label
 from soundboard.ui.widgets import LoadingBar
 from soundboard import errors
 
@@ -48,6 +51,17 @@ STEPS = {"Finding the newest…": (_("Finding the newest…"), _("Finding the ne
          "Installing…": (_("Installing…"), _("Installing Onion Watch…")),
          "Starting…": (_("Starting…"), _("Starting Onion Watch…"))}
 SHOW_LOAD_MS = 50   # first shown, the add-on loads after the tab's first paint, or this
+
+
+def _create(entry, host, parent):
+    """The add-on's tab, made straight inside `parent` when it can be (a newer Onion
+    Watch): moving a finished tab of a thousand widgets into the window afterwards
+    restyles every one of them again, a good part of the second it took to open."""
+    try:
+        takes = "parent" in inspect.signature(entry.create).parameters
+    except (TypeError, ValueError):
+        takes = False
+    return entry.create(host, parent=parent) if takes else entry.create(host)
 
 
 class _WaitPage(QWidget):
@@ -70,9 +84,9 @@ class TriggersTab(QWidget):
 
     def __init__(self, host, dirs=None, defer: bool = False):
         """`host` is the BoardHost; `dirs` where to look for the add-on (tests).
-        `defer`: don't load the add-on yet, the window calls load() once it's up
-        (loading it takes up to a second, and the window used to wait for it), or
-        only when the tab is first shown, when nothing has to run (needed_now)."""
+        `defer`: don't load the add-on yet; the window calls load() while it's built,
+        behind the loading screen (MainWindow.load_triggers). If nothing has by the
+        time the tab is shown, it loads then."""
         super().__init__()
         self.host = host
         self._dirs = dirs
@@ -81,6 +95,7 @@ class TriggersTab(QWidget):
         self.info: modules.ModuleInfo | None = None
         self.offer: watchaddon.Offer | None = None   # a newer version to update to
         self._busy = False
+        self._closed = False
         self._cancel = False
         self._compact: dict[str, bool] = {}          # fit steps applied (see fit_steps)
         self._progress.connect(self._on_progress)
@@ -89,7 +104,7 @@ class TriggersTab(QWidget):
 
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        self.stack = QStackedWidget()
+        self.stack = ShownStack()
         v.addWidget(self.stack)
         self._build_get_page()
         self.board_page = QWidget()
@@ -99,7 +114,7 @@ class TriggersTab(QWidget):
         self._build_update_bar()
         net.on_change(self._follow_switch)
         bv.addWidget(self.update_bar)
-        self.act_remove = None              # "Remove Onion Watch…" in the add-on's More menu
+        self.act_remove = None              # "Remove Onion Watch" in the add-on's More menu
         self.foot = QHBoxLayout()           # ...or, if it has none, under its tab
         self.foot.setContentsMargins(0, 6, 0, 0)
         self.foot.addStretch(1)
@@ -119,38 +134,69 @@ class TriggersTab(QWidget):
         page = QWidget()
         pv = QVBoxLayout(page)
         pv.setContentsMargins(0, 8, 0, 0)
-        box, bv = card()
+        # Onion Watch's own card on the tab (it was a window popping up on entering
+        # the tab, then a lone button: DESIGN section 0 keeps windows for questions
+        # that need an answer). Short, like an ad: its logo and name, one line, what
+        # it does as a few points, the button, Hoot beside it all.
+        box = HoverCard()   # lights up under the mouse, as the Apps cards do
+        bv = QVBoxLayout(box)
+        # (16 at the sides: the Get button's icon gap needed 4 px, and this card sets the
+        # narrowest window that isn't the mini player)
+        bv.setContentsMargins(16, 16, 16, 16)
+        box.setMaximumWidth(620)
         row = QHBoxLayout()
         row.setSpacing(18)
-        # the same room both sides, so he stands in the middle of his corner of the
-        # card (his speech bubble may overlap him a little on the right)
-        side = round(HOOT_PX * 0.6)
-        self.hoot = OwlWidget(HOOT_PX, HOOT_BEGS, HOOT_JOY, left=side, right=side)
-        self.hoot.setToolTip(_("Hoot is waiting for Onion Watch"))
-        row.addWidget(self.hoot, 0, Qt.AlignCenter)
         text = QVBoxLayout()
-        text.setSpacing(8)
-        self.title = section_label("")
+        text.setSpacing(10)
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        logo = QLabel()
+        pm = art.pixmap("onion-watch", 52)
+        if pm is not None:
+            logo.setPixmap(pm)
+            logo.setFixedSize(52, 52)
+        else:
+            logo.hide()
+        head.addWidget(logo, 0, Qt.AlignmentFlag.AlignTop)
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        self.title = QLabel("Onion Watch")
+        self.title.setObjectName("helptitle")
         self.title.setWordWrap(True)
-        text.addWidget(self.title)
-        self.blurb = hint_label(_(
-            "Onion Watch plays a sound when something shows up in your game: a rare "
-            "spawn, a queue popping, “YOU DIED”. It watches the game's own window, even "
-            "while other windows cover it, can tell two copies of a game apart, and can "
-            "ring until you stop it. Your sounds play through the board as usual."))
-        text.addWidget(self.blurb)
+        names.addWidget(self.title)
+        self.blurb = hint_label(_("Plays one of your sounds when something happens in "
+                                  "your game."))
+        names.addWidget(self.blurb)
+        head.addLayout(names, 1)
+        text.addLayout(head)
+        points = QVBoxLayout()
+        points.setSpacing(6)
+        for pic, words in (
+                ("gamepad", _("Rare spawns, queue pops, “YOU DIED”")),
+                ("eye", _("Watches the game's window, even behind others")),
+                ("volume", _("Can ring until you stop it")),
+                ("shield", _("Only looks: never clicks or types in your game"))):
+            line = QHBoxLayout()
+            line.setSpacing(8)
+            dot = QLabel()
+            icons.set_label_icon(dot, pic, "accent_hi", size=16)
+            line.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+            lbl = QLabel(words)
+            lbl.setWordWrap(True)
+            line.addWidget(lbl, 1)
+            points.addLayout(line)
+        text.addLayout(points)
         self.kept = hint_label("")        # "Your 3 triggers are kept…"
         text.addWidget(self.kept)
         self.error = hint_label("")
         theme.set_tone(self.error, "warn")
         self.error.hide()
         text.addWidget(self.error)
-        buttons = QHBoxLayout()
+        buttons = Flow(gap=8)
         self.btn_get = QPushButton()
         self.btn_get.setObjectName("primary")
         icons.set_icon(self.btn_get, "triggers", "on_accent")
-        self.btn_get.clicked.connect(self.get)
-        self.hoot.clicked.connect(lambda: self.btn_get.setFocus(Qt.OtherFocusReason))
+        self.btn_get.clicked.connect(lambda: (usage.used("watch-prompt-get"), self.get()))
         buttons.addWidget(self.btn_get)
         self.btn_cancel = QPushButton(_("Cancel"))
         self.btn_cancel.clicked.connect(self.cancel)
@@ -158,7 +204,6 @@ class TriggersTab(QWidget):
         buttons.addWidget(self.btn_cancel)
         self.btn_remove_broken = self._remove_button()
         buttons.addWidget(self.btn_remove_broken)
-        buttons.addStretch(1)
         text.addLayout(buttons)
         # the download's real progress, and a pill gliding along while there's no
         # number to show (asking GitHub for the newest, installing, starting it): one
@@ -174,16 +219,31 @@ class TriggersTab(QWidget):
         self.working = LoadingBar()
         self.working.hide()
         text.addWidget(self.working)
-        self.privacy = hint_label(_(
+        self.privacy = hint_label(_("Free, from GitHub, and only downloaded when you click."))
+        self.privacy.setToolTip(_(
             "It's downloaded from Onion Watch's page on GitHub only when you click, and "
             "checked before it's installed. It only looks at your screen: it never "
             "clicks, types or touches your game."))
         text.addWidget(self.privacy)
-        text.addStretch(1)
+        text.setAlignment(Qt.AlignmentFlag.AlignTop)
         row.addLayout(text, 1)
+        # Enough room for Hoot's speech bubble without squeezing the card's text.
+        side = 16
+        self.hoot = OwlWidget(HOOT_PX, HOOT_BEGS, HOOT_JOY, left=side, right=side,
+                              dances=True)
+        self.hoot.clicked.connect(lambda: (usage.used("hoot-talk"),
+                                           self.btn_get.setFocus(Qt.FocusReason.OtherFocusReason)))
+        row.addWidget(self.hoot, 0, Qt.AlignmentFlag.AlignCenter)
         bv.addLayout(row)
-        pv.addWidget(box)
+        # in the middle of the tab, a landing page rather than a box in its corner (a
+        # row with stretches, not an alignment: that kept its wrapped text's height)
+        mid = QHBoxLayout()
+        mid.addStretch(1)
+        mid.addWidget(box, 100)
+        mid.addStretch(1)
         pv.addStretch(1)
+        pv.addLayout(mid)
+        pv.addStretch(2)
         self.get_page = page
         self.stack.addWidget(page)
         self._label_get()
@@ -204,7 +264,7 @@ class TriggersTab(QWidget):
         self.update_bar.hide()
 
     def _remove_button(self) -> QPushButton:
-        b = QPushButton(_("Remove Onion Watch…"))
+        b = QPushButton(_("Remove Onion Watch"))
         icons.set_icon(b, "trash", "danger_text")
         b.setToolTip(_("Uninstall the Onion Watch add-on. Your triggers are kept."))
         b.clicked.connect(self.remove)
@@ -235,9 +295,10 @@ class TriggersTab(QWidget):
         n = self._trigger_count()
         broken = self.info is not None and self.panel is None and not self._busy
         self.title.setText(_("Onion Watch couldn't start") if broken and error else
-                           _("Get Onion Watch for the Triggers tab"))
+                           "Onion Watch")
         self.btn_get.setText(_("Get Onion Watch again") if broken and error
                              else _("Get Onion Watch"))
+        icons.text_gap(self.btn_get)   # (its icon was set before it had words)
         local = watchaddon.local_zip()
         self.btn_get.setToolTip(_("Install {file}", file=local) if local is not None else
                                 _("Download Onion Watch from GitHub and install it"))
@@ -268,6 +329,13 @@ class TriggersTab(QWidget):
             self.btn_update.setToolTip(why)
 
     # ------------------------------------------------------------------ loading
+    def has_addon(self) -> bool:
+        """Whether Onion Watch is installed, or a local zip is there to install it from
+        (Offline mode hides the tab when it's neither: it's only the Get button)."""
+        if self.info is None:
+            self.info = watchaddon.installed(self._dirs)
+        return self.info is not None or watchaddon.local_zip() is not None
+
     def needed_now(self) -> bool:
         """At the window's start (or the tab switched back on in Settings > Tabs):
         whether to load the add-on straight away. Only when it has to run (watching
@@ -292,6 +360,14 @@ class TriggersTab(QWidget):
             # well, in case that paint never comes
             self._load_queued = True
             QTimer.singleShot(SHOW_LOAD_MS, self, self._load_on_show)
+        elif not self.pending:
+            QTimer.singleShot(0, self, self._get_page_shown)
+
+    def _get_page_shown(self):
+        """Hoot's page came into view: counted (the names only, usage.py)."""
+        if (not self._closed and not self.pending and self.panel is None
+                and self.isVisible() and self.stack.currentWidget() is self.get_page):
+            usage.used("watch-prompt-shown")
 
     def _painted(self):
         if self._load_queued:
@@ -314,17 +390,20 @@ class TriggersTab(QWidget):
         if self.info is None:
             self._label_get(error)
             self.stack.setCurrentWidget(self.get_page)
+            QTimer.singleShot(0, self, self._get_page_shown)
             return False
         try:
             entry = modules.load_package(self.info)
-            panel = entry.create(self.host)
+            panel = _create(entry, self.host, self.board_page)
         except Exception as e:  # noqa: BLE001 - a broken add-on can't stop the app
             log.warning("Onion Watch couldn't be loaded: %s", e, exc_info=True)
             self._label_get(watchaddon.friendly(e))
             self.stack.setCurrentWidget(self.get_page)
+            QTimer.singleShot(0, self, self._get_page_shown)
             return False
         self.panel = panel
         lay = self.board_page.layout()
+        assert isinstance(lay, QBoxLayout)   # made in __init__
         lay.addWidget(panel, 1)
         if self.foot.parent() is not None:  # from an earlier load: put back only if needed
             lay.removeItem(self.foot)
@@ -335,7 +414,7 @@ class TriggersTab(QWidget):
             if menu is not None:            # last in its More menu, no row of its own
                 menu.addSeparator()
                 self.act_remove = menu.addAction(icons.icon("trash", "danger_text"),
-                                                 _("Remove Onion Watch…"), self.remove)
+                                                 _("Remove Onion Watch"), self.remove)
             else:
                 lay.addLayout(self.foot)
                 self.btn_remove.show()
@@ -343,7 +422,11 @@ class TriggersTab(QWidget):
             panel.active_changed.connect(self.active_changed)
         for key, compact in self._compact.items():
             self._apply_fit(key, compact)
+        bar = self._bar()
+        if bar is not None:
+            bar.installEventFilter(self)    # its width changing: _fit_bar
         self.stack.setCurrentWidget(self.board_page)
+        self._fit_bar()
         log.info("Onion Watch %s is the Triggers tab", self.info.version)
         self.loaded.emit()
         if self.is_active():
@@ -360,8 +443,8 @@ class TriggersTab(QWidget):
         self._busy, self._cancel = True, False
         update = self.panel is not None
         offer = self.offer
-        self.btn_get.setEnabled(False)
-        self.btn_update.setEnabled(False)
+        busy.set_busy(self.btn_get, True)
+        busy.set_busy(self.btn_update, True)
         self.btn_cancel.show()
         self.error.hide()
         netlog.cause(watchaddon.FEATURE, "You clicked to get Onion Watch (Triggers tab)")
@@ -426,7 +509,7 @@ class TriggersTab(QWidget):
             # before it starts (the bar would otherwise sit at its last frame)
             self.btn_cancel.hide()
             self._on_step("Starting…")
-            QTimer.singleShot(30, lambda: self._finish(info, error, update))
+            QTimer.singleShot(30, self, lambda: self._finish(info, error, update))
             return
         self._finish(info, error, update)
 
@@ -434,8 +517,8 @@ class TriggersTab(QWidget):
         self._busy = False
         self.working.stop()
         self.working.hide()
-        self.btn_get.setEnabled(True)
-        self.btn_update.setEnabled(True)
+        busy.set_busy(self.btn_get, False)
+        busy.set_busy(self.btn_update, False)
         self.btn_update.setText(_("Update"))
         self._label_get()                   # the get button's own words (and switch) again
         self.btn_cancel.hide()
@@ -472,15 +555,16 @@ class TriggersTab(QWidget):
                   "from the Triggers tab any time."))
         return QMessageBox.question(
             self, _("Remove Onion Watch?"), text,
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        ) == QMessageBox.StandardButton.Yes
 
     def remove(self):
         """Uninstall Onion Watch, after asking: its tab is closed and Hoot is back."""
         info = self.info
         if self._busy:
-            QMessageBox.information(self, _("Remove Onion Watch"),
-                                    _("Onion Watch is being downloaded right now. Try again "
-                                      "when it's done."))
+            busy.toast(self, _("Onion Watch is being downloaded right now. Try again "
+                               "when it's done."), "warn")
             return
         if info is None or not self.confirm_remove():
             return
@@ -491,7 +575,9 @@ class TriggersTab(QWidget):
                 panel.shutdown()
             except Exception:  # noqa: BLE001 - it's being removed anyway
                 log.warning("Onion Watch didn't shut down cleanly", exc_info=True)
-            self.board_page.layout().removeWidget(panel)
+            lay = self.board_page.layout()
+            if lay is not None:
+                lay.removeWidget(panel)
             panel.setParent(None)
             panel.deleteLater()
         self.btn_remove.hide()
@@ -504,8 +590,8 @@ class TriggersTab(QWidget):
             watchaddon.remove(info, self._base())
         except modules.ModuleError as e:
             log.warning("Onion Watch couldn't be removed: %s", e)
-            QMessageBox.warning(self, _("Onion Watch wasn't removed"),
-                                _("Onion Watch wasn't removed: {error}", error=errors.plain(e)))
+            busy.toast(self, html.escape(_("Onion Watch wasn't removed: {error}",
+                                           error=errors.plain(e))), "error")
             self.load()                     # it's still there: put its tab back
             return
         log.info("Onion Watch %s was removed", info.version)
@@ -569,6 +655,7 @@ class TriggersTab(QWidget):
             self.panel.retheme()
 
     def shutdown(self):
+        self._closed = True
         self._cancel = True
         if self.panel is not None:
             try:
@@ -579,20 +666,64 @@ class TriggersTab(QWidget):
     # ------------------------------------------------------------------ small windows
     FIT = {"hint": "hide", "interval_label": "hide", "cut": "icon", "add": "icon",
            "paste": "icon", "watch": "icon"}
+    BAR = ("cut", "paste", "add", "watch", "interval_label")   # icon only in this order
 
     def fit_steps(self):
-        """What the main window may squeeze here when it gets small (ui/responsive.py).
-        They apply to the add-on's tab whenever it's in, also when it arrives later."""
-        from soundboard.ui import responsive as r
+        """What the main window may squeeze here when it gets small (ui/responsive.py):
+        the hint at the top. It applies to the add-on's tab whenever it's in, also when
+        it arrives later. The bottom bar's buttons go by the bar's own room (_fit_bar):
+        as the window's steps they also lost their words when another tab was what
+        didn't fit, and kept them off until the window grew."""
+        def hint(compact: bool):
+            self._compact["hint"] = compact
+            self._apply_fit("hint", compact)
+        return [(20, "h", hint)]
 
-        def step(key):
-            def apply(compact: bool):
-                self._compact[key] = compact
-                self._apply_fit(key, compact)
-            return apply
-        return [(20, "h", step("hint")), (21, "h", r.hide(self.hoot, self.blurb)),
-                (25, "w", step("cut")), (26, "w", step("paste")), (27, "w", step("add")),
-                (28, "w", step("watch")), (29, "w", step("interval_label"))]
+    def _bar(self) -> QWidget | None:
+        """The add-on's bottom bar: what its buttons sit in."""
+        parts = self.panel.fit_parts() if self.panel is not None else {}
+        button = next((parts[k] for k in self.BAR if k in parts), None)
+        return button.parentWidget() if button is not None else None
+
+    def _fit_bar(self):
+        """The bar's buttons keep their words while they fit on one line in the bar,
+        and go icon only, first to last in BAR, while they don't."""
+        bar = self._bar()
+        if bar is None or self.panel is None or bar.layout() is None or bar.width() <= 0:
+            return
+        lay = bar.layout()
+        assert lay is not None
+        keys = [k for k in self.BAR if k in self.panel.fit_parts()]
+
+        def over() -> bool:
+            lay.invalidate()
+            if lay.hasHeightForWidth():   # a wrapping row: wraps at this width
+                return lay.heightForWidth(bar.width()) > lay.heightForWidth(1 << 20)
+            return lay.sizeHint().width() > bar.width()
+
+        if not any(self._compact.get(k) for k in keys) and not over():
+            return   # (the usual case: nothing to measure again)
+        bar.setUpdatesEnabled(False)
+        try:
+            for k in keys:
+                self._set_bar(k, False)
+            for k in keys:
+                if not over():
+                    break
+                self._set_bar(k, True)
+        finally:
+            bar.setUpdatesEnabled(True)
+
+    def _set_bar(self, key: str, compact: bool):
+        if self._compact.get(key, False) != compact:
+            self._compact[key] = compact
+            self._apply_fit(key, compact)
+
+    def eventFilter(self, obj, event):
+        if (event.type() == QEvent.Type.Resize and obj is self._bar()
+                and event.size().width() != event.oldSize().width()):
+            self._fit_bar()
+        return False
 
     def _apply_fit(self, key: str, compact: bool):
         from soundboard.ui import responsive as r

@@ -9,12 +9,14 @@ import hashlib
 import http.server
 import io
 import json
+import re
 import threading
 import time
 
 import numpy as np
 import pytest
 import soundfile as sf
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
 from conftest import closed_port, process_events
@@ -137,6 +139,30 @@ def test_flat_map_fills_its_area_and_wraps_round_the_world(qapp):
     assert m.cx == -170.0
 
 
+def test_a_tile_dropped_half_drawn_leaves_its_painter_balanced(qapp):
+    """Switching stations / zooming drops a tile mid-draw (_drop_build closes its steps
+    at a yield): the painter was ended with its save()s still open, and Qt warned
+    "QPainter::end: Painter ended with 2 saved states"."""
+    from PySide6.QtCore import qInstallMessageHandler
+    from soundboard.ui.flatmap import FlatMap
+    m = FlatMap()
+    m.resize(800, 600)
+    m.set_land([[(x, 0), (x + 5, 0), (x + 5, 5)] for x in range(-170, 170, 10)])
+    warned = []
+    old = qInstallMessageHandler(lambda _kind, _ctx, msg: warned.append(msg))
+    try:
+        total = sum(1 for _ in m._tile_steps(m._level(), 0, 0)[1])
+        assert total >= 2
+        for steps_in in range(1, total + 1):   # dropped at every step it can stop at
+            _pm, steps = m._tile_steps(m._level(), 0, 0)
+            for _ in range(steps_in):
+                next(steps, None)
+            steps.close()
+    finally:
+        qInstallMessageHandler(old)
+    assert not [w for w in warned if "saved states" in w], warned
+
+
 def test_flat_map_hovers_clicks_and_follows_the_playing_station(qapp):
     from PySide6.QtCore import QPointF, Qt
     from PySide6.QtGui import QMouseEvent
@@ -175,28 +201,51 @@ def test_flat_map_hovers_clicks_and_follows_the_playing_station(qapp):
 
 
 
-def test_flat_map_fans_out_stations_on_the_same_spot(qapp):
-    """A whole city's stations listed at its centre come apart zoomed in, each its own
-    dot to click; zoomed out they stay one dot, and dots alone don't move."""
+def test_flat_map_moves_dots_apart_instead_of_covering(qapp):
+    """A whole city's stations listed at its centre come apart, zoomed out or in,
+    each its own dot to click; the busiest keeps the spot and a dot alone doesn't move."""
     pts = [{"id": f"s{i}", "la": 50.0, "lo": 10.0, "k": i} for i in range(20)]
     pts.append({"id": "alone", "la": 40.0, "lo": 0.0, "k": 5})
-    from soundboard.ui.flatmap import FlatMap
+    from soundboard.ui.flatmap import ROOM_PX, FlatMap
     m = FlatMap()
     m.resize(400, 300)
     m.set_points(pts)
     alone = [d["id"] for d in m._points].index("alone")
-    xs, ys = m._screen()
-    assert len({(round(x), round(y)) for x, y in zip(xs, ys)}) == 2
-    m.zoom, m.cx, m.cy = 50.0, 10.0, 50.0
-    xs, ys = m._screen()
-    spots = {(round(x), round(y)) for x, y in zip(xs, ys)}
-    assert len(spots) == 21
-    gap = min(np.hypot(xs[i] - xs[j], ys[i] - ys[j])
-              for i in range(21) for j in range(i) if alone not in (i, j))
-    assert gap >= 4                                   # far enough apart to tell apart
-    assert m._fan[alone].tolist() == [0, 0]
-    middle = [d["id"] for d, f in zip(m._points, m._fan) if not f.any()]
-    assert sorted(middle) == ["alone", "s19"]        # the busiest keeps the middle
+    busiest = [d["id"] for d in m._points].index("s19")
+    for zoom in (1.0, 50.0):
+        m.zoom, m.cx, m.cy = zoom, 10.0, 50.0
+        m._clamp()
+        dx, dy = m._spread(m._scale(), wait=True)
+        xs, ys = m._screen()
+        r = m._r * m._grow()
+        assert (dx[alone], dy[alone]) == (0, 0)
+        assert (dx[busiest], dy[busiest]) == (0, 0)   # the busiest keeps the middle
+        assert np.hypot(dx, dy).max() <= ROOM_PX * m._grow() ** 2 + 1e-6
+        apart = [all(np.hypot(xs[i] - xs[j], ys[i] - ys[j]) >= r[i] + r[j]
+                     for j in range(21) if j != i) for i in range(21)]
+        # zoomed out there's room near the spot for most; zoomed in, for all
+        assert sum(apart) >= (15 if zoom == 1 else 21)
+    m.grab()
+
+
+def test_flat_map_popular_stations_glow_bigger(qapp):
+    """The most played stations are big glowing dots, the more plays the bigger; the
+    rest are all the same small dot."""
+    from soundboard.ui.flatmap import HOT_R, QUIET_R, FlatMap
+    pts = [{"id": f"s{i}", "la": (i % 30) * 2.0, "lo": i // 30 * 2.0, "k": i % 7}
+           for i in range(300)]
+    pts += [{"id": "big", "la": -20.0, "lo": 50.0, "k": 4000},
+            {"id": "mid", "la": -30.0, "lo": 60.0, "k": 200}]
+    m = FlatMap()
+    m.resize(400, 300)
+    m.set_points(pts)
+    ids = [d["id"] for d in m._points]
+    big, mid = ids.index("big"), ids.index("mid")
+    assert m._hot[big] and m._hot[mid]
+    assert m._r[big] == pytest.approx(HOT_R[1])
+    assert HOT_R[0] <= m._r[mid] < m._r[big]
+    quiet = ~m._hot
+    assert quiet.sum() == 300 and (m._r[quiet] == QUIET_R).all()
     m.grab()
 
 
@@ -321,6 +370,34 @@ def test_flat_map_names_towns_only_zoomed_in_and_only_in_view(qapp, monkeypatch)
     assert 0 < shown <= flatmap.TOWNS_IN_VIEW      # never more than a handful at once
 
 
+
+def test_flat_map_draws_only_the_town_names_that_fit(qapp, monkeypatch):
+    """Zooming past TOWN_ZOOM over Europe drew every town in view (hundreds), even the
+    ones then skipped for overlapping: 80 ms in one paint, and the sound skipped. Only
+    the names that fit are drawn, and new ones get a slice of a paint each."""
+    from soundboard.ui import flatmap
+    from soundboard.ui.flatmap import FlatMap
+    m = FlatMap()
+    m.resize(720, 400)
+    towns = [{"n": f"Town {i}", "la": 50 + (i % 20) * 0.05, "lo": 10 + (i // 20) * 0.05,
+              "k": 1000 - i} for i in range(400)]
+    m.set_towns(towns)
+    m.zoom, m.cx, m.cy = 6.0, 10.5, 50.5
+    drawn = []
+    real = m._town_pixmap
+    monkeypatch.setattr(m, "_town_pixmap", lambda n, dpr: drawn.append(n) or real(n, dpr))
+    pm = flatmap.QPixmap(720, 400)
+    monkeypatch.setattr(flatmap, "TOWN_SLICE_S", -1.0)   # no time left: all wait
+    p = flatmap.QPainter(pm)
+    assert m._paint_towns(p, 1.0) == 0 and drawn == []
+    assert m._towns_later.isActive()                   # ...for the next paint
+    monkeypatch.setattr(flatmap, "TOWN_SLICE_S", 10.0)
+    shown = m._paint_towns(p, 1.0)
+    p.end()
+    assert 0 < shown <= flatmap.TOWNS_IN_VIEW
+    assert len(drawn) == shown                         # none drawn just to be skipped
+
+
 def test_bad_coordinates_and_numbers_are_cleaned():
     s = Station.from_api(api_station(1, geo_lat=0, geo_long=0, bitrate="x", countrycode="J1"))
     assert s.lat is None and s.lon is None and s.bitrate == 0 and s.cc == ""
@@ -397,6 +474,8 @@ class Server:
         self.stations.append(api_station(9, name="Rock Radio", tags="rock",
                                          country="Brazil", geo_lat=None, geo_long=None))
         self.audio = wav_bytes()
+        self.slow_over, self.slow_s = 10 ** 9, 0.0   # map lists past slow_over: slow_s late
+        self.down = False   # the directory answers 503 (Radio Browser does, now and then)
         srv = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -405,12 +484,19 @@ class Server:
 
             def do_GET(self):
                 srv.hits.append(self.path)
+                if srv.down and self.path.startswith("/json/"):
+                    self.send_error(503)
+                    return
                 if self.path.startswith("/stream.wav"):
                     body, kind = srv.audio, "audio/wav"
                 elif self.path.startswith("/json/stations/search"):
                     q = self.path
                     if "has_geo_info" in q:
                         found = [s for s in srv.stations if s["geo_lat"] is not None]
+                        limit = int(re.search(r"limit=(\d+)", q).group(1))
+                        found = found[:limit]
+                        if limit > srv.slow_over:    # the whole list: slow to send
+                            time.sleep(srv.slow_s)
                     elif "name=rock" in q.lower() or "tag=rock" in q.lower():
                         found = [s for s in srv.stations if "rock" in s["tags"]]
                     else:
@@ -457,7 +543,10 @@ def test_directory_loads_the_globe_caches_it_and_fails_over(qapp, server, tmp_pa
     d.load_globe()
     assert process_events(qapp, lambda: got)
     assert [s.uuid for s in got[0]] == [f"uuid-{i}" for i in range(5)]   # located ones only
-    assert (tmp_path / "stations.json").exists()
+    # the first few can come in before the whole list (only that one is saved), and
+    # either can reach the live mirror last: both asked, and the list saved
+    assert process_events(qapp, lambda: len(server.hits) == 2
+                          and (tmp_path / "stations.json").exists())
     n = len(server.hits)
     d2 = RadioDirectory(tmp_path, bases=(server.base,))
     got2 = []
@@ -465,6 +554,110 @@ def test_directory_loads_the_globe_caches_it_and_fails_over(qapp, server, tmp_pa
     d2.load_globe()
     assert process_events(qapp, lambda: got2)
     assert len(got2[0]) == 5 and len(server.hits) == n   # served from the cache
+
+
+@pytest.mark.parametrize("separate_directories", [False, True])
+def test_station_cache_concurrent_writers_and_reader(qapp, tmp_path, caplog,
+                                                   separate_directories):
+    from concurrent.futures import ThreadPoolExecutor
+
+    directories = [RadioDirectory(tmp_path) for _ in range(8)]
+    if not separate_directories:
+        directories = [directories[0]] * 8
+    batches = [[Station.from_api(api_station(i * 10 + j)) for j in range(3)]
+               for i in range(8)]
+    expected = {tuple(s.uuid for s in batch) for batch in batches}
+    directories[0]._write_cache(batches[0])
+    start = threading.Barrier(9)
+
+    def write(d, batch):
+        start.wait(timeout=10)
+        for _ in range(30):
+            d._write_cache(batch)
+
+    def read():
+        start.wait(timeout=10)
+        for _ in range(100):
+            saved = directories[0]._read_cache()
+            assert saved is not None
+            assert tuple(s.uuid for s in saved[1]) in expected
+
+    with ThreadPoolExecutor(max_workers=9) as pool:
+        futures = [pool.submit(write, d, batch) for d, batch in zip(directories, batches)]
+        futures.append(pool.submit(read))
+        for future in futures:
+            future.result(timeout=30)
+    assert "can't cache the radio station list" not in caplog.text
+    assert tuple(s.uuid for s in directories[0]._read_cache()[1]) in expected
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["stations.json"]
+
+
+def test_station_cache_failed_replace_keeps_old_list_and_removes_temp(qapp, tmp_path,
+                                                                    monkeypatch, caplog):
+    from pathlib import Path
+
+    d = RadioDirectory(tmp_path)
+    old = Station.from_api(api_station(1))
+    d._write_cache([old])
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("cache replacement refused")
+
+    monkeypatch.setattr(Path, "replace", denied)
+    d._write_cache([Station.from_api(api_station(2))])
+    assert "can't cache the radio station list" in caplog.text
+    assert d._read_cache()[1] == [old]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["stations.json"]
+
+
+def test_with_no_saved_list_the_first_few_stations_come_first(qapp, server, tmp_path,
+                                                              monkeypatch):
+    """The directory takes 5-15 s to send all 3000 stations: with nothing saved (a first
+    start, a reset), Bun waited that long on an empty map. The most listened-to few,
+    asked for alongside, show in a second or two; only the full list is saved."""
+    monkeypatch.setattr(radio, "GLOBE_FIRST", 2)
+    server.slow_over, server.slow_s = 2, 1.5
+    d = RadioDirectory(tmp_path, bases=(server.base,))
+    got = []
+    d.globe_ready.connect(lambda st: got.append((time.monotonic(), len(st))))
+    t0 = time.monotonic()
+    d.load_globe()
+    assert process_events(qapp, lambda: len(got) >= 2, timeout=20)
+    assert [n for _t, n in got] == [2, 5]                   # the first few, then all
+    assert got[0][0] - t0 < 1.4                             # before the slow full list
+    saved = d._read_cache()
+    assert saved is not None and len(saved[1]) == 5         # never the first few
+    # with that list saved, the next start asks for nothing first
+    server.hits.clear()
+    d2 = RadioDirectory(tmp_path, bases=(server.base,))
+    got2 = []
+    d2.globe_ready.connect(got2.append)
+    d2.load_globe()
+    assert process_events(qapp, lambda: got2) and len(got2[0]) == 5
+    assert not server.hits
+
+
+def test_the_first_few_never_replace_a_full_list_that_came_first(qapp, server, tmp_path,
+                                                                 monkeypatch):
+    monkeypatch.setattr(radio, "GLOBE_FIRST", 2)
+    server.slow_over, server.slow_s = -1, 0.0       # every answer as quick
+    real_get = RadioDirectory._get
+
+    def full_first(self, path, done, fail, attempt=0, parse=radio.loads_gently):
+        if "limit=2&" in path or path.endswith("limit=2"):   # the first few: late
+            QTimer.singleShot(800, lambda: real_get(self, path, done, fail, attempt, parse))
+            return None
+        return real_get(self, path, done, fail, attempt, parse)
+    monkeypatch.setattr(RadioDirectory, "_get", full_first)
+    d = RadioDirectory(tmp_path, bases=(server.base,))
+    got = []
+    d.globe_ready.connect(lambda st: got.append(len(st)))
+    d.load_globe()
+    assert process_events(qapp, lambda: got)
+    end = time.monotonic() + 2
+    while time.monotonic() < end:
+        qapp.processEvents()
+    assert got == [5]
 
 
 def test_directory_falls_back_to_a_stale_cache_then_reports(qapp, tmp_path):
@@ -478,6 +671,23 @@ def test_directory_falls_back_to_a_stale_cache_then_reports(qapp, tmp_path):
     d.globe_ready.connect(got.append)
     d.load_globe(force=True)
     assert process_events(qapp, lambda: got) and got[0][0].uuid == "uuid-1"
+
+
+def test_a_directory_problem_is_said_in_plain_words(qapp, server, tmp_path):
+    """Radio Browser down (503) is "the radio is down, it's not you"; no answer at all
+    is "can't reach it". Never Qt's words with the whole address in them."""
+    server.down = True
+    for bases, want in (((server.base, server.base), radio.directory_down()),
+                        ((dead_base(),), radio.directory_unreachable())):
+        d = RadioDirectory(tmp_path / str(len(bases)), bases=bases)
+        fails = []
+        d.failed.connect(lambda kind, msg, fails=fails: fails.append((kind, msg)))
+        d.load_globe()
+        d.search("rock")
+        assert process_events(qapp, lambda fails=fails: len(fails) >= 2)
+        assert {k for k, _m in fails} == {"globe", "search"}
+        assert all(m == want for _k, m in fails), fails
+        assert not any("http" in m or "127.0.0.1" in m or "503" in m for _k, m in fails)
 
 
 def test_a_day_old_station_list_shows_at_once_and_is_refreshed_behind_it(
@@ -502,6 +712,39 @@ def test_a_day_old_station_list_shows_at_once_and_is_refreshed_behind_it(
     dead.load_globe()
     assert process_events(qapp, lambda: dead.globe_stale)
     assert len(got) == 1 and not fails                          # no error over a list
+
+
+LET_GO_IN_REPLY = r"""
+import os, sys
+sys.path.insert(0, os.getcwd())
+from PySide6.QtCore import QCoreApplication, QTimer
+from soundboard.radio import RadioDirectory
+
+app = QCoreApplication([])
+d = RadioDirectory(sys.argv[1], bases=(sys.argv[2],))
+d.failed.connect(lambda *_: QTimer.singleShot(1000, app.quit))
+d.search("rock")
+del d   # held now only by what its replies' answers need
+app.exec()
+print("ok")
+"""
+
+
+def test_a_directory_let_go_of_before_its_replies_are_freed_is_freed_once(tmp_path):
+    """A finished reply is freed later (deleteLater), and freeing it lets go of what
+    its answer needed: the directory. When that was the last hold on it (a directory
+    nothing else kept), the directory went right there, mid-way through freeing the
+    reply, and took the reply with it a second time: Qt aborted ("pure virtual function
+    call"), every few hundred runs of the test above in CI. In a child process: the
+    abort takes the whole process."""
+    import os
+    import subprocess
+    import sys
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    r = subprocess.run([sys.executable, "-c", LET_GO_IN_REPLY, str(tmp_path), dead_base()], env=env,
+                       capture_output=True, text=True, timeout=60,
+                       cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert r.returncode == 0 and r.stdout.strip() == "ok", (r.returncode, r.stderr[-2000:])
 
 
 def test_a_directory_let_go_while_its_thread_ends_is_freed_on_the_ui_thread(
@@ -637,6 +880,25 @@ def test_shutdown_waits_out_a_buffer_being_handed_over(qapp):
     p.shutdown()                                  # twice (the window, then the tab): fine
 
 
+def test_reopening_a_playing_stream_never_hangs_the_window(qapp, server):
+    """A station that drops is reopened while Qt's decoding thread is still handing over
+    buffers. The reopen stopped the old stream without unhooking them first: Qt's stop()
+    waited for that thread, which waited for Python's lock, and the window froze."""
+    p = RadioPlayer()
+    p.play(Station(uuid="u", name="Tone FM", url=server.base + "/stream.wav"))
+    try:
+        assert process_events(qapp, lambda: p.status == "playing", timeout=15)
+        for _ in range(25):                        # froze within about 6 on the old code
+            p._open()
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 0.15:    # buffers flowing again
+                qapp.processEvents()
+                time.sleep(0.005)
+        assert process_events(qapp, lambda: p.status == "playing", timeout=15)
+    finally:
+        p.stop()
+
+
 def test_player_reports_a_dead_station(qapp, monkeypatch):
     monkeypatch.setattr(radio, "CONNECT_S", 1.5)   # FFmpeg alone can wait for minutes
     p = RadioPlayer()
@@ -698,6 +960,47 @@ def test_player_reopens_a_dropped_stream_retries_times_and_never_twice_at_once(
     assert errors and p.station is None and p.status == "error"
 
 
+def test_a_station_that_plays_a_moment_and_drops_each_time_is_given_up_on(
+        qapp, monkeypatch):
+    """Each reopen got a few seconds of audio, which counted as a working station
+    again: it was reopened for ever, no message, the tab still saying it played."""
+    p = RadioPlayer()
+    scheduled = later(monkeypatch)
+    opens, errors = [], []
+    p.error.connect(errors.append)
+    p._open = lambda: (opens.append(1), setattr(p, "_got_audio", False))
+    p.station = Station(uuid="u", name="S", url="http://x")
+    p._gen = 1
+    for _ in range(radio.RETRIES + 2):
+        if p.station is None:
+            break
+        p._on_first_audio(1)                     # a moment of sound...
+        p._retry("the station stopped sending")  # ...then it drops again
+        if scheduled:
+            scheduled.pop()()
+    assert len(opens) == radio.RETRIES
+    assert errors and p.station is None and p.status == "error"
+
+
+def test_a_station_back_for_a_while_gets_its_reopens_again(qapp, monkeypatch):
+    p = RadioPlayer()
+    scheduled = later(monkeypatch)
+    clock = [1000.0]
+    monkeypatch.setattr(radio.time, "monotonic", lambda: clock[0])
+    p._open = lambda: setattr(p, "_got_audio", False)
+    p.station, p._gen = Station(uuid="u", name="S", url="http://x"), 1
+    p._on_first_audio(1)
+    p._retry("the station stopped sending")
+    scheduled.pop()()
+    p._on_first_audio(1)
+    assert p._retries == 1
+    for _ in range(int(radio.STEADY_S) + 2):     # it plays on, the watchdog ticking
+        clock[0] += 1
+        p._last_audio = clock[0]
+        p._check()
+    assert p._retries == 0 and p.station is not None
+
+
 def test_a_reopen_scheduled_before_stop_does_nothing(qapp, monkeypatch):
     p = RadioPlayer()
     scheduled = later(monkeypatch)
@@ -725,6 +1028,9 @@ class FakeEngine:
     def feed_radio(self, x):
         self.chunks.append(x)
 
+    def stop_radio(self):
+        pass
+
 
 class FakeMeter(QWidget):
     def set_level(self, _level):
@@ -749,6 +1055,37 @@ def test_tab_lists_popular_stations_and_starts_off_air(tab):
     assert tab.list.count() == 5
     assert tab.engine.radio_live is False and not tab.btn_live.isChecked()
     assert tab.engine.radio_vol == pytest.approx(0.5)
+
+
+def test_the_station_list_never_says_it_needs_less_than_its_tabs(tab):
+    """A plain setMinimumWidth(220) overrode what the Popular / Favorites / Recent row
+    needs, so the window kept the map beside a list squashed to "Favorit" (the map
+    is meant to give way first)."""
+    panel = tab.station_panel
+    lay = panel.layout()
+    lay.invalidate()
+    assert panel.minimumSizeHint().width() >= lay.minimumSize().width()
+    assert panel.minimumSizeHint().width() >= 220
+    assert panel.minimumWidth() == 0   # an explicit one would win over the hint
+
+
+def test_every_radio_control_has_a_name_a_screen_reader_can_say(tab):
+    """Play/Stop, the country and sort boxes, the station list and the Popular /
+    Favorites / Recent buttons were silent, worst when a small window shows them as
+    bare icons."""
+    def names():
+        return {w: w.accessibleName() for w in (
+            tab.btn_play, tab.cmb_country, tab.cmb_quality, tab.cmb_sort, tab.list,
+            tab.btn_popular, tab.btn_favs, tab.btn_recent)}
+    assert all(names().values()), names()
+    steps = tab.fit_steps()
+    for _cost, _dim, step in steps:               # squeezed: words dropped, icons only
+        if callable(step):
+            step(True)
+    assert tab.btn_play.text() == "" and tab.btn_favs.text() == ""
+    assert all(names().values()), names()
+    assert tab.btn_play.accessibleName() == "Play" and tab.btn_play.toolTip() == "Play"
+    assert tab.btn_favs.accessibleName() == "Favorites"
 
 
 @pytest.mark.parametrize("old", [{"map": "globe"}, {"globe_hd": True}, {}])
@@ -776,17 +1113,22 @@ def test_the_map_is_the_only_view_and_the_3d_globe_setting_moves_to_it(
     assert process_events(qapp, lambda: t.flat is not None and t._globe_list)
     assert isinstance(t.flat, FlatMap) and not hasattr(t, "view")
     assert len(t.flat._points) == 5               # the map takes every station
-    assert [b.text() for b in t.flat.findChildren(QPushButton)] == ["+", "−"]   # no HD
+    assert [b.text() for b in t.flat.findChildren(QPushButton)
+            if not t.flat.oops.isAncestorOf(b)] == ["+", "−"]   # no HD
     t.shutdown()
 
 
-def test_the_decoder_preloads_when_the_tab_first_opens_not_at_start_up(
+def test_the_decoder_preloads_once_the_stations_are_up_not_at_start_up(
         qapp, app_dir, server, monkeypatch):
     """Loading Qt's FFmpeg DLLs on a thread stops a hitch as the first station starts,
-    but costs ~22 MB: only once the radio is used."""
+    but costs ~22 MB: only once the radio is used. And not while the tab first fills:
+    Windows holds up every DLL load while one loads, and the map's first draw waited
+    out the decoder's on a cold disk (a 14 s freeze)."""
+    from soundboard.ui import radiopanel
     from soundboard.ui.radiopanel import RadioTab
     calls = []
     monkeypatch.setattr(radio, "preload_decoder", lambda: calls.append(1))
+    monkeypatch.setattr(radiopanel, "PRELOAD_MS", 50)
     d = RadioDirectory(app_dir / "radio", bases=(server.base,))
     cfg = Config()
     t = RadioTab(FakeEngine(), cfg, lambda: None, FakeMeter, directory=d, globe=False)
@@ -794,8 +1136,10 @@ def test_the_decoder_preloads_when_the_tab_first_opens_not_at_start_up(
     assert calls == []                            # built (at every start-up): nothing yet
     t.start()
     t.start()                                     # the tab shown again
-    assert calls == [1]
+    assert calls == []                            # the stations first
     assert process_events(qapp, lambda: t._globe_list, timeout=20)
+    assert calls == []
+    assert process_events(qapp, lambda: calls, timeout=5)
     t.shutdown()
 
 
@@ -805,10 +1149,14 @@ def test_tab_search_shows_local_matches_then_the_directory(qapp, tab, server):
     assert tab.list.count() == 5
     tab.search.setText("rock")
     tab._search_now()
+    assert "Searching" in tab.info.text()
     assert process_events(qapp, lambda: tab._results is not None)
-    assert [s.name for s in tab.visible_stations()] == ["Rock Radio"]
-    tab.search.setText("")
-    assert tab.list.count() == 5
+    assert [s.name for s in tab.listctl.visible_stations()] == ["Rock Radio"]
+    assert "Searching" not in tab.info.text()       # the answer ends it, no 4 s wait
+    tab.search.setText("pop")
+    tab._search_now()
+    tab.search.setText("")                          # cleared mid-search: at once too
+    assert tab.list.count() == 5 and "Searching" not in tab.info.text()
 
 
 def test_tab_plays_into_the_engine_and_clips_to_sounds(qapp, tab, server):
@@ -822,7 +1170,10 @@ def test_tab_plays_into_the_engine_and_clips_to_sounds(qapp, tab, server):
     # Radio Browser isn't told what you play unless Settings > Privacy says it may be
     assert not any(h.startswith("/json/url/") for h in server.hits)
     assert tab.cfg.radio["last"]["uuid"] == "uuid-0"
-    assert tab.clip_last() and clips[0][1].startswith("Station 0")
+    tab.btn_rec.click()
+    assert process_events(qapp, lambda: tab.recorder.rec_frames > SR // 2, timeout=15)
+    tab.btn_rec.click()
+    assert clips and clips[0][1].startswith("Station 0")
     tab.btn_live.click()
     assert tab.engine.radio_live
     tab.stop()
@@ -844,8 +1195,11 @@ def test_tab_reports_a_playing_station_for_the_live_dot(tab, server):
     tab.stop()                                    # already stopped: nothing new
     assert seen == [True, True, False]
     tab.play(s)
-    tab.player._retry("the station didn't answer")   # the player gives the station up
+    errors = []
+    tab.player.error.connect(errors.append)
+    tab.player._retry("Could not open http://127.0.0.1/stream")   # the player gives it up
     assert seen[-2:] == [True, False] and not tab.is_active()
+    assert errors == [radio.station_off_air()]   # plain words, never FFmpeg's
 
 
 def test_tab_favorites_are_saved(tab):
@@ -863,9 +1217,11 @@ def test_tab_search_failure_says_so_and_can_be_retried(qapp, tab):
     tab.search.setText("nothing like this")
     tab._on_failed("search", "timed out")
     assert tab._results == []
-    assert "Search failed" in tab.list.item(0).text() and "Enter" in tab.info.text()
+    from soundboard.ui import toast
+    assert "Search failed" in tab.list.empty_text()
+    assert any("Enter" in t.text() and t.kind == "error" for t in toast.shown(tab))
     tab._search_now()                            # Enter: back to searching
-    assert tab._results is None and "Searching" in tab.list.item(0).text()
+    assert tab._results is None and "Searching" in tab.list.empty_text()
 
 
 def test_tab_search_lists_after_a_typing_pause_without_refolding(qapp, tab, monkeypatch):
@@ -908,13 +1264,14 @@ def test_tab_takes_results_for_a_query_cut_to_the_search_limit(tab):
 def test_tab_keeps_a_directory_failure_up_until_a_reload_works(tab):
     stations = tab._globe_list
     tab._globe_list = []
-    tab._on_failed("globe", "no route")
-    assert "press ↻" in tab.list.item(0).text() and "press ↻" in tab.info.text()
+    tab._on_failed("globe", radio.directory_unreachable())
+    assert "press ↻" in tab.list.empty_text().lower()
+    assert "press ↻" in tab.info.text().lower()
     tab._flash_until = 0.0
     tab._refresh_info()                          # later refreshes keep saying so
-    assert "press ↻" in tab.info.text() and "Finding" not in tab.info.text()
+    assert "press ↻" in tab.info.text().lower() and "Finding" not in tab.info.text()
     tab._on_globe_stations(stations)
-    assert "press ↻" not in tab.info.text() and tab.list.count() == 5
+    assert "press ↻" not in tab.info.text().lower() and tab.list.count() == 5
 
 
 def test_tab_filters_by_genre_country_and_quality(tab):
@@ -923,22 +1280,22 @@ def test_tab_filters_by_genre_country_and_quality(tab):
     b.tags, b.country, b.bitrate = ["deep house", "chillout"], "Germany", 256
     c.tags, c.bitrate = ["Classic Rock"], 320
     assert in_genre(b, "Dance") and in_genre(b, "Chill") and not in_genre(a, "Dance")
-    tab.set_genre("Rock")
-    assert [s.uuid for s in tab.visible_stations()] == [c.uuid]
+    tab.listctl.set_genre("Rock")
+    assert [s.uuid for s in tab.listctl.visible_stations()] == [c.uuid]
     assert "1 of 5" in tab.count_label.text() and tab.btn_clear.isVisibleTo(tab)
-    tab.set_genre("")
-    tab.set_country("Germany")
-    assert [s.uuid for s in tab.visible_stations()] == [b.uuid]
+    tab.listctl.set_genre("")
+    tab.listctl.set_country("Germany")
+    assert [s.uuid for s in tab.listctl.visible_stations()] == [b.uuid]
     assert tab.cmb_country.findData("Japan") > 0      # the other countries stay pickable
-    tab.set_country("")
+    tab.listctl.set_country("")
     tab.cmb_quality.setCurrentIndex(3)                # 256 kbps +
-    tab._on_filter()
-    assert {s.uuid for s in tab.visible_stations()} == {b.uuid, c.uuid}
+    tab.listctl._on_filter()
+    assert {s.uuid for s in tab.listctl.visible_stations()} == {b.uuid, c.uuid}
     tab.cmb_sort.setCurrentIndex(5)                   # best quality first
-    assert [s.uuid for s in tab.visible_stations()] == [c.uuid, b.uuid]
-    tab.set_genre("Latin")
-    assert tab.list.count() == 1 and "No stations match" in tab.list.item(0).text()
-    tab.clear_filters()
+    assert [s.uuid for s in tab.listctl.visible_stations()] == [c.uuid, b.uuid]
+    tab.listctl.set_genre("Latin")
+    assert not tab.list.count() and "No stations match" in tab.list.empty_text()
+    tab.listctl.clear_filters()
     assert tab.list.count() == 5 and not tab.btn_clear.isVisibleTo(tab)
 
 
@@ -947,9 +1304,9 @@ def test_tab_map_keeps_towns_per_filter_until_new_stations(tab, monkeypatch):
     real = radio.town_labels
     monkeypatch.setattr(radio, "town_labels", lambda pts: calls.append(1) or real(pts))
     tab._globe_list[0].tags = ["rock"]
-    tab.set_genre("Rock")
-    tab.set_genre("")                                 # shown before: not worked out again
-    tab.set_genre("Rock")
+    tab.listctl.set_genre("Rock")
+    tab.listctl.set_genre("")                                 # shown before: not worked out again
+    tab.listctl.set_genre("Rock")
     assert len(calls) == 1
     tab._on_globe_stations(list(tab._globe_list))     # a new list: new points and towns
     assert len(calls) == 2
@@ -960,17 +1317,17 @@ def test_tab_filter_change_goes_through_the_stations_once(tab, monkeypatch):
     popular stations (3000 of them: ~3 ms a pass), and a country menu with the same
     counts isn't filled again."""
     passes, fills = [], []
-    real = tab._filtered
-    monkeypatch.setattr(tab, "_filtered", lambda *a, **k: passes.append(1) or real(*a, **k))
+    real = tab.listctl._filtered
+    monkeypatch.setattr(tab.listctl, "_filtered", lambda *a, **k: passes.append(1) or real(*a, **k))
     monkeypatch.setattr(tab.cmb_country, "clear", lambda: fills.append(1))
     tab._globe_list[0].tags = ["rock"]
-    tab.set_genre("Rock")
+    tab.listctl.set_genre("Rock")
     assert len(passes) == 1 and tab.list.count() == 1 and len(fills) == 1
-    tab.set_genre("")
-    tab.set_genre("Rock")                       # both chosen before: no new pass
+    tab.listctl.set_genre("")
+    tab.listctl.set_genre("Rock")                       # both chosen before: no new pass
     assert len(passes) == 1 and tab.list.count() == 1
     fills.clear()
-    tab.set_country(tab._globe_list[0].country)   # the same counts: menu kept
+    tab.listctl.set_country(tab._globe_list[0].country)   # the same counts: menu kept
     assert len(passes) == 1 and fills == [] and tab.list.count() == 1
 
 
@@ -990,16 +1347,16 @@ def test_tab_play_stop_and_star_relabel_rows_without_rebuilding(tab, monkeypatch
     assert kept() and row.text().startswith("★ Station 0") and not row.font().bold()
     tab.btn_favs.click()                              # Favorites: starring changes the rows
     tab._toggle_fav("uuid-0")
-    assert "No favorites" in tab.list.item(0).text()
+    assert "No favorites" in tab.list.empty_text()
 
 
 def test_station_rows_paint_without_making_fonts_each_time(tab, monkeypatch):
-    from soundboard.ui import radiopanel
+    from soundboard.ui import radiolist
     tab.list.resize(400, 300)
     tab.list.grab()
     made = []
-    real = radiopanel.QFont
-    monkeypatch.setattr(radiopanel, "QFont", lambda *a: made.append(1) or real(*a))
+    real = radiolist.QFont
+    monkeypatch.setattr(radiolist, "QFont", lambda *a: made.append(1) or real(*a))
     assert not tab.list.grab().isNull()
     assert made == []
 
@@ -1147,28 +1504,30 @@ def test_tab_radio_volume_zero_is_remembered(qapp, app_dir, server):
         t2.shutdown()
 
 
-def test_last_15s_holds_only_the_station_that_played(qapp, tab, server):
-    a, b = tab._stations["uuid-0"], tab._stations["uuid-3"]
-    a.url = b.url = server.base + "/stream.wav"
-    names = []
-    tab.clip_ready.connect(lambda data, name: names.append(name))
-    tab.play(a)
+def test_radio_keeps_no_replay_buffer(qapp, tab, server):
+    """Only Record saves the radio: nothing holds the last seconds in memory."""
+    s = tab._stations["uuid-0"]
+    s.url = server.base + "/stream.wav"
+    tab.play(s)
     assert process_events(qapp, lambda: sum(map(len, tab.engine.chunks)) > SR, 15)
-    tab.stop()
-    tab.list.setCurrentRow(3)            # browsing to another station afterwards
-    assert tab.clip_last() and names[-1].startswith(a.name)
-    tab.play(b)                          # a different station: its own 15 seconds
-    assert len(tab.recorder.last()) < SR // 2
+    assert tab.recorder.replay is None and len(tab.recorder.last()) == 0
     tab.stop()
 
 
-def test_the_dice_plays_another_listed_station(tab, monkeypatch):
+def test_the_dice_plays_any_popular_station_whatever_the_filters(tab, monkeypatch):
+    """The dice ignores the list showing and every filter: a genre that hides most
+    stations, an empty Favorites list, it still picks from all popular stations."""
     played = []
     monkeypatch.setattr(tab, "play", played.append)
-    listed = {s.uuid for s in tab.visible_stations()}
-    for _ in range(5):
+    popular = {s.uuid for s in tab._globe_list}
+    tab.listctl.set_genre("Rock")
+    tab.favorites = []
+    tab.btn_favs.click()
+    assert not tab.listctl.visible_stations()
+    for _ in range(40):
         tab.btn_random.click()
-    assert played and all(s.uuid in listed for s in played)
+    assert played and all(s.uuid in popular for s in played)
+    assert {s.uuid for s in played} - {s.uuid for s in tab.listctl._filtered(tab._globe_list)}
 
 
 def test_loads_gently_reads_what_json_loads_reads():
@@ -1298,7 +1657,7 @@ def test_a_click_on_a_station_plays_it_and_the_bar_shows_what_plays(qapp, tab, s
     from PySide6.QtTest import QTest
     for s in tab._stations.values():
         s.url = server.base + "/stream.wav"
-    assert tab.now.name == "" and tab.btn_live.text() == "Send"
+    assert tab.now.name == "" and tab.btn_live.text() == "Send to others"
     tab.list.resize(400, 400)
     it = tab.list.item(1)
     at = tab.list.visualItemRect(it).center()     # the row's name, not its badge
@@ -1311,6 +1670,151 @@ def test_a_click_on_a_station_plays_it_and_the_bar_shows_what_plays(qapp, tab, s
     process_events(qapp, lambda: False, timeout=0.1)
     assert tab.player is playing and tab.player.station.uuid == uuid   # not restarted
     tab.btn_live.click()
-    assert tab.btn_live.text() == "Sending" and tab.engine.radio_live
+    assert tab.btn_live.text() == "Others hear it" and tab.engine.radio_live
     tab.toggle_play()                                # Space / the Stop button
     assert tab.player.station is None and tab.now.name == ""
+
+
+def test_the_first_station_asks_once_who_hears_it_and_remembers(qapp, tab, server,
+                                                                 app_dir):
+    """Send used to start off on every launch with only a grey line saying so: people
+    played a station, heard it themselves and thought it was broken. Now the first
+    station asks once, the answer is kept, and the next start sends as chosen."""
+    from soundboard.ui.radiopanel import RadioTab
+    s = tab._stations["uuid-0"]
+    s.url = server.base + "/stream.wav"
+    assert tab.ask_bar.isHidden() and "send" not in tab.cfg.radio
+    tab.play(s)
+    assert not tab.ask_bar.isHidden() and not tab.engine.radio_live
+    assert "<a " not in tab.info.text()           # one question at a time
+    tab.stop()
+    assert tab.ask_bar.isHidden()                 # unanswered: asked again next time
+    tab.play(s)
+    assert not tab.ask_bar.isHidden()
+    tab.btn_ask_all.click()
+    assert tab.ask_bar.isHidden() and tab.engine.radio_live and tab.btn_live.isChecked()
+    assert tab.cfg.radio["send"] is True
+    tab.stop()
+    tab.play(s)
+    assert tab.ask_bar.isHidden()                 # asked once only
+    tab.stop()
+    again = RadioTab(FakeEngine(), tab.cfg, lambda: None, FakeMeter,
+                     directory=RadioDirectory(app_dir / "radio2", bases=(server.base,)),
+                     globe=False)
+    try:
+        assert again.engine.radio_live and again.btn_live.isChecked()
+        assert again.btn_live.text() == "Others hear it"
+        again.btn_live.click()                    # the button changes the kept choice too
+        assert again.cfg.radio["send"] is False and not again.engine.radio_live
+    finally:
+        again.shutdown()
+
+
+def test_just_me_is_kept_and_the_line_under_the_list_can_send(qapp, tab, server):
+    s = tab._stations["uuid-0"]
+    s.url = server.base + "/stream.wav"
+    tab.play(s)
+    tab.btn_ask_me.click()
+    assert tab.ask_bar.isHidden() and tab.cfg.radio["send"] is False
+    assert not tab.engine.radio_live
+    assert "only you hear it" in tab.info.text() and "<a " in tab.info.text()
+    tab.info.linkActivated.emit("send")           # "Send to others" on the hint line
+    assert tab.engine.radio_live and tab.btn_live.isChecked()
+    assert tab.cfg.radio["send"] is True and "others hear it" in tab.info.text()
+
+
+def test_send_is_ringed_only_while_a_station_plays_to_just_you(qapp, tab, server):
+    s = tab._stations["uuid-0"]
+    s.url = server.base + "/stream.wav"
+    assert not tab.btn_live.property("nudge")     # nothing playing
+    tab.play(s)
+    assert tab.btn_live.property("nudge")         # playing, only you hear it
+    tab.btn_live.click()                          # (answers the question too)
+    assert not tab.btn_live.property("nudge") and tab.ask_bar.isHidden()
+    tab.btn_live.click()
+    assert tab.btn_live.property("nudge")
+    tab.stop()
+    assert not tab.btn_live.property("nudge")
+
+
+def test_a_station_error_is_an_error_card_that_stays(tab):
+    from soundboard.ui import toast
+    tab._on_error(radio.station_off_air())
+    [t] = [t for t in toast.shown(tab) if "isn't on the air" in t.words()]
+    assert t.kind == "error"   # errors stay until closed
+
+
+def test_the_radio_being_down_is_sad_bun_on_the_map_and_plain_words(tab):
+    """Radio Browser down: Bun is sad on the map with the reason, the line under the
+    list says it too, and nothing shows an address."""
+    tab._globe_list = []              # none saved either: the map has nothing to show
+    tab._on_failed("globe", radio.directory_down())   # no map (a narrow tab): the list says it
+    said = tab.list.empty_text()
+    assert said.startswith(radio.directory_down()) and "↻" in said and "http" not in said
+    tab._make_flat()                  # the map: sad Bun says it, once
+    text = tab.info.text()
+    assert "↻" in text and "http" not in text
+    if tab._map_says_it():            # (this tab's map area is hidden: then the list does)
+        assert radio.directory_down() not in text + tab.list.item(0).text()
+    card = tab.flat.oops
+    assert tab.flat._msg == radio.directory_down() and card.line.text() == tab.flat._msg
+    assert card.isVisibleTo(tab.flat) and card.bun.sad > 0.5 and card.property("tone") == "error"
+    assert not tab.flat._loading.isVisibleTo(tab.flat)   # one Bun: the sad one
+    reloads = []
+    tab.dir.load_globe = lambda force=False: reloads.append(force)
+    card.btn_retry.click()            # Try again: the station list once more
+    assert reloads == [True] and not tab._globe_error
+    tab.flat.set_points([{"id": "u", "lo": 0.0, "la": 0.0, "k": 1}])
+    assert not card.isVisibleTo(tab.flat)   # stations: the card goes
+
+
+def test_search_spammed_with_the_same_words_asks_once(qapp, server, tmp_path):
+    d = RadioDirectory(tmp_path, bases=(server.base,))
+    res = []
+    d.results.connect(lambda q, st: res.append(q))
+    for _i in range(10):
+        d.search("rock")            # Enter held down: still on its way
+    assert process_events(qapp, lambda: res)
+    process_events(qapp, lambda: False, timeout=0.3)
+    assert res == ["rock"]
+    assert sum("name=rock" in h for h in server.hits) == 1
+    d.search("rock")                # answered: asked again
+    assert process_events(qapp, lambda: len(res) == 2)
+
+
+def test_stopping_the_tab_silences_what_the_engine_had_buffered(qapp, tab, server):
+    eng = Engine()
+    eng.mon_stream = FakeStream()
+    tab.engine = eng
+    s = tab._stations["uuid-0"]
+    s.url = server.base + "/stream.wav"
+    tab.play(s)
+    assert process_events(qapp, lambda: eng.ring_rmon.count > SR // 5, timeout=15)
+    out = np.zeros((480, 2), np.float32)
+    eng._mon(out, 480)
+    assert np.abs(out).max() > 0.05                 # playing
+    tab.stop()
+    peaks = []
+    for _ in range(12):                              # 10 ms to fade, then 0.1 s
+        eng._mon(out, 480)
+        peaks.append(float(np.abs(out).max()))
+    assert max(peaks[2:]) < 1e-4, peaks
+
+
+def test_a_narrow_window_hides_the_map_and_stops_pointing_at_it(tab):
+    """Narrow, the map gives way to the station list, but the search box and the line
+    under the list still said "click a dot on the map"."""
+    assert "map" not in tab.search.placeholderText()   # this tab is made without a map
+    n = len(tab._globe_list)
+    tab._flash_until = 0
+    step = next(fn for _cost, axis, fn in tab.fit_steps()
+                if axis == "w" and fn.__name__ == "no_map")
+    step(False)                                          # wide: the map shows
+    assert "map" in tab.search.placeholderText() and "map" in tab.info.text()
+    step(True)
+    assert tab.globe_box.isHidden()
+    assert "map" not in tab.search.placeholderText()
+    assert "map" not in tab.info.text() and f"{n} popular stations" in tab.info.text()
+    step(False)
+    assert not tab.globe_box.isHidden()
+    assert "map" in tab.search.placeholderText() and "map" in tab.info.text()

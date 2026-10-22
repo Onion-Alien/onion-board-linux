@@ -1,10 +1,10 @@
-"""Setup -> Devices -> Also send to: one row per extra device, each with its own box,
+"""Setup -> Devices -> Also play on: one row per extra device, each with its own box,
 what it gets, and a − button, and a + button under them for one more. A row gets
 either the same as the call (Config.also_send: a copy of what others hear) or a clean
 mix for streaming (Config.obs_device, the stream output: no voice chat shaping, its
 own volume, your voice or not), which brings those two settings in under it; one
 device at most gets the clean mix. Built into a device grid (the Setup tab's, and
-Settings -> Audio's copy of it); MainWindow.set_also_send_at / set_send_kind apply a
+Settings -> Audio's copy of it); RouteControl.set_also_send_at / set_send_kind apply a
 change and rebuild them all."""
 from __future__ import annotations
 
@@ -18,9 +18,11 @@ from soundboard.ui.panel import VolumeControl, icon_label
 from soundboard.wheelguard import no_wheel
 from soundboard.i18n import _
 
-LABEL = _("Also send to")
-TIP = _("Streaming, or using more than one app? Each device here gets a copy of what "
-        "others hear too: Voicemeeter, a device OBS captures, a second cable, speakers...")
+LABEL = _("Also play on")
+# outputs only: people read "Also send to" (its old name) as "into another mic"
+TIP = _("Plays a copy of what others hear on more devices: Voicemeeter, a device OBS "
+        "captures, a second cable, speakers... Mics aren't listed here: Send my sounds to "
+        "puts your sounds into your mic.")
 CALL, STREAM = "call", "stream"
 KINDS = ((CALL, _("Same as the call"),
           _("Exactly what others in the call hear, shaped for voice chat")),
@@ -46,7 +48,15 @@ class AlsoSendRows:
         self.kinds: list[QComboBox] = []   # ...and what each one gets
         self.stream_vol: VolumeControl | None = None
         self.stream_voice: QCheckBox | None = None
+        self._shown = None   # what the rows were built for (_state)
         self.rebuild()
+
+    def _state(self) -> tuple:
+        """Everything the rows show: the same again (a re-scan finding the same
+        devices) leaves them as they are."""
+        c = self.mw.cfg
+        return (tuple(self.rows()), tuple(d["name"] for d in eng.list_devices("output")),
+                tuple(self.mw.routectl.sending_to()), c.route, c.mon_device, c.obs_vol, c.obs_voice)
 
     def rows(self) -> list[tuple[str, str]]:
         """(device, CALL / STREAM) per row: the call copies (none while sending to
@@ -64,16 +74,16 @@ class AlsoSendRows:
         if not free:
             return
         if self.mw.cfg.route == "off":
-            self.mw.set_obs_device(free[0])
+            self.mw.routectl.set_obs_device(free[0])
         else:
-            self.mw.set_also_send_at(len(self.mw.cfg.also_send), free[0])
+            self.mw.routectl.set_also_send_at(len(self.mw.cfg.also_send), free[0])
 
     def free(self, keep: str | None = None) -> list[str]:
         """Outputs a row can pick: not the headphones, not what already gets it (the
         picked device, the cable alongside the mic) and not another row's (`keep`: this
         row's own stays)."""
         mw, c = self.mw, self.mw.cfg
-        taken = [t for t in mw.sending_to() if t != keep]
+        taken = [t for t in mw.routectl.sending_to() if t != keep]
         used = [n for n in (*c.also_send, c.obs_device) if n and n != keep]
         return [n for n in (d["name"] for d in eng.list_devices("output"))
                 if n != c.mon_device and n not in used
@@ -81,15 +91,15 @@ class AlsoSendRows:
 
     def _set_device(self, i: int, kind: str, name: str):
         if kind == STREAM:
-            self.mw.set_obs_device(name)
+            self.mw.routectl.set_obs_device(name)
         else:
-            self.mw.set_also_send_at(i, name)
+            self.mw.routectl.set_also_send_at(i, name)
 
     def _remove(self, i: int, kind: str):
         if kind == STREAM:
-            self.mw.set_obs_device(None)
+            self.mw.routectl.set_obs_device(None)
         else:
-            self.mw.set_also_send_at(i, None)
+            self.mw.routectl.set_also_send_at(i, None)
 
     def _place(self, r: int, label: QWidget, icon: bool, field: QWidget,
                minus: QWidget | None = None):
@@ -103,11 +113,20 @@ class AlsoSendRows:
         self.grid.addWidget(field, r, first + 1)
         row.append(field)
         if minus is not None:
-            self.grid.addWidget(minus, r, first + 2)
+            # its own size at the left: this column takes the card's spare width
+            self.grid.addWidget(minus, r, first + 2, Qt.AlignmentFlag.AlignLeft
+                                | Qt.AlignmentFlag.AlignVCenter)
             row.append(minus)
         self.widgets += row
 
     def rebuild(self):
+        """The rows again, if anything they show changed. Every re-scan and route
+        redraw asked for new rows: new boxes appeared for a moment before the layout
+        placed them (device names flashed over the card)."""
+        state = self._state()
+        if state == self._shown:
+            return
+        self._shown = state
         for w in self.widgets:
             self.grid.removeWidget(w)
             w.hide()   # (gone at once, not when the deletion comes round)
@@ -121,7 +140,7 @@ class AlsoSendRows:
         for i, (name, kind) in enumerate(self.rows()):
             box = QComboBox()
             box.setMinimumWidth(120)
-            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             box.setMinimumContentsLength(16)
             no_wheel(box)
             names = self.free(keep=name)
@@ -140,26 +159,28 @@ class AlsoSendRows:
                 if k == CALL and off:
                     continue   # (nothing goes to the call)
                 what.addItem(text, k)
-                what.setItemData(what.count() - 1, tip, Qt.ToolTipRole)
+                what.setItemData(what.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
             what.setCurrentIndex(max(0, what.findData(kind)))
             fm = what.fontMetrics()   # never cut off (the theme's padding and arrow: + 90)
             what.setMinimumWidth(max(fm.horizontalAdvance(t) for __, t, __t in KINDS) + 90)
             what.setToolTip(dict((k, tip) for k, __, tip in KINDS)[kind])
             what.setAccessibleName(_("What {name} gets", name=name))
-            what.activated.connect(lambda _i, name=name, what=what: self.mw.set_send_kind(
+            what.activated.connect(lambda _i, name=name, what=what: self.mw.routectl.set_send_kind(
                 name, what.currentData() == STREAM))
             field = QWidget()
             h = QHBoxLayout(field)
             h.setContentsMargins(0, 0, 0, 0)
             h.setSpacing(6)
-            h.addWidget(box, 1)
+            h.addWidget(box)
             h.addWidget(what)
+            h.addStretch(1)
             minus = QPushButton("−")
             minus.setObjectName("iconbutton")
             minus.setToolTip(_("Stop sending to {name}", name=name))
             minus.setAccessibleName(_("Remove {name}", name=name))
             minus.clicked.connect(lambda _c=False, i=i, kind=kind: self._remove(i, kind))
             label = QLabel(LABEL if i == 0 else "")
+            label.setToolTip(TIP)
             label.setBuddy(box)
             self._place(r, label, i == 0, field, minus)
             self.boxes.append(box)
@@ -189,6 +210,7 @@ class AlsoSendRows:
                 r += 1
         if not self.boxes:   # no rows yet: the label goes by the + button
             label = QLabel(LABEL)
+            label.setToolTip(TIP)
             label.setBuddy(self.add)
             row = [label]
             if self.icons_col:
@@ -196,12 +218,12 @@ class AlsoSendRows:
             for col, w in enumerate(row):
                 self.grid.addWidget(w, r, col)
             self.widgets += row
-        self.grid.addWidget(self.add, r, first + 1, Qt.AlignLeft)
+        self.grid.addWidget(self.add, r, first + 1, Qt.AlignmentFlag.AlignLeft)
         self.add.setVisible(bool(self.free()) and not (off and c.obs_device))
 
 
 def build(mw, grid: QGridLayout, row: int, icons_col: bool) -> AlsoSendRows:
-    """Also send to rows in `grid` from `row` on, kept up to date by `mw`."""
+    """Also play on rows in `grid` from `row` on, kept up to date by `mw`."""
     rows = AlsoSendRows(mw, grid, row, icons_col)
     mw.also_views.append(rows)
     rows.add.destroyed.connect(lambda *__: mw.also_views.remove(rows)

@@ -1,0 +1,30 @@
+name = "onion-board-store"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "onion-board-store"
+database_id = "db1ea851-8ee1-414c-8674-8be70a5b7f0c"
+
+# the sounds' files (Workers KV: free, no payment card on the account)
+[[kv_namespaces]]
+binding = "FILES"
+id = "30ae4ae2184e43b5833d37116a390286"
+
+# once a day: drop action-log rows over 90 days old and old rate-limit counters;
+# every 10 minutes: one page of Myinstants into the store as links (src/sync.js)
+[triggers]
+crons = ["17 3 * * *", "*/10 * * * *"]   # the daily clean-up; a site sync step
+
+# Secrets (never in this file): `npx wrangler secret put ADMIN_TOKEN` and `... SALT`
+
+# the Chat tab's room was a Durable Object; it's retired, and v2 deletes it (the v1
+# migration that made it has to stay listed for that)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChatRoom"]
+
+[[migrations]]
+tag = "v2"
+deleted_classes = ["ChatRoom"]

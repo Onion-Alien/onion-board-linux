@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import numpy as np
 
@@ -66,6 +66,11 @@ def clean_settings(raw) -> dict:
         out["pitch"] = round(min(max(float(p), -12.0), 12.0) * 2) / 2
     if raw.get("backup") in BACKUPS:
         out["backup"] = raw["backup"]
+    favs = raw.get("favorites")   # starred voices' ids, in the order starred
+    if isinstance(favs, list):
+        kept = list(dict.fromkeys(f for f in favs if isinstance(f, str) and f))
+        if kept:
+            out["favorites"] = kept[:100]
     return out
 
 
@@ -141,6 +146,7 @@ class VoiceSource:
             self._rs = resample.make(VOICE_RATE, rate)    # steady, not in soxr's lumps
             self._rs_rate = rate
         if rate != VOICE_RATE:
+            assert self._rs is not None   # made for this rate above
             y = self._rs.resample_chunk(y)
         if len(y):
             self._ring.append(y)
@@ -339,7 +345,7 @@ class AiVoiceController:
         return self.host is not None
 
     def start(self, module: ModuleInfo, voice: str, auto_pitch: bool = True,
-              pitch: float = 0.0, args: list[str] = ()):
+              pitch: float = 0.0, args: Sequence[str] = ()):
         self.stop()
         argv = ["--voice", voice, "--pitch", f"{float(pitch):g}"]
         if not auto_pitch:

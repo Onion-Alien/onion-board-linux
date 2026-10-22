@@ -29,12 +29,14 @@ import time
 import uuid
 import zipfile
 import zlib
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, fields
 from pathlib import Path, PurePosixPath
 
 import soundfile as sf
 
-from soundboard import __version__, library, savedvoices, voicefx
+from soundboard import __version__, library, savedvoices, videos, voicefx
 from soundboard.library import (AUDIO_EXTS, Config, SoundMeta, clean_fade, clean_setting,
                                 clean_tags, fits_type)
 from soundboard.speech.live import clean_settings as clean_speech_settings
@@ -55,7 +57,7 @@ MAX_JSON = 4 << 20          # 4 MiB for a JSON file
 MAX_PICTURE = 64 << 20      # 64 MiB for a pad picture
 MAX_TOTAL = 8 << 30         # 8 GiB for everything one import writes
 DISK_SPARE = 256 << 20      # free space an import must leave behind
-# speech-to-text models the live voice may be told to load (ui.voicepanel.MODELS): any
+# speech-to-text models the live voice may be told to load (ui.speechpanel.MODELS): any
 # other name would make faster-whisper download that repo from Hugging Face
 SPEECH_MODELS = ("base.en", "tiny.en", "small.en", "base", "small")
 LANGUAGE_RE = re.compile(r"[a-z]{2,3}")
@@ -66,13 +68,19 @@ STORED = {".mp3", ".ogg", ".opus", ".m4a", ".aac", ".flac", ".wma", ".webm", ".m
 # (they make the app go online / run downloaded code): never exported or imported
 LOCAL_SETTINGS = {"version", "sounds", "categories", "category", "main_device", "mon_device",
                   "mic_device", "obs_device", "also_send", "route", "mic_first", "cable_tip_done",
-                  "setup_done", "tab", "apps", "apps_paths", "screen",
+                  "duck_on", "mute_warning_off", "settings_advanced",
+                  "setup_done", "use_mode", "tab", "apps", "apps_paths", "screen",
                   "ytdlp_auto_optin", "update_check", "update_checked", "update_skip",
-                  "update_pending", "category_hotkeys", "api_enabled", "api_port",
+                  "update_pending", "update_auto", "update_auto_tried", "category_hotkeys",
+                  "voice_hotkeys",
+                  "api_enabled", "api_port",
                   "api_token", "remote_addons", "net_mode", "net_proxy",
                   "net_off", "net_offline", "tor_bridges", "data", "stats_id",
                   "stats_sent", "stats_heard", "stats_tabs", "stats_problems_seen",
-                  "tips_seen", "tip_day"}
+                  "stats_started", "stats_steps", "stats_used", "stats_plays", "stats_open_s",
+                  "stats_downloads", "stats_launches", "stats_version", "stats_pending",
+                  "tips_seen", "tip_day",
+                  "enjoy_days", "enjoy_state"}
 # per-sound fields that are written to sound.json (the paths are replaced by names)
 SOUND_FIELDS = ("name", "volume", "hotkey", "mode", "loop", "color", "level_gain",
                 "duration", "fingerprint", "fx", "tags", "fade_in", "fade_out", "hold",
@@ -86,39 +94,31 @@ class BackupError(Exception):
 # --------------------------------------------------------------------------- export
 
 def export(dest: str | Path, sounds: list[SoundMeta], cfg: Config | None = None,
-           categories: list[str] | None = None) -> int:
+           categories: list[str] | None = None, skipped: list[str] | None = None) -> int:
     """Write `sounds` (in this order) to the zip `dest`; with `cfg`, the app's settings
     too. Written to a temp file first, so a failure never leaves half an archive.
-    Returns how many sounds went in (ones whose audio file is missing are skipped)."""
+    Returns how many sounds went in. A sound whose audio file is missing or can't be
+    read (locked by another program, moved away mid-export) is left out, and its name
+    added to `skipped`: one bad file never costs the whole backup."""
     dest = Path(dest)
     tmp = dest.with_name(dest.name + ".part")
     used_cats = {t for m in sounds for t in m.tags}
     cats = [c for c in (categories or []) if c in used_cats or cfg is not None]
     folders = []
+    tried = 0   # a sound left out halfway may have files in its folder: never reused
     try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
             for m in sounds:
-                audio = Path(m.file)
-                if not audio.is_file():
-                    log.warning("export: %s has no audio file (%s); skipped", m.name, audio)
+                tried += 1
+                folder = f"sounds/{tried:03d} {_safe(m.name)}"
+                try:
+                    entry = _add_sound(z, m, folder)
+                except _Unreadable:
+                    log.warning("export: can't read %s's files; skipped", m.name,
+                                exc_info=True)
+                    if skipped is not None:
+                        skipped.append(m.name)
                     continue
-                folder = f"sounds/{len(folders) + 1:03d} {_safe(m.name)}"
-                entry = {k: getattr(m, k) for k in SOUND_FIELDS}
-                entry["audio"] = _safe(_original_name(audio), keep_ext=True)
-                entry["picture"] = ""
-                if audio.suffix.lower() in AUDIO_EXTS:
-                    _add_file(z, audio, f"{folder}/{entry['audio']}")
-                else:   # only AUDIO_EXTS are read back in: a .caf, .au… goes as a FLAC
-                    entry["audio"] = Path(entry["audio"]).stem + ".flac"
-                    try:
-                        _add_as_flac(z, audio, f"{folder}/{entry['audio']}")
-                    except Exception:  # noqa: BLE001 - one odd file mustn't stop the rest
-                        log.warning("export: can't convert %s; skipped", audio, exc_info=True)
-                        continue
-                pic = Path(m.image) if m.image else None
-                if pic and pic.is_file() and pic.suffix.lower() in PICTURE_EXTS:
-                    entry["picture"] = "picture" + pic.suffix.lower()
-                    _add_file(z, pic, f"{folder}/{entry['picture']}")
                 z.writestr(f"{folder}/{SOUND_JSON}", json.dumps(entry, indent=2))
                 folders.append(folder)
             if cfg is not None:
@@ -136,14 +136,59 @@ def export(dest: str | Path, sounds: list[SoundMeta], cfg: Config | None = None,
     return len(folders)
 
 
+class _Unreadable(OSError):
+    """A sound's own file can't be read: that sound is left out of the export. (An
+    error writing the zip itself is not this one, and fails the export.) An OSError,
+    so callers of _add_file that catch those (keep_pack) still do."""
+
+
+def _add_sound(z: zipfile.ZipFile, m: SoundMeta, folder: str) -> dict:
+    """Put one sound's audio (and picture) into `folder` and return its sound.json
+    entry. Raises _Unreadable when its audio is missing or can't be read; a picture
+    that can't be read is only left off."""
+    audio = Path(m.file)
+    if not audio.is_file():
+        raise _Unreadable(f"no audio file ({audio})")
+    entry = {k: getattr(m, k) for k in SOUND_FIELDS}
+    entry["audio"] = _safe(_original_name(audio), keep_ext=True)
+    if lib_folder := library._folder_of(audio):   # comes back in it: "YouTube"
+        entry["folder"] = lib_folder
+    entry["picture"] = ""
+    if audio.suffix.lower() in AUDIO_EXTS and not videos.is_video(str(audio)):
+        _add_file(z, audio, f"{folder}/{entry['audio']}")
+    else:   # only AUDIO_EXTS are read back in: a .caf, .au… goes as a FLAC
+        entry["audio"] = Path(entry["audio"]).stem + ".flac"
+        _add_as_flac(z, audio, f"{folder}/{entry['audio']}")
+    pic = Path(m.image) if m.image else None
+    if pic and pic.is_file() and pic.suffix.lower() in PICTURE_EXTS:
+        name = "picture" + pic.suffix.lower()
+        try:
+            _add_file(z, pic, f"{folder}/{name}")
+            entry["picture"] = name
+        except _Unreadable:
+            log.warning("export: can't read %s's picture; left off", m.name, exc_info=True)
+    return entry
+
+
 def settings_of(cfg: Config) -> dict:
     """The app's settings as they're exported: everything except LOCAL_SETTINGS, plus
-    the voice changer's saved voices (kept in a file of their own, savedvoices.py)."""
+    the voice changer's saved voices (kept in a file of their own, savedvoices.py).
+    Only settings this version knows: a newer version's that config.json keeps
+    (Config._raw_extra) could be private to this PC, and a backup may be shared."""
     raw = cfg.to_raw()
-    out = {k: v for k, v in raw.items() if k not in LOCAL_SETTINGS}
+    known = {f.name for f in fields(Config)}
+    out = {k: v for k, v in raw.items() if k in known and k not in LOCAL_SETTINGS}
     if voices := savedvoices.saved():
         out[SAVED_VOICES] = voices
     return out
+
+
+def _lib_folder(v) -> str:
+    """The library folder a sound in a backup goes in: the one it was in when it was
+    saved ("YouTube"), as one plain folder name; else My sounds."""
+    if not isinstance(v, str) or not v.strip(" ."):
+        return library.MY_SOUNDS
+    return library.file_stem(v)   # no "/", "..", or anything Windows refuses
 
 
 def _original_name(audio: Path) -> str:
@@ -163,23 +208,44 @@ def _safe(name: str, keep_ext: bool = False) -> str:
 
 
 def _add_file(z: zipfile.ZipFile, src: Path, arcname: str):
-    comp = zipfile.ZIP_STORED if src.suffix.lower() in STORED else zipfile.ZIP_DEFLATED
-    z.write(src, arcname, compress_type=comp)
+    """Copy `src` into the zip. Raises _Unreadable when `src` can't be opened or read;
+    an error writing the zip itself goes up as it is."""
+    try:
+        info = zipfile.ZipInfo.from_file(src, arcname)
+        f = open(src, "rb")   # a locked or vanished file fails here: nothing written yet
+    except OSError as e:
+        raise _Unreadable(str(src)) from e
+    info.compress_type = (zipfile.ZIP_STORED if src.suffix.lower() in STORED
+                          else zipfile.ZIP_DEFLATED)
+    with f, z.open(info, "w") as out:
+        while True:
+            try:
+                block = f.read(1 << 20)
+            except OSError as e:
+                raise _Unreadable(str(src)) from e
+            if not block:
+                break
+            out.write(block)
 
 
 def _add_as_flac(z: zipfile.ZipFile, src: Path, arcname: str):
     """Add `src` to the zip re-encoded as FLAC (at its own rate and channels when
-    libsndfile reads it, else as the app decodes it)."""
+    libsndfile reads it, else as the app decodes it). Raises _Unreadable when neither
+    can read it."""
     with tempfile.TemporaryDirectory(prefix="onionboard-export-") as td:
         tmp = Path(td) / "sound.flac"
         try:
-            with sf.SoundFile(src) as fin, sf.SoundFile(
-                    tmp, "w", fin.samplerate, fin.channels, "PCM_16", format="FLAC") as fout:
-                for block in fin.blocks(1 << 16, dtype="float32", always_2d=True):
-                    fout.write(block)
-        except Exception:  # noqa: BLE001 - too many channels for FLAC, an odd rate…
-            log.debug("export: re-encoding %s as it plays", src, exc_info=True)
-            sf.write(tmp, library.decode(str(src)), library.SR, subtype="PCM_16")
+            try:
+                with sf.SoundFile(src) as fin, sf.SoundFile(
+                        tmp, "w", fin.samplerate, fin.channels, "PCM_16",
+                        format="FLAC") as fout:
+                    for block in fin.blocks(1 << 16, dtype="float32", always_2d=True):
+                        fout.write(block)
+            except Exception:  # noqa: BLE001 - too many channels for FLAC, an odd rate…
+                log.debug("export: re-encoding %s as it plays", src, exc_info=True)
+                sf.write(tmp, library.decode(str(src)), library.SR, subtype="PCM_16")
+        except Exception as e:  # noqa: BLE001 - one odd file mustn't stop the rest
+            raise _Unreadable(f"can't convert {src}") from e
         _add_file(z, tmp, arcname)
 
 
@@ -202,6 +268,14 @@ class Package:
     app_version: str = ""
     created: str = ""
     is_board: bool = False      # has an onionboard.json (else: a sound or a sound pack)
+    pack_id: str = ""           # set by keep_pack(): its sounds remember where they came from
+    restored: list = field(default_factory=list)   # reset_pack(): sounds already on the board
+
+    @property
+    def is_pack(self) -> bool:
+        """A sound pack (several sounds, no settings: an exported category, or a zip of
+        sound folders): kept, so it can be reset or removed in one go later."""
+        return self.settings is None and len(self.sounds) >= 2
 
 
 # What a damaged / unreadable zip can raise while it's opened or read: a bad
@@ -245,11 +319,14 @@ class _Source:
 
     def size(self, name: str) -> int:
         it = self._names[name]
-        return it.file_size if self.zip is not None else it.stat().st_size
+        return it.file_size if isinstance(it, zipfile.ZipInfo) else it.stat().st_size
 
     def open(self, name: str):
         it = self._names[name]
-        return self.zip.open(it) if self.zip is not None else it.open("rb")
+        if isinstance(it, Path):
+            return it.open("rb")
+        assert self.zip is not None
+        return self.zip.open(it)
 
     def json(self, name: str) -> dict:
         if self.size(name) > MAX_JSON:
@@ -425,13 +502,20 @@ class Imported:
     failed: list[str] = field(default_factory=list)    # "name: why"
 
 
-def install(pkg: Package, known_fingerprints: set[str], color_for=None) -> Imported:
+def install(pkg: Package, known_fingerprints: AbstractSet[str] | Mapping[str, AbstractSet[str]],
+            color_for=None,
+            on_board: AbstractSet[tuple[str, str]] = frozenset()) -> Imported:
     """Copy the package's sounds into the library, as new sounds with ids of their own.
     Sounds whose fingerprint is already in the library are skipped (importing the same
     backup twice adds nothing); copies inside the package are all kept, since "Save as
-    new sound" makes pads that share their audio. The audio is decoded later, by the
-    normal loader."""
+    new sound" makes pads that share their audio. So are ones `on_board` has as
+    (pack id, pack folder). `known_fingerprints` may map each fingerprint to the names
+    (lower case) of the sounds here with it: then only a sound with one of those names
+    is skipped, and a removed pad that shared its audio with one still here comes back.
+    The audio is decoded later, by the normal loader."""
     out = Imported()
+    names: Mapping[str, AbstractSet[str]] = (
+        known_fingerprints if isinstance(known_fingerprints, Mapping) else {})
     known = set(known_fingerprints)
     src = _Source(pkg.path)
     try:
@@ -439,12 +523,18 @@ def install(pkg: Package, known_fingerprints: set[str], color_for=None) -> Impor
         for i, ps in enumerate(pkg.sounds):
             name = str(ps.entry.get("name") or Path(ps.audio).stem)[:40]
             fp = ps.entry.get("fingerprint")
-            if isinstance(fp, str) and fp and fp in known:
+            if (pkg.pack_id, ps.folder) in on_board:
+                out.skipped.append(name)
+                continue
+            if isinstance(fp, str) and fp and fp in known and (
+                    fp not in names or name.lower() in names[fp]):
                 out.skipped.append(name)
                 continue
             try:
                 meta = _install_one(src, ps, name, color_for(i) if color_for else None,
                                     budget)
+                if pkg.pack_id:
+                    meta.pack, meta.pack_item = pkg.pack_id, ps.folder
             except (OSError, BackupError, zipfile.BadZipFile) as e:
                 log.warning("import of %s failed", ps.folder, exc_info=True)
                 out.failed.append(_("{name}: {error}", name=name, error=errors.plain(e)))
@@ -489,29 +579,47 @@ def _size(n: int) -> str:
 def _install_one(src: _Source, ps: PackedSound, name: str, color: str | None,
                  budget: _Budget | None = None) -> SoundMeta:
     sid = uuid.uuid4().hex[:10]
-    library.SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
-    audio_name = _safe(PurePosixPath(ps.audio).name, keep_ext=True)
-    dest = library.SOUNDS_DIR / f"{sid}_{audio_name}"
-    _extract(src, ps.audio, dest, budget=budget)
+    ext = PurePosixPath(_safe(PurePosixPath(ps.audio).name, keep_ext=True)).suffix
+    dest = library.new_file(name, ext, _lib_folder(ps.entry.get("folder")))
     try:
+        _extract(src, ps.audio, dest, budget=budget)
         return _fill_meta(src, ps, sid, name, color, dest, budget)
     except BaseException:
-        dest.unlink(missing_ok=True)   # don't leave an orphan audio file behind
+        library.discard(dest)   # don't leave an orphan audio file behind
         raise
 
 
 def _fill_meta(src: _Source, ps: PackedSound, sid: str, name: str, color: str | None,
                dest: Path, budget: _Budget | None = None) -> SoundMeta:
-    from soundboard import thumbs
     meta = SoundMeta(id=sid, name=name, file=str(dest), added=time.time())
-    defaults = {f.name: getattr(meta, f.name) for f in fields(SoundMeta)}
+    _apply_entry(meta, ps.entry, color)
+    if not meta.fingerprint:
+        meta.fingerprint = library.fingerprint(str(dest))
+    _put_picture(src, ps, meta, budget)
+    return meta
+
+
+_MEASURED = ("level_gain", "duration", "fingerprint")
+
+
+def _apply_entry(meta: SoundMeta, entry: dict, color: str | None):
+    """The settings a sound.json gives (checked, like the config's) onto `meta`; ones
+    it leaves out or gets wrong are the defaults."""
+    blank = SoundMeta(id="", name="", file="")
+    defaults = {f.name: getattr(blank, f.name) for f in fields(SoundMeta)}
     for k in SOUND_FIELDS:
-        v = ps.entry.get(k)
-        if k == "name" or v is None:
-            continue
-        if _accept(defaults[k], v):
-            setattr(meta, k, float(v) if isinstance(defaults[k], float) else v)
+        if k == "name":
+            continue   # cut to size by the caller
+        v = entry.get(k)
+        if v is not None and _accept(defaults[k], v):
+            v = float(v) if isinstance(defaults[k], float) else v
+        elif k in _MEASURED:
+            continue   # left as measured from the audio
+        else:
+            v = defaults[k]
+        setattr(meta, k, v.copy() if isinstance(v, (dict, list)) else v)
     meta.tags = clean_tags(meta.tags)
+    meta.hotkey = library.clean_hotkey(meta.hotkey, meta.name)
     meta.volume = min(max(meta.volume, 0.0), 2.0)
     meta.level_gain = min(max(meta.level_gain, 0.1), 6.0)
     meta.fade_in, meta.fade_out = clean_fade(meta.fade_in), clean_fade(meta.fade_out)
@@ -521,17 +629,220 @@ def _fill_meta(src: _Source, ps: PackedSound, sid: str, name: str, color: str | 
         meta.mode = "restart"
     if not (meta.color.startswith("#") and len(meta.color) in (4, 7)):
         meta.color = color or library.PAD_COLORS[0]
-    if not meta.fingerprint:
-        meta.fingerprint = library.fingerprint(str(dest))
-    if ps.picture:
-        with tempfile.TemporaryDirectory(prefix="onionboard-import-") as td:
-            tmp = Path(td) / ("picture" + Path(ps.picture).suffix.lower())
+
+
+def _put_picture(src: _Source, ps: PackedSound, meta: SoundMeta,
+                 budget: _Budget | None = None):
+    from soundboard import thumbs
+    if not ps.picture:
+        return
+    with tempfile.TemporaryDirectory(prefix="onionboard-import-") as td:
+        tmp = Path(td) / ("picture" + Path(ps.picture).suffix.lower())
+        try:
+            _extract(src, ps.picture, tmp, limit=MAX_PICTURE, budget=budget)
+            meta.image = thumbs.store(tmp, meta.id)   # re-encoded: only a real picture gets in
+        except (BackupError, *_ZIP_ERRORS):
+            log.debug("import: the picture of %s didn't come across", meta.name, exc_info=True)
+
+
+# --------------------------------------------------------------------------- sound packs
+# An imported sound pack is kept (a copy of its zip in APP_DIR/packs, with a .json
+# naming it), and its sounds remember it (SoundMeta.pack / pack_item), so the whole
+# pack can be removed, or put back how it came after its pads were changed or removed.
+
+PACK_ID_RE = re.compile(r"[0-9a-f]{12}")   # a kept pack's id: _pack_id()
+
+
+def packs_dir() -> Path:
+    return library.APP_DIR / "packs"
+
+
+def _pack_id(src: Path) -> str:
+    """A kept pack's id: from what's in it, not when it was zipped (the same pack
+    re-zipped, or as a folder, is one pack)."""
+    import hashlib
+    import zlib
+    h = hashlib.sha1()
+    if src.is_dir():
+        for p in sorted((p for p in src.rglob("*") if p.is_file()),
+                        key=lambda p: p.relative_to(src).as_posix()):
+            crc, size = 0, 0
+            with p.open("rb") as stream:
+                while chunk := stream.read(1024 * 1024):
+                    crc = zlib.crc32(chunk, crc)
+                    size += len(chunk)
+            # Same identity as a ZIP containing these paths and contents;
+            # existing ZIP pack memberships remain valid.
+            h.update(f"{p.relative_to(src).as_posix()}\0{crc}\0{size}\0".encode())
+    else:
+        with zipfile.ZipFile(src) as z:
+            for i in sorted(z.infolist(), key=lambda i: i.filename):
+                if not i.is_dir():
+                    h.update(f"{i.filename}\0{i.CRC}\0{i.file_size}\0".encode())
+    return h.hexdigest()[:12]
+
+
+def _is_free_download(src: Path) -> bool:
+    """A free pack's download (soundboard.packs saves it as packs/<its id>.zip), not a
+    pack kept under its content id."""
+    d = packs_dir()
+    return (src.is_file() and src.suffix.lower() == ".zip" and src.parent.resolve() ==
+            d.resolve() and not PACK_ID_RE.fullmatch(src.stem))
+
+
+def keep_pack(pkg: Package) -> str:
+    """Keep a copy of the sound pack `pkg` and return its id (the same pack imported
+    twice gets the same id and is kept once). "" if it couldn't be kept. A free pack's
+    download is moved in, not copied (and pkg.path follows it): kept once, not twice."""
+    src = Path(pkg.path)
+    try:
+        pid = _pack_id(src)
+        d = packs_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        dest = d / f"{pid}.zip"
+        info = d / f"{pid}.json"
+        if src.resolve() == dest.resolve():   # a kept pack imported again (Add again)
+            if not info.is_file():
+                info.write_text(json.dumps({"name": pid}), "utf-8")
+            pkg.pack_id = pid
+            return pid
+        if _is_free_download(src):
+            if dest.is_file():
+                src.unlink()   # kept already: this download is the same pack again
+            else:
+                src.replace(dest)
+            pkg.path = dest
+            info.write_text(json.dumps({"name": _free_pack_name(src.stem),
+                                        "free": src.stem}), "utf-8")
+            pkg.pack_id = pid
+            return pid
+        if not dest.is_file():
+            tmp = dest.with_name(dest.name + ".part")
             try:
-                _extract(src, ps.picture, tmp, limit=MAX_PICTURE, budget=budget)
-                meta.image = thumbs.store(tmp, sid)   # re-encoded: only a real picture gets in
-            except (BackupError, *_ZIP_ERRORS):
-                log.debug("import: the picture of %s didn't come across", name, exc_info=True)
-    return meta
+                if src.is_dir():
+                    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+                        for p in sorted(p for p in src.rglob("*") if p.is_file()):
+                            _add_file(z, p, p.relative_to(src).as_posix())
+                else:
+                    shutil.copyfile(src, tmp)
+                tmp.replace(dest)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+        name = src.stem if not src.is_dir() else src.name
+        info.write_text(json.dumps({"name": name[:60]}), "utf-8")
+    except _ZIP_ERRORS:   # OSError, or a zip that changed since it was read
+        log.warning("couldn't keep a copy of the sound pack %s", src.name, exc_info=True)
+        return ""
+    pkg.pack_id = pid
+    return pid
+
+
+def _free_pack_name(free_id: str) -> str:
+    """A free pack's name as the list of packs has it ("Streamer pack"), not its
+    file's ("streamer")."""
+    from soundboard import packs as free   # it imports this module
+    return next((p.name for p in free.built_in() if p.id == free_id), free_id)[:60]
+
+
+def kept_free_pack(free_id: str) -> Path | None:
+    """The kept copy of the free pack `free_id` (soundboard.packs), if it's kept."""
+    for j in packs_dir().glob("*.json") if packs_dir().is_dir() else []:
+        try:
+            free = json.loads(j.read_text("utf-8")).get("free")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if free == free_id and j.with_suffix(".zip").is_file():
+            return j.with_suffix(".zip")
+    return None
+
+
+def drop_duplicate_packs() -> int:
+    """Free packs used to be stored twice: the download (packs/<id>.zip) and the copy
+    keep_pack made of it (packs/<content id>.zip). Delete a download whose pack is kept,
+    and remember which free pack the kept copy is. Returns how many went. Run off the UI
+    thread."""
+    d, gone = packs_dir(), 0
+    for z in sorted(d.glob("*.zip")) if d.is_dir() else []:
+        if not _is_free_download(z):
+            continue
+        try:
+            pid = _pack_id(z)
+            if not (d / f"{pid}.zip").is_file():
+                continue   # downloaded, never imported: Add again reuses it
+            info = d / f"{pid}.json"
+            try:
+                meta = json.loads(info.read_text("utf-8"))
+            except (OSError, ValueError):
+                meta = {}
+            meta = meta if isinstance(meta, dict) else {}
+            meta.setdefault("name", z.stem[:60])
+            meta["free"] = z.stem
+            info.write_text(json.dumps(meta), "utf-8")
+            z.unlink()
+            gone += 1
+        except _ZIP_ERRORS:
+            log.warning("couldn't check the sound pack %s for a duplicate", z.name,
+                        exc_info=True)
+    if gone:
+        log.info("removed %d duplicate free pack download(s)", gone)
+    return gone
+
+
+def packs() -> dict[str, str]:
+    """The sound packs kept: {id: name}, by name."""
+    out = {}
+    for j in packs_dir().glob("*.json") if packs_dir().is_dir() else []:
+        if not (j.with_suffix(".zip")).is_file():
+            continue
+        try:
+            meta = json.loads(j.read_text("utf-8"))
+            name, free_id = meta.get("name"), meta.get("free")
+        except (OSError, ValueError, AttributeError):
+            name = free_id = None
+        if isinstance(free_id, str) and free_id and name == free_id[:60]:
+            name = _free_pack_name(free_id)   # kept by an older version under its file name
+        out[j.stem] = name if isinstance(name, str) and name else j.stem
+    return dict(sorted(out.items(), key=lambda kv: kv[1].lower()))
+
+
+def read_pack(pid: str) -> Package:
+    """A kept sound pack, read again (BackupError if it's gone or damaged)."""
+    if pid not in packs():
+        raise BackupError(_("That sound pack isn't kept any more. Import it again."))
+    pkg = read(packs_dir() / f"{pid}.zip")
+    pkg.pack_id = pid
+    return pkg
+
+
+def forget_pack(pid: str):
+    """Stop keeping a sound pack (its sounds were removed)."""
+    for ext in (".zip", ".json"):
+        try:
+            (packs_dir() / f"{pid}{ext}").unlink(missing_ok=True)
+        except OSError:
+            log.warning("couldn't remove the kept sound pack %s", pid, exc_info=True)
+
+
+def reset_sounds(pkg: Package, on_board: dict[str, SoundMeta]) -> list[SoundMeta]:
+    """Put the sounds of a kept pack that are still on the board ({pack folder: meta})
+    back how the pack has them: name, hotkey, volume, effects, categories, picture…
+    Their audio file and id stay. Returns the ones changed back."""
+    out = []
+    src = _Source(pkg.path)
+    try:
+        for ps in pkg.sounds:
+            m = on_board.get(ps.folder)
+            if m is None:
+                continue
+            m.name = str(ps.entry.get("name") or Path(ps.audio).stem)[:40]
+            _apply_entry(m, ps.entry, m.color)
+            m.image = ""
+            _put_picture(src, ps, m)
+            out.append(m)
+    finally:
+        src.close()
+    return out
 
 
 class _Budget:
@@ -573,7 +884,7 @@ def apply_settings(cfg: Config, raw: dict) -> list[str]:
     defaults = Config()
     changed = []
     for k, v in raw.items():
-        if k in LOCAL_SETTINGS or k not in Config.__dataclass_fields__:
+        if k in LOCAL_SETTINGS or k not in library.field_names(Config):
             continue
         want = getattr(defaults, k)
         if want is None:
@@ -583,7 +894,7 @@ def apply_settings(cfg: Config, raw: dict) -> list[str]:
         if not ok:
             continue
         if isinstance(want, float):
-            v = float(v)
+            v = float(v)   # pyright: ignore[reportArgumentType]  # _accept: a number
         if v is not None:
             v = clean_setting(k, v)   # into its control's range (None: unusable)
             if v is None:
@@ -592,7 +903,7 @@ def apply_settings(cfg: Config, raw: dict) -> list[str]:
             v = _clean_speech(clean_speech_settings(v))
         elif k == "voice_fx":
             v = voicefx.clean_spec(v)
-        elif k == "radio":
+        elif k == "radio" and isinstance(v, dict):   # always, after _accept
             v = _clean_radio(v)
         if getattr(cfg, k) != v:
             setattr(cfg, k, v)
@@ -627,6 +938,9 @@ def _clean_speech(raw: dict) -> dict:
     lang = out.get("language")
     if not (isinstance(lang, str) and (lang == "auto" or LANGUAGE_RE.fullmatch(lang))):
         out.pop("language", None)
+    lang = out.get("spoken")
+    if not (isinstance(lang, str) and (lang in ("", "auto") or LANGUAGE_RE.fullmatch(lang))):
+        out.pop("spoken", None)
     return out
 
 

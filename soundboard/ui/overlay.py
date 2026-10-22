@@ -32,8 +32,9 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QPainte
                            QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import QApplication, QWidget
 
-from soundboard import theme, winkeys
+from soundboard import library, theme, winkeys
 from soundboard.i18n import _, ngettext
+from soundboard.ui.pixels import snap_to_pixels
 
 log = logging.getLogger(__name__)
 
@@ -189,9 +190,9 @@ class Overlay:
     """What the overlay does; `OverlayWindow` only draws it.
 
     `host` is the main window. Used: host.cfg (sounds, categories, category,
-    overlay_hotkey), host.audio, host.play(sid), host.on_hotkey('__stop__' /
-    '__pause__'), host.register_hotkeys() (which asks `layer()` for the extra keys),
-    host.cue(kind or notes) and host.set_category(name) (the category key)."""
+    overlay_hotkey), host.audio, host.playctl.play(sid), host.hkctl.on_hotkey('__stop__' /
+    '__pause__'), host.hkctl.register_hotkeys() (which asks `layer()` for the extra keys),
+    host.playctl.cue(kind or notes) and host.catctl.set_category(name) (the category key)."""
     ACTION = "__overlay__"
     PREFIX = "__ov:"
 
@@ -237,10 +238,12 @@ class Overlay:
         until sounds_changed() or the category / sound list changes: a paint asks
         several times, and a big library made each ask a full pass."""
         cfg = self.host.cfg
-        key = (cfg.category, id(cfg.sounds), len(cfg.sounds))
+        key = (cfg.category, cfg.subcategory, id(cfg.sounds), len(cfg.sounds),
+               tuple(cfg.hidden_from_all))
         if self._sounds is None or self._sounds[0] != key:
-            cat = cfg.category
-            self._sounds = (key, [m for m in cfg.sounds if not cat or cat in m.tags])
+            self._sounds = (key, [m for m in cfg.sounds
+                                  if library.in_view(m.tags, cfg.category, cfg.subcategory,
+                                                  cfg.hidden_from_all)])
         return self._sounds[1]
 
     def sounds_changed(self):
@@ -296,10 +299,10 @@ class Overlay:
         elif what == "cat":
             self.next_category()
         elif what == "stop":
-            self.host.on_hotkey("__stop__")
+            self.host.hkctl.on_hotkey("__stop__")
             self._touch()
         elif what == "pause":
-            self.host.on_hotkey("__pause__")
+            self.host.hkctl.on_hotkey("__pause__")
             self._touch()
         elif what == "close":
             self.close()
@@ -338,10 +341,10 @@ class Overlay:
         self.by_click = by_click
         self.flash = None
         self.blind = winkeys.exclusive_fullscreen()
-        self.host.register_hotkeys()      # claims layer()
+        self.host.hkctl.register_hotkeys()      # claims layer()
         if self.blind:
             log.info("overlay opened without a window: a game is in exclusive fullscreen")
-            self.host.cue("start")
+            self.host.playctl.cue("start")
             if self._window is not None:
                 self._window.dismiss()
         else:
@@ -362,9 +365,9 @@ class Overlay:
         self.is_open = False
         for t in (self._autohide, self._close_soon, self._hold):
             t.stop()
-        self.host.register_hotkeys()      # the keys go back to the game
+        self.host.hkctl.register_hotkeys()      # the keys go back to the game
         if self.blind:
-            self.host.cue("stop")
+            self.host.playctl.cue("stop")
         if self._window is not None:
             self._window.dismiss()
 
@@ -384,7 +387,7 @@ class Overlay:
         if not 0 <= tile < len(sounds):
             self._touch()
             return
-        self.host.play(sounds[tile].id)
+        self.host.playctl.play(sounds[tile].id)
         self.flash = (tile, time.monotonic() + FLASH_S)
         if self._window is not None:
             self._window.update()
@@ -399,7 +402,8 @@ class Overlay:
         self.page = (self.page + step) % n
         self.flash = None
         if self.blind and n > 1:     # 1 beep for page 1, 2 for page 2, …
-            self.host.cue(tuple(f for __ in range(min(self.page + 1, 6)) for f in (1175, 0)))
+            beeps = min(self.page + 1, 6)
+            self.host.playctl.cue(tuple(f for __ in range(beeps) for f in (1175, 0)))
         if self._window is not None:
             self._window.update()
         self._touch()
@@ -409,11 +413,11 @@ class Overlay:
         cats = ["", *self.host.cfg.categories]
         cur = self.host.cfg.category
         i = cats.index(cur) if cur in cats else 0
-        self.host.set_category(cats[(i + 1) % len(cats)])
+        self.host.catctl.set_category(cats[(i + 1) % len(cats)])
         self.page = 0
         self.flash = None
         if self.blind:
-            self.host.cue("saved")
+            self.host.playctl.cue("saved")
         if self._window is not None:
             self._window.update()
         self._touch()
@@ -423,7 +427,7 @@ class Overlay:
         """New settings from the Settings window."""
         self.s = OverlaySettings.from_dict(settings)
         if self.is_open:
-            self.host.register_hotkeys()
+            self.host.hkctl.register_hotkeys()
         if self._window is not None and self._window.isVisible():
             self._window.present()        # new size / position
 
@@ -504,7 +508,7 @@ class _AnyInput(QObject):
         self._done = done
 
     def eventFilter(self, obj, e):
-        if e.type() in (QEvent.MouseButtonPress, QEvent.KeyPress):
+        if e.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
             QTimer.singleShot(0, self._done)   # not from inside the event's delivery
         return False
 
@@ -518,17 +522,19 @@ class OverlayWindow(QWidget):
     MARGIN = 36   # from the screen edge
 
     def __init__(self, ov: Overlay):
-        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-                         | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.WindowDoesNotAcceptFocus
+                         | Qt.WindowType.NoDropShadowWindowHint)
         self.ov = ov
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setWindowTitle(_("Onion Board overlay"))
         self.playing: dict = {}
         self._hover: str | None = None     # "slot:N" / "pause" / "stop" under the mouse
         self.setMouseTracking(True)
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade.finished.connect(self._faded)
         self._styled = False
         self._press: QPoint | None = None     # where a press on an empty part was
@@ -577,11 +583,11 @@ class OverlayWindow(QWidget):
     def mouseMoveEvent(self, e):
         self.ov.keep_preview()
         self.ov._touch()   # the mouse is on it: don't auto-hide from under it
-        if self._press is not None and e.buttons() & Qt.LeftButton:
+        if self._press is not None and e.buttons() & Qt.MouseButton.LeftButton:
             at = e.globalPosition().toPoint()
             if self._grab is None and (at - self._press).manhattanLength() >= DRAG_START_PX:
                 self._grab = self._press - self.pos()
-                self.setCursor(Qt.ClosedHandCursor)
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
             if self._grab is not None:
                 self.move(self._clamped(at - self._grab, at))
                 self.ov._touch()
@@ -589,7 +595,8 @@ class OverlayWindow(QWidget):
         hit = self._hit(e.position())
         if hit != self._hover:
             self._hover = hit
-            self.setCursor(Qt.PointingHandCursor if hit else Qt.OpenHandCursor)
+            self.setCursor(Qt.CursorShape.PointingHandCursor if hit
+                           else Qt.CursorShape.OpenHandCursor)
             self.update()
 
     def _clamped(self, top_left: QPoint, cursor: QPoint) -> QPoint:
@@ -602,10 +609,11 @@ class OverlayWindow(QWidget):
                       min(max(top_left.y(), g.top()), g.top() + g.height() - self.height()))
 
     def mouseReleaseEvent(self, e):
-        if e.button() != Qt.LeftButton:
+        if e.button() != Qt.MouseButton.LeftButton:
             return
         dragged, self._grab, self._press = self._grab is not None, None, None
-        self.setCursor(Qt.PointingHandCursor if self._hover else Qt.OpenHandCursor)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self._hover
+                       else Qt.CursorShape.OpenHandCursor)
         if dragged:
             geo = self.geometry()
             sc = QGuiApplication.screenAt(geo.center()) or self.screen()
@@ -619,11 +627,11 @@ class OverlayWindow(QWidget):
             self.update()
 
     def mousePressEvent(self, e):
-        hit = self._hit(e.position()) if e.button() == Qt.LeftButton else None
+        hit = self._hit(e.position()) if e.button() == Qt.MouseButton.LeftButton else None
         if hit:
             self.ov.click(hit)
             self.update()
-        elif e.button() == Qt.LeftButton:     # anywhere else grabs it, to move it
+        elif e.button() == Qt.MouseButton.LeftButton:     # anywhere else grabs it, to move it
             self._press = e.globalPosition().toPoint()
 
     def _screen(self, follow_game: bool):
@@ -735,9 +743,9 @@ class OverlayWindow(QWidget):
         dpr = self.devicePixelRatioF()
         pm = QPixmap(max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr)))
         pm.setDevicePixelRatio(dpr)
-        pm.fill(Qt.transparent)
+        pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.scale(self._k(), self._k())
         draw(p)
         p.end()
@@ -754,12 +762,14 @@ class OverlayWindow(QWidget):
             self._layers = (self._layer(lambda p: self._paint_under(p, flash)),
                             self._layer(self._paint_over))
             self._cache_key = key
+        assert self._layers is not None   # made above on the first paint (no key yet)
         under, over = self._layers
         dirty = e.rect()
         tiles = [(i, self._tile_rect(i), m) for i, m in enumerate(ov.page_sounds()[:SLOTS])]
         tiles = [t for t in tiles if dirty.intersects(self._scaled(t[1]))]
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.drawPixmap(0, 0, under)
         p.scale(k, k)
         for __, r, meta in tiles:
@@ -770,7 +780,7 @@ class OverlayWindow(QWidget):
         for i, r, meta in tiles:
             self._tile_edge(p, r, i, meta, flash == i)
         p.end()
-        if flash is not None:
+        if flash is not None and ov.flash is not None:   # (flash is read from it)
             QTimer.singleShot(int((ov.flash[1] - now) * 1000) + 20, self.update)
 
     def _paint_under(self, p: QPainter, flash: int | None):
@@ -808,20 +818,21 @@ class OverlayWindow(QWidget):
         col = ov.host.cfg.category_colors.get(cat) if cat else None
         if col:   # the category's colour, as on its tab
             p.save()
-            p.setPen(Qt.NoPen)
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(col))
             p.drawEllipse(QRectF(head.left(), head.center().y() - 5, 10, 10))
             p.restore()
             head = head.adjusted(16, 0, 0, 0)
             room -= 16
-        p.drawText(head, Qt.AlignLeft | Qt.AlignVCenter,
-                   p.fontMetrics().elidedText(title, Qt.ElideRight, max(0, int(room))))
+        p.drawText(head, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight,
+                                              max(0, int(room))))
         f.setBold(False)
         f.setPointSizeF(8.5)
         p.setFont(f)
         p.setPen(QColor(T["muted"]))
         if hint:
-            p.drawText(head, Qt.AlignRight | Qt.AlignVCenter, hint)
+            p.drawText(head, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, hint)
 
         # tiles: an empty slot whole, a sound's card (the bar and the rest go on top)
         for i in range(SLOTS):
@@ -837,7 +848,7 @@ class OverlayWindow(QWidget):
         cat_key = ("     " + _("{key}  category", key=key_label(ks["cat"]))
                    if ov.host.cfg.categories else "")
         if not ov.sounds():
-            p.drawText(foot, Qt.AlignCenter,
+            p.drawText(foot, Qt.AlignmentFlag.AlignCenter,
                        _("Nothing in this category") + cat_key if cat
                        else _("No sounds yet: add some in the Sounds tab"))
         else:
@@ -852,8 +863,9 @@ class OverlayWindow(QWidget):
             left = btns["stop"].right() + 10
             rest = QRectF(left, btns["stop"].top(), W - self.PAD - 2 - left, self.BTN_H)
             close = _("let go to close") if ov.s.mode == "hold" else _("Esc  close")
-            p.drawText(rest, Qt.AlignLeft | Qt.AlignVCenter, cat_key.strip())
-            p.drawText(rest, Qt.AlignRight | Qt.AlignVCenter, close)
+            p.drawText(rest, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       cat_key.strip())
+            p.drawText(rest, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, close)
 
     def _paint_over(self, p: QPainter):
         f = QFont(self.font())
@@ -872,12 +884,12 @@ class OverlayWindow(QWidget):
         card.setAlpha(240)
         p.fillPath(path, card)
         p.setPen(QPen(QColor(T["accent"] if hover else T["border"]), 1))
-        p.setBrush(Qt.NoBrush)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
         ink = QColor(T["text_hi"] if live else T["muted"])
         # the icon is drawn, not a glyph: not every font has ⏸ / ⏹
         cx, cy, s = r.left() + 14, r.center().y(), 4.5
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(ink)
         if icon == "pause":
             p.drawRect(QRectF(cx - s, cy - s, 3.2, 2 * s))
@@ -892,18 +904,18 @@ class OverlayWindow(QWidget):
         f.setPointSizeF(8.5)
         p.setFont(f)
         p.setPen(ink)
-        p.drawText(body, Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.drawText(body, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
         if key:   # the key on a little keycap, like a pad's hotkey badge
             f.setBold(False)
             p.setFont(f)
             fm = p.fontMetrics()
             w = fm.horizontalAdvance(key) + 10
             cap = QRectF(body.right() - w, cy - fm.height() / 2 - 1, w, fm.height() + 2)
-            p.setPen(Qt.NoPen)
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(T["badge"]))
             p.drawRoundedRect(cap, 4, 4)
             p.setPen(QColor(T["badge_text"]))
-            p.drawText(cap, Qt.AlignCenter, key)
+            p.drawText(cap, Qt.AlignmentFlag.AlignCenter, key)
 
     @staticmethod
     def _path(r: QRectF) -> QPainterPath:
@@ -915,14 +927,15 @@ class OverlayWindow(QWidget):
         T = theme.T
         path = self._path(r)
         if meta is None:
-            p.setPen(QPen(QColor(T["border"]), 1, Qt.DashLine))
-            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(T["border"]), 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPath(path)
             p.setPen(QColor(T["muted"]))   # faint was unreadable (2.6:1) in some themes
             f.setBold(False)
             f.setPointSizeF(8.5)
             p.setFont(f)
-            p.drawText(r.adjusted(10, 6, -8, -6), Qt.AlignLeft | Qt.AlignTop,
+            p.drawText(r.adjusted(10, 6, -8, -6), Qt.AlignmentFlag.AlignLeft
+                       | Qt.AlignmentFlag.AlignTop,
                        key_label(self.ov.keyset["slots"][i]))
             return
         card = QColor(T["card_hi"] if flash else T["card"])
@@ -955,17 +968,18 @@ class OverlayWindow(QWidget):
         p.setFont(f)
         badge = QRectF(r.left() + 11, r.top() + 7, max(18, p.fontMetrics().horizontalAdvance(key)
                                                        + 10), 17)
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(T["badge"]))
         p.drawRoundedRect(badge, 5, 5)
         p.setPen(QColor(T["badge_text"]))
-        p.drawText(badge, Qt.AlignCenter, key)
+        p.drawText(badge, Qt.AlignmentFlag.AlignCenter, key)
         # name
         ready = meta.id in self.ov.host.audio
         f.setPointSizeF(9.5)
         p.setFont(f)
         p.setPen(QColor(T["text_hi"] if ready else T["muted"]))
-        p.drawText(r.adjusted(11, 27, -8, -5), Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap,
+        p.drawText(r.adjusted(11, 27, -8, -5), Qt.AlignmentFlag.AlignLeft
+                   | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
                    meta.name if ready else _("{name} (loading)", name=meta.name))
 
     def _tile_edge(self, p: QPainter, r: QRectF, i: int, meta, flash: bool):
@@ -976,8 +990,11 @@ class OverlayWindow(QWidget):
         elif self._hover == f"slot:{i}":
             p.setPen(QPen(QColor(T["accent"]), 1.6))
         elif prog is not None:
-            p.setPen(QPen(QColor(meta.color), 2, Qt.DashLine if paused else Qt.SolidLine))
+            ink = QColor(meta.color)
+            if paused:   # paused: the same line, faded
+                ink.setAlpha(110)
+            p.setPen(QPen(ink, 2))
         else:
             p.setPen(QPen(QColor(T["border"]), 1))
-        p.setBrush(Qt.NoBrush)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(self._path(r))

@@ -1,6 +1,8 @@
 """The Apps tab's clip editor, with the Windows capture faked: it's off and
 unbuilt until a card's Clip editor is opened, opening it listens (and closing it
 stops), and the waveform's mouse and keys pick, play, cut up and save a bit."""
+import json
+
 import numpy as np
 import pytest
 from PySide6.QtCore import QPoint, Qt
@@ -42,11 +44,11 @@ class FakeEngine(Engine):
 def tab(qapp, monkeypatch):
     monkeypatch.setattr(appaudio, "AppCapture", FakeCapture)
     running = []   # what the tab's own refreshes see running
-    monkeypatch.setattr(appaudio, "list_apps", lambda: list(running))
+    monkeypatch.setattr(appaudio, "list_apps", lambda **kw: list(running))
     monkeypatch.setattr(clipeditor, "clipboard", None)
     FakeCapture.made = []
     FakeCapture.fail = FakeCapture.slow = False
-    t = AppsTab(FakeEngine(), Config(), lambda: None, Meter)
+    t = AppsTab(FakeEngine(), Config(app_clip_group="newest"), lambda: None, Meter)
     t.clips = []
     t.running = running
     t.clip_ready.connect(lambda data, name: t.clips.append((data, name)))
@@ -87,6 +89,12 @@ def opened(tab, qapp):
     qapp.processEvents()
     return row
 
+
+
+def said(w, words: str) -> bool:
+    """A corner card on ``w``'s window says ``words``."""
+    from soundboard.ui import toast
+    return any(words in t.text() for t in toast.shown(w))
 
 def test_folded_away_nothing_is_built_or_listening(tab, qapp):
     run(tab, music())
@@ -151,7 +159,7 @@ def test_drag_selects_and_save_adds_just_that_bit(tab, qapp):
     assert not tab.clips   # not straight into Sounds: into Saved clips, under the cards
     (c,) = tab.shelf.shelf.clips
     assert len(c.audio()) == t.b - t.a and c.name.startswith(c.src) and c.src
-    assert "Saved clips" in ed.info.text() and tab.shelf.isVisible()
+    assert said(ed, "Saved clips") and tab.shelf.isVisible()
 
 
 def test_saving_the_whole_take_trims_dead_air(tab, qapp):
@@ -164,7 +172,26 @@ def test_saving_the_whole_take_trims_dead_air(tab, qapp):
     assert len(data) / SR == pytest.approx(1.05, abs=0.02)
 
 
-def test_play_and_send_go_to_the_right_place(tab, qapp):
+def test_saving_again_with_nothing_new_says_so(tab, qapp):
+    """Save to clips, again with nothing heard since: it kept a second copy, no word."""
+    row = opened(tab, qapp)
+    row.capture.sink(tone(1.0))
+    row.editor.save()
+    row.editor.save()
+    assert len(tab.shelf.shelf.clips) == 1
+    assert "Nothing new" in row.editor.info.text()
+    row.capture.sink(tone(1.0, freq=660))   # something new: it saves
+    row.editor.save()
+    assert len(tab.shelf.shelf.clips) == 2
+
+
+def test_the_program_closing_under_its_open_editor_says_so(tab, qapp):
+    row = opened(tab, qapp)
+    run(tab)   # it quit
+    assert said(row.editor, "closed")
+
+
+def test_preview_only_goes_to_headphones(tab, qapp):
     row = opened(tab, qapp)
     ed = row.editor
     row.capture.sink(tone(3.0))
@@ -176,10 +203,7 @@ def test_play_and_send_go_to_the_right_place(tab, qapp):
     assert ed.playhead() == pytest.approx(1.5 * SR)
     ed.toggle_play()   # again: stops
     assert ed._play is None and sid not in tab.engine.live
-    ed.toggle_send()
-    sid, n, kw = tab.engine.played[-1]
-    assert not sid.endswith(":preview") and not kw.get("preview") and n == SR
-    assert ed.btn_send.property("full_text") == "Stop"
+    assert not hasattr(ed, "btn_send")
 
 
 def test_cut_and_paste_into_another_programs_editor(tab, qapp):
@@ -286,8 +310,8 @@ def test_paints_in_every_state(tab, qapp):
     ed.take.select(SR // 2, SR)
     ed.toggle_play()
     ed.wave.grab()                      # selection and playhead
-    ed.resize(200, 200)                 # narrow: icons only
-    assert ed.btn_play.text() == ""
+    ed.resize(200, 200)                 # narrow: words remain, controls wrap
+    assert ed.btn_play.text() == "Stop"
 
 
 def test_live_view_shows_only_what_was_heard(tab, qapp):
@@ -310,7 +334,7 @@ def test_buttons_wake_up_when_the_first_sound_arrives(tab, qapp):
     assert not ed.btn_play.isEnabled() and not ed.btn_save.isEnabled()
     row.capture.sink(tone(1.0))
     ed._tick()
-    assert ed.btn_play.isEnabled() and ed.btn_save.isEnabled() and ed.btn_send.isEnabled()
+    assert ed.btn_play.isEnabled() and ed.btn_save.isEnabled()
 
 
 # ---------------------------------------------------------------------- saved clips
@@ -342,7 +366,7 @@ def test_saved_clips_play_rename_add_and_delete_with_undo(tab, qapp):
     (data, name), = tab.clips
     assert name == "airhorn bit" and len(data) == SR
     sh.delete_picked()
-    assert not sh.shelf.clips and sh.undo_bar.isVisible()
+    assert not sh.shelf.clips and sh.undo_bar.active()
     sh.undo_bar.undo()
     assert [c.name for c in sh.shelf.clips] == ["airhorn bit"]
 
@@ -350,6 +374,7 @@ def test_saved_clips_play_rename_add_and_delete_with_undo(tab, qapp):
 def test_saved_clips_are_kept_for_next_time(tab, qapp):
     from soundboard.clipshelf import Shelf
     ed = saved(tab, qapp).editor
+    ed.freeze()
     ed.take.select(0, SR // 2)
     ed.save()                                        # a second clip: half of it
     gone = tab.shelf.shelf.clips[0]
@@ -370,7 +395,7 @@ def test_copy_marks_the_clipboard_so_the_sounds_tab_can_paste_it(tab, qapp):
     row.editor.copy()
     got = clipeditor.pasted_clip()
     assert got is not None and len(got) == SR
-    assert "Sounds tab" in row.editor.info.text() and row.editor.info.wordWrap()
+    assert said(row.editor, "Sounds tab")
     QApplication.clipboard().setText("something else copied since")
     assert clipeditor.pasted_clip() is None          # the newer copy wins
 
@@ -380,6 +405,9 @@ def test_big_view_gives_one_card_the_tab(tab, qapp):
     run(tab, music(), other)
     row, rest = tab.rows["music.exe"], tab.rows["other.exe"]
     row.btn_clip.click()
+    qapp.processEvents()
+    assert tab.big is row and not rest.isVisible()
+    row.editor.btn_big.click()
     qapp.processEvents()
     h_rest = rest.height()
     assert h_rest < row.height()      # an open editor doesn't stretch the card next to it
@@ -411,9 +439,9 @@ def test_click_copy_paste_with_real_keys_does_something(tab, qapp):
     assert not t.has_selection and t.a > 0           # just a cursor
     n = len(t)
     QTest.keyClick(w, Qt.Key_C, Qt.ControlModifier)  # nothing picked: copies it all
-    assert "Copied all of it" in ed.info.text()
+    assert said(ed, "Copied all of it")
     QTest.keyClick(w, Qt.Key_V, Qt.ControlModifier)
-    assert len(ed.take) == 2 * n and "Pasted 0:04.00" in ed.info.text()
+    assert len(ed.take) == 2 * n and said(ed, "Pasted 0:04.00")
     QTest.keyClick(w, Qt.Key_Z, Qt.ControlModifier)
     assert len(ed.take) == n
 
@@ -430,7 +458,7 @@ def test_paste_over_what_was_just_copied_duplicates_it(tab, qapp):
     QTest.keyClick(w, Qt.Key_V, Qt.ControlModifier)
     t = ed.take
     assert len(t) == 5 * SR and (t.a, t.b) == (2 * SR, 3 * SR)   # a second copy, after it
-    assert "Pasted 0:01.00 at 0:02.00" in ed.info.text()
+    assert said(ed, "Pasted 0:01.00 at 0:02.00")
 
 
 def test_a_paused_program_doesnt_fill_the_editor_with_silence(tab, qapp):
@@ -441,3 +469,327 @@ def test_a_paused_program_doesnt_fill_the_editor_with_silence(tab, qapp):
     assert ed.length() == 0
     row.capture.sink(np.concatenate([tone(2.0), quiet, tone(1.0), quiet]))
     assert ed.length() / SR == pytest.approx(2.0 + 0.5 + 1.0 + 0.5, abs=0.02)
+
+
+def test_save_returns_to_live_and_new_audio_appears_without_reopening(tab, qapp):
+    row = opened(tab, qapp)
+    ed = row.editor
+    row.capture.sink(tone(2.0))
+    ed.freeze()
+    ed.take.select(0, SR)
+    row.capture.sink(tone(3.0))
+    ed.save()
+    assert ed.take is None and ed.timer.isActive()
+    assert row.btn_clip.isChecked() and row.capture is not None
+    row.capture.sink(tone(1.0))
+    ed._tick()
+    assert ed.length() == 6 * SR
+    assert len(tab.shelf.shelf.clips[0].audio()) == SR
+    ed.undo()
+    assert ed.take is not None and ed.take.has_selection
+
+
+def test_failed_save_preserves_the_edit(tab, qapp, monkeypatch):
+    row = opened(tab, qapp)
+    row.capture.sink(tone(2.0))
+    ed = row.editor
+    take = ed.freeze()
+    def fail(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(tab.shelf, "add", fail)
+    ed.save()
+    assert ed.take is take
+
+
+def test_editor_and_shelf_have_usable_targets_and_stay_together(tab, qapp):
+    row = saved(tab, qapp)
+    ed = row.editor
+    assert not row.chk_hear.isVisible()
+    for b in (ed.btn_live, ed.btn_play, ed.btn_save, ed.btn_edit, ed.btn_trim, ed.btn_undo):
+        assert b.minimumHeight() >= 36 and b.accessibleName()
+    assert ed.wave.minimumHeight() >= 180
+    assert ed.btn_edit.menu().minimumWidth() >= 280
+    assert tab.shelf.parentWidget() is tab.list
+    assert tab.shelf.list.sizeHintForRow(0) >= 36
+    assert tab.shelf.y() < row.geometry().bottom() + 80
+
+
+def test_saved_clips_resize_with_mouse_and_keyboard_and_reset(tab, qapp):
+    saved(tab, qapp)
+    sh = tab.shelf
+    handle = sh.resize_handle
+    before = sh.list.height()
+    pos = handle.rect().center()
+    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, pos)
+    QTest.mouseMove(handle, pos + QPoint(0, 100))
+    QTest.mouseRelease(handle, Qt.LeftButton, Qt.NoModifier, pos + QPoint(0, 100))
+    assert sh.list.height() == before + 100
+    assert tab.cfg.app_clip_height == before + 100
+    QTest.keyClick(handle, Qt.Key_Down)
+    assert sh.list.height() == before + 136
+    sh.reload()
+    assert sh.list.height() == before + 136
+    QTest.mouseDClick(handle, Qt.LeftButton)
+    assert sh.list.height() == before and tab.cfg.app_clip_height == 0
+    sh.resize_clips(10000)
+    assert sh.list.height() == 600
+    sh.resize_clips(-100)
+    assert sh.list.height() == 72
+
+
+def test_empty_saved_clips_cannot_resize_and_undo_restores_height(tab, qapp):
+    sh = tab.shelf
+    assert not sh.isVisible() and not sh.resize_handle.isVisible()
+    sh.resize_clips(400)
+    assert tab.cfg.app_clip_height == 0
+    saved(tab, qapp)
+    sh.resize_clips(400)
+    handle = sh.resize_handle
+    QTest.mousePress(handle, Qt.LeftButton, Qt.NoModifier, handle.rect().center())
+    assert handle._drag is not None
+    sh.delete_picked()
+    qapp.processEvents()
+    assert sh.undo_bar.active()
+    assert not sh.isVisible() and not handle.isVisible() and handle._drag is None
+    assert sh.list.height() == sh._fit_height
+    QTest.keyClick(handle, Qt.Key_Down)
+    QTest.mouseDClick(handle, Qt.LeftButton)
+    sh.resize_clips(500)
+    assert tab.cfg.app_clip_height == 400
+    sh.undo_bar.undo()
+    qapp.processEvents()
+    assert sh.isVisible() and handle.isVisible() and sh.list.height() == 400
+    sh.delete_picked()
+    sh.undo_bar.finish()
+    assert not sh.isVisible()
+    sh.add(tone(1), "New clip")
+    qapp.processEvents()
+    assert sh.isVisible() and handle.isVisible() and sh.list.height() == 400
+
+
+def test_edit_menu_only_opens_when_an_action_is_available(tab, qapp, monkeypatch):
+    row = opened(tab, qapp)
+    ed = row.editor
+    assert not any(a.isEnabled() for a in ed.actions_by_name.values())
+    assert not ed.btn_edit.isEnabled()
+    clipeditor.set_clipboard(tone(1))
+    qapp.processEvents()
+    assert ed.actions_by_name["paste"].isEnabled() and ed.btn_edit.isEnabled()
+    monkeypatch.setattr(clipeditor, "clipboard", None)
+    ed._enable_actions()
+    assert not ed.btn_edit.isEnabled()
+    row.capture.sink(tone(1))
+    ed._tick()
+    assert ed.btn_edit.isEnabled() and ed.actions_by_name["copy"].isEnabled()
+    assert not ed.actions_by_name["cut"].isEnabled()
+
+
+def test_large_shelf_groups_searches_and_cancels_stale_batches(tab, qapp):
+    import time
+    from dataclasses import replace
+    sh = tab.shelf
+    seed = sh.add(tone(0.1), "Example", "Music")
+    now = time.time()
+    sh.shelf.clips = [replace(seed, id=f"clip{i}", name=f"Clip {i}",
+                              src="Music" if i % 2 == 0 else "Browser",
+                              made=now - (i % 4) * 86400)
+                      for i in range(2000)]
+    sh.group_by.setCurrentIndex(sh.group_by.findData("app"))
+    assert len(sh._items) <= 100 and sh._fill_timer.isActive()
+    for _turn in range(100):
+        qapp.processEvents()
+        if not sh._fill_timer.isActive():
+            break
+    assert len(sh._items) == 2000 and sh.list.topLevelItemCount() == 2
+    assert len(sh._groups) == 6  # two apps, two days within each app
+    assert all(not sh.list.topLevelItem(i).isExpanded() for i in range(2))
+    sh.list.setCurrentItem(sh._item("clip0"))
+    sh.toggle_play()
+    playing = sh._playing
+    assert playing is not None
+    sh.list.itemDoubleClicked.emit(sh.list.topLevelItem(0), 0)
+    assert sh._playing == playing  # group expansion does not interrupt a preview
+    sh.stop()
+    sh.search.setText("Clip 1999")
+    for _turn in range(100):
+        qapp.processEvents()
+        if not sh._fill_timer.isActive():
+            break
+    assert list(sh._items) == ["clip1999"]
+    it = sh._item("clip1999")
+    assert it is not None and it.text(3) == sh._created(sh.shelf.get("clip1999"))
+    sh.search.setText("no match")
+    for _turn in range(100):
+        qapp.processEvents()
+        if not sh._fill_timer.isActive():
+            break
+    assert sh.empty.isVisible() and not sh.resize_handle.isVisible()
+    assert sh.list.height() == sh._fit_height
+    before = tab.cfg.app_clip_height
+    sh.resize_clips(500)
+    assert tab.cfg.app_clip_height == before
+    sh.search.clear()
+    sh.group_by.setCurrentIndex(sh.group_by.findData("day"))
+    sh.search.setText("Browser")  # cancels unfinished app/day filling
+    for _turn in range(100):
+        qapp.processEvents()
+        if not sh._fill_timer.isActive():
+            break
+    assert len(sh._items) == 1000 and sh.list.topLevelItemCount() == 2
+    assert all(sh.shelf.get(cid).src == "Browser" for cid in sh._items)
+
+
+def test_background_cleanup_hides_last_clip_and_undo_restores_it(tab, qapp):
+    from soundboard.clipshelf import DAY
+    saved(tab, qapp)
+    sh = tab.shelf
+    c = sh.shelf.clips[0]
+    sh.toggle_play()
+    tab.engine.stop(sh._playing[0])  # preview finished naturally; the tuple may still exist
+    c.last_used = DAY
+    sh._maintain()
+    sh._worker.join(5)
+    qapp.processEvents()
+    assert not sh.shelf.clips and sh.undo_bar.active() and not sh.isVisible()
+    sh.undo_bar.undo()
+    sh._worker.join(5)
+    qapp.processEvents()
+    assert sh.shelf.get(c.id) is not None and sh.isVisible()
+
+
+def test_a_clip_whose_file_was_deleted_leaves_the_list_when_apps_is_opened_again(tab, qapp):
+    saved(tab, qapp)
+    sh = tab.shelf
+    if sh._worker is not None:
+        sh._worker.join(5)
+    sh.shelf.clips[0].path.unlink()
+    tab.hide()
+    tab.show()
+    sh._worker.join(5)
+    qapp.processEvents()
+    assert not sh.shelf.clips and not sh._items
+    assert json.loads(sh.shelf._index().read_text("utf-8")) == []
+
+
+def test_preview_and_copy_refresh_activity(tab, qapp):
+    saved(tab, qapp)
+    sh = tab.shelf
+    c = sh.shelf.clips[0]
+    c.last_used = 1
+    sh.toggle_play()
+    assert c.last_used > 1
+    sh.stop()
+    c.last_used = 1
+    sh.copy_picked()
+    assert c.last_used > 1
+    c.last_used = 1
+    sh.add_picked()
+    assert c.last_used > 1
+
+
+def test_saved_clips_fold_to_header_and_restore_search_and_height(tab, qapp):
+    from soundboard.ui.clipshelf import ClipShelf
+    saved(tab, qapp)
+    sh = tab.shelf
+    sh.resize_clips(200)
+    sh.search.setText("music")
+    qapp.processEvents()
+    expanded = sh.sizeHint().height()
+    sh.title.click()
+    qapp.processEvents()
+    assert sh.isVisible() and not sh.body.isVisible() and not sh.hint.isVisible()
+    assert not sh.resize_handle.isVisible() and not tab.cfg.app_clips_expanded
+    tab.cfg.save()
+    assert not Config.load().app_clips_expanded
+    assert sh.sizeHint().height() < expanded and sh.sizeHint().height() <= 40
+    sh.resize_clips(500)
+    assert tab.cfg.app_clip_height == 200
+    rebuilt = ClipShelf(tab.engine, tab.cfg)
+    assert not rebuilt.title.isChecked()
+    rebuilt.shutdown()
+    rebuilt.deleteLater()
+    sh.title.click()
+    qapp.processEvents()
+    assert sh.body.isVisible() and sh.hint.isVisible() and sh.resize_handle.isVisible()
+    assert sh.search.text() == "music" and sh.list.height() == 200
+
+
+def test_save_destination_is_explicit_and_show_clips_reveals_a_folded_shelf(tab, qapp):
+    row = opened(tab, qapp)
+    assert row.editor.btn_save.text() == "Save to clips"
+    assert "Saved clips" in row.btn_rec.toolTip()
+    tab.shelf.title.setChecked(False)
+    row.capture.sink(tone(1))
+    row.editor.save()
+    assert not tab.shelf.body.isVisible() and len(tab.shelf.shelf.clips) == 1
+    from soundboard.ui import toast
+    cards = [t for t in toast.shown(tab) if "Kept" in t.words()]
+    assert cards and cards[-1].card.action.text() == "Show clips"
+    cards[-1].card.action.click()
+    qapp.processEvents()
+    assert tab.shelf.body.isVisible() and tab.shelf.list.hasFocus()
+
+
+def test_keyboard_paste_updates_when_another_editor_copies(tab, qapp):
+    run(tab, music(), App(200, "game.exe", r"C:\Games\game.exe", "Game", True, 0.3,
+                          ["Speakers"]))
+    a, b = tab.rows["music.exe"], tab.rows["game.exe"]
+    a.btn_clip.click()
+    a.capture.sink(tone(1))
+    b.btn_clip.click()
+    b.capture.sink(tone(1))
+    b.editor.freeze()
+    assert not b.editor.actions_by_name["paste"].isEnabled()
+    a.editor.copy()
+    assert b.editor.actions_by_name["paste"].isEnabled()
+    qapp.processEvents()
+    b.editor.wave.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(b.editor.wave, Qt.Key_V, Qt.ControlModifier)
+    assert len(b.editor.take) == 2 * SR
+
+
+@pytest.mark.parametrize("width", [240, 360, 480])
+def test_card_sizes_wrap_readable_controls_without_overlap(tab, qapp, width):
+    row = opened(tab, qapp)
+    tab._set_big(row, False)
+    tab.resize(1700, 900)
+    tab.card_size.setValue(width)
+    qapp.processEvents()
+    ed = row.editor
+    buttons = [ed.btn_save, ed.btn_live, ed.btn_play, ed.btn_edit, ed.btn_trim, ed.btn_undo]
+    for b in buttons:
+        assert b.text() and b.width() >= b.minimumSizeHint().width()
+        assert ed.rect().contains(b.geometry())
+    for i, a in enumerate(buttons):
+        assert all(not a.geometry().intersects(b.geometry()) for b in buttons[i + 1:])
+
+
+def test_the_waveform_is_drawn_on_a_fixed_scale():
+    # not stretched to the loudest bit in view: Louder / Quieter show, near-silence
+    # stays small, and nothing jumps as a loud bit scrolls out of a live view
+    from soundboard.ui.clipeditor import heights
+    h = heights(np.array([0.001, 0.1, 0.5, 1.0, 2.0], np.float32), 50.0)
+    assert h[0] < 2 and h[1] < h[2] < h[3] == h[4] == 50.0
+    assert h[1] > 50.0 / 4                       # -20 dB is still easy to see
+    assert heights(np.array([0.1], np.float32), 50.0)[0] == h[1]   # same alone or not
+    louder = heights(np.array([0.5 * 10 ** (clipeditor.STEP_DB / 20)], np.float32), 50.0)
+    assert louder[0] > h[2] + 5                  # Louder visibly grows it
+
+
+def test_the_clip_editor_button_says_what_it_opens(tab, qapp):
+    run(tab, music())
+    row = tab.rows["music.exe"]
+    assert "last minute" in row.btn_clip.toolTip() and "Freeze" not in row.btn_clip.toolTip()
+
+
+def test_trim_shows_all_of_what_is_left(tab, qapp):
+    row = opened(tab, qapp)
+    row.capture.sink(tone(6.0))
+    ed = row.editor
+    ed.freeze()
+    ed.take.select(SR, 2 * SR)
+    ed._sync()
+    ed.btn_trim.click()
+    assert len(ed.take) == SR
+    assert ed.view == (0.0, float(SR))   # not a sliver at the left of a 6 s view

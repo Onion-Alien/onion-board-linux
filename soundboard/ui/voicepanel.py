@@ -1,2529 +1,37 @@
-"""The Voice panel: voice changer, text-to-speech, live voice-to-speech, add-ons.
+"""The Voice tab: lays out its cards (voice changer, AI voices, Languages, add-ons)
+and the tab's bottom bar.
 
-`VoiceFxPanel` and `SpeechPanel` follow panel.py's pattern: they own their widgets
-and emit plain dicts (`changed`) that the main window stores in the config.
-`VoicePanel` lays them out as the Voice tab (cards + the tab's bottom bar).
+The cards live in their own files: `VoiceFxPanel` (voicefxpanel.py), `SpeechPanel`
+(speechpanel.py) and `AiVoicePanel` (aivoicepanel.py). `VoicePanel` owns the chain
+wiring between them; this file also has the add-ons list.
 """
 from __future__ import annotations
 
-import functools
 import html
-import random
-import re
 import threading
-import time
+from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QMessageBox,
-                               QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
-                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu,
-                               QPlainTextEdit, QPushButton, QScrollArea, QSlider,
-                               QVBoxLayout, QWidget)
-from shiboken6 import isValid as qt_valid
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QScrollArea, QVBoxLayout, QWidget)
 
-from soundboard import applog
 from soundboard import modules as mods
-from soundboard import voicefx
-from soundboard import langnames, library, net, netlog, savedvoices, theme
-from soundboard.speech import customvoices, translation, tts, winvoices
+from soundboard import langnames, net, savedvoices, theme, usage, voicefx, voicesetups
+from soundboard.speech import spoken, translation
 from soundboard.speech.aivoice import AiVoiceController
-from soundboard.speech.live import SpeechController, clean_settings
-from soundboard.ui import appstate, art, busy, icons
-from soundboard.ui.panel import (Flow, UndoBar, VolumeControl, bar, capped, card, hint_label,
-                                 icon_label, section_label, vsep)
+from soundboard.speech.live import SpeechController
+from soundboard.ui import a11y, appstate, art, busy, icons
+from soundboard.ui.panel import Flow, card, hint_label, icon_button, section_label
 from soundboard.ui.responsive import FitWidth
-from soundboard.ui.widgets import Meter
-from soundboard.wheelguard import no_wheel
-from soundboard import errors
-from soundboard.i18n import _, ngettext
+from soundboard.ui.speechpanel import LIVE_MODULE, SpeechPanel
+from soundboard.ui.voicefxpanel import CUSTOM, EffectRow, VoiceFxPanel, on_top
+from soundboard.ui.voicestatus import VoiceStatusBar
+from soundboard.i18n import _
+from soundboard.ui.pixels import snap_to_pixels
 
-CUSTOM = "Custom"
-TILE_ART = 30     # px: a voice tile's picture (when there is one, see ui/art.py)
-TILE_MAX_W = 210  # px: a voice tile at its widest
-LIVE_MODULE = "live-voice"
-IDLE_HINT = _("Press Start, then just talk.")
-MODELS = [(_("Fast (base.en)"), "base.en"), (_("Fastest (tiny.en)"), "tiny.en"),
-          (_("Accurate (small.en)"), "small.en"), (_("Any language (base)"), "base"),
-          (_("Any language, accurate (small)"), "small")]
+__all__ = ["VoicePanel", "VoiceFxPanel", "SpeechPanel", "EffectRow"]
 
-
-def default_fx_spec() -> dict:
-    return {"enabled": False, "preset": CUSTOM, "effects": {}}
-
-
-def default_speech_settings() -> dict:
-    return {"voice": "", "rate": 0, "gain": 1.0, "model": "base.en", "language": "en",
-            "mute_real_voice": True, "voice_fx": True, "translate": ""}
-
-
-def translations(module_list: list[mods.ModuleInfo]) -> list[mods.ModuleInfo]:
-    """The languages the live voice can speak in (translation add-ons), A to Z."""
-    return sorted((m for m in module_list if m.kind == "translation" and not m.error),
-                  key=langnames.sort_key)
-
-
-# =========================================================================== voice changer
-
-class Switch(QCheckBox):
-    """An on/off switch (a pill with a knob) that behaves like a checkbox."""
-
-    def __init__(self, tip: str = ""):
-        super().__init__()
-        self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip(tip)
-        self.setFixedSize(38, 22)
-
-    def sizeHint(self):
-        return QSize(38, 22)
-
-    def hitButton(self, pos):
-        return self.rect().contains(pos)
-
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        on = self.isChecked()
-        r = QRectF(self.rect()).adjusted(1, 3, -1, -3)
-        track = QColor(theme.T["accent"] if on else theme.T["groove"])
-        if not self.isEnabled():
-            track.setAlpha(110)
-        p.setPen(Qt.NoPen)
-        p.setBrush(track)
-        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        d = r.height() - 4
-        x = r.right() - d - 2 if on else r.left() + 2
-        p.setBrush(QColor(theme.T["on_accent"] if on else theme.T["text"]))
-        p.drawEllipse(QRectF(x, r.top() + 2, d, d))
-        if self.hasFocus():
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QColor(theme.T["accent_hi"]))
-            p.drawRoundedRect(r.adjusted(-1, -1, 1, 1), r.height() / 2 + 1, r.height() / 2 + 1)
-
-
-def param_text(q: voicefx.Param, v: float) -> str:
-    """How a setting's value reads next to its slider."""
-    v = round(v, 3)
-    if q.unit:
-        return f"{v:+g}{q.unit}" if q.lo < 0 else f"{v:g}{q.unit}"
-    if q.hi <= 1 and q.lo >= 0:
-        return f"{round(v * 100)}%"
-    return f"{v:+g}" if q.lo < 0 else f"{v:g}"
-
-
-_DIGITS = str.maketrans("0123456789", "0000000000")
-
-
-@functools.lru_cache(maxsize=256)
-def _value_shapes(lo: float, hi: float, unit: str, steps: int) -> tuple[str, ...]:
-    """Every different shape a slider's value takes (digits as 0: "-00.0 st"), so its
-    label can be as wide as the widest of them. Once per kind of setting."""
-    q = voicefx.Param("", "", lo, hi, lo, unit)
-    return tuple(sorted({param_text(q, lo + (hi - lo) * i / steps).translate(_DIGITS)
-                         for i in range(steps + 1)}))
-
-
-class _ValueLabel(QLabel):
-    """An effect card's value. As wide as the widest value its slider can show, and a
-    new value only repaints it: QLabel.setText asks for a new layout every time, and a
-    value that changed width (9 dB -> 10 dB) laid out its card, the cards around it
-    and the page again (7-8 layout passes a slider step)."""
-
-    def __init__(self, shapes: tuple[str, ...]):
-        super().__init__()
-        self._text = ""
-        self.shapes = shapes
-        self._hint = QSize()   # measured on use: the style sheet sets the font
-
-    def set_shapes(self, shapes: tuple[str, ...]):
-        self.shapes = shapes
-        self._hint = QSize()
-        self.updateGeometry()
-
-    def setText(self, text: str):
-        if text != self._text:
-            self._text = text
-            self.update()
-
-    def text(self) -> str:
-        return self._text
-
-    def sizeHint(self):
-        if not self._hint.isValid():
-            fm = self.fontMetrics()
-            zero = max("0123456789", key=fm.horizontalAdvance)   # the widest digit stands in
-            w = max((fm.horizontalAdvance(s.replace("0", zero)) for s in self.shapes),
-                    default=0)
-            m = self.contentsMargins()
-            pad = 2 * self.margin()
-            self._hint = QSize(w + m.left() + m.right() + pad,
-                               fm.height() + m.top() + m.bottom() + pad)
-        return QSize(self._hint)
-
-    def minimumSizeHint(self):
-        return self.sizeHint()
-
-    def changeEvent(self, e):
-        super().changeEvent(e)
-        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
-            self._hint = QSize()
-            self.updateGeometry()
-
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        p.setPen(self.palette().color(self.foregroundRole()))
-        p.drawText(self.contentsRect(), int(self.alignment()), self._text)
-
-
-def _is_switch(q: voicefx.Param) -> bool:
-    """A 0/1 parameter with a step of 1 is an on/off choice, shown as a switch."""
-    return q.lo == 0 and q.hi == 1 and q.step == 1
-
-
-class ParamSlider(QWidget):
-    """One effect setting. Compact (the speed & pitch popup, a sound's effects): name,
-    slider and value on one row. Otherwise (the Voice tab's effect cards): name and
-    value on top, the slider, and (when the parameter names them) what its two ends
-    mean underneath. A 0/1 setting is a switch instead (`slider` is then None)."""
-    changed = Signal()
-
-    def __init__(self, q: voicefx.Param, value: float, compact: bool = True):
-        super().__init__()
-        self.q = q
-        self.steps = max(1, int(round((q.hi - q.lo) / q.step))) if q.step else 200
-        self.slider: QSlider | None = None
-        self.switch: Switch | None = None
-        self.name = QLabel(voicefx.shown(q.label))
-        self.name.setObjectName("fxparam")
-        # the effect cards' value, a slider's: as wide as its widest value
-        self.val = (_ValueLabel(_value_shapes(q.lo, q.hi, q.unit, self.steps))
-                    if not compact and not _is_switch(q) else QLabel())
-        self.val.setObjectName("fxvalue")
-        self.val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        if compact:
-            self.setMinimumHeight(26)
-            h = QHBoxLayout(self)
-            h.setContentsMargins(22, 0, 0, 0)
-            self.name.setObjectName("")
-            self.name.setFixedWidth(78)
-            self.slider = QSlider(Qt.Horizontal)
-            self.slider.setRange(0, self.steps)
-            self.val.setFixedWidth(64)
-            self.val.setObjectName("eqlabel")
-            h.addWidget(self.name)
-            h.addWidget(self.slider, 1)
-            h.addWidget(self.val)
-            no_wheel(self.slider)
-            self.set_value(value)
-            self.slider.valueChanged.connect(self._moved)
-            return
-        if _is_switch(q):
-            h = QHBoxLayout(self)
-            h.setContentsMargins(0, 2, 0, 2)
-            self.switch = Switch(voicefx.shown(q.label))
-            h.addWidget(self.name)
-            h.addStretch(1)
-            h.addWidget(self.switch)
-            self.val.hide()
-            self.set_value(value)
-            self.switch.toggled.connect(self._moved)
-            return
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 2, 0, 2)
-        v.setSpacing(2)
-        top = QHBoxLayout()
-        top.setSpacing(6)
-        top.addWidget(self.name)
-        top.addStretch(1)
-        top.addWidget(self.val)
-        v.addLayout(top)
-        self.slider = QSlider(Qt.Horizontal)
-        self.slider.setRange(0, self.steps)
-        self.slider.setMinimumWidth(90)
-        no_wheel(self.slider)
-        v.addWidget(self.slider)
-        if any(q.ends):
-            ends = QHBoxLayout()
-            for i, word in enumerate(q.ends):
-                lbl = QLabel(voicefx.shown(word))
-                lbl.setObjectName("fxend")
-                ends.addWidget(lbl)
-                if i == 0:
-                    ends.addStretch(1)
-            v.addLayout(ends)
-        self.set_value(value)
-        self.slider.valueChanged.connect(self._moved)
-
-    def set_param(self, q: voicefx.Param):
-        """Swap the range (keeps the value, clamped into the new one)."""
-        v = self.value()
-        self.q = q
-        self.steps = max(1, int(round((q.hi - q.lo) / q.step))) if q.step else 200
-        if self.slider is not None:
-            self.slider.blockSignals(True)
-            self.slider.setRange(0, self.steps)
-            self.slider.blockSignals(False)
-        if isinstance(self.val, _ValueLabel):
-            self.val.set_shapes(_value_shapes(q.lo, q.hi, q.unit, self.steps))
-        self.set_value(v)
-
-    def value(self) -> float:
-        if self.switch is not None:
-            return 1.0 if self.switch.isChecked() else 0.0
-        return self.q.lo + (self.q.hi - self.q.lo) * self.slider.value() / self.steps
-
-    def set_value(self, v: float):
-        v = self.q.clamp(v)
-        if self.switch is not None:
-            self.switch.blockSignals(True)
-            self.switch.setChecked(v >= 0.5)
-            self.switch.blockSignals(False)
-            return
-        span = (self.q.hi - self.q.lo) or 1.0
-        self.slider.blockSignals(True)
-        self.slider.setValue(int(round((v - self.q.lo) / span * self.steps)))
-        self.slider.blockSignals(False)
-        self._label()
-
-    def text(self) -> str:
-        return param_text(self.q, self.value())
-
-    def _label(self):
-        self.val.setText(self.text())
-        if self.slider is not None:   # a screen reader said only "slider, 40"
-            self.slider.setAccessibleName(voicefx.shown(self.q.label))
-            self.slider.setAccessibleDescription(self.text())
-
-    def _moved(self, _v):
-        self._label()
-        self.changed.emit()
-
-
-def _enable(w, on: bool, why: str = ""):
-    """setEnabled, and while it's off a tooltip saying why (a greyed control with no
-    reason looked broken); its own tooltip comes back once it's on again."""
-    if w.property("_tip") is None:
-        w.setProperty("_tip", w.toolTip())
-    w.setEnabled(on)
-    w.setToolTip(w.property("_tip") if on or not why else why)
-
-
-# the app's own line icons (ui/icons.py), like everywhere else
-FX_ICONS = {"cleanup": "shield", "pitch": "mic", "growl": "wave", "robot": "keyboard",
-            "compressor": "volume", "tone": "sliders", "radio": "radio", "distortion": "live",
-            "shout": "speech", "helmet": "voice", "chorus": "shuffle", "echo": "history",
-            "reverb": "headphones"}
-# the Voice tab's "Make it yours" window's top and the effect cards' groups;
-# an effect from an add-on goes under Add-ons
-HERO = ("pitch", "cleanup")
-HERO_TITLES = {"pitch": _("Pitch & voice")}
-GROUPS = ((_("Change the voice"), ("growl", "robot")),
-          (_("Character"), ("compressor", "tone", "radio", "distortion", "shout", "helmet")),
-          (_("Room"), ("chorus", "echo", "reverb")))
-ADDON_GROUP = _("Add-ons")
-# your own setting, not part of a voice: picking or saving a voice leaves it as it is
-KEEP = frozenset({"cleanup"})
-
-
-class EffectRow(QFrame):
-    """One effect as a card: icon, name, an on/off switch, what it does, and its
-    settings while it's on. `hero` (Pitch, Clean up my mic): the settings always
-    show, and moving one switches the effect on. Its arrow folds it down to just
-    its title line (`folded_changed`)."""
-    changed = Signal()
-    folded_changed = Signal(bool)
-    reshaped = Signal()   # taller or shorter: switched on or off, folded or opened
-
-    def __init__(self, cls: type[voicefx.Effect], cfg: dict, hero: bool = False):
-        super().__init__()
-        self.cls = cls
-        self.hero = hero
-        self.setObjectName("fxcard")
-        self.setProperty("hero", hero)
-        self.setAttribute(Qt.WA_StyledBackground)   # so [on] / [fresh] can paint
-        v = QVBoxLayout(self)
-        v.setContentsMargins(12, 10, 12, 10)
-        v.setSpacing(6)
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        icon = QLabel()
-        icons.set_label_icon(icon, FX_ICONS.get(cls.type, "sliders"), "accent_hi", size=16)
-        icon.setObjectName("fxicon")
-        head.addWidget(icon)
-        title = QLabel(HERO_TITLES.get(cls.type) or voicefx.shown(cls.name))
-        title.setObjectName("fxname")
-        head.addWidget(title)
-        head.addStretch(1)
-        self.btn_reset = QPushButton(_("Reset"))
-        self.btn_reset.setObjectName("fxreset")
-        self.btn_reset.setCursor(Qt.PointingHandCursor)
-        self.btn_reset.setToolTip(_("Put {effect}'s settings back to how they start",
-                                    effect=voicefx.shown(cls.name)))
-        self.btn_reset.clicked.connect(self.reset)
-        head.addWidget(self.btn_reset)
-        self.chk = Switch(_("Turn {effect} on or off", effect=voicefx.shown(cls.name)))
-        self.chk.setChecked(bool(cfg.get("on")))
-        head.addWidget(self.chk)
-        self.arrow = QPushButton()
-        self.arrow.setObjectName("fold")
-        self.arrow.setFixedSize(24, 24)
-        self.arrow.setCursor(Qt.PointingHandCursor)
-        self.arrow.clicked.connect(lambda: self.set_folded(not self._folded, asked=True))
-        head.addWidget(self.arrow)
-        self._folded = False
-        v.addLayout(head)
-        self.desc = hint_label(voicefx.shown(cls.description))
-        self.desc.setObjectName("fxdesc")
-        v.addWidget(self.desc)
-        self.err = hint_label("")
-        theme.set_tone(self.err, "error")
-        self.err.hide()
-        v.addWidget(self.err)
-        self.body = QWidget()
-        grid = QGridLayout(self.body)
-        grid.setContentsMargins(0, 2, 0, 0)
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(8)
-        self.sliders = []
-        cols = 2 if hero and len(cls.params) > 2 else 1
-        for i, q in enumerate(cls.params):
-            s = ParamSlider(q, cfg.get(q.key, q.default), compact=False)
-            s.changed.connect(self._slid)
-            grid.addWidget(s, i // cols, i % cols)
-            self.sliders.append(s)
-        for c in range(cols):
-            grid.setColumnStretch(c, 1)
-        v.addWidget(self.body)
-        self.chk.toggled.connect(self._toggled)
-        self._shown: tuple | None = None   # the (on, folded) the card last showed
-        self._paint_arrow()
-        self._show()
-
-    def _show(self):
-        on = self.chk.isChecked()
-        if (on, self._folded) == self._shown:
-            return   # a voice pick loads all 13 cards: only those it switched need showing
-        self._shown = (on, self._folded)
-        self.desc.setVisible(not self._folded)
-        self.body.setVisible((on or self.hero) and not self._folded)
-        self.btn_reset.setVisible(on and not self._folded)
-        if bool(self.property("on")) != on:
-            self.setProperty("on", on)
-            self.style().unpolish(self)
-            self.style().polish(self)
-        self.reshaped.emit()
-
-    def is_folded(self) -> bool:
-        return self._folded
-
-    def set_folded(self, folded: bool, asked: bool = False):
-        """Folded: just the icon, name, switch and arrow. `asked`: the arrow (or the
-        switch) did it, so it's remembered."""
-        if folded == self._folded:
-            return
-        self._folded = folded
-        self._paint_arrow()
-        self._show()
-        if asked:
-            self.folded_changed.emit(folded)
-
-    def _paint_arrow(self):
-        icons.set_icon(self.arrow, "fold" if self._folded else "fold_open", "muted", "text",
-                       size=12)
-        name = voicefx.shown(self.cls.name)
-        self.arrow.setToolTip(_("Show {effect}", effect=name) if self._folded
-                              else _("Fold {effect} away", effect=name))
-
-    def _toggled(self, on):
-        if on and self._folded:
-            self.set_folded(False, asked=True)   # switched on: show its sliders
-        self._show()
-        self.changed.emit()
-
-    def _slid(self):
-        if self.hero and not self.chk.isChecked():
-            self.chk.blockSignals(True)
-            self.chk.setChecked(True)     # moving its slider means you want it
-            self.chk.blockSignals(False)
-            self._show()
-        self.changed.emit()
-
-    def mousePressEvent(self, e):
-        # a click on an off card's free space turns it on (it's mostly empty then)
-        if e.button() == Qt.LeftButton and not self.chk.isChecked() and not self.hero:
-            self.chk.setChecked(True)
-            return
-        super().mousePressEvent(e)
-
-    def reset(self):
-        self.load({"on": self.chk.isChecked()})
-        self.changed.emit()
-
-    def state(self) -> dict:
-        d = {"on": self.chk.isChecked()}
-        d.update({s.q.key: s.value() for s in self.sliders})
-        return d
-
-    def load(self, cfg: dict | None):
-        self.chk.blockSignals(True)
-        self.chk.setChecked(bool(cfg and cfg.get("on", True)))
-        self.chk.blockSignals(False)
-        for s in self.sliders:
-            s.set_value((cfg or {}).get(s.q.key, s.q.default))
-        self._show()
-
-    def set_error(self, msg: str):
-        self.err.setText(_("⚠ Turned off after an error: {error}", error=msg) if msg else "")
-        self.err.setVisible(bool(msg))
-
-    def set_fresh(self, on: bool):
-        """Highlighted: "Random voice" just set this effect."""
-        if bool(self.property("fresh")) != on:
-            self.setProperty("fresh", on)
-            self.style().unpolish(self)
-            self.style().polish(self)
-
-    def is_fresh(self) -> bool:
-        return bool(self.property("fresh"))
-
-
-POWER_TEXT = {False: _("Voice changer is OFF"), True: _("Voice changer is ON")}
-POWER_SHORT = {False: _("Voice changer is OFF"),
-               True: _("ON  —  everyone hears it")}   # narrow
-VOICE_ICONS = {"Walkie-talkie": "radio", "Old telephone": "speech",
-               "Megaphone": "volume", "Stadium announcer": "volume",
-               "Podcast voice": "mic", "Demon": "voice", "Ghost": "voice",
-               "Alien": "voice", CUSTOM: "sliders"}
-
-
-class VoiceFxPanel(QWidget):
-    """The voice changer: one big on/off switch, a grid of voices to pick from, a
-    way to hear yourself, and (folded away) the individual effects for fine-tuning.
-
-    `changed(spec)` with spec = {"enabled", "preset", "effects": {type: {...}}}.
-    `chat_help()` asks for the Discord guide; `tip_dismissed()` means "Got it" on the
-    Discord notice (the window remembers it)."""
-    changed = Signal(dict)
-    chat_help = Signal()
-    tip_dismissed = Signal()
-    folds_changed = Signal(list)   # the effect types whose cards are folded away
-
-    COLS = 3
-
-    def __init__(self, spec: dict, store: savedvoices.Store | None = None):
-        super().__init__()
-        # your saved voices (Fine-tune -> "Save as a voice"): their own file, see
-        # soundboard.savedvoices
-        self.store = store if store is not None else savedvoices.Store()
-        self._based_on = ""   # the saved voice Fine-tune started from (Save offers it)
-        # cleaned: a damaged setting (hand-edited, an old backup) mustn't stop the app
-        spec = {**default_fx_spec(), **voicefx.clean_spec(spec)}
-        self._preset = spec.get("preset") if (spec.get("preset") in voicefx.PRESETS
-                                              or spec.get("preset") in self.store.voices) \
-            else CUSTOM
-        # "My own mix" while a preset is on, so picking a preset never loses it
-        effects, custom = dict(spec.get("effects", {})), dict(spec.get("custom", {}))
-        self._custom: dict = custom or (effects if self._preset == CUSTOM else {})
-        # Fine-tune holds your own mix, not a preset you nudged (that shows as Custom
-        # too, but mustn't replace the mix you made)
-        self._own = self._preset == CUSTOM and self._custom == effects
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(12)
-        self.title = section_label(_("VOICE CHANGER"))
-        v.addWidget(self.title)
-        v.addWidget(hint_label(_("Change your mic live for whoever you send sounds to (Discord, "
-                                 "a game, OBS). Pick a voice to turn it on, then use Hear what "
-                                 "they hear at the bottom to try it.")))
-
-        # ---- the switch
-        self.btn_power = QPushButton()
-        self.btn_power.setObjectName("power")
-        self.btn_power.setCheckable(True)
-        self.btn_power.setMinimumHeight(42)
-        self.btn_power.setCursor(Qt.PointingHandCursor)
-        icons.set_icon(self.btn_power, "mic", checked_color="#ffffff")
-        self.btn_power.setChecked(spec["enabled"])
-        self.btn_power.toggled.connect(self._on_power)
-        # the switch and your mic level side by side, next to the voice tiles (to hear
-        # it: the mixer's "Hear what they hear", the one switch for that on every tab)
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addWidget(self.btn_power)
-        top.addWidget(icon_label("mic", _("Your mic level")))
-        self.meter = Meter()
-        self.meter.setMinimumWidth(60)
-        top.addWidget(self.meter, 1)
-        v.addLayout(top)
-
-        # ---- the Discord catch (shown with the changer on, until "Got it")
-        # Measured in a real call: with Discord's default Input Profile (Voice
-        # Isolation) a deep voice arrived ~20% of the time; on Studio, 93% at -0.8 dB.
-        self.tip = QFrame()
-        tl = QHBoxLayout(self.tip)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(8)
-        # Straight into my mic, Studio makes Discord skip Onion Board (your real voice
-        # goes out): Custom with noise suppression off works on the mic and the cable
-        tip_text = hint_label(_("⚠ Discord deletes most of a changed voice unless its noise "
-                                "suppression is off: Settings → Voice & Video → <b>Input "
-                                "Profile</b> <b>Custom</b>, <b>Noise Suppression</b> "
-                                "<b>None</b> (not Studio: it skips Onion Board on your mic). "
-                                "Game voice chats' noise suppression does the same."))
-        theme.set_tone(tip_text, "warn")
-        tl.addWidget(tip_text, 1)
-        self.btn_tip_help = QPushButton(_("Show me how"))
-        self.btn_tip_help.clicked.connect(self.chat_help)
-        tl.addWidget(self.btn_tip_help)
-        self.btn_tip_ok = QPushButton(_("Got it"))
-        self.btn_tip_ok.clicked.connect(self._tip_ok)
-        tl.addWidget(self.btn_tip_ok)
-        self._tip_enabled = True
-        v.addWidget(self.tip)
-
-        # ---- pick a voice
-        v.addWidget(QLabel(_("<b>Pick a voice</b>")))
-        grid = self._tile_grid = QGridLayout()
-        grid.setSpacing(10)
-        self._tile_cols = self.COLS
-        self._short = False   # the switch's short text (a narrow window)
-        self._fit_hi = None   # the width the next roomier shape needed at the last fit
-        self._fit_squeezed = False   # ...and none fitted: one voice a row regardless
-        self.tiles = QButtonGroup(self)
-        self.tiles.setExclusive(True)
-        self._tile: dict[str, QPushButton] = {}
-        self._saved_tiles: list[QPushButton] = []
-        for name in list(voicefx.PRESETS) + [CUSTOM]:
-            title = _("My own mix") if name == CUSTOM else voicefx.shown(name)
-            pic = art.icon(art.voice_key(name)) or (art.mystery_icon() if name != CUSTOM
-                                                    else None)
-            b = self._make_tile(name, title, pic, VOICE_ICONS.get(name, "wave"))
-            b.setToolTip(_("Your own settings: Make it yours… opens them") if name == CUSTOM
-                         else _("Sound like: {voice}. Click to turn the voice changer on "
-                                "with it.", voice=title))
-        for c in range(self.COLS):
-            grid.setColumnStretch(c, 1)
-        v.addLayout(grid)
-        self.undo_bar = UndoBar(_("Bring the voice back, as it was"))
-        v.addWidget(self.undo_bar)
-        # everything for making your own voice opens in a window of its own (on the
-        # card it made the tab scroll forever)
-        self.btn_tweak = QPushButton(_("Make it yours…"))
-        icons.set_icon(self.btn_tweak, "sliders")
-        self.btn_tweak.setToolTip(_("Pitch, Randomize, every effect, and your saved voices: "
-                                    "build your own voice in a window beside the app"))
-        self.btn_tweak.clicked.connect(self.open_tweak)
-        v.addWidget(self.btn_tweak, 0, Qt.AlignLeft)
-
-        # ---- the "Make it yours" window: not modal, so the voices stay clickable
-        self.dlg = QDialog(self)
-        self.dlg.setWindowTitle(_("Make it yours"))
-        self.dlg.setModal(False)
-        self.dlg.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-        self.dlg.finished.connect(self._tweak_closed)
-        self.dlg.installEventFilter(self)
-        self.destroyed.connect(self.dlg.deleteLater)   # (it may belong to the window)
-        size = spec.get("panel_size")
-        self._dlg_size = QSize(*size) if size else None
-        dv = QVBoxLayout(self.dlg)
-        dv.setContentsMargins(0, 0, 0, 10)
-        dv.setSpacing(8)
-        self._scroll = QScrollArea()
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.NoFrame)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        page = QFrame()
-        page.setObjectName("card")   # painted like the tab's cards (sliders see-through)
-        pv = QVBoxLayout(page)
-        pv.setContentsMargins(16, 14, 16, 12)
-        pv.setSpacing(10)
-        self._scroll.setWidget(page)
-        dv.addWidget(self._scroll, 1)
-
-        self.tweak = QFrame()
-        self.tweak.setObjectName("tweak")
-        tv = QVBoxLayout(self.tweak)
-        tv.setContentsMargins(0, 0, 0, 0)
-        tv.setSpacing(10)
-        # the window's buttons, all along the top (they wrap when it's narrow); the
-        # title bar already says "Make it yours"
-        tools = QWidget()
-        srow = Flow(tools, gap=6)
-        tv.addWidget(tools)
-        self.btn_random = QPushButton(_("Randomize"))
-        self.btn_random.setIcon(art.random_icon())
-        self.btn_random.setIconSize(QSize(16, 16))
-        self.btn_random.setToolTip(_("A random silly mix of effects, as “My own mix”: what "
-                                     "it changed lights up below. Click again for another."))
-        self.btn_random.clicked.connect(lambda: self.randomize())
-        srow.addWidget(self.btn_random)
-        self.btn_save = QPushButton(_("Save as a voice…"))
-        icons.set_icon(self.btn_save, "plus")
-        self.btn_save.setToolTip(_("Keep these settings as a voice with a name: it gets its "
-                                   "own button under “Pick a voice”."))
-        self.btn_save.clicked.connect(self.save_voice)
-        srow.addWidget(self.btn_save)
-        # saved voices: share one as a line of text, add one a friend sent
-        self.btn_share = QPushButton(_("Copy share code"))
-        icons.set_icon(self.btn_share, "copy")
-        self.btn_share.setToolTip(_("Copy the saved voice that's on as a short code to paste "
-                                    "to a friend: just its name and settings"))
-        self.btn_share.clicked.connect(lambda: self.copy_code(self._preset))
-        srow.addWidget(self.btn_share)
-        self.btn_import = QPushButton(_("Import a code…"))
-        icons.set_icon(self.btn_import, "plus")
-        self.btn_import.setToolTip(_("Add a voice someone sent you as a code (it starts "
-                                     "with “OB1-”)"))
-        self.btn_import.clicked.connect(lambda: self.import_code())
-        srow.addWidget(self.btn_import)
-        self.btn_bin = QPushButton(_("Recently deleted"))
-        icons.set_icon(self.btn_bin, "trash")
-        self.btn_bin.setToolTip(ngettext(
-            "Saved voices you deleted, kept for {n} day so you can bring them back",
-            "Saved voices you deleted, kept for {n} days so you can bring them back",
-            savedvoices.KEEP_DAYS))
-        self.btn_bin.clicked.connect(self.show_deleted)
-        srow.addWidget(self.btn_bin)
-        self.delay = QLabel()
-        self.delay.setObjectName("pill")
-        srow.addWidget(self.delay)
-        self.hero_box = QVBoxLayout()
-        self.hero_box.setSpacing(10)
-        tv.addLayout(self.hero_box)
-        pv.addWidget(self.tweak)
-
-        # ---- every effect, as cards in groups
-        self.more = QWidget()
-        self.box = QVBoxLayout(self.more)
-        self.box.setContentsMargins(0, 6, 0, 0)
-        self.box.setSpacing(8)
-        self.box.addWidget(QLabel(_("<b>All effects</b>")))
-        self.box.addWidget(hint_label(_("Switch effects on and drag their sliders to build "
-                                        "your own voice. Changing anything switches to “My "
-                                        "own mix”; like it? Save it as a voice and it gets a "
-                                        "button of its own.")))
-        # two columns that stack their cards tightly, each card going under the shorter
-        # one: a grid (or a row per group) left holes beside the shorter cards. The
-        # group titles show in one column only, where they can't leave a hole.
-        self._groups: dict[str, QLabel] = {}
-        for title, _types in (*GROUPS, (ADDON_GROUP, ())):
-            lbl = QLabel(title)
-            lbl.setObjectName("fxgroup")
-            self._groups[title] = lbl
-        self._fx_row = QHBoxLayout()
-        self._fx_row.setSpacing(10)
-        self._fx_columns: list[QVBoxLayout] = []
-        for __ in range(2):
-            col = QVBoxLayout()
-            col.setSpacing(10)
-            col.addStretch(1)
-            self._fx_row.addLayout(col, 1)
-            self._fx_columns.append(col)
-        self.box.addLayout(self._fx_row)
-        self._fx_cols = 2
-        self._placed: list | None = None   # what each column holds now
-        self._replace = QTimer(self)       # a voice pick changes many cards: once after
-        self._replace.setSingleShot(True)
-        self._replace.setInterval(0)
-        self._replace.timeout.connect(self._place_cards)
-        self._folded_fx: set[str] = set()
-        pv.addWidget(self.more)
-        pv.addStretch(1)
-        done = QHBoxLayout()
-        done.setContentsMargins(16, 0, 16, 0)
-        done.addStretch(1)
-        btn_done = QPushButton(_("Done"))
-        btn_done.setObjectName("primary")
-        btn_done.clicked.connect(self.dlg.close)
-        done.addWidget(btn_done)
-        dv.addLayout(done)
-
-        self.rows: dict[str, EffectRow] = {}
-        self._spec_effects = dict(spec.get("effects", {}))
-        self._delay_cache: dict = {}
-        self._device_ms: float | None = None
-        self.add_new_effects()
-        self._fresh_timer = QTimer(self)
-        self._fresh_timer.setSingleShot(True)
-        self._fresh_timer.timeout.connect(self._clear_fresh)
-        self._fill_saved()
-        self._refresh()
-
-    # ------------------------------------------------------------------ public
-    @property
-    def preset(self) -> str:
-        return self._preset
-
-    def pick(self, name: str):
-        """Choose a voice (a preset name or CUSTOM) and turn the changer on. Your own
-        mix is kept aside while a preset is on, and comes back with "My own mix"."""
-        mine = self._mine()
-        if mine and name != CUSTOM:
-            self._custom = {t: r.state() for t, r in self.rows.items()}
-        self._preset = name
-        self._clear_fresh()
-        fx = voicefx.PRESETS.get(name)
-        saved = self.store.voices.get(name)
-        self._based_on = name if saved is not None else ""
-        # (Clean up my mic is yours, not the voice's: it stays as it is)
-        rows = {t: r for t, r in self.rows.items() if t not in KEEP}
-        if fx is not None:
-            self._own = False
-            for t, r in rows.items():
-                r.load({"on": True, **fx[t]} if t in fx else None)
-        elif saved is not None:   # stored whole, "on" and all, like Fine-tune's rows
-            self._own = False
-            for t, r in rows.items():
-                r.load(saved.get(t))
-        elif name == CUSTOM:
-            if not mine and self._custom:
-                for t, r in rows.items():
-                    r.load(self._custom.get(t))
-            self._own = True
-            self.open_tweak()   # your own mix lives in Make it yours
-        self.btn_power.blockSignals(True)
-        self.btn_power.setChecked(True)
-        self.btn_power.blockSignals(False)
-        self._refresh()
-        self._emit()
-
-    # never ear-splitting: louder settings are capped below their slider's top
-    RANDOM_CAPS = {("compressor", "boost"): 9, ("distortion", "drive"): 20,
-                   ("echo", "feedback"): 0.6, ("radio", "drive"): 14}
-
-    def randomize(self, rng: random.Random | None = None):
-        """A random mix for the lols: the pitch moved well away from normal plus one
-        or two other effects at random settings, as "My own mix"."""
-        rng = rng or random.Random()
-        others = [t for t in self.rows if t != "pitch" and t not in KEEP]
-        chosen = set(rng.sample(others, min(len(others), rng.randint(1, 2))))
-        if "pitch" in self.rows:
-            chosen.add("pitch")
-        for t, r in self.rows.items():
-            if t in KEEP:
-                continue
-            if t not in chosen:
-                r.load(None)
-                continue
-            cfg = {"on": True}
-            for q in r.cls.params:
-                hi = min(q.hi, self.RANDOM_CAPS.get((t, q.key), q.hi))
-                cfg[q.key] = rng.uniform(q.lo, hi)
-            if t == "pitch":
-                cfg["semitones"] = rng.choice((-1, 1)) * rng.uniform(4, 12)
-                cfg["mix"] = 1.0
-                cfg["tune"] = rng.choice((0.0, 0.0, 1.0))   # sometimes autotuned
-            r.load(cfg)
-        self._own = True
-        self._custom = {t: r.state() for t, r in self.rows.items()}
-        self._preset = CUSTOM
-        self._based_on = ""
-        self.btn_power.blockSignals(True)
-        self.btn_power.setChecked(True)
-        self.btn_power.blockSignals(False)
-        self._refresh()
-        self._emit()
-        # show what it did: Make it yours opens with the effects it set lit up for a while
-        self.open_tweak()
-        for t, r in self.rows.items():
-            r.set_fresh(t in chosen)
-        self._fresh_timer.start(self.FRESH_MS)
-        QTimer.singleShot(60, self._scroll_to_fresh)
-
-    FRESH_MS = 8000
-
-    def _clear_fresh(self):
-        self._fresh_timer.stop()
-        for r in self.rows.values():
-            r.set_fresh(False)
-
-    def _scroll_to_fresh(self):
-        """Inside Make it yours, bring the lit-up effects into view."""
-        fresh = [r for r in self.rows.values() if r.is_fresh()]
-        if fresh:
-            self._scroll.ensureWidgetVisible(fresh[-1], 0, 24)
-            self._scroll.ensureWidgetVisible(fresh[0], 0, 24)
-
-    # ------------------------------------------------------------------ the window
-    DLG_SIZE = QSize(660, 720)
-
-    def open_tweak(self):
-        """Show the Make it yours window (at the size you left it), or bring it up."""
-        if not self.dlg.isVisible():
-            # owned by the app's window, not this panel: inside a card the theme makes
-            # every widget see-through (QFrame#card QWidget), the window included
-            if self.dlg.parentWidget() is not self.window():
-                self.dlg.setParent(self.window(), self.dlg.windowFlags())
-            size = self._dlg_size or self.DLG_SIZE
-            screen = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
-            self.dlg.resize(min(size.width(), screen.width()),
-                            min(size.height(), screen.height()))
-            self.dlg.show()
-        self.dlg.raise_()
-        self.dlg.activateWindow()
-
-    def _tweak_closed(self, _result=0):
-        self._clear_fresh()
-        self._emit()   # its size goes into the settings, for next time
-
-    def hideEvent(self, e):
-        super().hideEvent(e)
-        # the app went to the tray (not just another tab): Make it yours goes with it
-        if self.dlg.isVisible():
-            QTimer.singleShot(0, self.dlg, self._close_if_app_hidden)   # (dropped if it's gone)
-
-    def _close_if_app_hidden(self):
-        if qt_valid(self) and not self.window().isVisible():
-            self.dlg.close()
-
-    def eventFilter(self, obj, e):
-        if obj is self.dlg and e.type() == QEvent.Resize:
-            if self.dlg.isVisible():
-                self._dlg_size = QSize(e.size())
-            cols = 2 if e.size().width() >= 600 else 1
-            if cols != self._fx_cols:
-                self._fx_cols = cols
-                self._place_cards()
-            else:
-                self._reshape()   # wider or narrower: the cards' text wraps differently
-        return super().eventFilter(obj, e)
-
-    # ------------------------------------------------------------------ saved voices
-    def _make_tile(self, name: str, title: str, pic, line_icon: str) -> QPushButton:
-        """A checkable voice tile: its picture when there is one (ui/art.py), else a
-        line icon."""
-        b = QPushButton()
-        if pic is not None:
-            b.setIcon(pic)
-            b.setIconSize(QSize(TILE_ART, TILE_ART))
-            b.setProperty("art", True)
-        else:
-            icons.set_icon(b, line_icon, size=18)
-        b.setObjectName("voicetile")
-        b.setCheckable(True)
-        b.setMaximumWidth(TILE_MAX_W)
-        # a saved voice's name (up to 32 characters) was cut mid-word at the tile's
-        # edge, and an "&" in it vanished (Qt reads it as a shortcut marker)
-        room = TILE_MAX_W - b.iconSize().width() - 40
-        shown = b.fontMetrics().elidedText(title, Qt.ElideRight, room)
-        b.setText(shown.replace("&", "&&"))
-        b.setAccessibleName(title)
-        if shown != title:
-            b.setToolTip(title)
-        b.setCursor(Qt.PointingHandCursor)
-        b.clicked.connect(lambda __=False, n=name: self.pick(n))
-        self.tiles.addButton(b)
-        self._tile[name] = b
-        return b
-
-    def _fill_saved(self):
-        """(Re)make the saved voices' tiles, after "My own mix"."""
-        for b in self._saved_tiles:
-            self.tiles.removeButton(b)
-            self._tile_grid.removeWidget(b)
-            self._tile = {n: t for n, t in self._tile.items() if t is not b}
-            b.hide()   # until it's gone it would paint over the regrown grid
-            b.deleteLater()
-        self._saved_tiles = []
-        for name in self.store.voices:
-            b = self._make_tile(name, name, art.icon(art.voice_key(CUSTOM)), "sliders")
-            b.setToolTip(_("Your saved voice “{name}”. Click to turn the voice changer on "
-                           "with it; right-click to rename or delete it.", name=name))
-            b.setContextMenuPolicy(Qt.CustomContextMenu)
-            b.customContextMenuRequested.connect(
-                lambda pos, n=name, w=b: self._saved_menu(n, w.mapToGlobal(pos)))
-            self._saved_tiles.append(b)
-        self._place_tiles()
-        self.btn_bin.setVisible(bool(self.store.deleted))
-        self._refresh()
-
-    def _place_tiles(self):
-        g, cols = self._tile_grid, self._tile_cols
-        order = [self._tile[n] for n in list(voicefx.PRESETS) + [CUSTOM]] \
-            + self._saved_tiles
-        for b in order:
-            g.removeWidget(b)
-        for i, b in enumerate(order):
-            g.addWidget(b, i // cols, i % cols)
-        for c in range(self.COLS):
-            g.setColumnStretch(c, 1 if c < cols else 0)
-
-    def _ask_name(self, title: str, text: str, keep: str = "") -> str:
-        """A name for a saved voice, or "" if cancelled. Built-in voices' names are
-        taken; so is another saved voice's, unless you agree to replace it (`keep` is
-        the voice being renamed, whose own name is fine)."""
-        builtin = self._builtin_names()
-        while True:
-            name, ok = QInputDialog.getText(self._parent(), title, _("Name:"), QLineEdit.Normal,
-                                            text)
-            name = savedvoices.clean_name(name) if ok else ""
-            if not name:
-                return ""
-            if name.casefold() in builtin:
-                QMessageBox.information(self._parent(), title,
-                                        _("“{name}” is a built-in voice's name. "
-                                          "Pick another one.", name=name))
-                text = name
-                continue
-            other = self.store.find(name)
-            if other is None or other == keep:
-                return name
-            if QMessageBox.question(self._parent(), title,
-                                    _("You already have a voice called “{name}”. Replace it?",
-                                      name=other)) == QMessageBox.Yes:
-                return other
-            text = name
-
-    def save_voice(self):
-        """Fine-tune's "Save as a voice": what's in Fine-tune now, under a name, as a
-        tile of its own (picked straight away)."""
-        suggestion = self._based_on or self.store.free_name(_("My voice"))
-        if self.store.full() and self.store.find(suggestion) is None:
-            QMessageBox.information(self._parent(), _("Save as a voice"), self._full_text())
-            return
-        name = self._ask_name(_("Save as a voice"), suggestion)
-        if not name:
-            return
-        effects = {t: r.state() for t, r in self.rows.items()}
-        if self._mine():
-            self._custom = effects   # "My own mix" stays what it was too
-        name = self.store.put(name, effects)
-        self._preset, self._own, self._based_on = name, False, name
-        self._fill_saved()
-        self._emit()
-        busy.flash(self.btn_save, _("✓ Saved"))
-
-    def _saved_menu(self, name: str, at):
-        m = QMenu(self)
-        m.addAction(icons.icon("edit"), _("Rename…"), lambda: self.rename_voice(name))
-        m.addAction(icons.icon("copy"), _("Copy share code"), lambda: self.copy_code(name))
-        m.addAction(icons.icon("trash", "danger_text"), _("Delete"),
-                    lambda: self.delete_voice(name))
-        m.exec(at)
-
-    @staticmethod
-    def _full_text() -> str:
-        return ngettext("You have {n} saved voice, the most there can be. Delete one "
-                        "(right-click it) first.",
-                        "You have {n} saved voices, the most there can be. Delete one "
-                        "(right-click it) first.", savedvoices.MAX_VOICES)
-
-    def _parent(self) -> QWidget:
-        """Where a question goes: over Make it yours while it's open."""
-        return self.dlg if self.dlg.isVisible() else self
-
-    def copy_code(self, name: str) -> str:
-        """A saved voice as a share code, onto the clipboard. Returns the code."""
-        effects = self.store.voices.get(name)
-        if effects is None:
-            return ""
-        code = savedvoices.share_code(name, effects)
-        QGuiApplication.clipboard().setText(code)
-        if self.dlg.isVisible() and name == self._preset:
-            busy.flash(self.btn_share, _("✓ Copied"))
-        else:
-            self.undo_bar.finish()
-            self._note(_("Copied “{name}” as a share code", name=name))
-        return code
-
-    def _note(self, text: str):
-        """A short line where Undo shows, with nothing to undo."""
-        self.undo_bar.show_for(text, None)
-        self.undo_bar.btn_undo.hide()
-
-    def import_code(self, text: str | None = None) -> str:
-        """Add a voice from a share code (asked for if not given) as a new saved voice,
-        renamed if the name's taken, and turn it on. Returns its name ("" if not)."""
-        title = _("Import a voice code")
-        if text is None:
-            text, ok = QInputDialog.getText(self._parent(), title,
-                                            _("Paste the code someone sent you:"),
-                                            QLineEdit.Normal, "")
-            if not ok or not text.strip():
-                return ""
-        try:
-            name, effects, notes = savedvoices.read_code(text)
-        except savedvoices.CodeError as e:
-            QMessageBox.warning(self._parent(), title, str(e))
-            return ""
-        if self.store.full():
-            QMessageBox.information(self._parent(), title, self._full_text())
-            return ""
-        if name.casefold() in self._builtin_names():
-            name = f"{name[:savedvoices.MAX_NAME - 9]} (shared)"
-        name = self.store.free_name(name)
-        on = [voicefx.shown(voicefx.REGISTRY[t].name) for t in effects]
-        ask = (_("Add the voice “{name}”?<br><br>Effects: {effects}", name=html.escape(name),
-                 effects=(html.escape(", ".join(on)) if on
-                          else _("none (your normal voice)")))
-               + "".join(f"<br><br>{html.escape(n)}" for n in notes))
-        if QMessageBox.question(self._parent(), title, ask) != QMessageBox.Yes:
-            return ""
-        name = self.store.put(name, effects)
-        self._fill_saved()
-        self.pick(name)
-        if self.dlg.isVisible():
-            busy.flash(self.btn_import, _("✓ Added"))
-        return name
-
-    @staticmethod
-    def _builtin_names() -> set[str]:
-        # the English names (what's saved) and how they read on the tiles now
-        names = (*voicefx.PRESETS, CUSTOM, "My own mix", "Random voice")
-        return {n.casefold() for n in (*names, *map(voicefx.shown, voicefx.PRESETS),
-                                       _("My own mix"))}
-
-    def rename_voice(self, old: str):
-        new = self._ask_name(_("Rename voice"), old, keep=old)
-        if not new or new == old:
-            return
-        if self.store.find(new) not in (None, old):
-            self.store.remove(new)   # agreed to replace it (it goes to the bin)
-            if self._preset == new:
-                self._preset = CUSTOM
-        new = self.store.rename(old, new)
-        if not new:
-            return
-        if self._preset == old:
-            self._preset = new
-        if self._based_on == old:
-            self._based_on = new
-        self._fill_saved()
-        self._emit()
-
-    def delete_voice(self, name: str):
-        """Into the bin (Undo for a few seconds, "Recently deleted" for a month).
-        If it was on, the voice you hear doesn't change: it shows as "My own mix"."""
-        item = self.store.remove(name)
-        if item is None:
-            return
-        was_on = self._preset == name
-        if was_on:
-            self._preset = CUSTOM
-        if self._based_on == name:
-            self._based_on = ""
-        self._fill_saved()
-        self._emit()
-        self.undo_bar.btn_undo.show()   # (a note hides it)
-        self.undo_bar.show_for(_("Deleted the voice “{name}”", name=name),
-                               lambda: self._undelete(item.id, was_on))
-
-    def _undelete(self, item_id: str, was_on: bool = False) -> str:
-        item = self.store.take(item_id)
-        if item is None:
-            return ""
-        name = self.store.restore(item, item.index)
-        # still sounding just like it (nothing touched since): it's the one that's on
-        if was_on and self._preset == CUSTOM and \
-                {t: r.state() for t, r in self.rows.items()} == self.store.voices[name]:
-            self._preset = name
-        self._fill_saved()
-        self._emit()
-        return name
-
-    def show_deleted(self):
-        from soundboard.ui.deleted import DeletedDialog
-        self.undo_bar.finish()
-
-        def back(item) -> bool:   # DeletedDialog has taken it out of the bin already
-            self.store.restore(item)
-            self._fill_saved()
-            self._emit()
-            return True
-        DeletedDialog(savedvoices.VOICE, "voices", back, self, source=self.store).exec()
-        self._fill_saved()
-
-    def merge_saved(self, raw) -> int:
-        """Add a backup's saved voices (the ones not here by name). Returns how many."""
-        added = self.store.merge(raw)
-        if added:
-            self._fill_saved()
-        return added
-
-    def set_device_delay(self, ms: float | None):
-        """Your sound devices' own delay (mic in + send device out), from the engine."""
-        if ms != self._device_ms:
-            self._device_ms = ms
-            self._show_delay()
-
-    def effects_delay(self) -> float:
-        """Milliseconds the effects that are on add (worked out from their settings, so
-        it's known before the mic has sent anything)."""
-        if not self.btn_power.isChecked():
-            return 0.0
-        total = 0.0
-        for t, r in self.rows.items():
-            if not r.chk.isChecked():
-                continue
-            if r.cls.latency is voicefx.Effect.latency:
-                continue   # never delays the voice: no throwaway effect to ask (Robot's ~1 ms)
-            st = r.state()
-            key = (t, tuple(sorted(st.items())))
-            if key not in self._delay_cache:
-                if len(self._delay_cache) > 256:
-                    self._delay_cache.clear()
-                try:
-                    self._delay_cache[key] = max(0.0, float(r.cls(48000, st).latency()))
-                except Exception:  # noqa: BLE001 - an add-on's effect: not counted
-                    self._delay_cache[key] = 0.0
-            total += self._delay_cache[key]
-        return total * 1000
-
-    def _show_delay(self):
-        on = self.btn_power.isChecked()
-        self.delay.setVisible(on)
-        if not on:
-            return
-        fx = self.effects_delay()
-        dev = self._device_ms
-        total = fx + (dev or 0.0)
-        self.delay.setText(_("{ms} ms delay", ms=f"{total:.0f}"))
-        if dev is None:
-            tip = _("How far behind your real voice the changed one is: {effects} ms from the "
-                    "effects. Under about 100 ms feels normal to talk over; pitch effects "
-                    "cost the most, the rest almost nothing.", effects=f"{fx:.0f}")
-        else:
-            tip = _("How far behind your real voice the changed one is: {effects} ms from the "
-                    "effects + {devices} ms from your sound devices. Under about 100 ms feels "
-                    "normal to talk over; pitch effects cost the most, the rest almost "
-                    "nothing.", effects=f"{fx:.0f}", devices=f"{dev:.0f}")
-        self.delay.setToolTip(tip)
-        slow = total > 120
-        if bool(self.delay.property("slow")) != slow:
-            self.delay.setProperty("slow", slow)
-            self.delay.style().unpolish(self.delay)
-            self.delay.style().polish(self.delay)
-
-    def set_level(self, level: float):
-        self.meter.set_level(level)
-
-    def set_tip_enabled(self, on: bool):
-        """Whether the Discord notice may show (False once it's been dismissed)."""
-        self._tip_enabled = on
-        self._refresh()
-
-    def add_new_effects(self):
-        """Add cards for effect types registered since (modules loaded later)."""
-        added = False
-        for etype, cls in voicefx.REGISTRY.items():
-            if etype in self.rows:
-                continue
-            cfg = self._spec_effects.get(etype)
-            if cfg is None:
-                # mic clean-up starts on: it only makes changed voices sound better
-                cfg = {"on": True} if etype in KEEP else {}
-            r = EffectRow(cls, cfg, hero=etype in HERO)
-            r.changed.connect(lambda t=etype: self._edited(t))
-            r.set_folded(etype in self._folded_fx)
-            r.folded_changed.connect(lambda f, t=etype: self._card_folded(t, f))
-            r.reshaped.connect(self._reshape)
-            if etype in HERO:
-                self.hero_box.insertWidget(min(HERO.index(etype), self.hero_box.count()), r)
-            self.rows[etype] = r
-            added = True
-        if added:
-            self._place_cards()
-
-    def set_folded(self, types):
-        """Fold these effects' cards (the rest open): what `folds_changed` said last time."""
-        self._folded_fx = {t for t in types if isinstance(t, str)}
-        for t, r in self.rows.items():
-            r.set_folded(t in self._folded_fx)
-
-    def _card_folded(self, etype: str, folded: bool):
-        (self._folded_fx.add if folded else self._folded_fx.discard)(etype)
-        self.folds_changed.emit(sorted(self._folded_fx))
-
-    def _ordered_cards(self) -> list[tuple[str, list[EffectRow]]]:
-        """(group title, its cards) in reading order; add-on effects last."""
-        grouped = set(HERO)
-        for _title, types in GROUPS:
-            grouped.update(types)
-        out = []
-        for title in self._groups:
-            types = dict(GROUPS).get(title) or [t for t in self.rows if t not in grouped]
-            out.append((title, [self.rows[t] for t in types if t in self.rows]))
-        return out
-
-    @staticmethod
-    def _card_height(c: QWidget, width: int) -> int:
-        return c.heightForWidth(width) if c.hasHeightForWidth() else c.sizeHint().height()
-
-    def _place_cards(self):
-        """The effect cards into the columns: one column with the group titles, or two
-        with each card under whichever column is shorter so far (in reading order),
-        so a short card never leaves a hole beside a tall one."""
-        groups = self._ordered_cards()
-        if self._fx_cols == 1:
-            plan = [[w for title, cards in groups if cards
-                     for w in (self._groups[title], *cards)], []]
-        else:
-            width = max(200, (self.more.width() - self._fx_row.spacing()) // 2)
-            plan, heights = [[], []], [0, 0]
-            for _title, cards in groups:
-                for c in cards:
-                    i = 0 if heights[0] <= heights[1] else 1
-                    plan[i].append(c)
-                    heights[i] += self._card_height(c, width) + 10
-        if plan == self._placed:
-            return   # nothing moves (most on/off flips)
-        self._placed = plan
-        for lbl in self._groups.values():
-            lbl.hide()
-        for col in self._fx_columns:
-            while col.count() > 1:           # all but the stretch
-                col.takeAt(0)
-        for col, widgets in zip(self._fx_columns, plan):
-            for w in widgets:
-                col.insertWidget(col.count() - 1, w)   # above the column's stretch
-                if isinstance(w, QLabel):
-                    w.show()                           # a group title
-        self._fx_row.setStretch(1, 1 if self._fx_cols == 2 else 0)
-
-    def _reshape(self):
-        """A card got taller or shorter (on/off, folded): balance the columns again."""
-        if self._fx_cols == 2:
-            self._replace.start()
-
-    def _mine(self) -> bool:
-        """Is Fine-tune showing your own mix? A nudged preset counts only while you
-        haven't made one."""
-        made = any(isinstance(e, dict) and e.get("on")
-                   for t, e in self._custom.items() if t not in KEEP)
-        return self._preset == CUSTOM and (self._own or not made)
-
-    def spec(self) -> dict:
-        effects = {t: r.state() for t, r in self.rows.items()}
-        return {"enabled": self.btn_power.isChecked(), "preset": self._preset,
-                "effects": effects,
-                "custom": effects if self._mine() else self._custom,
-                **({"panel_size": [self._dlg_size.width(), self._dlg_size.height()]}
-                   if self._dlg_size else {})}
-
-    def show_errors(self, errors: dict[str, str]):
-        for t, r in self.rows.items():
-            r.set_error(errors.get(t, ""))
-
-    # ------------------------------------------------------------------ internals
-    def _on_power(self, on: bool):
-        self._refresh()
-        self._emit()
-
-    def _tip_ok(self):
-        self.set_tip_enabled(False)
-        self.tip_dismissed.emit()
-
-    def _count_on(self) -> int:
-        return sum(r.chk.isChecked() for t, r in self.rows.items() if t not in HERO)
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        # only a new width: fewer voices a row makes it taller, and refitting on that
-        # can flip it back and forth (the Apps tab's cards jumped up and down that way)
-        if e.size().width() != e.oldSize().width():
-            self._fit_width(self.width())
-
-    def _fit_width(self, width: int):
-        """Narrow: the switch's shorter text, then fewer voices a row, down to one."""
-        # the shape on now still fits and the roomier one didn't at this width: nothing
-        # to try (each try is a layout pass, and a drag-resize sends one per pixel)
-        if self._fit_hi is not None and width < self._fit_hi and (
-                self._fit_squeezed or self.minimumSizeHint().width() <= width):
-            return
-        hi = float("inf")
-        for short, cols in ((False, self.COLS), (True, self.COLS), (True, 2), (True, 1)):
-            self._set_shape(short, cols)
-            need = self.minimumSizeHint().width()
-            if need <= width:
-                self._fit_hi, self._fit_squeezed = hi, False
-                return
-            if cols > 1:
-                hi = need
-        # even one a row is too wide: it stays that way until the two-a-row one fits
-        self._fit_hi, self._fit_squeezed = hi, True
-
-    def _set_shape(self, short: bool, cols: int):
-        if short != self._short:
-            self._short = short
-            self.btn_power.setText((POWER_SHORT if short else POWER_TEXT)[
-                self.btn_power.isChecked()])
-        if cols != self._tile_cols:
-            self._tile_cols = cols
-            self._place_tiles()
-        self.layout().activate()
-
-    def _refresh(self):
-        self._fit_hi = None   # the switch's text may be another length: fit afresh
-        on = self.btn_power.isChecked()
-        self.btn_power.setText((POWER_SHORT if self._short else POWER_TEXT)[on])
-        self.tip.setVisible(on and self._tip_enabled)
-        # only a voice that's actually in use is highlighted
-        self.tiles.setExclusive(False)
-        for name, b in self._tile.items():
-            b.setChecked(on and name == self._preset)
-        self.tiles.setExclusive(True)
-        n = self._count_on()
-        self.btn_tweak.setText(ngettext("Make it yours…  ·  {n} on", "Make it yours…  ·  {n} on",
-                                        n) if n else _("Make it yours…"))
-        mine = self._preset in self.store.voices
-        _enable(self.btn_share, mine, _("Turn on one of your saved voices to share it "
-                                        "(or right-click its button)"))
-        self._show_delay()
-
-    def _edited(self, etype: str = ""):
-        if etype in KEEP:     # your mic clean-up: the voice you picked stays picked
-            self._refresh()
-            self._emit()
-            return
-        self._preset = CUSTOM
-        if not self.btn_power.isChecked() and any(r.chk.isChecked() for r in self.rows.values()):
-            self.btn_power.blockSignals(True)
-            self.btn_power.setChecked(True)   # touching an effect means you want it on
-            self.btn_power.blockSignals(False)
-        self._refresh()
-        self._emit()
-
-    def _emit(self):
-        self.changed.emit(self.spec())
-
-
-# =========================================================================== speech
-
-class _SameWidth(QObject):
-    """Keeps the list `follower` as wide as `source` (two lists in different rows),
-    or wider when its picked item wouldn't fit (a narrow window)."""
-
-    def __init__(self, source: QWidget, follower: QComboBox):
-        super().__init__(source)
-        self._source, self._follower = source, follower
-        source.installEventFilter(self)
-        follower.currentIndexChanged.connect(lambda _i: self.fit())
-
-    def fit(self):
-        f = self._follower
-        need = f.fontMetrics().horizontalAdvance(f.currentText()) + 56   # padding + arrow
-        if self._source.width() > 0:
-            f.setFixedWidth(max(self._source.width(), need))
-
-    def eventFilter(self, obj, e):
-        if e.type() == QEvent.Resize:
-            self.fit()
-        return False
-
-
-class SpeechPanel(QWidget):
-    """Text-to-speech box and live voice-to-speech. `changed(settings)` for the config."""
-    changed = Signal(dict)
-    _event = Signal(dict)          # module / TTS events, hopped onto the UI thread
-    _voices = Signal(list, str)
-    _install_line = Signal(str)
-    _install_done = Signal(bool, str)   # ok, and what went wrong when it wasn't
-    _dl_progress = Signal(int, int)
-    _dl_done = Signal(str)          # "" when it worked, else what went wrong
-    _voice_done = Signal(str, str)  # a Windows voice install: result, what went wrong
-    downloaded = Signal()           # a translation was downloaded or removed
-    live_changed = Signal(bool)     # "talk as a computer voice" started / stopped
-    lang_changed = Signal()         # Speak in: another language picked (VoicePanel)
-    clip_ready = Signal(object, str)   # Save as sound: the line's audio, its name
-    _line_saved = Signal(object, str, str)   # its worker: audio (or None), name, error
-
-    def __init__(self, controller: SpeechController, settings: dict,
-                 module_list: list[mods.ModuleInfo]):
-        super().__init__()
-        self.ctl = controller
-        self.s = {**default_speech_settings(), **clean_settings(settings)}
-        self.module = next((m for m in module_list if m.id == LIVE_MODULE and not m.error),
-                           None)
-        self.langs = translations(module_list)
-        self._dl_cancel = False
-        self._dl_busy: mods.ModuleInfo | None = None
-        self._installing = False
-        self._last_said = ""   # Save as sound with the box empty keeps this line
-        controller.gain = self.s["gain"]
-        controller.speaker.voice = self.s["voice"]
-        controller.speaker.rate = int(self.s["rate"])
-        controller.mute_real_voice = self.s["mute_real_voice"]
-        controller.voice_fx = self.s["voice_fx"]
-        controller.on_event = self._event.emit
-        self._event.connect(self._on_event)
-        self._voices.connect(self._fill_voices)
-        self._install_line.connect(lambda t: self.lbl_install.setText(t[-160:]))
-        self._install_done.connect(self._on_install_done)
-        self._dl_progress.connect(self._on_dl_progress)
-        self._dl_done.connect(self._on_dl_done)
-        self._voice_done.connect(self._on_voice_installed)
-        self._voice_installing: mods.ModuleInfo | None = None
-        self._voice_note = ""        # how the last voice install went, until it's found
-        self._voice_fp: frozenset[str] | None = None   # voice tokens when last loaded
-        self._warming = False         # _warm_for_a_line's start is under way
-        self._loading_since = time.monotonic()   # a voice (re)load is in flight; 0 when not
-        # a voice installed any way at all (here, in Settings, by a script) is noticed
-        # by its registry token appearing, and the speech engine reloads to use it
-        self._voice_timer = QTimer(self)
-        self._voice_timer.setInterval(3000)
-        self._voice_timer.timeout.connect(self._poll_voices)
-
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(12)
-
-        # ---- live voice to speech
-        self.title = section_label(_("SPEAK ANOTHER LANGUAGE"))
-        v.addWidget(self.title)
-        self.lbl_intro = hint_label(_(
-            "Talk in English and others hear another language. The AI voice or the voice "
-            "changer says it when one of them is on; otherwise press Start and a computer "
-            "voice does. Or type a line at the bottom."))
-        v.addWidget(self.lbl_intro)
-        # Speak in belongs to every voice on the tab (VoicePanel._sync_translate).
-        # English in, the chosen language out.
-        self.bg_for = ""             # translating for the "ai" voice or the "fx" changer
-        self._bg_key: tuple = ()     # (who, language) the running helper was started for
-        self._bg_failed: tuple = ()  # the key it last stopped with an error for
-        self._bg_warning = False     # lbl_bg shows a ⚠ problem (not a hint)
-        self.lang_box = QWidget()
-        lv = QVBoxLayout(self.lang_box)
-        lv.setContentsMargins(0, 0, 0, 0)
-        lv.setSpacing(8)
-        trow = QHBoxLayout()
-        self.lbl_lang = QLabel(_("Speak in"))
-        trow.addWidget(self.lbl_lang)
-        self.cb_lang = QComboBox()
-        self.cb_lang.setToolTip(_("Say it in English; whichever voice is on says it in this "
-                                  "language. Each language is a one-time download."))
-        # as wide as the voice list below (_SameWidth), not a bar across the card:
-        # its list opens as wide as the box
-        trow.setSpacing(12)                             # the voice grid's spacing
-        trow.addWidget(self.cb_lang)
-        trow.addStretch(1)
-        lv.addLayout(trow)
-        self.lbl_delay = hint_label("")
-        theme.set_tone(self.lbl_delay, "warn")
-        self.lbl_delay.hide()
-        lv.addWidget(self.lbl_delay)
-        self.lbl_bg = hint_label("")
-        self.lbl_bg.setTextFormat(Qt.PlainText)     # shows the helper's error text
-        self.lbl_bg.hide()
-        lv.addWidget(self.lbl_bg)
-        self.tr_box = QWidget()
-        tv = QVBoxLayout(self.tr_box)
-        tv.setContentsMargins(0, 0, 0, 0)
-        tv.setSpacing(4)
-        self.lbl_tr = hint_label("")
-        tv.addWidget(self.lbl_tr)
-        tb = QHBoxLayout()
-        self.b_dl = QPushButton(_("Download"))
-        icons.set_icon(self.b_dl, "plus")
-        self.b_dl.clicked.connect(self._download)
-        self.b_dl_cancel = QPushButton(_("Cancel"))
-        self.b_dl_cancel.clicked.connect(self._cancel_download)
-        self.b_voice_install = QPushButton(_("Install the voice"))
-        icons.set_icon(self.b_voice_install, "plus")
-        self._voice_install_tip = _("Windows asks for permission once, then downloads its "
-                                    "free voice for this language. It's used as soon as "
-                                    "it's in; no restart.")
-        self.b_voice_install.setToolTip(self._voice_install_tip)
-        net.on_change(self._refresh_translation)   # Settings > Privacy's switches
-        self.b_voice_install.clicked.connect(self._install_voice)
-        self.b_voices = QPushButton(_("Windows settings"))
-        self.b_voices.setObjectName("small")
-        self.b_voices.setToolTip(_("Do it by hand: Settings \u2192 Time & language \u2192 "
-                                   "Speech \u2192 Add voices. It's picked up by itself once "
-                                   "it's in."))
-        self.b_voices.clicked.connect(self._get_voice)
-        self.b_voices_check = QPushButton(_("Reload voices"))
-        self.b_voices_check.setObjectName("small")
-        self.b_voices_check.setToolTip(_("Restart the speech engine to pick up new Windows "
-                                         "voices (it also does this by itself)"))
-        self.b_voices_check.clicked.connect(self._recheck_voices_asked)
-        self._voices_asked = False   # the button was pressed: say what it found
-        self._voices_again = False   # a reload was asked for while one ran
-        self._voice_wait = False     # sent to Windows settings for a voice; look on return
-        self.b_dl_remove = QPushButton(_("Delete download"))
-        self.b_dl_remove.setObjectName("small")
-        self.b_dl_remove.clicked.connect(self._remove_download)
-        for b in (self.b_dl, self.b_dl_cancel, self.b_voice_install, self.b_voices,
-                  self.b_voices_check, self.b_dl_remove):
-            tb.addWidget(b)
-        tb.addStretch(1)
-        tv.addLayout(tb)
-        lv.addWidget(self.tr_box)
-        v.addWidget(self.lang_box)
-
-        # ---- the voice (shared by live and typed speech): set before you press Start
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(14)
-        lbl_voice = QLabel(_("Computer voice"))
-        grid.addWidget(lbl_voice, 0, 0)
-        # Speak in's box starts where the voice list does
-        self.lbl_lang.setMinimumWidth(max(self.lbl_lang.sizeHint().width(),
-                                          lbl_voice.sizeHint().width()))
-        self.cb_voice = QComboBox()
-        self.cb_voice.setToolTip(_("Speaks for you when no AI voice or voice changer is on, "
-                                   "and says lines you type"))
-        self.cb_voice.addItem(_("Loading voices…"), "")
-        self.cb_voice.setEnabled(False)
-        # the list shows a stand-in, not the saved voice (still loading, speech failed,
-        # or that voice isn't installed now): other settings changes keep the saved one
-        self._voice_standin = True
-        grid.addWidget(self.cb_voice, 0, 1)
-        # custom voices have their own box, opened from next to the list itself
-        self.b_add_voices = QPushButton(_("Add voices…"))
-        icons.set_icon(self.b_add_voices, "plus")
-        self.b_add_voices.setToolTip(_("Your own voices: a TTS server on your PC (Kokoro, "
-                                       "AllTalk…) or Piper voice packs"))
-        self.b_add_voices.clicked.connect(self.show_custom_voices)
-        grid.addWidget(self.b_add_voices, 0, 2)
-        grid.addWidget(QLabel(_("Speed")), 1, 0)
-        self.sl_rate = QSlider(Qt.Horizontal)
-        self.sl_rate.setMinimumHeight(28)
-        self.sl_rate.setRange(-10, 10)
-        self.sl_rate.setValue(int(self.s["rate"]))
-        grid.addWidget(self.sl_rate, 1, 1)
-        for w in (self.cb_voice, self.sl_rate):   # a list and a slider, not bars across
-            w.setMinimumWidth(160)                # the whole card at full screen (and
-            w.setMaximumWidth(380)                # Add voices… fits a narrow window)
-        _SameWidth(self.cb_voice, self.cb_lang)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 2)
-        v.addLayout(grid)
-
-        self.start_box = QWidget()   # Start and its state: shown with live_box
-        lv = QVBoxLayout(self.start_box)
-        lv.setContentsMargins(0, 0, 0, 0)
-        lv.setSpacing(12)
-        self.b_live = QPushButton(_("Start the computer voice"))
-        icons.set_icon(self.b_live, "mic", "on_accent", "on_accent")
-        self.b_live.setCheckable(True)
-        self.b_live.setMinimumHeight(40)
-        self.b_live.setObjectName("primary")
-        self.b_live.toggled.connect(self._toggle_live)
-        lv.addWidget(self.b_live, 0, Qt.AlignLeft)
-        self.lbl_state = QLabel(IDLE_HINT)
-        self.lbl_state.setTextFormat(Qt.PlainText)   # shows the module's error text
-        self.lbl_state.setObjectName("muted")
-        lv.addWidget(self.lbl_state)
-        v.addWidget(self.start_box)
-        # everything the voice was asked to say, live or typed, newest at the bottom
-        lrow = QHBoxLayout()
-        lrow.addWidget(section_label(_("WHAT THE VOICE SAID")))
-        lrow.addStretch(1)
-        b_clear = QPushButton(_("Clear"))
-        b_clear.setMinimumHeight(32)
-        lrow.addWidget(b_clear)
-        v.addLayout(lrow)
-        self.said_log = QPlainTextEdit()
-        self.said_log.setObjectName("speechlog")
-        self.said_log.setReadOnly(True)
-        self.said_log.setMaximumBlockCount(500)
-        # short while empty (a tall blank box pushed More options far down), growing
-        # with what's said up to a few lines, then it scrolls
-        def fit_log():
-            fm = self.said_log.fontMetrics()
-            lines = min(5, max(2, self.said_log.document().blockCount()))
-            pad = self.said_log.frameWidth() * 2 + 16
-            self.said_log.setFixedHeight(lines * fm.lineSpacing() + pad)
-        self.said_log.textChanged.connect(fit_log)
-        fit_log()
-        self.said_log.setPlaceholderText(_("Nothing yet. Lines show up here as they're "
-                                           "spoken."))
-        b_clear.clicked.connect(self.said_log.clear)
-        v.addWidget(self.said_log)
-
-        self.missing = QWidget()
-        mv = QVBoxLayout(self.missing)
-        mv.setContentsMargins(0, 8, 0, 0)
-        mv.setSpacing(12)
-        self.lbl_missing = hint_label("")
-        mv.addWidget(self.lbl_missing)
-        mrow = QHBoxLayout()
-        self.b_install = QPushButton(_("Install speech recognition"))
-        icons.set_icon(self.b_install, "plus")
-        self.b_install.setToolTip(_("One-time download, about 300 MB. Requires Python 3.12+."))
-        self.b_install.clicked.connect(self._install)
-        mrow.addWidget(self.b_install)
-        b_open = QPushButton(_("Open folder"))
-        b_open.clicked.connect(lambda: self._open_folder(self.module, b_open))
-        mrow.addWidget(b_open)
-        mrow.addStretch(1)
-        mv.addLayout(mrow)
-        v.insertWidget(v.indexOf(self.lang_box) + 1, self.missing)   # first thing to do
-        # install / update progress: outside `missing`, which is hidden for an update
-        self.lbl_install = hint_label("")
-        self.lbl_install.hide()
-        v.addWidget(self.lbl_install)
-
-        self.btn_opts = QPushButton(_("More options"))
-        self.btn_opts.setObjectName("fold")
-        icons.set_icon(self.btn_opts, "fold", "muted", "text", size=12)
-        self.btn_opts.setCheckable(True)
-        v.addWidget(self.btn_opts, 0, Qt.AlignLeft)
-        self.opts = QWidget()
-        ov = QVBoxLayout(self.opts)
-        ov.setContentsMargins(0, 0, 0, 0)
-        grid = QGridLayout()
-        grid.addWidget(QLabel(_("Recognition")), 2, 0)
-        self.cb_model = QComboBox()
-        for label, key in MODELS:
-            self.cb_model.addItem(label, key)
-        self.cb_model.setCurrentIndex(max(0, self.cb_model.findData(self.s["model"])))
-        grid.addWidget(self.cb_model, 2, 1)
-        grid.addWidget(QLabel(_("Language")), 3, 0)
-        self.ed_lang = QLineEdit(self.s["language"])
-        self.ed_lang.setPlaceholderText(_("en, es, de… or auto"))
-        self.ed_lang.setToolTip(_("Language you speak (two-letter code). 'auto' guesses; needs "
-                                  "an 'Any language' recognition model for anything but "
-                                  "English."))
-        grid.addWidget(self.ed_lang, 3, 1)
-        grid.setColumnStretch(1, 1)
-        ov.addLayout(grid)
-        no_wheel(self.cb_voice, self.sl_rate, self.cb_model)
-        self.chk_mute = QCheckBox(_("Mute my real mic while the computer voice is on"))
-        self.chk_mute.setToolTip(_("Others hear only the spoken voice, not your real one."))
-        self.chk_mute.setChecked(self.s["mute_real_voice"])
-        ov.addWidget(self.chk_mute)
-        self.chk_fx = QCheckBox(_("Put the voice changer on the computer voice"))
-        self.chk_fx.setToolTip(_("With a voice picked under Voice changer, the computer voice "
-                                 "gets the same effect (a chipmunk robot voice, say)."))
-        self.chk_fx.setChecked(self.s["voice_fx"])
-        ov.addWidget(self.chk_fx)
-        self.b_update = QPushButton(_("Update speech recognition"))
-        self.b_update.setToolTip(_("Runs its install again: picks up what a newer Onion Board "
-                                   "needs (translation, for one). Needs Python 3.12+."))
-        self.b_update.clicked.connect(self._install)
-        ov.addWidget(self.b_update, 0, Qt.AlignLeft)
-        v.addWidget(self.opts)
-        self.opts.hide()
-        # ---- custom voices: a TTS server on this PC, a TTS program, Piper voice packs.
-        # Their own box, opened by "Add voices…" (it made More options a long list)
-        self.custom_box = QWidget()
-        ov = QVBoxLayout(self.custom_box)
-        ov.setContentsMargins(0, 0, 0, 0)
-        ov.setSpacing(8)
-        chead = QHBoxLayout()
-        self.custom_head = section_label(_("CUSTOM VOICES"))
-        chead.addWidget(self.custom_head)
-        chead.addStretch(1)
-        b_close = QPushButton(_("Close"))
-        b_close.setObjectName("small")
-        b_close.clicked.connect(lambda: self.custom_box.hide())
-        chead.addWidget(b_close)
-        ov.addLayout(chead)
-        ov.addWidget(hint_label(_("Use a TTS server running on your PC (Kokoro, AllTalk, any "
-                                  "OpenAI-style one) or drop voice packs (Piper) into the "
-                                  "voices folder. They join the Voice list above.")))
-        crow = QHBoxLayout()
-        b_server = QPushButton(_("Add a voice server…"))
-        icons.set_icon(b_server, "plus")
-        b_server.clicked.connect(self._add_voice_server)
-        crow.addWidget(b_server)
-        b_vfolder = QPushButton(_("Open voices folder"))
-        b_vfolder.setToolTip(_("Voice packs and voice settings go here; README.txt in it "
-                               "says how"))
-        b_vfolder.clicked.connect(lambda: busy.open_folder(customvoices.ensure_folder, b_vfolder))
-        crow.addWidget(b_vfolder)
-        crow.addStretch(1)
-        ov.addLayout(crow)
-        self.lbl_custom = hint_label("")
-        self.lbl_custom.setTextFormat(Qt.PlainText)    # shows file names and errors
-        self.lbl_custom.hide()
-        ov.addWidget(self.lbl_custom)
-        v.addWidget(self.custom_box)
-        self.custom_box.hide()
-        self.btn_opts.toggled.connect(lambda on: (
-            self.opts.setVisible(on),
-            icons.set_icon(self.btn_opts, "fold_open" if on else "fold", "muted", "text",
-                           size=12)))
-        self.tts_err = hint_label("")
-        theme.set_tone(self.tts_err, "error")
-        self.tts_err.hide()
-        v.addWidget(self.tts_err)
-        # ---- the tab's bottom bar (placed by VoicePanel, like every tab's bar):
-        # typing a line is the extra, then the voice's volume
-        self.say_bar, row = bar()
-        row.addWidget(icon_label("speech", _("Or type a line and it's spoken in the voice")))
-        self.ed = QLineEdit()
-        self.ed.setPlaceholderText(_("Or type a line and press Enter…"))
-        self.ed.returnPressed.connect(self._say)
-        self.ed.textEdited.connect(self._warm_for_a_line)
-        row.addWidget(self.ed, 1)
-        b_say = QPushButton(_("Say"))
-        b_say.clicked.connect(self._say)
-        b_stop = QPushButton(_("Stop"))
-        b_stop.clicked.connect(lambda: (controller.stop_speaking(),
-                                        busy.flash(b_stop, _("✓ Stopped"), 1200)))
-        b_keep = self.b_keep = QPushButton(_("Save as sound"))
-        b_keep.setToolTip(_("Keep the line typed here as a pad on the Sounds tab, in this "
-                            "voice (with the voice changer, if it's on for the computer voice)"))
-        icons.set_icon(b_keep, "plus", size=12)
-        b_keep.clicked.connect(self._save_line)
-        self._line_saved.connect(self._line_done)
-        row.addWidget(b_say)
-        row.addWidget(b_keep)
-        row.addWidget(b_stop)
-        sep = vsep()
-        row.addWidget(sep)
-        vol_icon = icon_label("volume", _("How loud the spoken voice is"))
-        row.addWidget(vol_icon)
-        self.sl_gain = VolumeControl(self.s["gain"], slider_max=200, typed_max=400,
-                                     tip=_("How loud the spoken voice is"))
-        row.addWidget(self.sl_gain)
-        self.say_vol_group = (sep, vol_icon, self.sl_gain)
-        self.say_stop = b_stop
-
-        self.cb_voice.currentIndexChanged.connect(self._voice_picked)
-        for sig in (self.sl_rate.valueChanged,
-                    self.sl_gain.changed, self.cb_model.currentIndexChanged,
-                    self.chk_mute.toggled, self.chk_fx.toggled):
-            sig.connect(self._settings_edited)
-        self.ed_lang.editingFinished.connect(self._settings_edited)
-        self._fill_langs()
-        self.cb_lang.currentIndexChanged.connect(self._lang_picked)
-        self._refresh_module()
-
-        app = QGuiApplication.instance()
-        if app is not None:
-            app.applicationStateChanged.connect(self._app_state)
-        def warm_up():
-            # the voice list from the last run, if Windows' voices are the same: no
-            # speech helper is started for it (it starts when there's a line to say)
-            fp = self._voice_fp = winvoices.fingerprint()
-            known = tts.remembered_voices(self.s.get(tts.VOICE_CACHE), fp)
-            voices = (controller.tts.use_listing(*known) if known
-                      else controller.tts.warm_up())
-            err = controller.tts.error
-            try:
-                self._voices.emit(voices, err)
-            except RuntimeError:   # the panel was closed while the voices loaded
-                pass
-        threading.Thread(target=warm_up, name="tts-warmup", daemon=True).start()
-
-    # ---- text to speech
-    def _warm_for_a_line(self, *_):
-        """A line is being typed (or the live voice starts): start Windows speech now,
-        not when the line is said. With the voice list remembered from the last run it
-        isn't running yet, and starting it takes ~2 s."""
-        t = self.ctl.tts
-        if (self._warming or getattr(t, "running", True)
-                or self.ctl.speaker.voice.startswith(customvoices.PREFIX)):
-            return
-        self._warming = True
-
-        def work():
-            try:
-                voices = t.warm_up()
-                self._voices.emit(voices, t.error)
-            except RuntimeError:   # the panel was closed meanwhile
-                pass
-            finally:
-                self._warming = False
-        threading.Thread(target=work, name="tts-warmup", daemon=True).start()
-
-    def _remember_voices(self):
-        """Keep the list the speech helper gave (with the Windows voices it was for) in
-        the settings, so the next launch needn't start the helper to list them."""
-        listed = getattr(self.ctl.tts, "listed", None)
-        if not listed or not self._voice_fp:
-            return
-        entry = tts.remember_voices(*listed, self._voice_fp)
-        if self.s.get(tts.VOICE_CACHE) != entry:
-            self.s[tts.VOICE_CACHE] = entry
-            self.changed.emit(dict(self.s))
-
-    def _say(self):
-        text = self.ed.text().strip()
-        if text:
-            self.ctl.say(text)
-            self._log_said(text)
-            self._last_said = text
-            self.ed.clear()
-
-    def _save_line(self):
-        """Save as sound: the typed line (else the last one said) spoken into a pad."""
-        text = self.ed.text().strip() or self._last_said
-        if not text:
-            busy.flash(self.b_keep, _("Type a line first"), 1600)
-            return
-        busy.set_busy(self.b_keep, True)
-        name = " ".join(text.split())[:40]
-
-        def work():
-            try:
-                data, err = self.ctl.render_line(text), ""
-            except Exception as e:  # noqa: BLE001 - said under the bar
-                data, err = None, errors.plain(e)
-            try:
-                self._line_saved.emit(data, name, err)
-            except RuntimeError:   # the panel was closed meanwhile
-                pass
-        threading.Thread(target=work, name="tts-save", daemon=True).start()
-
-    def _line_done(self, data, name: str, err: str):
-        busy.set_busy(self.b_keep, False)
-        if data is None:
-            self._tts_error(_("Couldn't save that line: {error}", error=err))
-            return
-        self.clip_ready.emit(data, name)
-        busy.flash(self.b_keep, _("✓ Added to Sounds"), 1800)
-
-    def _log_said(self, text: str):
-        self.said_log.appendPlainText(f"{time.strftime('%H:%M:%S')}  {text}")
-        bar_ = self.said_log.verticalScrollBar()
-        bar_.setValue(bar_.maximum())
-
-    def _fill_voices(self, voices: list, error: str):
-        self.cb_voice.blockSignals(True)
-        self.cb_voice.clear()
-        self.cb_voice.addItem(_("Windows default"), "")
-        for name in voices:
-            self.cb_voice.addItem(customvoices.label(name), name)
-        found = self.cb_voice.findData(self.s["voice"])
-        self._voice_standin = found < 0
-        self.cb_voice.setCurrentIndex(max(0, found))
-        self.cb_voice.setEnabled(bool(voices))
-        self.cb_voice.blockSignals(False)
-        # speak in the voice the list shows: a saved voice that's been uninstalled
-        # shows as "Windows default", and asking for it would fail every line
-        self.ctl.speaker.voice = self.cb_voice.currentData() or ""
-        self._loading_since = 0.0
-        if not error:
-            self._remember_voices()
-        self.b_voices_check.setEnabled(True)
-        self.b_voices_check.setText(_("Reload voices"))
-        if self._voices_again:   # asked for while that load ran (e.g. a server was added)
-            self._voices_again = False
-            QTimer.singleShot(0, self, self._recheck_voices)
-        if self._voices_asked:
-            self._voices_asked = False
-            busy.flash(self.b_voices_check,
-                       ngettext("✓ {n} voice", "✓ {n} voices", len(voices)) if not error
-                       else _("Couldn't load them"))
-        m = self._lang()
-        voice = self._voice_for(m) if m is not None else ""
-        if m is None or voice:
-            self._voice_wait = False
-            self._voice_note = ""
-        if self.ctl.live and m is not None and voice and self.ctl.live_voice != voice:
-            # talking already: switch to the new voice now, no restart needed
-            self.ctl.live_voice = voice
-            short = customvoices.label(voice)
-            self.lbl_state.setText(_("✓ {language} voice found: {voice} speaks from the "
-                                     "next line on.", language=langnames.of(m), voice=short))
-        self._refresh_translation()
-        problems = getattr(self.ctl.tts, "problems", [])
-        custom = getattr(self.ctl.tts, "custom", {})
-        self.lbl_custom.setText("\n".join(f"⚠ {p}" for p in problems) if problems else
-                                ngettext("{n} custom voice loaded.", "{n} custom voices loaded.",
-                                         len(custom)) if custom else "")
-        self.lbl_custom.setVisible(bool(self.lbl_custom.text()))
-        if error:
-            self._tts_error(_("Text-to-speech isn't available: {error}",
-                              error=errors.plain(error)))
-
-    def show_custom_voices(self):
-        """Open the Custom voices box and bring it into view."""
-        self.custom_box.show()
-        w = self.parentWidget()
-        while w is not None and not isinstance(w, QScrollArea):
-            w = w.parentWidget()
-        if w is not None:
-            QTimer.singleShot(0, self, lambda a=w: a.ensureWidgetVisible(self.custom_head, 0, 40))
-
-    def _add_voice_server(self):
-        """A small form for a TTS server's address; saved as a .json in the voices folder."""
-        dlg = QDialog(self)
-        dlg.setWindowTitle(_("Add a voice server"))
-        form = QFormLayout(dlg)
-        form.addRow(hint_label(_("A text-to-speech server running on your PC. Most have an "
-                                 "OpenAI-style address ending in /v1/audio/speech; one that "
-                                 "takes the text in the address can use {text} in it instead.",
-                                 text="{text}")))
-        ed_name = QLineEdit()
-        ed_name.setPlaceholderText("Kokoro")
-        ed_url = QLineEdit()
-        ed_url.setPlaceholderText("http://127.0.0.1:8880/v1/audio/speech")
-        ed_voice = QLineEdit()
-        ed_voice.setPlaceholderText(_("the server's voice name, e.g. af_bella (optional)"))
-        ed_model = QLineEdit()
-        ed_model.setPlaceholderText(_("optional"))
-        ed_key = QLineEdit()
-        ed_key.setEchoMode(QLineEdit.Password)
-        ed_key.setPlaceholderText(_("only if the server asks for one"))
-        for lbl, w in ((_("Name"), ed_name), (_("Address"), ed_url), (_("Voice"), ed_voice),
-                       (_("Model"), ed_model), (_("API key"), ed_key)):
-            form.addRow(lbl, w)
-        err = hint_label("")
-        theme.set_tone(err, "error")
-        err.hide()
-        form.addRow(err)
-        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        form.addRow(btns)
-        btns.rejected.connect(dlg.reject)
-
-        def ok():
-            url = ed_url.text().strip()
-            if not url.lower().startswith(("http://", "https://")):
-                err.setText(_("The address starts with http:// or https://"))
-                err.show()
-                return
-            name = ed_name.text().strip() or "Voice server"
-            try:
-                if customvoices.server_path(name).exists() and QMessageBox.question(
-                        dlg, _("Add a voice server"),
-                        _("There's already a voice server called “{name}”. Replace it?",
-                          name=name)
-                ) != QMessageBox.Yes:
-                    return
-                customvoices.save_server(name, url, ed_voice.text().strip(),
-                                         ed_model.text().strip(), ed_key.text().strip())
-            except OSError as e:
-                err.setText(_("Couldn't save it in the voices folder: {error}",
-                              error=errors.plain(e)))
-                err.show()
-                return
-            self.s["voice"] = customvoices.PREFIX + name   # pick it once it's loaded
-            dlg.accept()
-        btns.accepted.connect(ok)
-        if dlg.exec() == QDialog.Accepted:
-            self.changed.emit(dict(self.s))
-            busy.toast(self, _("✓ Saved “{name}” — loading its voices…",
-                               name=html.escape(ed_name.text().strip() or "Voice server")),
-                       "ok")
-            self._recheck_voices_asked()
-
-    def _tts_error(self, msg: str):
-        self.tts_err.setText(f"⚠ {msg}")
-        self.tts_err.show()
-
-    def _voice_picked(self, *_):
-        self._voice_standin = False   # the user chose this one
-        self._settings_edited()
-
-    def _settings_edited(self, *_):
-        if not self._voice_standin:
-            self.s["voice"] = self.cb_voice.currentData() or ""
-            self.ctl.speaker.voice = self.s["voice"]
-        self.s.update(rate=self.sl_rate.value(),
-                      gain=self.sl_gain.value(), model=self.cb_model.currentData(),
-                      language=self.ed_lang.text().strip() or "en",
-                      mute_real_voice=self.chk_mute.isChecked(),
-                      voice_fx=self.chk_fx.isChecked(),
-                      translate=self.cb_lang.currentData() or "")
-        self.ctl.speaker.rate = self.s["rate"]
-        self.ctl.gain = self.s["gain"]
-        self.ctl.set_mute_real_voice(self.s["mute_real_voice"])
-        if self.ctl.live and not self.bg_for:
-            self.ctl.set_replace(self.s["mute_real_voice"])
-        self.ctl.voice_fx = self.s["voice_fx"]
-        self.changed.emit(dict(self.s))
-
-    # ---- live
-    def set_modules(self, module_list: list[mods.ModuleInfo]):
-        self.module = next((m for m in module_list if m.id == LIVE_MODULE and not m.error),
-                           None)
-        self.langs = translations(module_list)
-        self._fill_langs()
-        self._refresh_module()
-        # "Refresh" may come right after installing a voice in Windows settings
-        self._recheck_voices()
-
-    # ---- translation
-    def _lang(self) -> mods.ModuleInfo | None:
-        code = self.cb_lang.currentData()
-        return next((m for m in self.langs if m.language == code), None)
-
-    def _fill_langs(self):
-        self.cb_lang.blockSignals(True)
-        self.cb_lang.clear()
-        self.cb_lang.addItem(_("English (as you say it)"), "")
-        for m in self.langs:
-            name = langnames.of(m)
-            self.cb_lang.addItem(name if m.installed
-                                 else _("{language}  (download {size} MB)", language=name,
-                                        size=translation.size_mb(m)),
-                                 m.language)
-        self.cb_lang.setIconSize(QSize(20, 20))
-        # the open list shows every name whole, even past the box's own width
-        view = self.cb_lang.view()
-        view.setMinimumWidth(view.sizeHintForColumn(0) + 40)    # + padding, scroll bar
-        self.cb_lang.setCurrentIndex(max(0, self.cb_lang.findData(self.s["translate"])))
-        self.cb_lang.blockSignals(False)
-        self.lang_box.setVisible(self.module is not None and self.module.installed
-                                 and bool(self.langs))
-        self._refresh_translation()
-
-    def _lang_picked(self, *_):
-        self._settings_edited()
-        self._refresh_translation()
-        self.lang_changed.emit()
-
-    def translating(self) -> mods.ModuleInfo | None:
-        """The language picked under Speak in, when it's downloaded and ready."""
-        m = self._lang()
-        ok = self.module is not None and self.module.installed
-        return m if ok and m is not None and m.installed else None
-
-    def _voice_for(self, m: mods.ModuleInfo) -> str:
-        return self.ctl.tts.voice_for(m.language, self.s["voice"])
-
-    def _refresh_translation(self):
-        """The box under "Speak in": download it, get its Windows voice, or all set."""
-        m = self._lang()
-        if m is not None:
-            name = langnames.of(m)
-            self.lbl_delay.setText(_(
-                "⏱ Others hear you in {language} a few seconds late: each sentence is "
-                "written down, translated, then spoken once you've finished it. It works "
-                "with the AI voice, the voice changer and the computer voice; your real voice "
-                "is muted meanwhile.", language=name))
-        self.lbl_delay.setVisible(m is not None)
-        busy = self._dl_busy is not None
-        self.tr_box.setVisible(m is not None or busy)
-        for b in (self.b_dl, self.b_dl_cancel, self.b_voice_install, self.b_voices,
-                  self.b_voices_check, self.b_dl_remove):
-            b.hide()
-        self._watch_voices(False)
-        if busy:
-            self.b_dl_cancel.show()
-            return
-        if m is None:
-            return
-        name = langnames.of(m)
-        live = self.ctl.live
-        if not m.installed:
-            self.lbl_tr.setText(_("{language} needs a one-time download of its translation "
-                                  "model ({size} MB). After that, translating happens on this "
-                                  "PC; what you say never leaves it.", language=name,
-                                  size=translation.size_mb(m)))
-            self.b_dl.setText(_("Download {language}", language=name))
-            self.b_dl.show()
-            # downloading voices switched off in Settings > Privacy: greyed, saying why
-            self.b_dl.setEnabled(not live and net.allowed("voices"))
-            self.b_dl.setToolTip(net.off_message("voices") if not net.allowed("voices") else
-                                 _("Stop the voice to download this") if live else "")
-            return
-        self.b_dl_remove.setVisible(not live)
-        if not self.ctl.tts.voices:        # still loading, or no speech at all
-            self.lbl_tr.setText(_("Say it in English; the voice says it in {language}.",
-                                  language=name))
-            return
-        voice = self._voice_for(m)
-        if voice:
-            short = customvoices.label(voice)
-            self.lbl_tr.setText(_("Say it in English; {voice} says it in {language}. "
-                                  "Translation is quick but not perfect with slang.",
-                                  voice=short, language=name))
-        else:
-            self._watch_voices(True)
-            for b in (self.b_voice_install, self.b_voices, self.b_voices_check):
-                b.show()
-            if self._voice_installing is not None:
-                self.lbl_tr.setText(_("Installing the {language} voice\u2026 Say Yes to "
-                                      "Windows' permission prompt, then it downloads (a minute "
-                                      "or two). It's used by itself as soon as it's in.",
-                                      language=name))
-                self.b_voice_install.setText(_("Installing\u2026"))
-                self.b_voice_install.setEnabled(False)
-                self.b_voices.hide()
-                return
-            self.b_voice_install.setText(_("Install the {language} voice", language=name))
-            # Windows Update can't go through the app's connection: off means not at all
-            self.b_voice_install.setEnabled(net.allowed("voices"))
-            self.b_voice_install.setToolTip(
-                self._voice_install_tip if net.allowed("voices") else net.off_message("voices"))
-            self.lbl_tr.setText(self._voice_note or _(
-                "\u26a0 Windows has no {language} voice yet, so {language} can't be spoken "
-                "properly. Press Install (free, one click); it's picked up by itself "
-                "once it's in, even mid-sentence.", language=name))
-
-    # ---- Windows voices
-    def _install_voice(self):
-        m = self._lang()
-        if m is None or self._voice_installing is not None:
-            return
-        self._voice_installing, self._voice_note = m, ""
-        self._refresh_translation()
-
-        def work():
-            try:
-                busy.emit(self._voice_done, winvoices.install(m.language), "")
-            except winvoices.Cancelled:
-                busy.emit(self._voice_done, "cancelled", "")
-            except RuntimeError as e:
-                busy.emit(self._voice_done, "", errors.plain(e))
-            except Exception as e:  # noqa: BLE001 - the button must come back
-                applog.report(where="windows voice install")
-                busy.emit(self._voice_done, "", errors.plain(e))
-
-        threading.Thread(target=work, name="voice-install", daemon=True).start()
-
-    def _on_voice_installed(self, result: str, err: str):
-        m, self._voice_installing = self._voice_installing, None
-        m = m or self._lang()
-        name = langnames.of(m) if m is not None else ""
-        if err:
-            self._voice_note = _("\u26a0 Couldn't install the {language} voice: {error}. "
-                                 "Press Install to try again, or add it in Windows settings.",
-                                 language=name, error=errors.plain(err))
-        elif result == "cancelled":
-            self._voice_note = _("Windows' permission prompt was closed, so the {language} "
-                                 "voice wasn't installed. Press Install to try again.",
-                                 language=name)
-        elif result == "restart":
-            self._voice_note = _("The {language} voice is installed, but Windows wants the "
-                                 "PC restarted to finish. After that it's picked up by "
-                                 "itself.", language=name)
-        else:
-            self._voice_note = _("The {language} voice is installed; loading it\u2026 If it "
-                                 "doesn't appear in a minute, press Reload voices or restart "
-                                 "the PC.", language=name)
-        self._refresh_translation()
-        if not err and result != "cancelled":
-            self._recheck_voices()
-
-    def _get_voice(self):
-        self._voice_wait = busy.open_url(
-            "ms-settings:speech", self.b_voices, opened=_("✓ Opened Windows settings"),
-            failed=_("Couldn't open Windows settings. Go to Settings → Time & language → "
-                     "Speech → Add voices yourself"))
-
-    def _app_state(self, state):
-        # back from Windows settings: a voice may have just been installed
-        if state == Qt.ApplicationActive and self._voice_wait:
-            self._recheck_voices()
-
-    def _watch_voices(self, on: bool):
-        if on and not self._voice_timer.isActive():
-            self._voice_timer.start()
-        elif not on:
-            self._voice_timer.stop()
-
-    def _loading(self) -> bool:
-        # a load that never answered (it times out well before this) doesn't block forever
-        return bool(self._loading_since) and time.monotonic() - self._loading_since < 90
-
-    def _poll_voices(self):
-        """Reload the speech engine when Windows' voice list changed since it loaded."""
-        if not self._loading() and winvoices.fingerprint() != self._voice_fp:
-            self._recheck_voices()
-
-    def _recheck_voices_asked(self):
-        self._voices_asked = not self._loading()
-        self._recheck_voices()
-
-    def _recheck_voices(self):
-        """Look for Windows voices again, off the UI thread. Safe while talking: a line
-        being spoken waits a second for the engine to come back."""
-        if self._loading():
-            self._voices_again = True   # run once more when this load is done
-            return
-        self._loading_since = time.monotonic()
-        self.b_voices_check.setEnabled(False)
-        self.b_voices_check.setText(_("Reloading\u2026"))
-
-        def work():
-            self._voice_fp = winvoices.fingerprint()
-            voices = self.ctl.tts.refresh()
-            try:
-                self._voices.emit(voices, self.ctl.tts.error)
-            except RuntimeError:   # the panel was closed meanwhile
-                pass
-        threading.Thread(target=work, name="tts-refresh", daemon=True).start()
-
-    def _download(self):
-        m = self._lang()
-        if m is None or self._dl_busy is not None:
-            return
-        self._dl_busy, self._dl_cancel = m, False
-        _enable(self.cb_lang, False, _("Waiting for the download to finish"))
-        _enable(self.b_live, False, _("Waiting for the download to finish"))
-        self._refresh_translation()
-        self.lbl_tr.setText(_("Downloading {language}\u2026 {percent}%",
-                              language=langnames.of(m), percent=0))
-        netlog.cause("voices",
-                     f"You downloaded the {m.language_name or m.language} translation model")
-
-        def work():
-            try:
-                translation.download(m, lambda *a: busy.emit(self._dl_progress, *a),
-                                     lambda: self._dl_cancel)
-                busy.emit(self._dl_done, "")
-            except translation.Cancelled:
-                busy.emit(self._dl_done, "cancelled")
-            except RuntimeError as e:
-                busy.emit(self._dl_done, errors.plain(e))
-            except Exception as e:  # noqa: BLE001 - the UI must never stay on "Downloading…"
-                applog.report(where="translation download")
-                busy.emit(self._dl_done, errors.plain(e))
-
-        threading.Thread(target=work, name="translation-download", daemon=True).start()
-
-    def _cancel_download(self):
-        self._dl_cancel = True
-        self.b_dl_cancel.setEnabled(False)
-        if self._dl_busy is not None:
-            self.lbl_tr.setText(_("Cancelling…"))
-
-    def _on_dl_progress(self, done: int, total: int):
-        m = self._dl_busy
-        if m is not None and not self._dl_cancel:
-            self.lbl_tr.setText(
-                _("Downloading {language}\u2026 {percent}%", language=langnames.of(m),
-                  percent=done * 100 // total) if total else
-                _("Downloading {language}\u2026 {size} MB", language=langnames.of(m),
-                  size=done // 1_000_000))
-
-    def _on_dl_done(self, err: str):
-        m, self._dl_busy = self._dl_busy, None
-        _enable(self.cb_lang, not self.ctl.live, _("Stop the computer voice to change this"))
-        _enable(self.b_live, not self._installing, _("Waiting for the install to finish"))
-        self.b_dl_cancel.setEnabled(True)
-        self._fill_langs()
-        if err and m is not None:
-            self.lbl_tr.setText(_("Download cancelled.") if err == "cancelled"
-                                else _("\u26a0 {language}: {error}. Check your internet "
-                                       "connection and press Download again.",
-                                       language=langnames.of(m), error=errors.plain(err)))
-        self.downloaded.emit()
-
-    def _remove_download(self):
-        m = self._lang()
-        if m is None or self.ctl.live:
-            return
-        if QMessageBox.question(
-                self, _("Delete download"),
-                _("Delete the downloaded {language} translation? You can download it again "
-                  "any time.", language=langnames.of(m))) != QMessageBox.Yes:
-            return
-
-        def go():
-            translation.remove(m)
-            self._fill_langs()
-            self.downloaded.emit()
-            return not translation.model_dir(m).exists()
-
-        def said(gone: bool):
-            if gone:
-                busy.toast(self, _("✓ Deleted the {language} download",
-                                   language=html.escape(langnames.of(m))), "ok")
-            else:
-                busy.toast(self, _("Couldn't delete all of it (a file is in use). Restart "
-                                   "Onion Board and try again."), "warn")
-        busy.run_busy(self.b_dl_remove, _("Deleting…"), go, said)
-
-    def _refresh_module(self):
-        m = self.module
-        ok = m is not None and m.installed
-        self.lang_box.setVisible(ok and bool(self.langs))
-        self.start_box.setVisible(ok)
-        self.missing.setVisible(not ok)
-        self.b_install.setVisible(m is not None and not ok)
-        self.b_update.setVisible(m is not None)
-        if m is None:
-            self.lbl_missing.setText(_(
-                "The live-voice add-on is missing from this copy of Onion Board. Run the "
-                "installer again (it comes with every install), then press Refresh below."))
-        elif not ok:
-            self.lbl_missing.setText(_("Speaking another language needs speech recognition "
-                                       "installed first (runs on this PC; what you say never "
-                                       "leaves it). Needs Python 3.12+ from python.org."))
-            self.lbl_missing.setToolTip(str(m.path))
-
-    def _install(self):
-        m = self.module
-        if m is None or self._installing:
-            return          # one pip at a time: two into the same environment break it
-        self._installing = True
-        for b in (self.b_install, self.b_update, self.b_live):
-            b.setEnabled(False)
-        self.b_install.setText(_("Installing… (a few minutes)"))
-        self.b_update.setText(_("Updating… (a few minutes)"))
-        self.lbl_install.show()
-        self.lbl_install.setText(_("starting…"))
-
-        def work():
-            try:
-                ok = mods.install(m, lambda line: busy.emit(self._install_line, line))
-                busy.emit(self._install_done, ok, "")
-            except Exception as e:  # noqa: BLE001 - the buttons must come back
-                if not isinstance(e, (mods.ModuleError, OSError)):   # a bug: report it
-                    applog.report(where="module install")
-                busy.emit(self._install_done, False, errors.plain(e))
-
-        threading.Thread(target=work, name="module-install", daemon=True).start()
-
-    def _on_install_done(self, ok: bool, err: str = ""):
-        self._installing = False
-        self.b_install.setEnabled(True)
-        self.b_install.setText(_("Install speech recognition"))
-        _enable(self.b_update, not self.ctl.live, _("Stop the computer voice to change this"))
-        self.b_update.setText(_("Update speech recognition"))
-        _enable(self.b_live, self._dl_busy is None, _("Waiting for the download to finish"))
-        if ok:
-            self.lbl_install.hide()
-            self._refresh_module()
-            self.lbl_state.setText(_("Installed. Press Start and talk."))
-        else:
-            self.lbl_install.setText(_("⚠ Install failed: {error}. Press it again to retry; "
-                                       "if it keeps failing, run install.bat in the add-on's "
-                                       "folder to see why.",
-                                       error=err or self.lbl_install.text()))
-
-    def _live_args(self) -> list[str]:
-        """The live-voice helper's arguments; sets the voice translated lines use."""
-        # only our own models: any other name makes the helper download that repo
-        model = self.s["model"] if self.s["model"] in {d for _n, d in MODELS} else MODELS[0][1]
-        lang = str(self.s["language"]).strip().lower()
-        lang = lang if re.fullmatch(r"auto|[a-z]{2,3}", lang) else "en"
-        args = ["--model", model, "--language", lang]
-        m = self._lang()
-        self.ctl.live_voice = None
-        if m is not None and m.installed:
-            args += ["--translate", str(translation.model_dir(m))]
-            self.ctl.live_voice = self._voice_for(m) or None
-        return args
-
-    def _toggle_live(self, on: bool):
-        if on and self.bg_for:           # Start takes over from translating for a voice
-            self._stop_bg()
-        if on and not self.ctl.live:
-            m = self._lang()
-            if m is not None and not m.installed:
-                self._set_live_ui(False, _("Download {language} first (above).",
-                                           language=langnames.of(m)))
-                return
-            try:
-                self.ctl.start_live(self.module, self._live_args())
-            except RuntimeError as e:
-                self._set_live_ui(False, f"⚠ {errors.plain(e)}")
-                return
-            self._warm_for_a_line()   # its first line would otherwise wait for speech
-            self._set_live_ui(True, _("starting…"))
-        elif not on and self.ctl.live:
-            self.ctl.stop_live()
-            self._set_live_ui(False, IDLE_HINT)
-
-    # ---- translating for the AI voice or the voice changer (VoicePanel decides)
-    def translate_for(self, who: str):
-        """Run speech recognition + translation in the background so the voice that's
-        on ("ai" or "fx") speaks the language picked under Speak in; "" stops it.
-        Text-to-speech's own Start, when on, already does this and wins."""
-        if self.b_live.isChecked():
-            who = ""
-        m = self.translating() if who else None
-        key = (who, m.language) if m is not None else ()
-        if not key:
-            self._bg_failed = ()      # switched off: the next switch-on tries again
-        if key == self._bg_key and (not key or self.ctl.live):
-            return
-        if key and key == self._bg_failed:
-            return        # it stopped with an error: not again on every slider step
-        if key and self.bg_for and self.ctl.live and key[1] == self._bg_key[1]:
-            # the other voice took over: same helper, only the real-mic mute changes
-            self.bg_for, self._bg_key = who, key
-            self.ctl.set_replace(who == "fx")
-            return
-        if self.bg_for:
-            self._stop_bg()
-        if not key:
-            self._refresh_translation()
-            return
-        try:
-            self.ctl.start_live(self.module, self._live_args(), replace=(who == "fx"))
-        except RuntimeError as e:
-            self._bg_note(_("⚠ Couldn't start translating: {error}", error=errors.plain(e)),
-                          warning=True)
-            return
-        self.bg_for, self._bg_key = who, key
-        self._bg_note(_("Starting the translation…"))
-        self._refresh_translation()
-
-    def _stop_bg(self):
-        self.bg_for, self._bg_key, self._bg_failed = "", (), ()
-        self.ctl.stop_live()
-        self._bg_note("")
-
-    def _bg_note(self, text: str, warning: bool = False):
-        self.lbl_bg.setText(text)
-        self._bg_warning = warning and bool(text)
-        self.lbl_bg.setVisible(bool(text))
-
-    def _set_live_ui(self, on: bool, state: str):
-        self.b_live.blockSignals(True)
-        self.b_live.setChecked(on)
-        self.b_live.blockSignals(False)
-        self.b_live.setText(_("Stop the computer voice") if on else _("Start the computer voice"))
-        self.live_changed.emit(on)
-        for w in (self.cb_model, self.ed_lang, self.cb_lang):
-            _enable(w, not on, _("Stop the computer voice to change this"))
-        _enable(self.b_update, not on and not self._installing,
-                _("Stop the computer voice to change this") if on
-                else _("Waiting for the install to finish"))
-        self.lbl_state.setText(state)
-        self._refresh_translation()
-
-    def _on_event(self, ev: dict):
-        t = ev.get("type")
-        text = str(ev.get("text", ""))
-        if self.bg_for and t != "tts_error":
-            self._on_bg_event(t, text, ev)
-            return
-        if t == "tts_error":
-            self._tts_error(_("Couldn't speak that line: {error}", error=text))
-        elif t == "status":
-            self.lbl_state.setText(text)
-        elif t == "ready":
-            self.lbl_state.setText(_("● listening"))
-        elif t == "vad":
-            self.lbl_state.setText(_("● hearing you…") if ev.get("speaking")
-                                   else _("● listening"))
-        elif t == "final" and text:
-            orig = str(ev.get("original", ""))
-            self._log_said(_("{text}   (you said: {original})", text=text, original=orig)
-                           if orig else text)
-        elif t == "error":
-            self.lbl_state.setText(f"⚠ {text}")
-        elif t == "stopped":
-            self._set_live_ui(False, _("⚠ stopped: {error}", error=text) if text
-                              else _("stopped"))
-
-    def _on_bg_event(self, t, text: str, ev: dict):
-        name = self._bg_key[1] if self._bg_key else ""
-        m = self._lang()
-        name = langnames.of(m) if m is not None else name
-        if t == "ready" or (t == "vad" and not ev.get("speaking")):
-            self._bg_note(_("● Listening: say it in English, it comes out in {language}.",
-                            language=name))
-        elif t == "vad":
-            self._bg_note(_("● Hearing you…"))
-        elif t == "status":
-            self._bg_note(text)
-        elif t == "final" and text:
-            orig = str(ev.get("original", ""))
-            self._log_said(_("{text}   (you said: {original})", text=text, original=orig)
-                           if orig else text)
-        elif t == "error":
-            self._bg_note(f"⚠ {text}", warning=True)
-        elif t == "stopped":
-            self._bg_failed = self._bg_key
-            self.bg_for, self._bg_key = "", ()
-            self._bg_note(_("⚠ Translating stopped: {error}", error=text) if text
-                          else _("Translating stopped."), warning=bool(text))
-            self._refresh_translation()
-
-    @staticmethod
-    def _open_folder(module: mods.ModuleInfo | None = None, btn=None):
-        """The module's own folder, or the user add-ons folder when it isn't there yet."""
-        d = module.path if module is not None else library.APP_DIR / "modules"
-
-        def make():
-            d.mkdir(parents=True, exist_ok=True)
-            return d
-        busy.open_folder(make, btn)
-
-
-# =========================================================================== add-ons list
 
 class ModulesList(QWidget):
     """`refresh` asks for a rescan (the Voice tab does it off the UI thread); the
@@ -2531,12 +39,13 @@ class ModulesList(QWidget):
     refresh = Signal()
     shown = Signal()
 
-    def __init__(self):
+    def __init__(self, voices_title: QLabel | None = None, voices: QWidget | None = None):
+        """`voices_title` and `voices`: the custom voices part, under the list."""
         super().__init__()
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(12)
-        self.title = section_label(_("ADD-ONS"))
+        self.title = section_label(_("Add-ons"))
         v.addWidget(self.title)
         self.list = QVBoxLayout()
         self.list.setSpacing(10)
@@ -2544,12 +53,16 @@ class ModulesList(QWidget):
         row = QHBoxLayout()
         b = self.b_refresh = QPushButton(_("Refresh"))
         b.clicked.connect(self._refresh)
-        o = QPushButton(_("Open folder"))
+        o = icon_button("folder", _("Open folder"), hover=False)
         o.clicked.connect(lambda: SpeechPanel._open_folder(btn=o))
         row.addWidget(b)
         row.addWidget(o)
         row.addStretch(1)
         v.addLayout(row)
+        if voices is not None:
+            if voices_title is not None:
+                v.addWidget(voices_title)
+            v.addWidget(voices)
 
     def _refresh(self):
         if busy.is_busy(self.b_refresh):
@@ -2559,14 +72,15 @@ class ModulesList(QWidget):
 
     def show_modules(self, infos: list[mods.ModuleInfo]):
         while self.list.count():
-            w = self.list.takeAt(0).widget()
+            item = self.list.takeAt(0)
+            w = item.widget() if item else None
             if w:
                 w.deleteLater()
         e = html.escape   # error text is often "<class ...>"-shaped
 
         def row(text: str, tip: str):
             lbl = hint_label(text)
-            lbl.setTextFormat(Qt.RichText)
+            lbl.setTextFormat(Qt.TextFormat.RichText)
             lbl.setToolTip(tip)
             self.list.addWidget(lbl)
         # the Voice tab's own add-ons only: Onion Watch lives on the Triggers tab (and
@@ -2578,9 +92,11 @@ class ModulesList(QWidget):
                 continue
             if m.error:
                 state = f"⚠ {m.error}"
+            elif m.kind == "service" and m.broken:
+                state = _("stopped working: needs a repair")
             elif m.kind == "service" and not m.installed:
                 state = (_("not set up yet: press Install speech recognition above")
-                         if m.id == LIVE_MODULE else _("not set up yet"))
+                         if m.id == LIVE_MODULE and not net.offline() else _("not set up yet"))
             elif m.kind == "effects":
                 state = _("on") if m.loaded else _("not loaded")
             else:
@@ -2591,7 +107,7 @@ class ModulesList(QWidget):
             have = [langnames.of(m) for m in langs if m.installed]
             more = [langnames.of(m) for m in langs if not m.installed]
             parts = [_("{languages} downloaded", languages=", ".join(have))] if have else []
-            if more:
+            if more and not net.offline():   # Offline mode: nothing can be downloaded
                 parts.append(_("{languages} can be downloaded under Speak in",
                                languages=", ".join(more)))
             row(_("<b>Languages</b> · {state}", state=e("; ".join(parts))),
@@ -2603,65 +119,40 @@ class ModulesList(QWidget):
         self.shown.emit()
 
 
-class CardHead(QWidget):
-    """A card's title with an arrow: click anywhere on it to fold the card away. A
-    folded card still says when it's on (and when it speaks another language)."""
-    toggled = Signal(bool)   # open
+class CardBadge(QWidget):
+    """A small, theme-coloured emblem for a Voice card's header."""
 
-    def __init__(self, title: str):
+    def __init__(self, name: str):
         super().__init__()
-        self.setCursor(Qt.PointingHandCursor)
-        h = QHBoxLayout(self)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(8)
-        self.label = section_label(title)
-        self.label.setProperty("head", True)   # centred on the arrow, no top padding
-        h.addWidget(self.label)
-        h.addStretch(1)
-        self.pill = QLabel("")
-        self.pill.setObjectName("pill")
-        self.pill.setProperty("on", True)
-        self.pill.hide()
-        h.addWidget(self.pill)
-        self.arrow = QPushButton()
-        self.arrow.setObjectName("fold")
-        self.arrow.setCheckable(True)
-        self.arrow.setChecked(True)
-        self.arrow.setFixedSize(28, 28)
-        self.arrow.toggled.connect(self._toggled)
-        h.addWidget(self.arrow)
-        self._open = True
-        self._paint_arrow()
+        self.name = name
+        self.setFixedSize(36, 36)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-    def set_open(self, open_: bool):
-        self.arrow.blockSignals(True)
-        self.arrow.setChecked(open_)
-        self.arrow.blockSignals(False)
-        self._open = open_
-        self._paint_arrow()
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        accent = QColor(theme.T["accent"])
+        wash = QColor(accent)
+        wash.setAlpha(32)
+        soft = QColor(accent)
+        soft.setAlpha(12)
+        edge = QColor(accent)
+        edge.setAlpha(55)
+        bg = QLinearGradient(0, 0, 36, 36)
+        bg.setColorAt(0, wash)
+        bg.setColorAt(1, soft)
+        p.setBrush(bg)
+        p.setPen(edge)
+        p.drawRoundedRect(QRectF(0.5, 0.5, 35, 35), 10, 10)
+        icons.icon(self.name, "accent").paint(p, 7, 7, 22, 22)
+        p.end()
 
-    def is_open(self) -> bool:
-        return self._open
 
-    def set_state(self, on: bool, note: str = ""):
-        text = " \u00b7 ".join(t for t in (_("On") if on else "", note) if t)
-        self.pill.setText(text)
-        self.pill.setVisible(bool(text))
-
-    def _paint_arrow(self):
-        icons.set_icon(self.arrow, "fold_open" if self._open else "fold", "muted", "text",
-                       size=14)
-        self.arrow.setToolTip(_("Fold this card away") if self._open else _("Show this card"))
-
-    def _toggled(self, open_: bool):
-        self._open = open_
-        self._paint_arrow()
-        self.toggled.emit(open_)
-
-    def mouseReleaseEvent(self, e):
-        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
-            self.arrow.toggle()
-        super().mouseReleaseEvent(e)
+CARD_ICONS = {"fx": "voice", "ai": "wave", "speak": "browser", "addons": "puzzle"}
+TAB_KEYS = tuple(CARD_ICONS)   # the Voice tab's own tabs, in order
+TAB_NAMES = {"fx": lambda: _("Voice changer"), "ai": lambda: _("AI voices"),
+             "speak": lambda: _("Languages"), "addons": lambda: _("Add-ons")}
 
 
 class VoicePanel(QWidget):
@@ -2675,6 +166,7 @@ class VoicePanel(QWidget):
     speech_changed = Signal(dict)
     active_changed = Signal(bool)   # the voice changer or the computer voice is on / off
     clip_ready = Signal(object, str)   # a typed line saved as a sound (SpeechPanel)
+    share_asked = Signal(str)   # Share to the store: the voice, as the Share window lists it
     _scanned = Signal(object, object)   # the Refresh button's worker: (modules, AI voices)
 
     def __init__(self, engine, fx_spec: dict | None = None, speech: dict | None = None):
@@ -2683,51 +175,94 @@ class VoicePanel(QWidget):
         self._active = None              # last is_active() sent out (active_changed)
         self.chain = voicefx.VoiceChain()
         engine.voice_chain = self.chain
+        # the Background's loops (changed built-in sounds, board sounds), made on a
+        # worker and handed straight to the chain
+        from soundboard.voicefx import backdrop
+        self.backdrop = backdrop.Maker(self.chain.set_beds)
+        # the board's sounds (library.SoundMeta), for the Background: set by the main window
+        self.board_sounds: Callable[[], list] = list
         self.modules = mods.discover()
         mods.load_effects(self.modules)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 8, 0, 0)
         outer.setSpacing(8)
-        scroll = QScrollArea()
+        # what's on and your mic level, whatever's folded or scrolled away: at the
+        # bottom, just above the mixer (added below, after the cards; the Say bar on top)
+        self.bar = VoiceStatusBar()
+        self.bar.open_card.connect(self._open_card)
+        self.bar.stop_button.clicked.connect(self.stop_all)
+        self.bar.turn_off.connect(lambda k: (usage.used("voice-chip-off"), self.stop_one(k)))
+        scroll = self._scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        a11y.scroll_stop(scroll, _("Voice"))
         page = FitWidth()   # the voice changer fits itself to the width (_fit_width)
         body = QWidget()
-        capped(body, page)  # not a 900 px wide card at full screen
+        # the full width, in line with the Say bar above (the cards fill it: the voice
+        # changer with more voices a row, the rest with their own rows)
+        pl = QVBoxLayout(page)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addWidget(body)
+        self._body = body
         pv = QVBoxLayout(body)
-        pv.setContentsMargins(4, 4, 8, 12)
-        pv.setSpacing(16)
-        cols = self._cols = QHBoxLayout()
-        cols.setContentsMargins(0, 0, 0, 0)
-        cols.setSpacing(16)
-        pv.addLayout(cols, 1)
-        # Speak another language goes under the columns, the full width: the voice
-        # changer and AI voices are what most people come for, so they're first and
-        # fully on screen at 1280x760; the speak card is nearest the bottom bar it uses.
-        self._bottom = QVBoxLayout()
-        pv.addLayout(self._bottom)
-        folded = speech.get("folded") if isinstance(speech, dict) else None
-        self._folded = {k for k in folded if isinstance(k, str)} \
-            if isinstance(folded, list) else set()
-        self._heads: dict[str, CardHead] = {}
-        lcol, rcol = QVBoxLayout(), QVBoxLayout()
-        for col in (lcol, rcol):
-            col.setSpacing(16)
-            cols.addLayout(col, 1)
+        pv.setContentsMargins(0, 4, 8, 12)   # left edge in line with the download bar
+        pv.setSpacing(12)
+        # a row of tabs, one card under it: the voice changer, AI voices, another
+        # language, custom voices, add-ons (they wrap onto two lines when narrow)
+        # pinned above the scrolling card (like the Say bar), never scrolled away
+        tab_row = QWidget()
+        self._tab_flow = Flow(tab_row, gap=8)
+        self._tab_group = QButtonGroup(self)
+        self._tab_group.setExclusive(True)
+        self._tabs: dict[str, QPushButton] = {}
+        self._cards: dict[str, QFrame] = {}
+        self._states: dict[str, QLabel] = {}
+        self._card_box = QVBoxLayout()
+        self._card_box.setContentsMargins(0, 0, 0, 0)
+        pv.addLayout(self._card_box)
+        # spare height goes under the card: each card is held at the top of its box
+        # (_section), at its height for the width. Not pv.addStretch(): with a stretch
+        # under it the card got its one-line height instead, so a card with wrapped text
+        # was squeezed (controls shorter than they can be, text cut off) when narrow
+        # "folded": Edit voice's folded effect cards ("fx.<type>"); "tab": the tab open
+        saved_folds = speech.get("folded") if isinstance(speech, dict) else None
+        self._folded = ({k for k in saved_folds if isinstance(k, str)}
+                        if isinstance(saved_folds, list) else set())
+        tab = speech.get("tab") if isinstance(speech, dict) else None
+        if tab == "custom":
+            tab = "addons"                # Custom voices joined Add-ons
+        self._tab = tab if tab in TAB_KEYS else "fx"
         scroll.setWidget(page)
+        # the tabs are the tab's heading: a line under them keeps them apart from My
+        # setups (they looked like one row of the same buttons)
+        tab_head = QWidget()
+        th = QVBoxLayout(tab_head)
+        th.setContentsMargins(0, 0, 8, 0)
+        th.setSpacing(8)
+        th.addWidget(tab_row)
+        rule = QFrame()
+        rule.setObjectName("voicetabrule")
+        rule.setFixedHeight(1)
+        th.addWidget(rule)
+        outer.addWidget(tab_head)
+        # My setups: under the tabs, so it's there whichever part is showing
+        self.setups = voicesetups.Store()
+        self._setups_at = outer.count()   # placed once the panels below are made
         outer.addWidget(scroll, 1)
 
-        # left: the voice changer. It always starts off (the voice you picked is kept):
+        # the voice changer. It always starts off (the voice you picked is kept):
         # left on from last time, it changed your mic the moment the app opened.
-        self.fx = VoiceFxPanel({**voicefx.clean_spec(fx_spec), "enabled": False})
+        # (Hear it on a voice: a sample in your headphones only)
+        self.fx = VoiceFxPanel({**voicefx.clean_spec(fx_spec), "enabled": False},
+                               play_sample=lambda data: engine.play(
+                                   "__fx_voice_sample", data, 1.0, preview=True))
         self.fx.changed.connect(self._fx_changed)
-        # Make it yours' folded effect cards: "fx.<type>" in the same list
+        # Edit voice's folded effect cards: "fx.<type>" in the same list
         self.fx.set_folded(k[3:] for k in self._folded if k.startswith("fx."))
         self.fx.folds_changed.connect(self._fx_folds)
-        lcol.addWidget(self._fold_card("fx", self.fx))
-        lcol.addStretch(1)
+        self._section("fx", self.fx, self.fx.title, self.fx.head)
 
         # Bottom: Speak another language (and the computer voice); right: AI voices, add-ons.
         self.controller = SpeechController(engine, self.chain, lambda ev: None)
@@ -2745,20 +280,55 @@ class VoicePanel(QWidget):
         self.ai.changed.connect(self._ai_changed)
         self.ai.live_changed.connect(self._ai_live)
         self.ai.modules_changed.connect(self.rescan_modules)
-        rcol.addWidget(self._fold_card("ai", self.ai))
+        self.ai._event.connect(lambda _ev: self._update_bar())   # starting -> on / failed
+        self._ai_card = self._section("ai", self.ai, self.ai.title)
+        net.on_change(self._ai_net_changed)
+        self._ai_follow_offline()
         self.speech.live_changed.connect(self._speech_live)
         self.speech.lang_changed.connect(self._emit_active)
-        self._bottom.addWidget(self._fold_card("speak", self.speech))
-        self.addons = ModulesList()
+        self._section("speak", self.speech, self.speech.title)
+        # speech recognition has to hear the app's language for any of it to work
+        self._tabs["speak"].setVisible(spoken.heard())
+        self.speech.custom_wanted.connect(lambda: self.show_tab("addons"))
+        self.addons = ModulesList(self.speech.custom_title, self.speech.custom_box)
         self.addons.refresh.connect(self._rescan_in_background)
         self._scanned.connect(self._apply_scan)
         self._scanning = False
         self.addons.show_modules(self.modules)
-        rcol.addWidget(self._fold_card("addons", self.addons))
-        rcol.addStretch(1)
+        self._section("addons", self.addons, self.addons.title)
+        self.show_tab(self._tab if self._tabs[self._tab].isVisibleTo(self) else "fx")
 
-        outer.addWidget(self.speech.say_bar)
+        from soundboard.ui.voicesetupsbar import SetupsBar
+        self.setups_bar = SetupsBar(self.setups, self.current_setup, self.use_setup,
+                                    self.setup_icon, self.setup_words,
+                                    copy_code=self.copy_setup_code,
+                                    import_code=self.fx.import_code)
+        outer.insertWidget(self._setups_at, self.setups_bar)
+        self.fx.take_code = self.take_code   # a code with an AI voice or a setup in it
+        from soundboard.ui.storevoices import kind_name
+        self.setups_bar.share = lambda n: self.share_asked.emit(f"{kind_name('setup')}: {n}")
+        self.fx.share_asked.connect(lambda n: self.share_asked.emit(f"{kind_name('fx')}: {n}"))
+        outer.insertWidget(0, self.speech.say_bar)   # on top: the bottom has the mixer
+        # the voice is on but can't work (the mic won't open, an effect broke): sad Bun
+        # says so across the top, with Try again (poll)
+        from soundboard.ui import oops
+        self.oops = oops.OopsPanel(compact=True)
+        self.oops.show_problem("", "", self.try_again)
+        self.oops.hide()
+        outer.insertWidget(1, self.oops)
+        self._oops_for = ""
+        # the picked voice's bar, pinned under the cards while the voice changer shows:
+        # its Hear what they hear and Edit voice never scroll out of sight
+        fx_lay = self.fx.layout()
+        assert fx_lay is not None   # made in VoiceFxPanel.__init__
+        fx_lay.removeWidget(self.fx.picked)
+        outer.addWidget(self.fx.picked)
+        self.fx.picked.setProperty("pinned", True)
+        self.fx.show_picked_row(self._tab == "fx")
+        outer.addWidget(self.bar)
+        self.fx.sound_list = lambda: [(m.id, m.name, list(m.tags)) for m in self.board_sounds()]
         self.chain.configure(self.fx.spec())
+        self._update_backdrop(self.fx.spec())
         self._emit_active()
 
         # the voice changer's mic meter (only while the tab is showing)
@@ -2770,6 +340,121 @@ class VoicePanel(QWidget):
         super().showEvent(e)
         self._meter_timer.start(appstate.interval(50))
 
+    # ---- My setups (voicesetups)
+    def current_setup(self) -> dict:
+        """What's on now as a setup: the voice changer's voice, the AI voice, the
+        language spoken; {} when none of them is on. Its "name" is a suggestion."""
+        out: dict = {}
+        names = []
+        if self.fx.btn_power.isChecked():
+            effects = {t: c for t, c in self.fx.spec()["effects"].items()
+                       if c.get("on") and not on_top(t)}
+            if effects:
+                name = self.fx.preset
+                out["fx"] = "" if name == CUSTOM else name
+                out["effects"] = effects
+                names.append(_("My own mix") if name == CUSTOM else voicefx.shown(name))
+        if self.ai.is_on():
+            vid = self.ai.s.get("voice", "")
+            vo = next((v for v in self.ai.voices if v.get("id") == vid), None)
+            if vo is not None:
+                out["ai"] = {"id": vid, "name": vo.get("name", vid),
+                             "pitch": float(self.ai.s.get("pitch", 0.0) or 0.0)}
+                names.append(out["ai"]["name"])
+        lang = self.speech.cb_lang.currentData() or ""
+        if lang:
+            out["language"] = lang
+            m = next((m for m in self.speech.langs if m.language == lang), None)
+            names.append(langnames.of(m) if m is not None else lang)
+        if out:
+            out["name"] = " + ".join(names)[:voicesetups.MAX_NAME]
+        return out
+
+    def use_setup(self, setup: dict):
+        """Turn a setup's whole mix on for your mic (what it hasn't got goes off)."""
+        effects = setup.get("effects") or {}
+        name = setup.get("fx") or ""
+        saved = self.fx.store.voices.get(name)
+        if not effects:
+            self.fx.btn_power.setChecked(False)
+        elif name in voicefx.PRESETS or (saved is not None and savedvoices.shared_effects(
+                saved) == savedvoices.shared_effects(effects)):
+            self.fx.pick(name)
+        else:   # its own mix, or a voice of that name here that isn't the same one
+
+            self.fx.use_mix(effects)
+        ai = setup.get("ai")
+        if ai and self.ai.module is not None and any(
+                v.get("id") == ai["id"] for v in self.ai.voices):
+            self.ai.use(ai["id"])
+        else:
+            self.ai.stop()
+        i = self.speech.cb_lang.findData(setup.get("language") or "")
+        self.speech.cb_lang.setCurrentIndex(max(0, i))
+        self._update_heads()
+
+    def copy_setup_code(self, name: str) -> bool:
+        """A setup as a share code, onto the clipboard (its own AI voice's blend goes
+        too, as nobody else has it). False if there's nothing in it to share."""
+        from PySide6.QtGui import QGuiApplication
+
+        from soundboard import storevoices
+        setup = self.setups.setups.get(name)
+        if setup is None:
+            return False
+        ai = setup.get("ai") or {}
+        payload = storevoices.pack_setup(name, setup,
+                                         self.ai.store.get(ai["id"]) if ai.get("id") else None)
+        if not storevoices.can_share(payload):
+            return False
+        QGuiApplication.clipboard().setText(storevoices.share_code(payload))
+        usage.used("setup-code-shared")
+        return True
+
+    def take_code(self, v, notes: list[str]) -> str:
+        """An AI voice or setup from a share code (storevoices.Voice): asked about, then
+        added to yours as a Store voice is. The name it got, "" if none."""
+        from PySide6.QtWidgets import QMessageBox
+
+        from soundboard.ui.storevoices import VoiceHooks, meta_line
+        title = _("Import a voice code")
+        ask = (_("Add “{name}”?", name=html.escape(v.name))
+               + f"<br><br>{html.escape(meta_line(v))}"
+               + "".join(f"<br><br>{html.escape(n)}" for n in notes))
+        if QMessageBox.question(self, title, ask) != QMessageBox.StandardButton.Yes:
+            return ""
+        hooks = VoiceHooks(lambda: self)
+        said = hooks.take(v)
+        if hooks.last:
+            usage.used("voice-code-imported")
+        busy.toast(self, html.escape(said), "ok" if hooks.last else "warn")
+        return hooks.last
+
+    def setup_icon(self, setup: dict):
+        """A setup's picture: its AI voice's emoji, else its voice changer voice's."""
+        ai = setup.get("ai")
+        vo = next((v for v in self.ai.voices if ai and v.get("id") == ai["id"]), None)
+        if vo is not None:
+            from soundboard.ui.aivoicepanel import voice_icon
+            return voice_icon(vo)
+        pic = art.icon(art.voice_key(setup["fx"])) if setup.get("fx") else None
+        return pic or icons.icon("sliders" if setup.get("effects") else "browser", "muted")
+
+    def setup_words(self, setup: dict) -> str:
+        """What's in a setup, in words."""
+        parts = []
+        if setup.get("effects"):
+            fx = setup.get("fx") or ""
+            parts.append(_("Voice changer: {voice}", voice=voicefx.shown(fx) if fx
+                           else _("My own mix")))
+        if setup.get("ai"):
+            parts.append(_("AI voice: {voice}", voice=setup["ai"].get("name", "")))
+        lang = setup.get("language")
+        if lang:
+            m = next((m for m in self.speech.langs if m.language == lang), None)
+            parts.append(_("Speaks {language}", language=langnames.of(m) if m else lang))
+        return " · ".join(parts)
+
     def hideEvent(self, e):
         super().hideEvent(e)
         self._meter_timer.stop()   # no wake-ups while another tab is showing
@@ -2777,30 +462,73 @@ class VoicePanel(QWidget):
     def _meter(self):
         if self.isVisible():
             e = self.engine
-            self.fx.set_level(e.level_mic if e.mic_stream is not None else 0.0)
+            self.bar.set_level(e.level_mic if e.mic_stream is not None else None)
             self._ticks = getattr(self, "_ticks", 0) + 1
             if self._ticks % 20 == 1:       # the devices' delay: once a second is plenty
                 delay = getattr(e, "device_delay", None)
                 s = delay() if callable(delay) else None
-                self.fx.set_device_delay(None if s is None else s * 1000)
+                self.fx.set_device_delay(s * 1000 if isinstance(s, (int, float)) else None)
 
     def fit_steps(self):
         """What the main window may hide here when it gets small (ui/responsive.py)."""
         from soundboard.ui import responsive as r
-        return [(40, "w", r.hide(*self.speech.say_vol_group)),
-                (50, "w", r.hide(self.speech.say_stop))]
+        return [(50, "w", r.hide(self.speech.say_stop)),
+                # a short window: the picked voice's bar scrolls with the voices (still
+                # there, under them) rather than the window turning into the mini player
+                (45, "h", self._pin_picked_off)]
+
+    def _pin_picked_off(self, compact: bool):
+        """Pinned under the scrolling card, or (`compact`) at the end of the voice
+        changer's card, scrolling with it."""
+        picked = self.fx.picked
+        if bool(picked.property("pinned")) != compact:
+            return
+        outer, fx_lay = self.layout(), self.fx.layout()
+        assert isinstance(outer, QVBoxLayout) and isinstance(fx_lay, QVBoxLayout)
+        outer.removeWidget(picked)
+        fx_lay.removeWidget(picked)
+        if compact:
+            fx_lay.addWidget(picked)
+        else:
+            outer.insertWidget(outer.indexOf(self.bar), picked)
+        picked.setProperty("pinned", not compact)
+        picked.style().unpolish(picked)
+        picked.style().polish(picked)
+        self.fx.show_picked_row(compact or self._tab == "fx")
 
     def stack_steps(self):
-        from soundboard.ui import responsive as r
-        return [r.stack(self._cols)]
+        return []   # one card at a time: nothing to stack when narrow
 
     def _fx_changed(self, spec: dict):
         if self.chain.errors:              # give a bypassed effect another go after an edit
             self.chain.errors.clear()      # (configure rebuilds; clear_errors() would twice)
         self.chain.configure(spec)
+        self._update_backdrop(spec)
         self.fx.show_errors({})
         self.fx_changed.emit(spec)
         self._emit_active()
+
+    def _update_backdrop(self, spec: dict):
+        """Have the Background's loops made for these settings (a worker reads the board
+        sounds from disk and renders them; nothing when it's off)."""
+        cfg = (spec.get("effects") or {}).get("backdrop") if spec.get("enabled") else None
+        if cfg and cfg.get("on") and cfg.get("sounds"):
+            metas = {m.id: m for m in self.board_sounds()}   # read here, on the UI thread
+        else:
+            metas = {}
+
+        def load(sid: str):
+            from soundboard import library
+            m = metas.get(sid)
+            return library.load_sound(m) if m is not None else None
+        self.backdrop.update(cfg, load)
+
+    def board_changed(self):
+        """Sounds were added, renamed or deleted: the Background's names and loops again."""
+        refresh = getattr(self.fx.rows.get("backdrop"), "refresh_names", None)
+        if refresh is not None:
+            refresh()
+        self._update_backdrop(self.fx.spec())
 
     def _ai_changed(self, s: dict):
         self.speech.s["ai"] = s            # kept with the speech settings
@@ -2808,16 +536,37 @@ class VoicePanel(QWidget):
 
     def _ai_live(self, on: bool):
         if on:                             # one replacement for your voice at a time
-            self.speech.b_live.setChecked(False)
+            self.speech.livevoice.b_live.setChecked(False)
         self._emit_active()
 
     def _speech_live(self, on: bool):
         if on:
             self.ai.stop()
 
+    def stop_all(self):
+        """The window's Stop all: the typed line stops and every voice goes off (the
+        voice changer, the AI voice and the computer voice)."""
+        self.controller.stop_speaking()
+        self.ai.stop()
+        self.speech.livevoice.b_live.setChecked(False)
+        self.fx.btn_power.setChecked(False)   # its toggled handler applies it
+        self.speech.stop_translating()
+
+    def stop_one(self, key: str):
+        """A status bar chip's ✕: just that one goes off, the others stay on."""
+        if key == "fx":
+            self.fx.btn_power.setChecked(False)   # its toggled handler applies it
+        elif key == "ai":
+            self.ai.stop()
+        elif key == "speak":
+            self.controller.stop_speaking()
+            self.speech.livevoice.b_live.setChecked(False)
+        elif key == "lang":
+            self.speech.stop_translating()
+
     def is_active(self) -> bool:
         """Something here is changing what others hear from your mic."""
-        return (self.fx.btn_power.isChecked() or self.speech.b_live.isChecked()
+        return (self.fx.btn_power.isChecked() or self.speech.livevoice.b_live.isChecked()
                 or self.ai.is_on())
 
     def _emit_active(self):
@@ -2832,8 +581,9 @@ class VoicePanel(QWidget):
     # ---- Speak in: the voice that's on says the translated lines
     def _sync_translate(self):
         sp = self.speech
+        lv = sp.livevoice
         m = sp.translating()
-        fg = sp.b_live.isChecked()     # text-to-speech's own Start translates by itself
+        fg = lv.b_live.isChecked()   # text-to-speech's own Start translates by itself
         who = ""
         if m is not None and not fg:
             if self.ai.is_on():
@@ -2841,37 +591,86 @@ class VoicePanel(QWidget):
             elif self.fx.btn_power.isChecked():
                 who = "fx"
         self.ai_controller.set_dub(who == "ai")
-        sp.ctl.dub = self.ai_controller if who == "ai" else None
+        sp.ctl.dub = self.ai_controller if who == "ai" else None   # (typed in live.py)
         sp.ctl.fx_always = who == "fx"
-        if who and not sp.bg_for:
-            sp._bg_note("")               # "turn on a voice": one is on now
-        sp.translate_for(who)
-        if m is not None and not fg and not who and not sp._bg_warning:
-            sp._bg_note(_("Turn on the AI voice or the voice changer below, or press Start "
-                          "for the computer voice, to speak {language}.",
-                          language=langnames.of(m)))
+        if who and not lv.bg_for:
+            lv._bg_note("")               # "turn on a voice": one is on now
+        lv.translate_for(who)
+        if not lv.bg_for and not lv._bg_warning:
+            lv._bg_note("")               # Said by says who speaks (or that Start does)
+        fx = self.fx.preset
+        if self.ai.is_on():
+            on = ("ai", self.ai.voice_title())
+        elif self.fx.btn_power.isChecked():
+            on = ("fx", _("My own mix") if fx == CUSTOM else voicefx.shown(fx))
+        else:
+            on = ("", "")
+        sp.said_by(*on)
 
     # ---- cards that fold away
-    def _fold_card(self, key: str, panel: QWidget) -> QFrame:
+    def _section(self, key: str, panel: QWidget, title: QLabel,
+                 beside: QWidget | None = None) -> QFrame:
+        """A tab and its card: the card's head is the panel's own title (`title`, shown
+        there instead) with its emblem; `beside` goes at the head's right end."""
         f, v = card(roomy=True)
-        head = CardHead(panel.title.text())
-        panel.title.hide()                      # the head shows it, with the arrow
-        head.toggled.connect(lambda open_, k=key, p=panel: self._fold(k, p, not open_))
-        v.addWidget(head)
-        v.addWidget(panel)
-        self._heads[key] = head
-        head.set_open(key not in self._folded)
-        panel.setVisible(key not in self._folded)
+        v.setContentsMargins(18, 14, 18, 18)   # no section label's top padding here
+        v.setSpacing(12)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(12)
+        head.addWidget(CardBadge(CARD_ICONS[key]), 0, Qt.AlignmentFlag.AlignVCenter)
+        lbl = section_label(title.text())
+        lbl.setProperty("head", True)   # no top padding: centred on the emblem
+        head.addWidget(lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addStretch(1)
+        state = QLabel("")
+        state.setObjectName("pill")
+        state.setProperty("on", True)
+        state.hide()
+        head.addWidget(state, 0, Qt.AlignmentFlag.AlignVCenter)
+        if beside is not None:
+            head.addWidget(beside, 0, Qt.AlignmentFlag.AlignVCenter)
+        title.hide()                      # the head shows it
+        v.addLayout(head)
+        # any height the card gets beyond what it needs (wrapped text measured at
+        # another width) goes to the panel, never around the title: at 440 px the
+        # title row sat in an 80 px gap
+        v.addWidget(panel, 1)
+        panel.show()
+        b = QPushButton(TAB_NAMES[key]())
+        b.setObjectName("voicetab")
+        b.setCheckable(True)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        icons.set_icon(b, CARD_ICONS[key], checked_color="on_accent", size=16)
+        b.clicked.connect(lambda __=False, k=key: self.show_tab(k, asked=True))
+        self._tab_group.addButton(b)
+        self._tab_flow.addWidget(b)
+        self._tabs[key] = b
+        self._cards[key] = f
+        self._states[key] = state
+        self._card_box.addWidget(f, 0, Qt.AlignmentFlag.AlignTop)
+        f.hide()
         return f
 
-    def _fold(self, key: str, panel: QWidget, folded: bool):
-        panel.setVisible(not folded)
-        self._update_heads()
-        if folded == (key in self._folded):
+    def show_tab(self, key: str, asked: bool = False):
+        """Show one card, its tab pressed. `asked`: a click, so it's remembered."""
+        if key not in self._cards:
             return
-        (self._folded.add if folded else self._folded.discard)(key)
-        self.speech.s["folded"] = sorted(self._folded)   # kept with the speech settings
-        self.speech_changed.emit(dict(self.speech.s))
+        self._tab = key
+        for k, f in self._cards.items():
+            f.setVisible(k == key)
+        if self.fx.picked.property("pinned"):   # (in its card when not: shown with it)
+            self.fx.show_picked_row(key == "fx")
+        self._tabs[key].setChecked(True)
+        self._update_heads()
+        if asked and key in usage.VOICE_TABS:
+            usage.used(f"voice-tab-{key}")
+        if asked and self.speech.s.get("tab") != key:
+            self.speech.s["tab"] = key   # kept with the speech settings
+            self.speech_changed.emit(dict(self.speech.s))
+
+    def current_tab(self) -> str:
+        return self._tab
 
     def _fx_folds(self, types: list):
         self._folded = {k for k in self._folded if not k.startswith("fx.")} | {
@@ -2879,28 +678,146 @@ class VoicePanel(QWidget):
         self.speech.s["folded"] = sorted(self._folded)   # kept with the speech settings
         self.speech_changed.emit(dict(self.speech.s))
 
+    def _update_bar(self):
+        """The status bar's chips: each thing changing what others hear, in the order
+        the sound goes through them."""
+        if not hasattr(self, "bar"):
+            return
+        # short: a picture and a name; the full words are the chip's tip
+        items = []
+        if self.fx.btn_power.isChecked():
+            name = self.fx.preset
+            shown = _("My own mix") if name == CUSTOM else voicefx.shown(name)
+            pic = art.icon(art.voice_key(name)) if name != CUSTOM else None
+            items.append(("fx", shown, "on", "voice" if pic is None else "", pic,
+                          _("Voice changer: {voice}. Click to open it.", voice=shown)))
+        if self.ai.is_on():
+            st, title = self.ai.status(), self.ai.voice_title()
+            if st == "failed":
+                items.append(("ai", _("AI voice off"), "warn", "warn", None,
+                              self.ai.failure_text() + " " + _("Click to open AI voices.")))
+            else:
+                items.append(("ai", title + ("…" if st == "starting" else ""), "on", "wave",
+                              None, (_("AI voice: {voice}, starting.", voice=title)
+                                     if st == "starting" else
+                                     _("AI voice: {voice}.", voice=title)) + " "
+                              + _("Click to open AI voices.")))
+        if self.speech.livevoice.b_live.isChecked():
+            # which voice: a custom one may be a voice server on this PC (a web address)
+            cb = self.speech.cb_voice
+            who = cb.currentText() if cb.currentData() else _("Computer voice")
+            items.append(("speak", who, "on", "speech", None,
+                          _("The computer voice ({voice}) speaks for you. Click to open it.",
+                            voice=who)))
+        m = self.speech.translating() if spoken.heard() else None   # else no Languages tab
+        if m is not None:
+            lang = langnames.of(m)
+            items.append(("lang", lang, "on", "browser", None,
+                          _("What you say is said in {language}. Click to open it.",
+                            language=lang)))
+        if not items:
+            items.append(("none", _("Voice effects off: mic unchanged"), "off", "mic", None,
+                          _("Your mic voice is unchanged. Open Voice changer or AI voices "
+                            "below to choose a voice.")))
+        self.bar.set_items(items)
+
+    def _open_card(self, key: str):
+        """A status bar chip: show its tab, from the top."""
+        key = {"lang": "speak"}.get(key, key)
+        if key not in self._cards or not self._tabs[key].isVisibleTo(self):
+            return
+        self.show_tab(key, asked=True)
+        # tied to this tab: closed meanwhile, it never runs
+        QTimer.singleShot(0, self._scroll, lambda: self._scroll.verticalScrollBar().setValue(0))
+
     def _update_heads(self):
-        if not self._heads:
+        """Each card's head, and its tab, say when it's on (and when it speaks another
+        language)."""
+        self._update_bar()
+        if "speak" not in self._states:   # still being made
             return
         m = self.speech.translating()
         lang = langnames.of(m) if m is not None else ""
         late = _("in {language}, a few seconds late", language=lang) if lang else ""
         fx, ai, tts = (self.fx.btn_power.isChecked(), self.ai.is_on(),
-                       self.speech.b_live.isChecked())
-        self._heads["fx"].set_state(fx, late if fx and not ai and not tts else "")
-        self._heads["ai"].set_state(ai, late if ai and not tts else "")
-        sh = self._heads["speak"]   # open, the list says the language
-        sh.set_state(tts, lang if not sh.is_open() or tts else "")
+                       self.speech.livevoice.b_live.isChecked())
+        # the voice changer's switch already says On: its head only adds the language
+        self._set_state("fx", fx, late if fx and not ai and not tts else "", say_on=False)
+        self._set_state("ai", ai, late if ai and not tts else "")
+        self._set_state("speak", tts, lang if tts else "")
+
+    def _set_state(self, key: str, on: bool, note: str, say_on: bool = True):
+        text = " · ".join(t for t in (_("On") if on and say_on else "", note) if t)
+        st = self._states[key]
+        st.setText(text)
+        st.setVisible(bool(text))
+        tab = self._tabs[key]
+        if tab.property("live") != on:   # a tab that's on shows it, picked or not
+            tab.setProperty("live", on)
+            tab.style().unpolish(tab)
+            tab.style().polish(tab)
 
     def tab_icon(self) -> str:
         """A consistent line icon; the live dot indicates whether voice is active."""
         return "voice"
 
     def poll(self):
-        """Call from the UI's status timer: surfaces effects the chain had to bypass."""
+        """Call from the UI's status timer: surfaces effects the chain had to bypass,
+        and the red strip while the voice is on but can't work."""
         errors = dict(self.chain.errors)   # the mic thread writes it
         if errors:
             self.fx.show_errors(errors)
+        why = self.problem()
+        # no mic for two polls in a row: a mic being reopened (a device switch) is
+        # closed for a moment, and the strip shouldn't flash for that
+        gone = why == self._no_mic_text()
+        self._no_mic_polls = getattr(self, "_no_mic_polls", 0) + 1 if gone else 0
+        if gone and self._no_mic_polls >= 2:
+            usage.used("voice-no-mic")
+        self._show_problem("" if gone and self._no_mic_polls < 2 else why)
+
+    def problem(self) -> str:
+        """Why the voice that's on isn't working (rich text), or "": the mic won't open,
+        or an effect had to be turned off after an error."""
+        if not self.is_active():
+            return ""
+        mic = getattr(self.engine, "errors", {}).get("mic", "")
+        errors = dict(self.chain.errors)
+        why = (_("Your mic couldn't be opened: {error}", error=mic) if mic
+               else _("A voice effect stopped after an error: {error}",
+                      error=next(iter(errors.values()))) if errors else "")
+        if not why and getattr(self.engine, "mic_stream", True) is None:
+            return VoicePanel._no_mic_text()   # unplugged or none: the voice has nothing to change
+        return html.escape(why, quote=False)
+
+    @staticmethod
+    def _no_mic_text() -> str:
+        return html.escape(_("No mic is open, so there's no voice to change. Plug one in, "
+                             "or pick it in Settings → Audio."), quote=False)
+
+    def _show_problem(self, why: str):
+        if why == self._oops_for:
+            return
+        self._oops_for = why
+        if why:
+            self.oops.show_problem(_("Your voice couldn't be switched on"), why,
+                                   self.try_again)
+        self.oops.setVisible(bool(why))
+
+    def try_again(self):
+        """Try again on the red strip: the effects once more, and the mic opened again
+        (on a worker: opening a device never runs on the UI thread)."""
+        self.chain.errors.clear()
+        self.chain.configure(self.fx.spec())
+        self.fx.show_errors({})
+        eng = self.engine
+        name = getattr(eng, "names", {}).get("mic")
+        if ((getattr(eng, "errors", {}).get("mic") or getattr(eng, "mic_stream", True) is None)
+                and hasattr(eng, "set_mic_device")):
+            threading.Thread(target=lambda: eng.set_mic_device(name), daemon=True,
+                             name="voice-retry-mic").start()
+        self._oops_for = ""
+        self.oops.hide()   # back if it still can't (the next poll)
 
     def rescan_modules(self, found: list | None = None, ai_voices: list | None = None):
         """`found` / `ai_voices`: already read from disk by _rescan_in_background."""
@@ -2910,6 +827,7 @@ class VoicePanel(QWidget):
         self.chain.configure(self.fx.spec())
         self.speech.set_modules(self.modules)
         self.ai.set_modules(self.modules, ai_voices)
+        self._ai_follow_offline()
         self.addons.show_modules(self.modules)
 
     def _rescan_in_background(self):
@@ -2929,11 +847,23 @@ class VoicePanel(QWidget):
                                            and not m.error), None))
             except Exception:  # noqa: BLE001 - scanned again on the UI thread instead
                 found = voices = None
-            try:
-                self._scanned.emit(found, voices)
-            except RuntimeError:   # the tab was closed meanwhile
-                pass
+            busy.emit(self._scanned, found, voices)
         threading.Thread(target=work, daemon=True, name="addon-scan").start()
+
+    def _ai_follow_offline(self):
+        """Offline mode: the AI voices tab only while they're ready to use (getting
+        or installing them goes online)."""
+        shown = not net.offline() or self.ai.ready()
+        self._tabs["ai"].setVisible(shown)
+        if not shown and self._tab == "ai":
+            self.show_tab("fx")
+        self._ai_card.setVisible(shown and self._tab == "ai")
+
+    def _ai_net_changed(self):
+        if not self.ai._installing:   # (its buttons come back when that's done)
+            self.ai._refresh()
+        self._ai_follow_offline()
+        self.addons.show_modules(self.modules)   # its lines name downloads
 
     def _apply_scan(self, found, voices):
         self._scanning = False
@@ -2947,7 +877,8 @@ class VoicePanel(QWidget):
         """Closing the app, or the tab switched off in Settings > Tabs. A download or
         install still running finishes quietly (busy.emit) or, a translation, stops."""
         self._meter_timer.stop()
-        self.speech._dl_cancel = True
+        self.speech.installs._dl_cancel = True
         self.ai.shutdown()
         self.controller.shutdown()
+        self.backdrop.close()
         self.engine.voice_chain = None

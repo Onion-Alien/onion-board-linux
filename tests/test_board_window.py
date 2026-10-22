@@ -2,7 +2,7 @@
 categories, undo after Remove, export / import, the trim control, the tray."""
 from pathlib import Path
 
-from conftest import process_events
+from conftest import process_events, said, unsay
 from soundboard import backup
 from soundboard.ui.dialogs import EditDialog
 import pytest
@@ -19,38 +19,41 @@ def _visible(w):
 
 
 def test_categories_filter_the_pads_and_the_overlay(window):
-    assert window.new_category(name="Memes") == "Memes"
+    assert window.catctl.new_category(name="Memes") == "Memes"
     assert window.cfg.category == "Memes" and _visible(window) == []   # new, empty page
-    window.toggle_tag("s1", "Memes")
+    window.catctl.toggle_tag("s1", "Memes")
     assert _visible(window) == ["s1"] and window.overlay.sounds()[0].id == "s1"
-    window.set_category("")
+    window.catctl.set_category("")
     assert _visible(window) == ["s0", "s1"] and len(window.overlay.sounds()) == 2
     window.search.setText("mem")                   # the search box finds categories too
     assert _visible(window) == ["s1"]
     window.search.setText("")
     # the overlay's category key walks All -> Memes -> All, and the tab follows
     window.overlay.next_category()
-    assert window.cfg.category == "Memes" and window.cat_tabs.currentIndex() == 1
+    assert window.cfg.category == "Memes" and window.catctl.cat_tabs.currentIndex() == 1
     window.overlay.next_category()
-    assert window.cfg.category == "" and window.cat_tabs.currentIndex() == 0
+    assert window.cfg.category == "" and window.catctl.cat_tabs.currentIndex() == 0
 
 
 def test_web_results_put_a_back_button_in_place_of_the_category_tabs(window, monkeypatch):
     """The category tabs pick pads, so they step aside while web results take the
     pads' place; the results' own back button brings both back. The new-category
     button is a "+" right after the last tab, not across the window."""
-    window.new_category(name="Memes")
+    window.catctl.new_category(name="Memes")
     window.tabs.setCurrentWidget(window.sounds_page)
     window.show()
-    assert window.btn_cat_add.text() == "" and window.btn_cat_add.toolTip()
-    assert window.btn_cat_add.x() < window.cat_tabs.geometry().right() + 40
+    cat = window.catctl
+    assert cat.btn_cat_add.text() == "" and cat.btn_cat_add.toolTip()
+    assert cat.btn_cat_add.x() < cat.cat_tabs.geometry().right() + 40
+    last = cat.cat_tabs.tabRect(cat.cat_tabs.count() - 1)
+    assert cat.btn_cat_add.x() - (cat.cat_tabs.x() + last.right()) < 16   # no gap
     monkeypatch.setattr(window.ytresults, "available", lambda: True)
     monkeypatch.setattr(window.ytresults, "search", lambda q: window.ytresults.show() or True)
     window.search.setText("test tone")
-    window.search_youtube()
-    assert not window._cat_row.isVisibleTo(window) and window.ytresults.isVisibleTo(window)
+    window.searchctl.search_youtube()
+    assert not window.catctl._cat_row.isVisibleTo(window) and window.ytresults.isVisibleTo(window)
     window.ytresults.btn_back.click()
-    assert window._cat_row.isVisibleTo(window) and window._pads_scroll.isVisibleTo(window)
+    assert window.catctl._cat_row.isVisibleTo(window) and window._pads_scroll.isVisibleTo(window)
     assert window.ytresults.isHidden()
 
 
@@ -71,11 +74,11 @@ def test_my_sounds_shows_all_the_pads_not_the_ones_matching_the_web_search(
         return True
     monkeypatch.setattr(window.ytresults, "search", search)
     window.search.setText("cat meow")
-    window.search_youtube()
+    window.searchctl.search_youtube()
     window.ytresults.btn_back.click()
     assert window.search.text() == "" and shown() == everything
     window.search.setText("cat meow")
-    window.search_youtube()
+    window.searchctl.search_youtube()
     window.search.setText("boom")            # typed something else since: it stays
     window.ytresults.btn_back.click()
     assert window.search.text() == "boom"
@@ -84,23 +87,62 @@ def test_my_sounds_shows_all_the_pads_not_the_ones_matching_the_web_search(
 def test_rename_and_delete_category_keep_the_sounds(window, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
-    window.new_category("s0", name="Game")
+    window.catctl.new_category("s0", name="Game")
     assert window.meta("s0").tags == ["Game"] and window.cfg.category == ""
-    window.set_category("Game")
-    window.rename_category("Game", "Game 1")
+    window.catctl.set_category("Game")
+    window.catctl.rename_category("Game", "Game 1")
     assert window.meta("s0").tags == ["Game 1"] and window.cfg.category == "Game 1"
-    assert window.cat_tabs.tabText(1) == "Game 1"
-    window.delete_category("Game 1")
+    assert window.catctl.cat_tabs.tabText(1) == "Game 1"
+    window.catctl.delete_category("Game 1")
     assert window.cfg.categories == [] and window.meta("s0").tags == []
     assert window.cfg.category == "" and len(window.cfg.sounds) == 2
 
 
+def test_a_deleted_category_comes_back_with_undo(window, monkeypatch):
+    """Deleting a category said nothing and had no way back: its toast's Undo brings
+    it back in its place, with its sounds, colour and hotkey."""
+    from PySide6.QtWidgets import QMessageBox
+    from soundboard.ui import toast
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    window.catctl.new_category("s0", name="Memes")
+    window.catctl.new_category("s1", name="Quotes")
+    window.cfg.category_colors["Memes"] = "#ff0000"
+    window.cfg.category_hotkeys["Memes"] = "ctrl+alt+9"
+    window.catctl.delete_category("Memes")
+    assert window.cfg.categories == ["Quotes"] and window.meta("s0").tags == []
+    card = [t for t in toast.shown(window) if t.key == "category-deleted"]
+    assert card and "Memes" in card[0].text()
+    card[0].card.action.click()
+    assert window.cfg.categories == ["Memes", "Quotes"]
+    assert window.meta("s0").tags == ["Memes"]
+    assert window.cfg.category_colors["Memes"] == "#ff0000"
+    assert window.cfg.category_hotkeys["Memes"] == "ctrl+alt+9"
+
+
+def test_a_sound_played_while_muted_says_only_you_hear_it(window, qapp, monkeypatch):
+    """Live off: a hotkey or the control API played into your headphones only, with
+    nothing saying why nobody else heard it. Once per mute."""
+    _loaded(window, qapp)
+    monkeypatch.setattr(window.routectl, "_main_name", lambda: "CABLE Input")
+    monkeypatch.setattr(window.engine, "play", lambda *a, **k: object())
+    window.cfg.route = "device"
+    window.set_sending(False)
+    window.playctl.play("s0")
+    assert "only you hear" in said(window)
+    unsay(window)
+    window.playctl.play("s1")
+    assert "only you hear" not in said(window)   # once per mute
+    window.set_sending(True)
+    window.playctl.play("s0")
+    assert "only you hear" not in said(window)
+
+
 def test_new_sounds_land_in_the_category_on_show(window):
     from soundboard.library import SoundMeta
-    window.new_category(name="Clips")
+    window.catctl.new_category(name="Clips")
     m = SoundMeta(id="n1", name="new", file="x.wav")
-    window._pending_imports = 1
-    window.on_imported(m, None, "")
+    window.impctl._pending_imports = 1
+    window.impctl.on_imported(m, None, "")
     assert m.tags == ["Clips"] and "n1" in _visible(window)
 
 
@@ -108,52 +150,76 @@ def _loaded(window, qapp):
     assert process_events(qapp, lambda: all(m.id in window.audio for m in window.cfg.sounds))
 
 
+def _undo_card(w):
+    from soundboard.ui import toast
+    return [t for t in toast.shown(w) if t.key == "undo-sounds"]
+
+
 def test_remove_can_be_undone_then_goes_for_good(window, qapp):
     _loaded(window, qapp)
     m1 = window.meta("s1")
     data = window.audio["s1"]
-    window.remove_sound("s1")
-    assert window.meta("s1") is None and (not window.undo_bar.isHidden())
+    window.rmctl.remove_sound("s1")
+    assert window.meta("s1") is None and _undo_card(window)
     assert Path(m1.file).exists()                  # nothing deleted yet
-    window.undo_remove()
+    window.rmctl.undo_remove()
     assert [m.id for m in window.cfg.sounds] == ["s0", "s1"]
-    assert window.audio["s1"] is data and not (not window.undo_bar.isHidden())
-    window.remove_sound("s0")
-    window.remove_sound("s1")                      # the first removal is final now
-    assert len(window._removed) == 1 and window.cfg.sounds == []
-    window._finish_removals()
-    assert window._removed == [] and not (not window.undo_bar.isHidden())
+    assert window.audio["s1"] is data and not _undo_card(window)
+    window.rmctl.remove_sound("s0")
+    window.rmctl.remove_sound("s1")                      # the first removal is final now
+    assert len(window.rmctl._removed) == 1 and window.cfg.sounds == []
+    window.rmctl._finish_removals()
+    assert window.rmctl._removed == [] and not _undo_card(window)
 
 
 def test_remove_is_finished_on_close(window):
-    window.remove_sound("s0")
+    window.rmctl.remove_sound("s0")
     window.close()
-    assert window._removed == []
+    assert window.rmctl._removed == []
 
 
 def test_export_then_import_through_the_window(window, qapp, tmp_path):
     _loaded(window, qapp)   # loading fills in the fingerprints the import compares
     out = tmp_path / "pack.zip"
-    window._export(str(out), list(window.cfg.sounds), with_settings=False)
-    assert process_events(qapp, lambda: "Exported" in window.status.text())
+    window.impctl._export(str(out), list(window.cfg.sounds), with_settings=False)
+    assert process_events(qapp, lambda: "Exported" in said(window))
     assert len(backup.read(out).sounds) == 2
-    window.import_package(str(out))                # all already here: nothing added
-    assert process_events(qapp, lambda: "Imported" in window.status.text())
-    assert "2 already" in window.status.text() and len(window.cfg.sounds) == 2
+    window.impctl.import_package(str(out))                # all already here: nothing added
+    assert process_events(qapp, lambda: "Imported" in said(window))
+    assert "2 already" in said(window) and len(window.cfg.sounds) == 2
     for sid in ("s0", "s1"):
-        window.remove_sound(sid)
-    window._finish_removals()
-    window.status.setText("")
-    window.import_package(str(out))
-    assert process_events(qapp, lambda: "Imported" in window.status.text())
+        window.rmctl.remove_sound(sid)
+    window.rmctl._finish_removals()
+    unsay(window)
+    window.impctl.import_package(str(out))
+    assert process_events(qapp, lambda: "Imported" in said(window))
     assert [m.name for m in window.cfg.sounds] == ["Boom", "Airhorn"]
     _loaded(window, qapp)
 
 
-def test_zip_files_go_to_the_importer(window, monkeypatch, tmp_path):
+def test_export_leaves_out_an_unreadable_sound_and_says_so(window, qapp, tmp_path,
+                                                          monkeypatch):
+    import builtins
+    real_open, locked = builtins.open, window.cfg.sounds[0].file
+
+    def fake_open(file, *a, **kw):   # held open by another program
+        if str(file) == locked:
+            raise PermissionError(13, "The process cannot access the file", locked)
+        return real_open(file, *a, **kw)
+    monkeypatch.setattr(builtins, "open", fake_open)
+    out = tmp_path / "pack.zip"
+    window.impctl._export(str(out), list(window.cfg.sounds), with_settings=False)
+    assert process_events(qapp, lambda: "Exported" in said(window))
+    assert "Exported 1 sound" in said(window)
+    assert "1 sound couldn't be read and was left out" in said(window)
+    assert len(backup.read(out).sounds) == 1
+
+
+def test_zip_files_go_to_the_importer(window, qapp, monkeypatch, tmp_path):
     got = []
-    monkeypatch.setattr(window, "import_package", got.append)
-    window.import_files([str(tmp_path / "board.zip")])
+    monkeypatch.setattr(window.impctl, "import_package", got.append)
+    window.impctl.import_files([str(tmp_path / "board.zip")])   # looked into on a worker
+    assert process_events(qapp, lambda: got)
     assert got == [str(tmp_path / "board.zip")]
 
 
@@ -176,12 +242,12 @@ def test_a_zip_of_sounds_imports_like_dropped_files(window, qapp, tmp_path):
         f.writestr("readme.txt", "hi")
     loose = tmp_path / "Oof.wav"
     loose.write_bytes(_wav_bytes(tmp_path, 700))
-    window.import_files([str(z), str(loose)])     # a multi-select: a zip and a file
-    assert process_events(qapp, lambda: not window._pending_imports
+    window.impctl.import_files([str(z), str(loose)])     # a multi-select: a zip and a file
+    assert process_events(qapp, lambda: not window.impctl._pending_imports
                           and len(window.cfg.sounds) == 5)
     assert [m.name for m in window.cfg.sounds[2:]] == ["Oof", "Bruh", "Vine boom"]
     assert all(Path(m.file).is_file() and m.duration > 0 for m in window.cfg.sounds[2:])
-    assert not window._import_errors
+    assert not window.impctl._import_errors
 
 
 def test_dropped_folders_open_up_into_sounds_and_zips(tmp_path):
@@ -204,6 +270,40 @@ def test_effects_tab_has_the_trim(window):
     d.effects.preset.setCurrentText("Nightcore")   # a preset keeps the trim
     assert d.effects.fx()["start"] == 0.02 and d.effects.preset.currentText() == "Nightcore"
     d.reject()
+
+
+def test_a_maximised_window_stays_maximised(window, qapp):
+    """Maximised, it opens maximised next time, and comes back from minimised (the
+    taskbar, the tray) maximised: it used to come back as a normal window both times."""
+    from PySide6.QtCore import QEvent
+    from soundboard.library import Config
+    from soundboard.ui import mainwindow
+    window.show()
+    window.showMaximized()
+    qapp.processEvents()
+    assert window.cfg.window_maximized
+    window.showMinimized()
+    qapp.processEvents()
+    assert window.cfg.window_maximized   # minimised remembers what it was
+    window.show_from_tray()
+    qapp.processEvents()
+    assert window.isMaximized()
+    window.cfg.save()
+    assert Config.load().window_maximized
+    again = mainwindow.MainWindow()   # the next start
+    try:
+        again.soundctl._load_thread.join(15)
+        again.show()
+        qapp.processEvents()
+        assert again.isMaximized()
+    finally:
+        again.close()
+        again.soundctl._load_thread.join(15)
+        again.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    window.showNormal()
+    qapp.processEvents()
+    assert not window.cfg.window_maximized
 
 
 def test_without_a_tray_close_quits_and_never_starts_hidden(window):
@@ -230,8 +330,44 @@ def test_the_tray_menu_offers_the_discord_and_feedback(window, monkeypatch):
         assert texts[-3:] == ["Join the Discord", "Send feedback", "Quit"]
         next(a for a in acts if a.text() == "Join the Discord").trigger()
         next(a for a in acts if a.text() == "Send feedback").trigger()
-        assert opened == [feedback.DISCORD_URL, feedback.feedback_url(__version__)]
+        # Send feedback asks "What would you improve?" first; its form opens from there
+        box = window.aboutctl.feedback_box
+        assert box.isVisible() and opened == [feedback.DISCORD_URL]
+        box.boxes["sounds"].setChecked(True)
+        box.send()
+        box.form_btn.click()
+        assert opened == [feedback.DISCORD_URL,
+                          feedback.feedback_url(__version__, improve=["sounds"])]
     finally:
         window.tray.hide()
         window.tray = old
         QApplication.instance().setQuitOnLastWindowClosed(quits)
+
+
+def test_a_sound_on_the_undo_bar_isnt_taken_back_in_as_a_loose_file(window, qapp):
+    """Its file is still in the sounds folder while Undo is up: the folder scan
+    (set off by anything changing that folder, e.g. Recently deleted bringing one
+    back) imported it again as a new sound, without its hotkey, and the bin's entry
+    for it then pointed at a file that was gone."""
+    import numpy as np
+    import soundfile as sf
+
+    from soundboard import library
+    from soundboard.library import SR
+    _loaded(window, qapp)
+    m = window.meta("s1")
+    library.SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
+    plain = library.SOUNDS_DIR / "Airhorn.wav"   # a plain name: an older or hand-put one
+    t = np.arange(SR // 10) / SR   # its own sound: not a twin of Boom's
+    sf.write(plain, np.stack([np.sin(2 * np.pi * 660 * t)] * 2, 1) * 0.3, SR)
+    m.file, m.hotkey = str(plain), "ctrl+alt+2"
+    window.rmctl.remove_sound("s1")
+    for _ in range(3):   # two looks at the same size = "done copying in"
+        window.impctl._loose_timer.stop()
+        window.impctl._take_loose()
+    # an import runs on a thread: give one the time to land
+    assert not process_events(qapp, lambda: len(window.cfg.sounds) > 1, timeout=3)
+    assert [s.name for s in window.cfg.sounds] == ["Boom"]
+    window.rmctl.undo_remove()
+    assert [(s.name, s.hotkey) for s in window.cfg.sounds] == [("Boom", ""),
+                                                               ("Airhorn", "ctrl+alt+2")]

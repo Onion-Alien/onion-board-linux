@@ -6,18 +6,28 @@ Python process in the path of *every* keypress on the PC. When Python is busy
 and keys can appear stuck (a held W in a game kept "moving" for ~10 s).
 
 RegisterHotKey is different: Windows only notifies us when one of *our* combos
-is pressed, and never waits on us, so we can't lag or block anyone's input.
+is pressed, and never waits on us, so we can't lag or block anyone's input. But it
+takes the key: a game never sees a W that plays a sound.
+
+So by default (`Hotkeys.share`) keys are read from Windows' raw input instead: a copy
+of every key press is posted to our thread after the fact, so the game still gets the
+key and, as with RegisterHotKey, nobody ever waits on us. Keys that must not reach the
+game (the overlay's number keys while it's open) are still taken with RegisterHotKey.
 """
 from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import html
 import logging
+import os
 import threading
 
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QGuiApplication
 
 from soundboard import midi
+from soundboard.i18n import _
 from soundboard.linux import WIN, win_dll
 
 log = logging.getLogger(__name__)
@@ -27,6 +37,7 @@ kernel32 = win_dll("kernel32", use_last_error=True)
 
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 WM_HOTKEY, WM_APP, WM_TIMER = 0x0312, 0x8000, 0x0113
+WM_INPUT = 0x00FF
 HELD_POLL_MS = 25     # while a hotkey is held: how often we look for it being let go
 MODS = {"ctrl": MOD_CONTROL, "alt": MOD_ALT, "shift": MOD_SHIFT, "windows": MOD_WIN}
 MOD_ALIASES = {"control": "ctrl", "win": "windows", "left windows": "windows",
@@ -62,6 +73,16 @@ NAME[0x6B] = "add"   # "num +" would clash with the "+" between keys in a combo
 MODIFIER_VKS = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}
 
 
+def reserved(combo: str) -> bool:
+    """F12 on its own: Windows keeps it for debuggers, so RegisterHotKey always says
+    another program has it, even with nothing else running. Such a key is watched
+    instead (`Hotkeys`: a key-state check every POLL_MS, still no hook)."""
+    return parse(combo) == (0, 0x7B)
+
+
+POLL_MS = 20   # how often a watched (reserved) key is checked while one is set
+
+
 def parse(combo: str) -> tuple[int, int] | None:
     """'ctrl+alt+s' -> (modifier flags, vk). None if it can't be parsed."""
     mods, vk = 0, None
@@ -90,11 +111,193 @@ def parse(combo: str) -> tuple[int, int] | None:
     return (mods, vk) if vk is not None else None
 
 
+MAX_COMBO = 80   # "ctrl+alt+shift+windows+play/pause media" is 39; a MIDI pad's name fits too
+MOUSE_VKS = {0x01, 0x02, 0x04, 0x05, 0x06}
+
+
+def _split(combo: str) -> list[str]:
+    """'ctrl+alt+s' -> ['ctrl', 'alt', 's'], as parse() reads it ('ctrl++' = ctrl and +)."""
+    parts = [p.strip() for p in combo.lower().replace("num +", "add").split("+")]
+    if len(parts) >= 2 and parts[-1] == "" and parts[-2] == "":
+        parts = parts[:-2] + ["+"]
+    return parts
+
+
+def check(combo: str) -> tuple[str, str]:
+    """Can `combo` ever fire? (the combo as saved, "") if so, else ("", why) with the
+    reason in plain words (HTML-escaped, for a toast). One key plus any of Ctrl, Alt,
+    Shift and Windows, each once; or a MIDI pad. Everywhere a hotkey is set goes
+    through this, so text no keyboard can send is never saved and shown as working."""
+    combo = combo if isinstance(combo, str) else ""
+    if midi.is_midi(combo):
+        if len(combo) <= MAX_COMBO and midi.parse(combo) is not None:
+            return combo, ""
+        return "", _("That MIDI pad can't be read: hit the pad again to set it.")
+    if not combo.strip():
+        return "", _("A hotkey needs a key, like F1 or Ctrl+1.")
+    if len(combo) > MAX_COMBO:
+        return "", _("That's too long for a hotkey: one key, plus Ctrl, Alt, Shift or "
+                     "Windows if you like.")
+    mods, keys = [], []
+    for p in _split(combo):
+        if not p:
+            return "", _("A hotkey needs a key, like F1 or Ctrl+1.")
+        name = MOD_ALIASES.get(p, p)
+        if name in MODS:
+            if name in mods:
+                return "", _("{mod} is in that hotkey twice: use it once, like {mod}+1.",
+                             mod=name.title())
+            mods.append(name)
+            continue
+        name = ALIASES.get(name, name)
+        vk = VK.get(name)
+        if vk is None and name.startswith("vk") and len(name) <= 4:
+            try:
+                vk = int(name[2:], 16)
+            except ValueError:
+                vk = None
+            if vk is not None and (not 0 < vk < 0xFF or vk in MODIFIER_VKS or vk in MOUSE_VKS):
+                vk = None
+        if vk is None:
+            key = p if len(p) <= 20 else p[:20] + "…"
+            return "", _("“{key}” isn't a key on a keyboard, so that hotkey could never be "
+                         "pressed.", key=html.escape(key))
+        keys.append(p)
+    if not keys:
+        return "", _("{mod} alone can't be a hotkey: add a key, like {mod}+1.",
+                     mod="+".join(m.title() for m in mods))
+    if len(keys) > 1:
+        return "", _("A hotkey has one key, plus Ctrl, Alt, Shift or Windows if you like: "
+                     "this one has {keys}.",
+                     keys=html.escape(" + ".join(k.upper() if len(k) == 1 else k.title()
+                                                 for k in keys)))
+    parsed = parse(combo)
+    if parsed is None:   # can't happen after the checks above, but never save one
+        return "", _("A hotkey needs a key, like F1 or Ctrl+1.")
+    if windows_only(*parsed):
+        return "", _("Windows keeps {key} for itself and never passes it to an app, so "
+                     "that hotkey could never play: pick another key.",
+                     key=html.escape(_title(combo_name(*parsed))))
+    return combo_name(*parsed), ""
+
+
+def windows_only(mods: int, vk: int) -> bool:
+    """Win+L (lock) and Ctrl+Alt+Del (the security screen): Windows acts on them itself
+    and no app ever gets them, whatever RegisterHotKey says."""
+    if vk == 0x4C and mods == MOD_WIN:
+        return True
+    return vk == 0x2E and bool(mods & MOD_CONTROL) and bool(mods & MOD_ALT)
+
+
+# keys every app already uses: they fire as our hotkey, but then they stop doing their own
+# job (copy, paste, switching windows...) in every other app while the board runs
+EVERYDAY = {(MOD_CONTROL, 0x43), (MOD_CONTROL, 0x56), (MOD_CONTROL, 0x58),
+            (MOD_CONTROL, 0x5A), (MOD_CONTROL, 0x59), (MOD_CONTROL, 0x41), (MOD_CONTROL, 0x53),
+            (MOD_ALT, 0x09), (MOD_ALT, 0x73), (MOD_WIN, 0x44)}
+
+
+def everyday(combo: str) -> bool:
+    """Is `combo` a key other apps already use (Ctrl+C, Alt+Tab, Win+D...)?"""
+    return not midi.is_midi(combo) and parse(combo) in EVERYDAY
+
+
+def _title(name: str) -> str:
+    """'ctrl+alt+delete' -> 'Ctrl+Alt+Delete' (settings.pretty_key, without its import)."""
+    return "+".join(p.upper() if len(p) == 1 else p.title() for p in _split(name))
+
+
 def combo_name(mods: int, vk: int) -> str:
     parts = [n for n, f in (("ctrl", MOD_CONTROL), ("alt", MOD_ALT), ("shift", MOD_SHIFT),
                             ("windows", MOD_WIN)) if mods & f]
     parts.append(NAME.get(vk, f"vk{vk:02x}"))
     return "+".join(parts)
+
+
+def is_typing_key(vk: int) -> bool:
+    """Letters, digits, punctuation, Space, Enter, Tab, Backspace, arrows: keys people
+    type with. F-keys, the numpad, Insert/Home/…, media keys are fine bare."""
+    return (0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A or 0xBA <= vk <= 0xC0
+            or 0xDB <= vk <= 0xDF or 0x25 <= vk <= 0x28
+            or vk in (0x08, 0x09, 0x0D, 0x20, 0xE2))   # 0xE2: the extra key of ISO keyboards
+
+
+# ---------------------------------------------------------------- raw input (shared keys)
+
+RIM_TYPEKEYBOARD, RID_INPUT = 1, 0x10000003
+RIDEV_REMOVE, RIDEV_INPUTSINK = 0x1, 0x100
+RI_KEY_BREAK, RI_KEY_E0 = 0x1, 0x2
+HWND_MESSAGE = -3
+# the numpad's keys by scan code (no E0 prefix): with Num Lock on they're the digits
+NUMPAD_SCANS = {0x52: 0x60, 0x4F: 0x61, 0x50: 0x62, 0x51: 0x63, 0x4B: 0x64, 0x4C: 0x65,
+                0x4D: 0x66, 0x47: 0x67, 0x48: 0x68, 0x49: 0x69, 0x53: 0x6E}
+
+
+class _RAWINPUTDEVICE(ctypes.Structure):
+    _fields_ = [("usUsagePage", wt.USHORT), ("usUsage", wt.USHORT), ("dwFlags", wt.DWORD),
+                ("hwndTarget", wt.HWND)]
+
+
+class _RAWINPUTHEADER(ctypes.Structure):
+    _fields_ = [("dwType", wt.DWORD), ("dwSize", wt.DWORD), ("hDevice", wt.HANDLE),
+                ("wParam", wt.WPARAM)]
+
+
+class _RAWKEYBOARD(ctypes.Structure):
+    _fields_ = [("MakeCode", wt.USHORT), ("Flags", wt.USHORT), ("Reserved", wt.USHORT),
+                ("VKey", wt.USHORT), ("Message", wt.UINT), ("ExtraInformation", wt.ULONG)]
+
+
+class _RAWINPUT(ctypes.Structure):
+    _fields_ = [("header", _RAWINPUTHEADER), ("keyboard", _RAWKEYBOARD)]
+
+
+user32.RegisterRawInputDevices.argtypes = (ctypes.POINTER(_RAWINPUTDEVICE), wt.UINT, wt.UINT)
+user32.RegisterRawInputDevices.restype = wt.BOOL
+user32.GetRawInputData.argtypes = (wt.HANDLE, wt.UINT, ctypes.c_void_p,
+                                   ctypes.POINTER(wt.UINT), wt.UINT)
+user32.GetRawInputData.restype = wt.UINT
+user32.CreateWindowExW.argtypes = (wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND,
+                                   wt.HMENU, wt.HINSTANCE, wt.LPVOID)
+user32.CreateWindowExW.restype = wt.HWND
+user32.DestroyWindow.argtypes = (wt.HWND,)
+user32.DefWindowProcW.argtypes = (wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+user32.DefWindowProcW.restype = ctypes.c_ssize_t
+user32.GetWindowThreadProcessId.argtypes = (wt.HWND, ctypes.POINTER(wt.DWORD))
+user32.GetKeyState.argtypes = (ctypes.c_int,)
+user32.GetKeyState.restype = ctypes.c_short
+
+
+def raw_vk(vkey: int, scan: int, flags: int, numlock: bool) -> int:
+    """A raw key press's key, named the way RegisterHotKey names it: with Num Lock on,
+    the numpad's keys are its digits (Num 1, not End)."""
+    if (numlock and not flags & RI_KEY_E0 and scan in NUMPAD_SCANS
+            and not 0x60 <= vkey <= 0x6F):
+        return NUMPAD_SCANS[scan]
+    return vkey
+
+
+def held_mods() -> int:
+    """The modifier flags (MOD_*) held down right now."""
+    return ((MOD_CONTROL if is_down(0x11) else 0) | (MOD_ALT if is_down(0x12) else 0)
+            | (MOD_SHIFT if is_down(0x10) else 0)
+            | (MOD_WIN if is_down(0x5B) or is_down(0x5C) else 0))
+
+
+def own_window_in_front() -> bool:
+    """Is one of this app's windows the one in front (where keys type)?"""
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+    return pid.value == os.getpid()
+
+
+def takes_text(obj) -> bool:
+    """Is this focused widget a text box keys type into (search, rename, a number box)?
+    A read-only one, a button or a pad isn't."""
+    from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit
+    if isinstance(obj, (QLineEdit, QTextEdit, QPlainTextEdit)):
+        return not obj.isReadOnly()
+    return isinstance(obj, QAbstractSpinBox) and not obj.isReadOnly()
 
 
 user32.SetTimer.argtypes = (wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p)
@@ -111,6 +314,9 @@ class Hotkeys(QObject):
     """RegisterHotKey on a private thread; emits `fired(action)` on the Qt thread, and
     `released(action)` when that key (or MIDI pad) is let go again, for hold-to-play.
 
+    With `share` on (set it before `register`), keys are read from raw input instead,
+    so the game in front still gets them; the combos in `grab` are always taken.
+
     Combos starting `midi:` are MIDI pads (soundboard.midi), handled by `self.midi`.
 
     `failed_changed(list)` is emitted (on the Qt thread) after every `register`
@@ -126,13 +332,22 @@ class Hotkeys(QObject):
         self._midi_map: dict[str, str] = {}
         self.midi.pressed.connect(self._midi_pressed)
         self.midi.released.connect(self._midi_released)
-        self._pending: dict[str, str] | None = None
+        self._pending: tuple[dict[str, str], bool, set[str]] | None = None
+        self.share = False               # the game gets the keys too (see the module doc)
+        self.grab: set[str] = set()      # ...except these, kept from it (the overlay's)
+        self.text_focus = False          # a text box in the board has the cursor
+        app = QGuiApplication.instance()
+        if isinstance(app, QGuiApplication):
+            app.focusObjectChanged.connect(self._focus_changed)
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._tid = 0
         threading.Thread(target=self._loop, daemon=True, name="hotkeys").start()
         if not self._ready.wait(2):
             log.error("hotkey thread didn't start; global hotkeys won't work this session")
+
+    def _focus_changed(self, obj):
+        self.text_focus = takes_text(obj)   # read on the hotkey thread: a plain bool
 
     @property
     def alive(self) -> bool:
@@ -143,7 +358,8 @@ class Hotkeys(QObject):
         self._midi_map = {c: a for c, a in mapping.items() if midi.is_midi(c)}
         self.midi.want({p[2] for p in map(midi.parse, self._midi_map) if p})
         with self._lock:
-            self._pending = {c: a for c, a in mapping.items() if not midi.is_midi(c)}
+            self._pending = ({c: a for c, a in mapping.items() if not midi.is_midi(c)},
+                             bool(self.share), set(self.grab))
         if not self._tid or not user32.PostThreadMessageW(self._tid, WM_APP, 0, 0):
             log.error("can't reach the hotkey thread (error %d)", ctypes.get_last_error())
 
@@ -169,6 +385,13 @@ class Hotkeys(QObject):
         actions: dict[int, tuple[str, int]] = {}   # hotkey id -> (action, vk)
         self._held: dict[int, str] = {}            # vk -> action, until let go
         self._timer = 0
+        self._watched: dict[int, str] = {}         # reserved vk -> action (see reserved)
+        self._watch_seen: set[int] = set()         # watched keys down at the last check
+        self._watch_down: set[int] = set()         # ... of those, the ones that fired
+        self._watch_timer = 0
+        self._shared: dict[tuple[int, int], str] = {}   # (mods, vk) -> action, raw input
+        self._raw_hwnd = 0                         # the raw input's message-only window
+        self._raw_on = False
         try:
             self._tid = kernel32.GetCurrentThreadId()
             msg = _MSG()
@@ -187,9 +410,73 @@ class Hotkeys(QObject):
             self._ready.set()        # never leave __init__ waiting on a thread that died
             for hid in actions:
                 user32.UnregisterHotKey(None, hid)
+            try:
+                self._set_raw(False)
+                if self._raw_hwnd:
+                    user32.DestroyWindow(self._raw_hwnd)
+            except OSError:
+                pass
+
+    def _set_raw(self, on: bool) -> bool:
+        """Start (or stop) getting a copy of every key press. False if Windows says no."""
+        if on == self._raw_on:
+            return True
+        try:
+            if on and not self._raw_hwnd:
+                self._raw_hwnd = user32.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0,
+                                                        HWND_MESSAGE, None, None, None) or 0
+                if not self._raw_hwnd:
+                    raise OSError(f"CreateWindowEx: error {ctypes.get_last_error()}")
+            dev = _RAWINPUTDEVICE(1, 6, RIDEV_INPUTSINK if on else RIDEV_REMOVE,
+                                  self._raw_hwnd if on else None)
+            if not user32.RegisterRawInputDevices(ctypes.byref(dev), 1, ctypes.sizeof(dev)):
+                raise OSError(f"RegisterRawInputDevices: error {ctypes.get_last_error()}")
+        except OSError as e:
+            log.warning("can't read keys without taking them (%s): hotkeys take them", e)
+            return False
+        self._raw_on = on
+        return True
+
+    def _on_raw(self, handle: int):
+        """A WM_INPUT: one key going down or up somewhere on the PC."""
+        size = wt.UINT(ctypes.sizeof(_RAWINPUT) + 16)
+        buf = ctypes.create_string_buffer(size.value)
+        got = user32.GetRawInputData(handle, RID_INPUT, buf, ctypes.byref(size),
+                                     ctypes.sizeof(_RAWINPUTHEADER))
+        if got == 0xFFFFFFFF or got < ctypes.sizeof(_RAWINPUT):
+            return
+        ri = _RAWINPUT.from_buffer_copy(buf.raw[:ctypes.sizeof(_RAWINPUT)])
+        if ri.header.dwType != RIM_TYPEKEYBOARD:
+            return
+        kb = ri.keyboard
+        if kb.Flags & RI_KEY_BREAK:
+            return   # let go: the held-key timer sees that, as for RegisterHotKey's keys
+        self._key_down(raw_vk(kb.VKey, kb.MakeCode, kb.Flags,
+                              bool(user32.GetKeyState(0x90) & 1)))
+
+    def _key_down(self, vk: int):
+        """A key went down (a held key repeats: once only). Fire its shared hotkey."""
+        if vk in MODIFIER_VKS or vk in self._held or not 0 < vk < 0xFF:
+            return
+        mods = held_mods()
+        act = self._shared.get((mods, vk))
+        if act is None:
+            return
+        # typing in one of the board's text boxes (search, rename): a bare letter types,
+        # it doesn't play. Anywhere else in the board (a pad, a tab) it plays
+        if (is_typing_key(vk) and not mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)
+                and self.text_focus and own_window_in_front()):
+            return
+        self.fired.emit(act)
+        self._held[vk] = act
+        if not self._timer:
+            self._timer = user32.SetTimer(None, 0, HELD_POLL_MS, None)
 
     def _handle(self, msg, actions: dict[int, tuple[str, int]]):
-        if msg.message == WM_HOTKEY:
+        if msg.message == WM_INPUT:
+            self._on_raw(msg.lParam)
+            user32.DefWindowProcW(msg.hwnd, msg.message, msg.wParam, msg.lParam)   # cleans up
+        elif msg.message == WM_HOTKEY:
             hit = actions.get(msg.wParam)
             if hit:
                 act, vk = hit
@@ -198,6 +485,8 @@ class Hotkeys(QObject):
                 self._held[vk] = act
                 if not self._timer:
                     self._timer = user32.SetTimer(None, 0, HELD_POLL_MS, None)
+        elif msg.message == WM_TIMER and self._watch_timer and msg.wParam == self._watch_timer:
+            self._poll_watched()
         elif msg.message == WM_TIMER:
             for vk, act in list(self._held.items()):
                 if not is_down(vk):
@@ -208,12 +497,24 @@ class Hotkeys(QObject):
                 self._timer = 0
         elif msg.message == WM_APP:
             with self._lock:
-                mapping, self._pending = self._pending, None
-            if mapping is None:
+                pending, self._pending = self._pending, None
+            if pending is None:
                 return
+            mapping, share, grab = pending
             for hid in actions:
                 user32.UnregisterHotKey(None, hid)
             actions.clear()
+            for vk in self._watch_down:   # a watched key held through the change
+                if vk in self._watched:
+                    self.released.emit(self._watched[vk])
+            self._watched.clear()
+            self._watch_down.clear()
+            self._watch_seen.clear()
+            self._shared.clear()
+            shared = {c for c in mapping if share and c and c not in grab}
+            share = bool(shared) and self._set_raw(True)
+            if not share:
+                self._set_raw(False)
             failed = []
             for i, (combo, act) in enumerate(mapping.items(), start=1):
                 if not combo:
@@ -223,12 +524,39 @@ class Hotkeys(QObject):
                     failed.append(combo)   # shown as not working, not silently dropped
                     continue
                 mods, vk = parsed
-                if user32.RegisterHotKey(None, i, mods | MOD_NOREPEAT, vk):
+                if share and combo in shared:
+                    self._shared.setdefault(parsed, act)
+                elif reserved(combo):
+                    self._watched[vk] = act
+                elif user32.RegisterHotKey(None, i, mods | MOD_NOREPEAT, vk):
                     actions[i] = (act, vk)
                 else:
                     failed.append(combo)
+            # a key already down now (just picked in the hotkey box) isn't a press
+            self._watch_seen = {vk for vk in self._watched if is_down(vk)}
+            if self._watched and not self._watch_timer:
+                self._watch_timer = user32.SetTimer(None, 0, POLL_MS, None)
+            elif not self._watched and self._watch_timer:
+                user32.KillTimer(None, self._watch_timer)
+                self._watch_timer = 0
             self.failed = failed
             self.failed_changed.emit(list(failed))
+
+    def _poll_watched(self):
+        """A watched key went down (alone: Ctrl+F12 is its own hotkey) or back up.
+        Unlike RegisterHotKey, the press still reaches the game too."""
+        for vk, act in self._watched.items():
+            down = is_down(vk)
+            if down and vk not in self._watch_seen:
+                self._watch_seen.add(vk)
+                if not any(is_down(m) for m in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
+                    self._watch_down.add(vk)
+                    self.fired.emit(act)
+            elif not down and vk in self._watch_seen:
+                self._watch_seen.discard(vk)
+                if vk in self._watch_down:
+                    self._watch_down.discard(vk)
+                    self.released.emit(act)
 
 
 # ---------------------------------------------------------------- key presses (PTT)
@@ -401,6 +729,28 @@ def set_click_through(hwnd: int, on: bool):
     h = wt.HWND(hwnd)
     ex = _GetLong(h, GWL_EXSTYLE)
     _SetLong(h, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT if on else ex & ~WS_EX_TRANSPARENT)
+
+
+def to_front(hwnd: int) -> bool:
+    """Bring the window to the front with the keyboard. Windows only lets the app the
+    user is in hand over focus, so a window coming back from Bun mode (whose own
+    window never takes focus) joins that app's input for a moment while it asks.
+    True when it's in front."""
+    h = wt.HWND(hwnd)
+    if user32.GetForegroundWindow() == hwnd:
+        return True
+    if user32.SetForegroundWindow(h):
+        return True
+    k32 = ctypes.WinDLL("kernel32")
+    other = user32.GetWindowThreadProcessId(wt.HWND(user32.GetForegroundWindow()), None)
+    mine = k32.GetCurrentThreadId()
+    joined = bool(other) and other != mine and user32.AttachThreadInput(mine, other, True)
+    try:
+        user32.BringWindowToTop(h)
+        return bool(user32.SetForegroundWindow(h))
+    finally:
+        if joined:
+            user32.AttachThreadInput(mine, other, False)
 
 
 def raise_topmost(hwnd: int):

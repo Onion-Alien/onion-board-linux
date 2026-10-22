@@ -81,6 +81,7 @@ def test_a_taken_port_is_reported(qapp, ctl):
     assert not other.running
 
 
+@pytest.mark.windows   # Windows takes a just-closed port again at once
 def test_the_server_sleeps_until_asked_and_stops_at_once(qapp, monkeypatch):
     """It used to wake 4 times a second to see whether it should stop; now it waits
     for a connection, and stopping wakes it straight away, so the same port can be
@@ -123,7 +124,7 @@ def test_window_endpoints(qapp, window):
     for sid in ("s0", "s1"):
         w.audio[sid] = np.zeros((480, 2), np.float32)
     played, stopped = [], []
-    w.play = played.append
+    w.playctl.play = played.append
     w.engine.stop = stopped.append
     d = lambda action, **p: remote.dispatch(w, action, p)   # noqa: E731
     status, sounds = d("sounds")
@@ -137,6 +138,25 @@ def test_window_endpoints(qapp, window):
     assert d("categories") == (200, [])
     assert d("status")[1]["version"]
 
+
+def test_pause_on_sets_instead_of_flipping(qapp, window):
+    w = window
+    state = {"paused": False}
+    w.engine.playing = lambda: {"s0": (0.3, state["paused"])}
+
+    def pause_all(on=None):
+        state["paused"] = (not state["paused"]) if on is None else on
+        return state["paused"]
+    w.engine.pause_all = pause_all
+    d = lambda action, **p: remote.dispatch(w, action, p)   # noqa: E731
+    assert d("pause", on="1") == (200, {"paused": True})
+    assert d("pause", on="1") == (200, {"paused": True})     # already paused: stays
+    assert d("status")[1]["paused"]
+    assert d("pause", on="0") == (200, {"paused": False})
+    assert d("pause", on="0") == (200, {"paused": False})
+    assert d("pause") == (200, {"paused": True})              # no on=: flips
+    assert d("pause", on="toggle") == (200, {"paused": False})
+    assert d("pause", on="maybe") == (400, remote.BAD_ON)
 
 def test_a_ringing_watch_alarm_shows_as_its_pad_and_stops_with_it(qapp, window):
     from soundboard.ui import triggershost
@@ -159,10 +179,10 @@ def test_window_starts_it_only_when_turned_on(qapp, window):
     w = window
     assert not w.remote.running and w.cfg.api_token == ""
     w.cfg.api_enabled, w.cfg.api_port = True, 0
-    assert w.apply_remote() == "" and w.remote.running
+    assert w.remctl.apply_remote() == "" and w.remote.running
     assert len(w.cfg.api_token) >= 24                    # made on first use
     w.cfg.api_enabled = False
-    w.apply_remote()
+    w.remctl.apply_remote()
     assert not w.remote.running
 
 
@@ -184,6 +204,31 @@ def test_a_request_answered_busy_never_runs_later(qapp, ctl, monkeypatch):
     assert ctl.calls == []
 
 
+def test_start_up_waits_answer_requests_and_nothing_else(qapp, ctl):
+    """Behind Windows' own loading screen nothing handles events: the update check as
+    the app starts still answers a Stream Deck press at once (remote.answer_waiting),
+    without running timers or anything else early."""
+    from PySide6.QtCore import QTimer
+
+    from soundboard.ui.updatecontrol import UpdateControl
+    fired = []
+    QTimer.singleShot(0, lambda: fired.append(1))
+    out = {}
+
+    def press():
+        c = http.client.HTTPConnection(remote.HOST, ctl.port, timeout=5)
+        c.request("GET", "/api/stop", headers={"Authorization": f"Bearer {TOKEN}"})
+        out["status"] = c.getresponse().status
+        c.close()
+    t = threading.Thread(target=press)
+    t.start()
+    end = time.monotonic() + 2.5   # a slow GitHub
+    assert UpdateControl._wait(lambda: t.join(2.5), lambda: time.monotonic() > end, "test")
+    assert out.get("status") == 200 and ctl.calls == [("stop", {})]
+    assert not fired   # (the event loop's own, later)
+    process_events(qapp, lambda: bool(fired))
+
+
 def test_a_port_out_of_range_is_reported_not_raised(qapp):
     c = remote.RemoteControl(lambda a, p: (200, {}))
     assert not c.start(70000, TOKEN) and "isn't a valid port" in c.error
@@ -202,11 +247,11 @@ def test_window_streamer_endpoints(qapp, window):
     w = window
     w.audio["s1"] = np.zeros((480, 2), np.float32)
     played = []
-    w.play = played.append
+    w.playctl.play = played.append
     d = lambda action, **p: remote.dispatch(w, action, p)   # noqa: E731
 
     assert d("last") == (404, {"error": "nothing has played yet"})
-    w._last_sid = "s1"
+    w.playctl._last_sid = "s1"
     assert d("last")[0] == 200 and played == ["s1"]
 
     status, body = d("play", name="airhron")
@@ -219,8 +264,8 @@ def test_window_streamer_endpoints(qapp, window):
     assert d("live", on="maybe")[0] == 400
     d("live", on="1")
 
-    assert d("voice", on="on") == (200, {"voice": True})
-    assert d("voice", on="off") == (200, {"voice": False})
+    assert d("voice", on="on")[1]["voice"] is True
+    assert d("voice", on="off")[1]["voice"] is False
     mic = bool(w.cfg.mic_enabled)
     assert d("mic", on="toggle") == (200, {"mic": not mic})
     d("mic", on="1" if mic else "0")
@@ -230,8 +275,14 @@ def test_window_streamer_endpoints(qapp, window):
     assert d("volume", step="down")[1] == {"volume": 40}
     assert d("volume", set="loud")[0] == 400 and d("volume")[0] == 400
     assert d("volume", set="-5")[1] == {"volume": 0}
+    top = w.vol_sound.spin.maximum()     # the help and errors give the real range
+    assert d("volume", set="99999")[1] == {"volume": top}
+    assert f"0-{top}" in remote.ENDPOINTS["volume"] and f"0-{top}" in remote.__doc__
+    assert f"0-{top}" in remote.ENDPOINTS["radio_volume"]   # same kind of box
+    assert f"0-{top}" in d("volume")[1]["error"]
+    d("volume", set="0")
 
-    w.new_category(name="Memes")
+    w.catctl.new_category(name="Memes")
     assert d("category", name="memes") == (200, {"category": "Memes"})
     assert d("category", name="") == (200, {"category": ""})
     assert d("category", name="Nope")[0] == 404
@@ -284,13 +335,13 @@ def test_streamer_guide_turns_it_on_and_copies_working_links(qapp, window):
     finally:
         g.close()
         w.cfg.api_enabled = False
-        w.apply_remote()
+        w.remctl.apply_remote()
 
 
 def test_the_real_window_answers_over_http(qapp, window):
     w = window
     w.cfg.api_enabled, w.cfg.api_port = True, 0
-    assert w.apply_remote() == ""
+    assert w.remctl.apply_remote() == ""
     try:
         auth = {"X-Token": w.cfg.api_token}
         status, body = call(qapp, w.remote, "/api/help", auth)
@@ -300,11 +351,11 @@ def test_the_real_window_answers_over_http(qapp, window):
         assert call(qapp, w.remote, "/api/play?name=Nope", auth)[0] == 404
     finally:
         w.cfg.api_enabled = False
-        w.apply_remote()
+        w.remctl.apply_remote()
 
 
 def test_live_speed_pitch_and_effects_go_through_the_popup(qapp, window):
-    """A phone moves the PC's own sliders: the engine and the ⏩ button follow."""
+    """A phone moves the PC's own sliders: the engine and the â© button follow."""
     w = window
     d = lambda action, **p: remote.dispatch(w, action, p)   # noqa: E731
     s = d("status")[1]
@@ -346,7 +397,7 @@ def test_mode_lists_and_switches_whos_listening(qapp, window):
     assert {"off", "discord", "steam"} <= {m["key"] for m in body["modes"]}
     assert d("mode", set="Discord")[1]["mode"] == "discord"
     assert w.cfg.dest["mode"] == "discord" and w.engine.dest.key == "discord"
-    assert w.mode_combo.currentData() == "advanced"      # one exact mode: Advanced
+    assert w.mode_btn.currentData() == "advanced"      # one exact mode: Advanced
     assert d("mode", set="steam voice")[1]["mode"] == "steam"         # by its label too
     assert d("mode", set="nope")[0] == 404 and w.cfg.dest["mode"] == "steam"
     s = d("status")[1]
@@ -356,6 +407,100 @@ def test_mode_lists_and_switches_whos_listening(qapp, window):
     assert st == 200 and body["simple"] == "clean" and body["mode"] == "off"
     assert {q["key"] for q in body["simples"]} == {"game", "voice", "clean", "advanced"}
     assert d("mode", simple="game")[1]["simple"] == "game" and w.engine.dest.key == "game"
-    assert w.mode_combo.currentData() == "game"
+    assert w.mode_btn.currentData() == "game"
     assert d("mode", simple="nope")[0] == 404
     assert "radio" in s and "available" in s["radio"]
+
+
+def test_voices_say_queue_and_hear(qapp, window):
+    """The Voice tab, the play queue and Hear what they hear, from a button."""
+    from soundboard import voicefx
+    w = window
+    d = lambda action, **p: remote.dispatch(w, action, p)   # noqa: E731
+    st, body = d("voices")
+    names = [v["name"] for v in body["voices"]]
+    assert st == 200 and names[:len(voicefx.PRESETS)] == list(voicefx.PRESETS)
+    assert "Custom" not in names            # My own mix opens a window: not from a button
+    st, body = d("voice", name="chipmunk")
+    assert st == 200 and body == {"voice": True, "voice_name": "Chipmunk"}
+    assert w.voice.fx.btn_power.isChecked() and d("status")[1]["voice_name"] == "Chipmunk"
+    st, body = d("voice", name="chipmonk")
+    assert st == 404 and body["did_you_mean"][0] == "Chipmunk"   # the closest first
+    assert d("voice", on="0")[1]["voice"] is False
+
+    said, stopped = [], []
+    w.voice.speech.ctl.say = said.append
+    w.voice.speech.ctl.stop_speaking = lambda: stopped.append(True)
+    assert d("say", text="  hello   chat ") == (200, {"saying": "hello chat"})
+    assert said == ["hello chat"] and "hello chat" in w.voice.speech.said_log.toPlainText()
+    assert d("say")[0] == 400 and d("say", text="x" * 501)[0] == 400
+    assert d("say", stop="1") == (200, {"stopped": True}) and stopped
+
+    for sid in ("s0", "s1"):
+        w.audio[sid] = np.zeros((48000, 2), np.float32)
+    assert d("queue") == (200, {"queue": []})
+    w.catctl.new_category(name="Memes")
+    assert d("queue", category="memes")[0] == 404     # nothing in it yet
+    for sid in ("s0", "s1"):
+        w.catctl.toggle_tag(sid, "Memes")
+    played = []
+    w.playctl.play = lambda sid, now=False: played.append(sid)
+    w.playctl._pads_playing = lambda: bool(played)
+    st, body = d("queue", category="Memes")
+    assert st == 200 and played == ["s0"] and body["queue"] == [{"id": "s1", "name": "Airhorn"}]
+    st, body = d("queue", name="boom")
+    assert st == 200 and [q["id"] for q in body["queue"]] == ["s1", "s0"]
+    assert [q["name"] for q in d("status")[1]["queue"]] == ["Airhorn", "Boom"]
+    assert d("queue", name="nope")[0] == 404 and d("queue", category="Nope")[0] == 404
+    assert d("queue", clear="1") == (200, {"queue": []})
+    played.clear()                                     # nothing playing: it plays at once
+    st, body = d("queue", name="boom")
+    assert st == 200 and body["playing"] == "s0" and "queued" not in body and body["queue"] == []
+    st, body = d("queue", name="airhorn")              # now something is: it waits
+    assert st == 200 and body["queued"] == "s1" and "playing" not in body
+    d("queue", clear="1")
+
+    assert d("hear", on="1") == (200, {"hear": True}) and w.engine.mic_check
+    assert w.btn_check.isChecked() and d("status")[1]["hear"] is True
+    assert d("hear") == (200, {"hear": False}) and not w.engine.mic_check
+    assert d("hear", on="maybe")[0] == 400
+
+    w.tabctl.set_tab_on("voice", False)
+    assert d("voices")[0] == 409 and d("say", text="hi")[0] == 409
+    assert d("voice", name="Chipmunk")[0] == 409 and "voice_name" in d("status")[1]
+
+
+def test_settings_key_show_says_hide_and_turning_off_hides_it(qapp, window):
+    from PySide6.QtWidgets import QLineEdit, QPushButton
+
+    from soundboard.settings import SettingsDialog
+    w = window
+    w.cfg.api_port = 0
+    d = SettingsDialog(w, "remote")
+    try:
+        d.remote_on.setChecked(True)
+        key = next(e for e in d.findChildren(QLineEdit) if e.accessibleName() == "Key")
+        show = next(b for b in d.findChildren(QPushButton) if b.text() == "Show")
+        assert key.echoMode() == QLineEdit.Password
+        show.click()
+        assert key.echoMode() == QLineEdit.Normal and show.text() == "Hide"
+        d.remote_on.setChecked(False)                 # off: the key is hidden again
+        assert key.echoMode() == QLineEdit.Password and show.text() == "Show"
+        assert not show.isChecked()
+    finally:
+        d.close()
+        w.cfg.api_enabled = False
+        w.remctl.apply_remote()
+
+
+def test_a_volume_that_isnt_a_finite_number_is_refused(qapp):
+    """?set=inf made round() raise OverflowError: a 500 instead of a 400."""
+    from PySide6.QtWidgets import QSpinBox
+    spin = QSpinBox()
+    spin.setRange(0, 100)
+    spin.setValue(40)
+    for bad in ("inf", "-inf", "1e999", "nan", "loud"):
+        status, _body = remote.set_volume(spin, {"set": bad})
+        assert status == 400
+    assert spin.value() == 40
+    assert remote.set_volume(spin, {"set": "70"}) is None and spin.value() == 70

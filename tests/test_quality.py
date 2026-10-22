@@ -67,6 +67,18 @@ def test_video_merges_with_ffmpeg_and_falls_back_to_single_files(monkeypatch):
     assert o["format"].startswith("b[height<=480]")
 
 
+@pytest.mark.parametrize("ff", ["ffmpeg.exe", None])
+def test_video_falls_back_to_the_sound_when_no_video_fits(monkeypatch, ff):
+    """SoundCloud has no video, and YouTube has no single files with both (so without
+    ffmpeg none fits): the format ends in the sound alone, else yt-dlp says "Requested
+    format is not available" and the whole Add fails."""
+    monkeypatch.setattr(ytdl.net, "ytdlp_proxy", lambda *a, **k: None)
+    monkeypatch.setattr(library, "_ffmpeg", lambda: ff)
+    assert ytdl._opts(video=True)["format"].endswith("/bestaudio/best")
+    quality.change(download="small")
+    assert ytdl._opts(video=True)["format"].endswith("/" + quality.current.audio_format())
+
+
 def test_save_video_copies_under_the_title_without_clobbering(tmp_path):
     quality.change(video_dir=str(tmp_path / "vids"))
     src = tmp_path / "abc.mp4"
@@ -83,7 +95,7 @@ def test_save_video_copies_under_the_title_without_clobbering(tmp_path):
 def test_settings_page_switches_low_data_mode_and_saves_it(window):  # noqa: F811
     d = SettingsDialog(window, "data")
     page = d.tabs.currentWidget().widget()
-    assert {"LOW DATA MODE", "DOWNLOADS", "RADIO", "SOUNDS FROM THE WEB"} <= {
+    assert {"Low data mode", "Downloads", "Radio", "Sounds from the web"} <= {
         lb.text() for lb in page.findChildren(QLabel)}
     assert not d.data_low.isChecked()
     assert not d._data_widgets["video_height"].isEnabled()   # until videos are kept
@@ -97,4 +109,119 @@ def test_settings_page_switches_low_data_mode_and_saves_it(window):  # noqa: F81
     box.setChecked(True)
     assert window.cfg.data["save_video"] and d._data_widgets["video_height"].isEnabled()
     assert isinstance(d._data_widgets["video_height"], QComboBox)
+    keep = next(b for b in page.findChildren(QCheckBox)
+                if b.text() == "Remember where it came from")
+    assert keep.isChecked() and quality.current.keep_source       # on by default
+    keep.setChecked(False)
+    assert window.cfg.data["keep_source"] is False and not quality.current.keep_source
+    d.data_low.setChecked(True)                                  # not part of low data
+    assert not quality.current.keep_source
     d.close()
+
+
+def test_sounds_are_saved_as_the_picked_format(app_dir, tmp_path):
+    import numpy as np
+    import soundfile as sf
+    x = np.zeros((library.SR // 10, 2), np.float32)
+    assert quality.current.save_format == "mp3"               # the default
+    assert library.save_clip(x, "a", "#1")[0].file.endswith(".mp3")
+    quality.change(save_format="flac")
+    clip = library.save_clip(x, "b", "#1")[0]
+    assert clip.file.endswith(".flac") and sf.info(clip.file).subtype == "PCM_16"
+    src = tmp_path / "video.mp4"                                # needs converting
+    sf.write(tmp_path / "v.wav", x, library.SR)
+    (tmp_path / "v.wav").rename(src)
+    real = library._read
+    library._read, was = (lambda p, *a: (real(p)[0], True)), library._read
+    try:
+        assert library.import_file(str(src), "#1")[0].file.endswith(".flac")
+    finally:
+        library._read = was
+    assert quality.from_raw({"save_format": "wav"}).save_format == "mp3"
+
+
+def test_a_newer_versions_data_settings_are_kept_on_a_change():
+    quality.load({"download": "small", "from_newer": 3})
+    assert quality.change(patient=True)["from_newer"] == 3
+
+
+def test_settings_page_picks_the_save_format(window):  # noqa: F811
+    d = SettingsDialog(window, "data")
+    fmt = d._data_widgets["save_format"]
+    assert fmt.currentData() == "mp3"
+    fmt.setCurrentIndex(fmt.findData("flac"))
+    assert quality.current.save_format == "flac" and window.cfg.data["save_format"] == "flac"
+    d.close()
+
+
+def _ff(monkeypatch, state, why=""):
+    """The FFmpeg check (MainWindow.check_ffmpeg) found ``state``."""
+    from soundboard import ffmpegget
+    h = ffmpegget.Health(state, "9.0.1" if state == ffmpegget.OK else "", why=why)
+    monkeypatch.setattr(ffmpegget, "_last", h)
+    return h
+
+
+def _data_page(window):  # noqa: F811
+    """Settings > Updates, where FFmpeg's row is."""
+    window.setctl.open_settings("updates")   # Settings is a page in the window
+    return window.setctl._settings_dlg
+
+
+def test_settings_always_shows_ffmpeg_and_what_to_do(window, monkeypatch):  # noqa: F811
+    from soundboard import ffmpegget
+    d = None
+    for state, pill, button in ((ffmpegget.OK, "Working: version 9.0.1", "Reinstall"),
+                                (ffmpegget.MISSING, "Missing", "Get FFmpeg"),
+                                (ffmpegget.BROKEN, "Won't start", "Fix it")):
+        _ff(monkeypatch, state, "some of its files are gone")
+        d = _data_page(window)
+        d.privacy._ffmpeg_sync()
+        assert not d.ff_box.isHidden() and d.ff_state.text() == pill
+        assert not d.btn_ffmpeg.isHidden() and d.btn_ffmpeg.text() == button
+        if state == ffmpegget.BROKEN:
+            assert "some of its files are gone" in d.ff_note.text()
+
+
+def test_settings_says_why_it_wasnt_got_but_still_offers_it(window, monkeypatch):  # noqa: F811
+    from soundboard import ffmpegget, net
+    _ff(monkeypatch, ffmpegget.MISSING)
+    net.configure_features(["ffmpeg_download"])
+    d = _data_page(window)
+    d.privacy._ffmpeg_sync()
+    assert d.btn_ffmpeg.text() == "Get FFmpeg" and not d.btn_ffmpeg.isHidden()
+    assert "switched off" in d.ff_note.text()
+    net.configure_features()
+
+
+def test_settings_checks_ffmpeg_when_nobody_has_yet(window, qapp):  # noqa: F811
+    from conftest import process_events
+    from soundboard import ffmpegget
+    assert ffmpegget.last() is None
+    d = _data_page(window)
+    process_events(qapp, lambda: d.ff_state.text() not in ("", "Checking…"))
+    assert d.ff_state.text() == "Working: version 7.1"   # (conftest's FFmpeg works)
+
+
+def test_settings_follows_the_download_and_a_fix(window, monkeypatch):  # noqa: F811
+    from soundboard import ffmpegget
+    _ff(monkeypatch, ffmpegget.MISSING)
+    window.setctl.open_settings("data")   # its video hint follows FFmpeg too
+    d = _data_page(window)                # FFmpeg's row: Updates > Helper programs
+    d.privacy._ffmpeg_sync()
+    assert "360p" in d._save_video_hint.text()
+    window.ffctl.getting, window.ffctl.percent = True, 42
+    window.ffctl.news()
+    assert "42%" in d.ff_note.text() and d.btn_ffmpeg.text() == "Getting FFmpeg…"
+    h = _ff(monkeypatch, ffmpegget.OK)
+    window.ffctl.getting = False
+    window.ffctl.on_answer(h, "")               # the fix worked
+    assert d.ff_state.text() == "Working: version 9.0.1" and d.btn_ffmpeg.text() == "Reinstall"
+    assert "ready" in d.ff_note.text() and "360p" not in d._save_video_hint.text()
+
+
+def test_updates_shows_ffmpeg_working_when_opened_first(window, monkeypatch):  # noqa: F811
+    from soundboard import ffmpegget
+    _ff(monkeypatch, ffmpegget.OK)
+    d = _data_page(window)   # straight to Updates: Data & quality never built
+    assert d.ff_state.text() == "Working: version 9.0.1" and d.btn_ffmpeg.text() == "Reinstall"

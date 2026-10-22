@@ -353,7 +353,8 @@ class JobObject:
     def assign(self, proc: subprocess.Popen):
         if self.handle is None:
             return
-        if not self._k32.AssignProcessToJobObject(self.handle, int(proc._handle)):
+        handle = proc._handle   # pyright: ignore[reportAttributeAccessIssue]  # CPython's, on Windows
+        if not self._k32.AssignProcessToJobObject(self.handle, int(handle)):
             raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
 
     def close(self):
@@ -675,6 +676,7 @@ class Tor:
         return proc, port_file
 
     def _read_log(self, proc: subprocess.Popen):
+        assert proc.stdout is not None   # stdout=PIPE
         for raw in proc.stdout:
             line = raw.decode("utf-8", "replace").rstrip()
             self._log.append(line)
@@ -800,7 +802,7 @@ def _follow_switches() -> None:
     if net.any_allowed():
         t._changed()   # clear the Offline status; connections still start it on demand
         return
-    if t.state in (STARTING, READY):
+    if t.state in (STARTING, READY, FAILED):   # (a failure's line would hide Offline's)
         threading.Thread(target=t.stop, daemon=True, name="tor-offline").start()
     else:
         t._changed()   # the status line says why it doesn't start

@@ -49,18 +49,39 @@ def clean_effects(raw) -> dict:
     return voicefx.clean_spec({"effects": raw})["effects"]
 
 
+def builtin_names() -> set[str]:
+    """The names a saved voice can't have (casefolded): the ready voices' (the English
+    names, what's saved, and how their cards read now) and the panel's own cards."""
+    names = (*voicefx.PRESETS, "Custom", "My own mix", "Random voice")
+    return {n.casefold() for n in (*names, *map(voicefx.shown, voicefx.PRESETS),
+                                   _("My own mix"))}
+
+
 def clean_list(raw) -> list[tuple[str, dict]]:
     """[{"name", "effects"}, ...] from a file or a backup, as (name, effects) pairs:
-    damaged entries are dropped, and a name used twice keeps its first."""
-    out, seen = [], set()
+    damaged entries are dropped, and a name used twice keeps its first. One named like
+    a ready voice (saved before that voice came out, or by hand) comes back as
+    "name (2)": under the ready voice's name its card would pick the ready voice."""
+    pairs, seen = [], set()
     for d in raw if isinstance(raw, list) else ():
         if not isinstance(d, dict):
             continue
         name = clean_name(d.get("name"))
         if name and name.casefold() not in seen and isinstance(d.get("effects"), dict):
             seen.add(name.casefold())
-            out.append((name, clean_effects(d["effects"])))
-    return out[:MAX_VOICES]
+            pairs.append((name, clean_effects(d["effects"])))
+    builtin = builtin_names()
+    taken = seen | builtin
+    out = []
+    for name, effects in pairs[:MAX_VOICES]:
+        if name.casefold() in builtin:
+            n = 2
+            while f"{name[:MAX_NAME - 5]} ({n})".casefold() in taken:
+                n += 1
+            name = f"{name[:MAX_NAME - 5]} ({n})"
+            taken.add(name.casefold())
+        out.append((name, effects))
+    return out
 
 
 def saved() -> list[dict]:
@@ -78,24 +99,28 @@ def saved() -> list[dict]:
 # padding) of zlib-compressed compact JSON {"n": name, "e": {type: {"on", param...}}}.
 # Only the name and the effects' numbers go in: no paths, nothing about this PC.
 # Effects that are off and settings left at their default are left out (they load
-# that way anyway), so codes stay short.
+# that way anyway), so codes stay short. "OB2-" codes (any of your voices or setups,
+# packed the same way) are storevoices.share_code's.
 CODE_PREFIX = "OB"
 CODE_VERSION = 1
 MAX_CODE = 4096        # characters of code (a full 13-effect voice is ~300)
 MAX_JSON = 16384       # bytes it may unpack to (a zip bomb stops here)
-# your mic clean-up is yours, not the voice's (ui.voicepanel.KEEP): never shared
-NOT_SHARED = frozenset({"cleanup"})
+# your mic clean-up and what's on top of the voice (the Background, the Effects
+# pop-up's extras) are yours, not the voice's (ui.voicefxpanel.on_top): never shared
+NOT_SHARED = frozenset({"cleanup", "backdrop"})
 
 
 class CodeError(ValueError):
     """A share code that can't be read; str() says why, in plain words."""
 
 
-def share_code(name: str, effects: dict) -> str:
+def shared_effects(effects: dict) -> dict:
+    """A voice's effects as they're shared (codes, the store): only those that are on,
+    only settings that aren't at their default, {type: {param: number}}."""
     out = {}
     for etype, cfg in clean_effects(effects).items():
         cls = voicefx.REGISTRY.get(etype)
-        if cls is None or etype in NOT_SHARED or not cfg.get("on"):
+        if cls is None or etype in NOT_SHARED or cls.extra or not cfg.get("on"):
             continue
         d = {}
         for q in cls.params:
@@ -104,16 +129,48 @@ def share_code(name: str, effects: dict) -> str:
                 if v != q.default:
                     d[q.key] = round(v, 4)
         out[etype] = d
-    raw = json.dumps({"n": clean_name(name) or _("My voice"), "e": out},
-                     separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return out
+
+
+def from_shared(raw: dict) -> tuple[dict, list[str]]:
+    """Shared effects ({type: {param: number}}) as a voice's effects, every number put
+    inside its slider's range, and the effects this version doesn't have (left out).
+    Raises CodeError when an effect's settings aren't a dict."""
+    effects, unknown = {}, []
+    for etype, cfg in raw.items():
+        cls = voicefx.REGISTRY.get(etype) if isinstance(etype, str) else None
+        if cls is None:
+            unknown.append(str(etype)[:40])
+            continue
+        if etype in NOT_SHARED or cls.extra:
+            continue
+        if not isinstance(cfg, dict):
+            raise CodeError(_("That code is damaged: an effect's settings are missing."))
+        d: dict[str, bool | float] = {"on": True}
+        for q in cls.params:
+            v = cfg.get(q.key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                try:
+                    v = float(v)
+                except OverflowError:   # an integer too big to be a number here
+                    continue
+                if math.isfinite(v):
+                    d[q.key] = q.clamp(v)
+        effects[etype] = d
+    return effects, unknown
+
+
+def pack_code(obj: dict, version: int = CODE_VERSION) -> str:
+    """`obj` as a code: "OB<version>-" + base64url (no padding) of zlib'd compact JSON."""
+    raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     body = base64.urlsafe_b64encode(zlib.compress(raw, 9)).rstrip(b"=").decode("ascii")
-    return f"{CODE_PREFIX}{CODE_VERSION}-{body}"
+    return f"{CODE_PREFIX}{version}-{body}"
 
 
-def read_code(text) -> tuple[str, dict, list[str]]:
-    """(name, effects, notes) from a share code, or CodeError. Every number is put
-    inside its slider's range; effects this version doesn't have are left out and
-    named in `notes`."""
+def unpack_code(text, newest: int = CODE_VERSION) -> tuple[int, dict]:
+    """(version, the JSON object) from a code made by pack_code, or CodeError: one
+    pasted over two lines or with spaces around still reads, one that's too long,
+    unpacks to too much or was made by a version newer than `newest` doesn't."""
     code = "".join(str(text or "").split())   # pasted over two lines, spaces around
     if not code:
         raise CodeError(_("There's no code there."))
@@ -122,9 +179,9 @@ def read_code(text) -> tuple[str, dict, list[str]]:
     head, dash, body = code.partition("-")
     version = head[len(CODE_PREFIX):]
     if not dash or not head.upper().startswith(CODE_PREFIX) \
-            or not (version.isascii() and version.isdecimal()):
-        raise CodeError(_("That isn't a voice code (they start with “OB1-”)."))
-    if int(version) > CODE_VERSION:
+            or not (version.isascii() and version.isdecimal()) or int(version) < 1:
+        raise CodeError(_("That isn't a voice code (they start with “OB”)."))
+    if int(version) > newest:
         raise CodeError(_("That code was made by a newer version of the app. Update to "
                           "use it."))
     try:
@@ -141,37 +198,35 @@ def read_code(text) -> tuple[str, dict, list[str]]:
     except (ValueError, zlib.error, RecursionError):
         raise CodeError(_("That code is damaged or cut short. Copy the whole thing "
                           "and try again.")) from None
-    if not isinstance(data, dict) or not isinstance(data.get("n"), str) \
-            or not isinstance(data.get("e"), dict):
+    if not isinstance(data, dict):
+        raise CodeError(_("That code is damaged: it doesn't hold a voice."))
+    return int(version), data
+
+
+def unknown_note(unknown: list[str]) -> list[str]:
+    """The note for effects a code or store voice has that this version doesn't."""
+    if not unknown:
+        return []
+    names = ", ".join(unknown[:5]) + ("…" if len(unknown) > 5 else "")
+    return [_("Left out effects this version doesn't have: {effects}. "
+              "Updating the app may add them.", effects=names)]
+
+
+def share_code(name: str, effects: dict) -> str:
+    return pack_code({"n": clean_name(name) or _("My voice"), "e": shared_effects(effects)},
+                     CODE_VERSION)
+
+
+def read_code(text) -> tuple[str, dict, list[str]]:
+    """(name, effects, notes) from a voice changer voice's "OB1-" code, or CodeError.
+    Every number is put inside its slider's range; effects this version doesn't have
+    are left out and named in `notes`. (Any kind of code: storevoices.read_code.)"""
+    _version, data = unpack_code(text, CODE_VERSION)
+    if not isinstance(data.get("n"), str) or not isinstance(data.get("e"), dict):
         raise CodeError(_("That code is damaged: it doesn't hold a voice."))
     name = clean_name(data["n"]) or _("Shared voice")
-    effects, unknown = {}, []
-    for etype, cfg in data["e"].items():
-        cls = voicefx.REGISTRY.get(etype) if isinstance(etype, str) else None
-        if cls is None:
-            unknown.append(str(etype)[:40])
-            continue
-        if etype in NOT_SHARED:
-            continue
-        if not isinstance(cfg, dict):
-            raise CodeError(_("That code is damaged: an effect's settings are missing."))
-        d = {"on": True}
-        for q in cls.params:
-            v = cfg.get(q.key)
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
-                try:
-                    v = float(v)
-                except OverflowError:   # an integer too big to be a number here
-                    continue
-                if math.isfinite(v):
-                    d[q.key] = q.clamp(v)
-        effects[etype] = d
-    notes = []
-    if unknown:
-        names = ", ".join(unknown[:5]) + ("…" if len(unknown) > 5 else "")
-        notes.append(_("Left out effects this version doesn't have: {effects}. "
-                       "Updating the app may add them.", effects=names))
-    return name, effects, notes
+    effects, unknown = from_shared(data["e"])
+    return name, effects, unknown_note(unknown)
 
 
 class Store:
@@ -229,9 +284,7 @@ class Store:
                              "effects": i.data.get("effects", {})} for i in self.deleted]}
         try:
             path().parent.mkdir(parents=True, exist_ok=True)
-            tmp = path().with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-            tmp.replace(path())
+            library.atomic_write_text(path(), json.dumps(data, indent=1))
             return True
         except OSError:
             log.exception("couldn't save %s", path())
@@ -252,12 +305,17 @@ class Store:
         return next((n for n in self.voices if n.casefold() == key), None)
 
     def free_name(self, name: str) -> str:
-        """`name`, or "name (2)", "name (3)"... if that's taken."""
+        """`name`, or "name (2)", "name (3)"... if that's taken (a ready voice's name
+        is taken too)."""
         name = clean_name(name) or _("My voice")
-        if self.find(name) is None:
+        builtin = builtin_names()
+
+        def taken(n: str) -> bool:
+            return self.find(n) is not None or n.casefold() in builtin
+        if not taken(name):
             return name
         n = 2
-        while self.find(f"{name[:MAX_NAME - 5]} ({n})") is not None:
+        while taken(f"{name[:MAX_NAME - 5]} ({n})"):
             n += 1
         return f"{name[:MAX_NAME - 5]} ({n})"
 

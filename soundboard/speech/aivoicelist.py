@@ -66,6 +66,14 @@ BUILT_IN = [
        "A lighter, younger man's voice, like someone in their late teens or early "
        "twenties.",
        ["Man"], [[5, 0.5], [80, 0.25], [188, 0.25]], 0.5, 140),
+    _v("atlas", "Atlas", "🎬", "A smooth, deep storyteller.",
+       "A calm, rich, deep man's voice, like a film trailer or a documentary. Good for "
+       "narrating, a wise king or a game announcer.",
+       ["Man"], [[85, 0.5], [171, 0.25], [188, 0.25]], -0.5, 105),
+    _v("sarge", "Sarge", "🪖", "Loud and barking.",
+       "A hard, punchy man's voice made for shouting orders. Good for a drill sergeant, "
+       "a coach or an angry boss.",
+       ["Man"], [[156, 0.5], [60, 0.25], [5, 0.25]], -0.5, 128),
     _v("river", "River", "🌊", "Somewhere in between.",
        "Sits between a man's and a woman's voice, so it's hard to tell which. Good if "
        "you'd rather not be either.",
@@ -83,10 +91,26 @@ BUILT_IN = [
     _v("pixie", "Pixie", "🧚", "Light and young-sounding.",
        "A light, high, young-sounding voice. Good for cheerful or cartoon-like characters.",
        ["Woman"], [[18, 0.5], [110, 0.25], [141, 0.25]], 1.0, 265),
+    _v("nana", "Nana", "👵", "An older woman's voice.",
+       "A grandma's voice: a little lower and softer than a young woman's. Good for a "
+       "kind granny, a witch or an old shopkeeper.",
+       ["Woman"], [[141, 0.5], [127, 0.25], [108, 0.25]], -1.0, 190),
+    _v("zoe", "Zoe", "🎧", "A young woman's voice.",
+       "A bright, younger woman's voice, like someone in their late teens or early "
+       "twenties.",
+       ["Woman"], [[53, 0.5], [18, 0.25], [136, 0.25]], 0.5, 235),
+    _v("onyx", "Onyx", "🖤", "A very low woman's voice.",
+       "A woman with a deep, dark, smoky voice, lower than Ivy. Good for a villain, a "
+       "spy or a mysterious stranger.",
+       ["Woman"], [[29, 0.5], [108, 0.25], [141, 0.25]], -1.5, 135),
     _v("squeak", "Squeak", "🐿️", "A tiny cartoon voice.",
        "Very high and squeaky, like a chipmunk or a cartoon sidekick. Just for fun: "
        "nobody will think it's real.",
        ["Cartoon"], [[18, 0.5], [110, 0.5]], 2.0, 360),
+    _v("bean", "Bean", "🧃", "A little kid.",
+       "A high, small voice like a young child. Higher than Pixie, not as squeaky as "
+       "Squeak.",
+       ["Cartoon"], [[110, 0.5], [18, 0.25], [5, 0.25]], 1.5, 300),
     _v("titan", "Titan", "🗿", "A huge, rumbling voice.",
        "Deeper than anyone really talks: a giant, an ogre or a monster. Best for laughs "
        "and villains, not for passing as a real person.",
@@ -164,9 +188,12 @@ def clean_voice(raw, speakers: set[int] | None = None) -> dict | None:
         return None
     mix = []
     for pair in raw.get("mix", []) if isinstance(raw.get("mix"), list) else ():
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2 \
+                or any(isinstance(x, bool) for x in pair):
+            continue
         try:
             s, w = int(pair[0]), float(pair[1])
-        except (TypeError, ValueError, IndexError, OverflowError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if w > 0 and w == w and (speakers is None or s in speakers):
             mix.append([s, round(min(w, 1.0), 4)])
@@ -259,10 +286,8 @@ def sync(folder: Path, mine: list[dict], write: bool = True) -> list[dict]:
     if want != have:
         data["voices"] = want
         try:
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                           encoding="utf-8")
-            tmp.replace(path)
+            library.atomic_write_text(
+                path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         except OSError:
             log.warning("couldn't update %s", path, exc_info=True)
             return have
@@ -335,9 +360,7 @@ class Store:
                              "voice": i.data.get("voice", {})} for i in self.deleted]}
         try:
             path().parent.mkdir(parents=True, exist_ok=True)
-            tmp = path().with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(path())
+            library.atomic_write_text(path(), json.dumps(data, indent=1, ensure_ascii=False))
             return True
         except OSError:
             log.exception("couldn't save %s", path())

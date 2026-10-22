@@ -7,7 +7,9 @@ import numpy as np
 import pytest
 
 from soundboard import engine as eng
+from soundboard import soundcache
 from soundboard.engine import SR, Engine, is_xrun
+from soundboard.engineparts import CUT_KEEP_S, MIC_BUFFER
 
 
 class FakeStream:
@@ -126,6 +128,13 @@ def test_loop_wraps_and_pause_holds_position():
     assert np.all(out == 0) and v.pos["main"] == p
 
 
+def test_pause_all_with_nothing_playing_says_nothing_is_paused():
+    e = engine_with("main")
+    assert e.pause_all() is False and e.pause_all(True) is False
+    e.play("a", tone(), 1.0)
+    assert e.pause_all() is True and e.pause_all() is False
+
+
 def test_seek_and_state():
     e = engine_with("main")
     v = e.play("a", tone(1.0), 1.0)
@@ -158,7 +167,7 @@ def test_int16_data_is_resampled_and_cached_as_int16():
 
 
 def test_resample_cache_evicts_least_recently_used(monkeypatch):
-    monkeypatch.setattr(eng, "CACHE_BUDGET", 3 * 4410 * 2 * 4 + 10)   # room for 3 copies
+    monkeypatch.setattr(soundcache, "CACHE_BUDGET", 3 * 4410 * 2 * 4 + 10)   # room for 3 copies
     e = engine_with("main")
     e.rates["main"] = 44100
     arrays = {k: tone(0.1) * (i + 1) / 10 for i, k in enumerate("abcd")}
@@ -227,6 +236,20 @@ def test_watchdog_reopens_a_stalled_stream():
     assert "main" in e.errors                    # "fake main" can't actually be opened
 
 
+def test_watchdog_never_reopens_a_device_after_shutdown():
+    """Quitting slowly: once shut down, a late watchdog check (or one already queued)
+    doesn't open the mic or the speakers again."""
+    e = engine_with("main")
+    e.shutdown()
+    opened = []
+    e.set_main_device = opened.append
+    e._last_cb["main"] = e._last_try["main"] = time.monotonic() - eng.RETRY_S - 10
+    assert e.check_streams() == []
+    assert e.devices.wait(5)
+    assert e._watch(time.monotonic()) == []
+    assert opened == [] and e.main_stream is None
+
+
 def test_watchdog_retries_a_failed_device_only_every_few_seconds():
     e = Engine()
     e.names["main"] = "no such device"
@@ -245,7 +268,8 @@ def test_close_marks_voices_done_on_that_output():
     e._close("mon_stream")
     assert "mon" in v.done and not v.finished
     e._close("main_stream")
-    assert v.finished
+    assert v.silent and not v.finished           # waits for a reopen (a rescan)
+    assert not e.any_playing() and e.quiet()     # but holds no push-to-talk meanwhile
 
 
 def test_sounds_only_keeps_the_mic_out_of_the_cable():
@@ -439,8 +463,17 @@ def test_safer_buffering_asks_for_a_real_buffer(monkeypatch):
     e.latency = "high"
     e.set_mon_device("headphones")
     e.set_mic_device("mic")
-    assert made[0].kw["latency"] == "low"
-    assert made[1].kw["latency"] == made[2].kw["latency"] == eng.BUFFER["high"] >= 0.03
+    assert made[0].kw["latency"] == eng.BUFFER["low"] >= 0.1
+    assert made[1].kw["latency"] == eng.BUFFER["high"] > eng.BUFFER["low"]
+    assert made[2].kw["latency"] == MIC_BUFFER["high"] >= 0.03
+
+
+def test_outputs_queue_enough_to_ride_out_a_busy_ui():
+    # the callbacks wait on the UI thread through one long Qt call (60-150 ms showing a
+    # window the first time): the outputs keep at least that much queued, the mic
+    # (your voice's delay) stays short
+    assert eng.BUFFER["low"] >= 0.15
+    assert MIC_BUFFER["low"] == "low"
 
 
 def test_failed_start_closes_the_stream_and_keeps_the_rate(monkeypatch):
@@ -498,7 +531,8 @@ def test_a_device_rescan_keeps_sounds_playing_where_they_were(monkeypatch):
     at = v.pos["main"]
     assert done.finished
     e.shutdown()                                 # the rescan: everything closed
-    assert v.finished
+    assert not v.finished and "a" in e.playing()   # the UI's poll mustn't drop it
+    assert v in e.voices
     fake_devices(monkeypatch, rate=SR)
     e.set_main_device("cable")
     assert "main" not in v.done and v.pos["main"] == at
@@ -511,6 +545,27 @@ def test_a_device_rescan_keeps_sounds_playing_where_they_were(monkeypatch):
     fake_devices(monkeypatch, rate=44100)        # back at another rate: its data is
     e.set_main_device("cable")                   # useless, so it stays done
     assert "main" in v.done
+    e.set_mon_device("headphones")
+    assert v.finished                            # nowhere left to resume it
+
+
+def test_a_cut_sound_whose_device_never_comes_back_ends(monkeypatch):
+    e = engine_with("main")
+    v = e.play("a", tone(2.0), 1.0)
+    e._render("main", 480)
+    e.shutdown()
+    assert not v.finished
+    v.cut_at -= CUT_KEEP_S + 1               # the device stayed away
+    assert v.finished and "a" not in e.playing()
+
+
+def test_a_sound_stopped_while_cut_ends_at_once():
+    e = engine_with("main")
+    v = e.play("a", tone(2.0), 1.0)
+    e._render("main", 480)
+    e.shutdown()
+    e.stop("a")
+    assert v.finished and "a" not in e.playing()
 
 
 def test_reopened_output_at_another_rate_leaves_sounds_done(monkeypatch):
@@ -678,6 +733,37 @@ def test_a_broken_block_from_a_program_is_silenced():
     assert np.isfinite(eng.finite(y)).all() and y[1, 0] == np.float32(0.2)
 
 
+def test_a_broken_mic_block_never_switches_the_voice_off():
+    """A NaN / Inf sample from the mic (a driver's effect, or the clean mic in the ring
+    file, which anyone signed in can write) went into the voice chain as it was: the
+    effects it broke were bypassed for the rest of the session (chain.errors), so the
+    real voice went out, and the NaN stuck in what's sent. It's silenced first."""
+    from soundboard.voicefx import PRESETS, VoiceChain
+    e = Engine()
+    e.main_stream = object()             # stands in for an open cable output
+    e.ring_main.prefill = 0
+    e.voice_chain = chain = VoiceChain()
+    chain.configure({"enabled": True, "effects": {
+        t: {"on": True, **p} for t, p in PRESETS["Walkie-talkie"].items()}})
+    voice = np.full((480, 1), 0.2, np.float32)
+    e._mic(voice)
+    effects = [fx.type for fx in chain._effects]
+    assert effects
+    bad = voice.copy()
+    bad[7, 0], bad[100, 0] = np.inf, np.nan
+    e._mic(bad)
+    for _ in range(3):
+        e._mic(voice)
+    assert not chain.errors and [fx.type for fx in chain._effects] == effects
+    assert np.isfinite(e.level_mic) and np.isfinite(e._mic_pow).all()
+    stereo = np.full((480, 2), 0.2, np.float32)
+    stereo[3, 1] = np.nan
+    e._mic(stereo)                       # a two-channel mic: its channel check too
+    assert np.isfinite(e._mic_pow).all() and not chain.errors
+    sent = e.ring_main.read(480 * 5)
+    assert sent is not None and np.isfinite(sent).all()
+
+
 @pytest.mark.parametrize("name", [
     "CABLE Input (VB-Audio Virtual Cable)", "CABLE-A Output (VB-Audio Cable A)",
     "Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)", "VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)",
@@ -689,7 +775,7 @@ def test_is_virtual_cables(name):
 
 @pytest.mark.parametrize("name", [
     "Speakers (HyperX Virtual Surround Sound)", "Microphone (HyperX Virtual Surround Sound)",
-    "Headphones (Logitech G Virtual Surround)", "Speakers (Realtek High Definition Audio)",
+    "Headphones (Virtual Surround)", "Speakers (Realtek High Definition Audio)",
 ])
 def test_is_virtual_leaves_real_headsets(name):
     assert not eng.is_virtual(name)
@@ -758,16 +844,16 @@ def test_a_prepare_still_running_when_the_sound_is_removed_keeps_nothing(monkeyp
     (so it couldn't be deleted) until the app closed."""
     e = engine_with("main")
     e.rates["main"] = 44100
-    real_shares, real_resample = eng.destination.cut_shares, eng.resample
+    real_shares, real_resample = eng.destination.cut_shares, soundcache.resample
     monkeypatch.setattr(eng.destination, "cut_shares",
                         lambda d, r: e.forget("a") or real_shares(d, r))
-    monkeypatch.setattr(eng, "resample",
+    monkeypatch.setattr(soundcache, "resample",
                         lambda d, a, b: e.forget("a") or real_resample(d, a, b))
     x = tone(1.0)
     e.prepare("a", x)                  # removed mid-way, twice
     assert "a" not in e._shares and ("a", 44100) not in e._cache
     monkeypatch.setattr(eng.destination, "cut_shares", real_shares)
-    monkeypatch.setattr(eng, "resample", real_resample)
+    monkeypatch.setattr(soundcache, "resample", real_resample)
     e.prepare("a", x)                  # back again (undo): kept as usual
     assert "a" in e._shares and ("a", 44100) in e._cache
 
@@ -819,8 +905,9 @@ def test_hear_my_voice_alone_leaves_the_sounds_out_of_your_headphones():
     out = np.zeros((480, 2), np.float32)
     e._mon(out, 480)
     assert not out.any()                      # a sound playing: not heard here
-    e._mic(np.full((480, 1), 0.25, np.float32))
-    e._mon(out, 480)
+    for _ in range(2):                        # (the first block fades in)
+        e._mic(np.full((480, 1), 0.25, np.float32))
+        e._mon(out, 480)
     assert out.max() == pytest.approx(0.25 * e.mic_vol * e.mon_vol, rel=0.05)
     e.mon_voice_only = False                  # the mixer's Hear what they hear: everything
     e._mon(out, 480)
@@ -963,3 +1050,56 @@ def test_radio_and_programs_get_their_own_live_pitch_and_effects(bus):
     assert heard(**{f"{bus}_fx": {"muffle": 1.0}}) < dry * 0.3
     pitched = heard(**{f"{bus}_pitch": -12.0})
     assert np.isfinite(pitched) and pitched > 0.05
+
+
+def test_spam_clicking_hear_what_they_hear_doesnt_click():
+    """Hear what they hear switches the headphones between your sounds as they are
+    and what's sent (mono, through the limiter's delay). Jumping between the two
+    mid-waveform clicked, and clicking the button over and over while a song played
+    made a buzz: now the old way fades out and the new one fades in."""
+    e = engine_with("main", "mon", send_stage=True)
+    e.monitor_sounds = True
+    t = np.arange(SR * 2) / SR
+    song = np.stack([0.5 * np.sin(2 * np.pi * 110 * t),
+                     0.5 * np.sin(2 * np.pi * 110 * t + 2.0)], 1).astype(np.float32)
+    e.play("s", song, 1.0)
+    out = np.zeros((480, 2), np.float32)
+    heard = []
+    for i in range(80):
+        if i >= 10 and i % 2 == 0:   # click, click, click... every 20 ms
+            e.mic_check = not e.mic_check
+        e._mon(out, 480)
+        heard.append(out.copy())
+    x = np.concatenate(heard)
+    assert np.abs(x).max() > 0.2                     # the song is heard throughout
+    # a 110 Hz sine at 0.5 moves under 0.01 a sample; a jump between the two ways was
+    # several times that
+    assert np.abs(np.diff(x, axis=0)).max() < 0.02
+
+
+def test_whos_listening_shapes_what_is_sent_not_your_own_playback():
+    """A mode's shaping (low cut, ceiling, mono) is for what others get: your
+    headphones play the sounds as mixed, and hear the shaping only with Hear what
+    they hear on."""
+    from soundboard import destination
+    t = np.arange(SR) / SR
+    song = np.stack([np.sin(2 * np.pi * 40 * t) * 0.3,             # sub-bass on the left,
+                     np.sin(2 * np.pi * 9000 * t) * 0.3], 1)        # treble on the right
+    song = song.astype(np.float32)
+
+    def heard(dest, check=False):
+        e = engine_with("main", "mon")
+        e.dest, e.mic_check, e.mon_vol = dest, check, 1.0
+        e.ring_mon.prefill = 0
+        e.play("s", song, 1.0)
+        out = np.zeros((480, 2), np.float32)
+        for _ in range(4):   # past the fades
+            e._mon(out, 480)
+        return out.copy()
+    plain = heard(None)
+    game = destination.BUILTIN_BY_KEY["game"]
+    assert game.mono and game.lowcut
+    np.testing.assert_allclose(heard(game), plain, atol=1e-6)   # your playback: untouched
+    shaped = heard(game, check=True)                             # hear what they hear
+    assert np.allclose(shaped[:, 0], shaped[:, 1])               # the mode's mono
+    assert not np.allclose(shaped, plain, atol=1e-3)

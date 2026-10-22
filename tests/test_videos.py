@@ -134,8 +134,8 @@ def test_the_video_follows_the_sound(qapp):
 
 def _close(qapp, w):
     w.close()
-    if w._load_thread:
-        w._load_thread.join(15)
+    if w.soundctl._load_thread:
+        w.soundctl._load_thread.join(15)
     w.deleteLater()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
@@ -155,7 +155,7 @@ def window(qapp, app_dir, monkeypatch):
     Config(sounds=sounds).save()
     videos.link("vid", _video(app_dir / "clips" / "vid.mp4"))
     w = main.MainWindow()
-    w._load_thread.join(15)
+    w.soundctl._load_thread.join(15)
     process_events(qapp, lambda: all(p.state == "ready" for p in w.pads.values()), 5)
     yield w
     _close(qapp, w)
@@ -164,29 +164,29 @@ def window(qapp, app_dir, monkeypatch):
 def _transport(w):
     """_update_transport, once the thread looking up the sound's video is back."""
     from PySide6.QtWidgets import QApplication
-    w._update_transport({})
+    w.transctl._update_transport({})
     assert process_events(QApplication.instance(), lambda: w._video_asking is None, 3)
-    w._update_transport({})
+    w.transctl._update_transport({})
 
 
 def test_the_video_button_shows_only_for_a_video_pad(window, monkeypatch):
     w = window
-    w.select("plain")
+    w.playctl.select("plain")
     _transport(w)
     assert w.btn_video.isHidden()
-    w.select("vid")
+    w.playctl.select("vid")
     _transport(w)
     assert not w.btn_video.isHidden()
     shown, played = [], []
     monkeypatch.setattr(VideoWindow, "show_for", lambda self, sid, name, path: shown.append(sid))
-    monkeypatch.setattr(w, "toggle_play_pause", lambda: played.append(w.current))
+    monkeypatch.setattr(w.playctl, "toggle_play_pause", lambda: played.append(w.current))
     w.btn_video.click()
     assert shown == ["vid"] and played == ["vid"]   # opens it and starts the sound
 
 
 def test_a_moved_video_takes_the_button_away(window, app_dir):
     w = window
-    w.select("vid")
+    w.playctl.select("vid")
     _transport(w)
     (app_dir / "clips" / "vid.mp4").unlink()
     w.btn_video.click()
@@ -204,7 +204,7 @@ def test_a_build_without_qt_video_still_starts_and_just_hides_the_button(window,
 
     monkeypatch.setattr(builtins, "__import__", no_video)
     w = window
-    w.select("vid")
+    w.playctl.select("vid")
     _transport(w)
     w.btn_video.click()
     assert w.btn_video.isHidden() and w._video_win is None
@@ -221,16 +221,16 @@ def test_picking_a_pad_never_reads_videos_json_on_the_ui_thread(window, monkeypa
     monkeypatch.setattr(videos, "get", lambda sid: (asked.append(sid), gate.wait(3),
                                                     real(sid))[2])
     gate.set()
-    w.select("plain")
+    w.playctl.select("plain")
     _transport(w)            # known: no video
     gate.clear()             # from here each lookup waits for the gate
     t0 = time.monotonic()
-    w.select("vid")
-    w._update_transport({})
-    w.select("plain")        # picked again before the answer for "vid" came
-    w._update_transport({})
-    w.select("vid")
-    w._update_transport({})
+    w.playctl.select("vid")
+    w.transctl._update_transport({})
+    w.playctl.select("plain")        # picked again before the answer for "vid" came
+    w.transctl._update_transport({})
+    w.playctl.select("vid")
+    w.transctl._update_transport({})
     assert time.monotonic() - t0 < 0.5
     assert w.btn_video.isHidden()
     gate.set()

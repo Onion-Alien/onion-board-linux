@@ -4,7 +4,7 @@ it again, and the plain drawing still works with every pose."""
 import time
 
 from PySide6.QtCore import QRectF
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter
 
 from soundboard.bunny import PROPS, draw_bunny
 from soundboard.ui.bunnywidget import BunnyWidget
@@ -83,7 +83,9 @@ def test_sad_bun_droops_and_cheers_up_while_hoping(qapp):
     b.resize(b.sizeHint())
     _run(qapp, b, 5)
     glum = b.pose()
-    assert glum["sad"] > 0.8 and glum["ears"] > 20   # ears drooping
+    # ears drooping: folded down from the middle, not tilted out sideways (that read
+    # as cross "airplane ears")
+    assert glum["sad"] > 0.8 and glum["ears"] < 20
     b.hope(True)                                     # files dragged over him
     assert b.notes
     _run(qapp, b, 30)
@@ -110,34 +112,23 @@ def test_sad_bun_begs_in_a_bubble_and_cheers_when_clicked(qapp):
     hits = []
     b.clicked.connect(lambda: hits.append(1))
     b.cheer()
-    assert b.say == "yay"
+    from soundboard.style import mascotlines
+    assert b.say in ("yay",) + mascotlines.bun()   # his own line or his theme's
     _run(qapp, b, 15)
     assert b.pose()["sad"] < 0.3             # happy while cheering
 
-def test_idles_at_a_few_frames_a_second_and_wakes_for_talking(qapp):
+def test_idle_bob_runs_at_the_same_frame_rate_as_the_twitches(qapp):
     from soundboard.ui import bunnywidget
     b = BunnyWidget("plug")
     b._timer.start(bunnywidget.FAST_MS)   # as if on screen
     far = time.monotonic() + 60
     b._next_blink = b._next_flick = b._next_sigh = far
-    _run(qapp, b, 2)
-    assert not b.busy()
-    assert b._timer.interval() == bunnywidget.IDLE_MS
-    b.set_level(0.4)                      # talking: full speed at once
-    assert b._timer.interval() == bunnywidget.FAST_MS
-    _run(qapp, b, 5, level=0.4)
-    assert b._timer.interval() == bunnywidget.FAST_MS
-    b._next_blink = time.monotonic()      # a blink due: fast frames so it shows
-    b._level = 0.0
-    assert b.busy()
-    b.notes.clear()
-    b._timer.setInterval(bunnywidget.IDLE_MS)
-    b.burst(2)
+    _run(qapp, b, 5)                      # nothing but the bob going on
     assert b._timer.interval() == bunnywidget.FAST_MS
     b._timer.stop()
 
 
-def test_headphones_trickle_lets_him_idle(qapp):
+def test_headphones_trickle_calm_notes(qapp):
     b = BunnyWidget("headphones")
     b.resize(b.sizeHint())
     for _ in range(90):                 # ~3 s of silence: a note from his headphones
@@ -145,9 +136,582 @@ def test_headphones_trickle_lets_him_idle(qapp):
         if b.notes:
             break
     assert b.notes and all(n.calm for n in b.notes)
+
+
+def test_robot_bunny_widget_build_and_props(qapp):
+    from soundboard.bunny import bunny_image
+    img = bunny_image(100, "wrench", robot=True)
+    assert not img.isNull()
+    b = BunnyWidget(robot=True)
+    assert b.robot
+    b.resize(b.sizeHint())
+    b.build()
+    assert b.building
+    phases = []
+    for _ in range(140):
+        _run(qapp, b, 1)
+        if b.act_phase() not in phases:
+            phases.append(b.act_phase())
+    assert "dash" in phases and "cloud" in phases and "back" in phases and "hammer" in phases
+    assert b.prop == "wrench"
+    b.stop_building(True)
+    assert not b.building and b.celebrate and b.prop == "star"
+    b.build()
+    b.stop_building(False)
+    assert not b.building and not b.celebrate and b.sad > 0.5
+
+
+def _top_ink_row(img: QImage) -> int:
+    for y in range(img.height()):
+        for x in range(img.width()):
+            if img.pixelColor(x, y).alpha() > 40:
+                return y
+    return img.height()
+
+
+def test_sad_ears_fold_down_from_the_middle(qapp):
+    from soundboard.bunny import bunny_image
+    tops = []
+    for sad in (0.0, 1.0):
+        img = QImage(100, 140, QImage.Format_ARGB32_Premultiplied)   # (room above: an
+        img.fill(0)                                                  # upright ear's tip
+        p = QPainter(img)                                            # reaches past him)
+        draw_bunny(p, QRectF(0, 20, 100, 120), sad=sad, outfit=())
+        p.end()
+        tops.append(_top_ink_row(img))
+    assert tops[1] > tops[0] + 12        # the tips came down a long way
+    assert not bunny_image(60, robot=True).isNull()
+
+
+def _frames(qapp, b, secs):
+    for _ in range(round(secs / 0.035)):
+        _run(qapp, b, 1)
+        b.grab()
+
+
+def test_run_off_stays_in_his_box_with_no_empty_frames(qapp):
+    b = BunnyWidget("plug", pong=True)
+    b.resize(b.sizeHint())
+    for act in (b.build, b.fetch_bat):
+        b.calm_down()
+        act()
+        while b.act_phase() in ("dash", "cloud", "back"):
+            _run(qapp, b, 1)
+            if b.act_phase() not in ("dash", "cloud", "back"):
+                break
+            pose = b.pose()
+            assert pose["dx"] == 0            # he dives into the cloud right where he is
+            if b.act_phase() == "dash":
+                assert pose["sx"] <= 1.1      # squashed, stretched, never moved off
+            # every frame shows him or the cloud (never an empty box)
+            assert pose["shown"] or b.act_phase() in ("cloud", "back")
+        assert b.act_phase() in ("hammer", "bat")
+
+
+def test_rummaging_tosses_junk_out_of_the_cloud(qapp):
+    b = BunnyWidget("plug")
+    b.resize(b.sizeHint())
+    b.build()
+    seen = set()
+    while b.act_phase() != "hammer":
+        _run(qapp, b, 1)
+        seen |= {j.kind for j in b.junk}
+        for j in b.junk:                      # all of it lands inside the widget
+            assert -4 <= j.x <= b.width() + 4
+    assert seen
+
+
+def test_hammering_builds_a_speaker_and_success_finishes_it(qapp):
+    from soundboard.ui import bunnywidget as bw
+    b = BunnyWidget("plug")
+    b.resize(b.sizeHint())
+    b.build()
+    _frames(qapp, b, bw.BACK_END + 4 * bw.SWING)
+    assert b._parts == bw.PARTS - 1           # the last part waits for the result
+    b.stop_building(True)
+    assert b._parts == bw.PARTS and b._fin_t >= 0 and b.prop == "star"
+    _frames(qapp, b, bw.FINALE + 0.2)
+    assert b._fin_t < 0
+
+
+def test_a_failed_build_snaps_then_he_droops_and_sighs(qapp):
+    from soundboard.ui import bunnywidget as bw
+    b = BunnyWidget("plug")
+    b.resize(b.sizeHint())
+    b.build()
+    _frames(qapp, b, bw.BACK_END + 2 * bw.SWING)
+    b.stop_building(False)
+    assert not b.building and b.prop == "plug"
+    assert b.pose()["prop"] == "hammer"       # the blow still comes down
+    _frames(qapp, b, bw.FAIL_SNAP + 0.1)
+    shocked = b.pose()
+    assert shocked["prop"] == "hammer_broken" and shocked["sad"] < 0.3   # not sad yet: "oh!"
+    assert any(j.kind == "head" for j in b.junk)                       # the head flew off
+    assert any(f.col == bw.SMOKE for f in b.puffs)
+    _frames(qapp, b, bw.FAIL_DROP - bw.FAIL_SNAP + 0.6)
+    assert b._sad > 0.6 and b._sigh_at > 0    # ears dropped with a sigh
+    _frames(qapp, b, bw.FAIL_END)
+    assert b._fail_t < 0 and b.pose()["prop"] == "plug" and b._sad > 0.6
+
+
+def test_robo_bun_sparks_pulses_and_shorts_out(qapp):
+    from soundboard.ui import bunnywidget as bw
+    b = BunnyWidget(robot=True)
+    b.resize(b.sizeHint())
+    b.build()
+    leds, sparked = set(), False
+    for _ in range(round((bw.BACK_END + 3 * bw.SWING) / 0.035)):
+        _run(qapp, b, 1)
+        leds.add(round(b.pose()["led"], 1))
+        sparked |= bool(b.sparks)
+        b.grab()
+    assert sparked and len(leds) > 3          # sparks per blow, LEDs pulsing
+    assert b._parts >= 2                      # the screen's bar filling
+    b.stop_building(False)
+    _frames(qapp, b, bw.FAIL_SNAP + 0.1)
+    assert len(b.sparks) > 6                  # shorted out
+    _frames(qapp, b, bw.FAIL_END)
+    assert b.pose()["led"] == 0
+
+
+def test_robo_gadget_and_notes_read_on_dark_themes(qapp):
+    from soundboard import theme
+    from soundboard.bunny import GADGET
+    from soundboard.ui.bunnywidget import NOTE_COLORS, _luma, note_colors
+
+    def contrast(a, b):
+        la, lb = _luma(a), _luma(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+    for name in theme.THEMES:
+        with theme.previewing(name):
+            bg = QColor(theme.T["bg"])
+            if _luma(bg) < 0.35:
+                assert contrast(GADGET, bg) >= 3, name
+            for col in NOTE_COLORS:
+                assert contrast(note_colors(QColor(col))[0], bg) >= 3, (name, col)
+
+
+def test_a_click_cheer_hops_high_with_a_happy_face_and_squashes(qapp):
+    b = BunnyWidget("star", height=150, joy_lines=("yay",))
+    b.cheer()
+    t0 = b._joy_at
+    top = min(b.pose(t0 + i / 60)["dy"] for i in range(30))
+    assert top < -20                          # a real hop, not 12 px
+    mid = b.pose(t0 + 0.2)
+    assert mid["blink"] >= 1 and mid["mouth"] > 0.4   # eyes shut happy, a grin
+    landing = b.pose(t0 + 0.4)
+    assert landing["sy"] < 0.95 < landing["sx"]       # squashed on landing
+
+
+def test_idle_fidgets_now_and_then(qapp, monkeypatch):
+    from soundboard.ui import bunnywidget as bw
+    monkeypatch.setattr(bw.bunskits, "NEXT_PROB", 0.0)   # (a fidget, not his skit)
+    b = BunnyWidget("headphones")
+    b.resize(b.sizeHint())
+    b._next_blink = b._next_flick = time.monotonic() + 600
+    b._next_fidget = 0
+    _run(qapp, b, 1)
+    assert b._fidget in bw.FIDGETS
+    for kind in bw.FIDGETS:
+        b.fidget(kind)
+        poses = [b.pose(b._fidget_at + i * 0.1) for i in range(int(bw.FIDGETS[kind] * 10))]
+        assert any(p["mouth"] > 0.5 or abs(p["angle"]) > 2 or p["dy"] < -1.5 for p in poses)
+        b.grab()
+    b._next_fidget = 0
+    b.build()                                 # never in the middle of anything
+    b._fidget = ""
+    _run(qapp, b, 1)
+    assert not b._fidget
+
+
+def test_a_napping_bun_stays_up_for_the_end_of_his_act(qapp, monkeypatch):
+    from soundboard.ui import bunnywidget as bw
+    monkeypatch.setattr(bw, "local_hour", lambda: bw.NAP_HOURS[0])
+    b = BunnyWidget(naps=True)
+    b.resize(b.sizeHint())
+    b.build()
+    _frames(qapp, b, bw.BACK_END + 2 * bw.SWING)
+    b.stop_building(False)
+    _frames(qapp, b, bw.FAIL_SNAP + 0.1)
+    assert not b.asleep and b.pose()["prop"] == "hammer_broken"   # sees it fail, awake
+    _frames(qapp, b, bw.FAIL_END)
+    assert b.asleep                                               # then back to his nap
+
+
+def test_a_blink_shuts_fast_and_opens_slowly():
+    from soundboard.ui import bunnywidget as bw
+    assert bw.blink_amount(-0.1) == 0 and bw.blink_amount(1.0) == 0
+    assert bw.blink_amount(bw.BLINK_SHUT) == 1
+    assert bw.blink_amount(bw.BLINK_SHUT * 0.5) < 0.5               # speeding up as it shuts
+    opening = bw.BLINK_SHUT + bw.BLINK_HOLD
+    assert abs(bw.blink_amount(opening + bw.BLINK_OPEN * 0.5) - 0.5) < 1e-9   # halfway open
+    assert bw.BLINK_OPEN > 2 * bw.BLINK_SHUT                        # opens more slowly
+
+
+def test_landing_squashes_him_and_he_jiggles_back(qapp):
+    b = BunnyWidget("star", height=150, joy_lines=("yay",))
+    b.resize(b.sizeHint())
+    b.cheer()
+    t0 = b._joy_at
+    squash = []
+    for i in range(90):   # 1.5 s at 60 fps, on a pretend clock
+        b._spring(t0 + i / 60, 1 / 60)
+        squash.append(b._squash_s.x)
+    assert min(squash) < -0.03          # squashed on a landing
+    assert max(squash) > 0.01           # stretched as he takes off / falls
+    for i in range(90, 240):            # the hops are over: he settles back into shape
+        b._spring(t0 + i / 60, 1 / 60)
+    assert abs(b._squash_s.x) < 0.01
+
+
+def test_his_stretch_never_leaves_his_box(qapp):
+    b = BunnyWidget("star", height=150, pad=4)
+    b.resize(b.sizeHint())
+    b._squash_s.x = 0.15                # as tall as the spring lets him get
+    pose = b.springy({**b.pose(), "dy": -2.0})
+    top = b._bun_rect().top() - 2.0 + 150 * (1 - pose["sy"])
+    assert top >= 0
+
+
+def test_ears_trail_behind_and_settle(qapp):
+    b = BunnyWidget("plug")
+    b.resize(b.sizeHint())
     now = time.monotonic()
-    b._next_blink = b._next_flick = now + 60
-    b._blink_at = b._flick_at = -1
-    assert not b.busy(now)              # so the slow frame rate, not 30 fps forever
-    b.burst(2)
-    assert b.busy(now)
+    b._spring(now, 1 / 60)
+    b._ears_s.x += 20                   # flung out (a hop)
+    peaks = []
+    for i in range(1, 120):
+        b._spring(now + i / 60, 1 / 60)
+        peaks.append(b._ears_s.x - b.pose(now + i / 60)["ears"])
+    assert min(peaks) < -1              # swings past where they rest: a wobble
+    assert abs(peaks[-1]) < 0.5         # ... and settles
+
+
+def test_bun_mode_keeps_going_behind_a_game_at_a_slower_pace(qapp):
+    from soundboard.ui import appstate
+    from soundboard.ui import bunnywidget as bw
+    b = BunnyWidget("plug", in_background=True)
+    b._resume()
+    assert b._timer.interval() == appstate.interval(bw.FAST_MS, bw.BACK_MS)
+    b._timer.stop()
+
+
+class _Clock:
+    """Pretend time for the module (time.monotonic), moved on by hand."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def localtime(self):
+        return time.localtime()
+
+
+class _Song:
+    """What groove.Groove gives Bun: a steady beat at `bpm`, in `style`."""
+
+    def __init__(self, clock, style, bpm=120.0, voice=0.5):
+        self.clock, self.style, self.bpm, self.t0 = clock, style, bpm, clock.now
+        self.energy, self.kick, self.voice, self.onset = 0.8, 0.0, voice, 0.0
+
+    def beat(self, now=None):
+        return ((self.clock.now if now is None else now) - self.t0) * self.bpm / 60
+
+    def last_hit(self, band, now):   # a hit on every beat
+        return ((now - self.t0) % (60 / self.bpm), 0.9)
+
+    def gap(self, band):
+        return 60 / self.bpm
+
+
+def _dance(monkeypatch, style, height=110, voice=0.5):
+    from soundboard.ui import bunnywidget
+    clock = _Clock()
+    monkeypatch.setattr(bunnywidget, "time", clock)
+    b = BunnyWidget("headphones", height=height)
+    b.set_groove(_Song(clock, style, voice=voice))
+    return b, clock
+
+
+def _beats(b, clock, secs, each=None):
+    for _ in range(round(secs * 60)):
+        clock.now += 1 / 60
+        b._step()
+        if each:
+            each()
+
+
+def test_notes_grow_and_shrink_with_him(qapp):
+    small, big = BunnyWidget("headphones", height=40), BunnyWidget("headphones", height=400)
+    for b in (small, big):
+        b.resize(b.sizeHint())
+        b.burst(3)
+        assert not b.grab().isNull()
+    ks, kb = small.notes[0].k, big.notes[0].k
+    assert kb / ks > 5   # (they used to be the same size at any size of Bun)
+    speed = lambda b: sum(abs(n.vy) for n in b.notes) / len(b.notes)  # noqa: E731
+    assert speed(big) > speed(small) * 4   # ...and flew the same few pixels
+
+
+def test_he_dances_on_the_beat_and_notes_come_out_on_it(qapp, monkeypatch):
+    b, clock = _dance(monkeypatch, "electronic")
+    _beats(b, clock, 1.0)   # gets into it
+    times = []
+    count = [len(b.notes)]
+
+    def note_times():
+        if len(b.notes) > count[0]:
+            times.append(b.groove.beat())
+        count[0] = len(b.notes)
+    _beats(b, clock, 3.0, note_times)
+    assert len(times) >= 5   # 6 beats in 3 s at 120: notes on (nearly) every one
+    assert all(min(x % 1, 1 - x % 1) < 0.05 for x in times)   # on the beat, not a stream
+    # in the air between beats, down on them
+    clock.now = b.groove.t0 + 10 * 0.5 + 0.25          # half way through a beat
+    mid = b.pose()["dy"]
+    clock.now = b.groove.t0 + 11 * 0.5                  # on one
+    on = b.pose()["dy"]
+    assert mid < on - 5
+
+
+def test_a_bigger_bun_dances_bigger(qapp, monkeypatch):
+    heights = {}
+    for h in (60, 360):
+        b, clock = _dance(monkeypatch, "electronic", height=h)
+        _beats(b, clock, 2.0)
+        clock.now = b.groove.t0 + 6 * 0.5 + 0.25
+        heights[h] = -b.pose()["dy"]
+    assert heights[360] > heights[60] * 4
+
+
+def test_each_style_dances_its_own_way(qapp, monkeypatch):
+    rock, clock = _dance(monkeypatch, "rock")
+    _beats(rock, clock, 2.0)
+    clock.now = rock.groove.t0 + 6 * 0.5 + 0.04        # just after the beat: head down
+    assert rock.pose()["dip"] > 5 and rock.pose()["intense"] > 0.2
+    talk, clock = _dance(monkeypatch, "speech", voice=0.9)
+    _beats(talk, clock, 3.0)
+    assert talk.pose()["mouth"] > 0.5 and not talk.notes   # talking along, no notes
+    talk.groove.voice = 0.0
+    _beats(talk, clock, 0.5)
+    assert talk.pose()["mouth"] < 0.1
+    cool, clock = _dance(monkeypatch, "hiphop")
+    _beats(cool, clock, 2.0)
+    assert cool.pose()["smug"]
+    calm, clock = _dance(monkeypatch, "chill")
+    _beats(calm, clock, 2.0)
+    clock.now = calm.groove.t0 + 2 * 0.5   # (eyes shut, swaying)
+    assert calm.pose()["blink"] > 0.9
+    for b in (rock, talk, cool, calm):   # every style draws
+        b.resize(b.sizeHint())
+        assert not b.grab().isNull()
+    calm.set_groove(None)                # the song ends: he stops dancing
+    _beats(calm, clock, 2.0)
+    assert calm._dance < 0.01 and calm.pose()["nod"] == 0.0
+
+
+def test_his_mouth_stays_shut_to_music_and_only_talks_to_speech(qapp, monkeypatch):
+    for style in ("electronic", "rock", "hiphop", "chill", "pop"):
+        b, clock = _dance(monkeypatch, style, voice=1.0)   # (a loud singer, too)
+        widest = [0.0]
+        _beats(b, clock, 3.0, lambda w=widest, b=b: w.__setitem__(0, max(w[0], b.pose()["mouth"])))
+        assert widest[0] < 0.05, style
+    talk, clock = _dance(monkeypatch, "speech", voice=1.0)
+    _beats(talk, clock, 2.0)
+    assert talk.pose()["mouth"] > 0.5
+
+
+def test_every_themes_skit_plays_through_and_ends_clean(qapp, monkeypatch):
+    from soundboard import theme
+    from soundboard.ui import bunnywidget, bunskits
+    clock = _Clock()
+    monkeypatch.setattr(bunnywidget, "time", clock)
+    was = theme.current_name
+    try:
+        for name in [*bunskits.SKITS, "Textured"]:   # (Textured: no outfit, juggles)
+            theme.apply(qapp, name)
+            b = BunnyWidget(height=120)
+            b.resize(b.sizeHint())
+            b._next_fidget = 1e12
+            b.skit()
+            length = bunskits.for_theme(name)[0]
+            seen_hidden = False
+            for i in range(int(length * 12) + 3):   # (every 1/12 s, and one past the end)
+                clock.now += 1 / 12
+                b._step()
+                pose = b.pose()
+                seen_hidden |= pose["outfit"] is not None
+                if i % 4 == 0:
+                    assert not b.grab().isNull()
+            assert not b.skit_playing, name           # over: nothing left behind
+            pose = b.pose()
+            assert pose["outfit"] is None and pose["alpha"] == 1.0, name
+            if name == "Blood Moon":   # he took the moon out of the sky...
+                assert seen_hidden
+    finally:
+        theme.apply(qapp, was)
+
+
+def test_blood_moon_bun_bites_the_moon_and_its_cheese(qapp, monkeypatch):
+    from soundboard import theme
+    from soundboard.ui import bunnywidget, bunskits
+    clock = _Clock()
+    monkeypatch.setattr(bunnywidget, "time", clock)
+    was = theme.current_name
+    try:
+        theme.apply(qapp, "Blood Moon")
+        kit = bunskits.Kit()
+        bunskits.blood_moon(kit, 1.0)
+        assert "moon" not in kit.hide                    # still in the sky
+        kit = bunskits.Kit()
+        bunskits.blood_moon(kit, 3.3)
+        assert "moon" in kit.hide and kit.front           # in his paw, bitten
+        assert kit.pose["ears"] < -5                      # surprised: ears up
+    finally:
+        theme.apply(qapp, was)
+
+
+def test_a_skit_only_starts_when_hes_idle_and_stops_for_anything_else(qapp, monkeypatch):
+    from soundboard.ui import bunnywidget
+    clock = _Clock()
+    monkeypatch.setattr(bunnywidget, "time", clock)
+    monkeypatch.setattr(bunnywidget.bunskits, "NEXT_PROB", 1.0)
+    b = BunnyWidget(height=110)
+    b._next_fidget = clock.now
+    b.set_level(0.5)        # talking: no skit
+    b._step()
+    assert not b.skit_playing
+    b._level = 0.0
+    b._next_fidget = clock.now
+    _beats(b, clock, 0.1)
+    assert b.skit_playing   # idle: off he goes
+    b.set_groove(_Song(clock, "pop"))   # music: the skit stops, he dances
+    _beats(b, clock, 1.0)
+    assert not b.skit_playing
+
+def test_hiphop_nods_on_the_808_hits_themselves(qapp, monkeypatch):
+    b, clock = _dance(monkeypatch, "hiphop")
+    _beats(b, clock, 2.0)
+    song = b.groove
+    hits = [song.t0 + 3.0, song.t0 + 3.7]   # off any beat grid: syncopated 808s
+    song.last_hit = lambda band, now: next(((now - h, 1.0) for h in reversed(hits) if h <= now),
+                                           (float("inf"), 0.0))
+    clock.now = hits[0] - 0.02
+    before = b.pose()["dip"]
+    clock.now = hits[0] + 0.05
+    assert b.pose()["dip"] > before + 3   # down with the 808, not the grid
+    clock.now = hits[1] - 0.05
+    assert b.pose()["dip"] < 2            # back up before the next one
+
+
+def test_a_sad_bun_on_an_empty_page_cheers_up_and_dances_to_what_plays(qapp, monkeypatch):
+    from soundboard.ui import bunnywidget
+    clock = _Clock()
+    monkeypatch.setattr(bunnywidget, "time", clock)
+    b = BunnyWidget(height=110, sad=0.9, lines=("add a sound?",), dances=True)
+    assert b in BunnyWidget.dancers and BunnyWidget("star") not in BunnyWidget.dancers
+    _beats(b, clock, 2.0)
+    assert b._sad > 0.6
+    b.set_groove(_Song(clock, "electronic"))
+    _beats(b, clock, 3.0)
+    assert b._sad < 0.1 and b._dance > 0.9
+    dys = []
+    _beats(b, clock, 1.0, lambda: dys.append(b.pose()["dy"]))
+    assert max(dys) - min(dys) > 5   # hopping, not sulking
+
+
+def test_hoot_bobs_to_the_hits(qapp, monkeypatch):
+    from soundboard.style import owl
+    clock = _Clock()
+    monkeypatch.setattr(owl, "time", clock)
+    o = owl.OwlWidget(96, dances=True)
+    assert o in owl.OwlWidget.dancers
+    song = _Song(clock, "hiphop")
+    hits = [clock.now + 2.0, clock.now + 2.6]
+    song.last_hit = lambda band, now: next(((now - h, 1.0) for h in reversed(hits) if h <= now),
+                                           (float("inf"), 0.0))
+    song.next_hit = lambda band, now: next(((h - now, 1.0) for h in hits if h > now),
+                                           (float("inf"), 0.0))
+    o.set_groove(song)
+    for _i in range(110):   # (dancing by the first hit)
+        clock.now += 1 / 60
+        o.step(1 / 60, mouse=None)
+    assert o._dance > 0.9 and o.act is None
+    clock.now = hits[0] - 0.1
+    before = o.pose()["dy"]
+    clock.now = hits[0]
+    assert o.pose()["dy"] > before + 3   # head down right on the hit
+    o.set_groove(None)
+    for _i in range(180):
+        o.step(1 / 60, mouse=None)
+    assert o._dance < 0.01
+    o.resize(o.sizeHint())
+    assert not o.grab().isNull()
+
+
+def test_his_paws_clasp_when_he_hopes_and_fold_when_hes_cross(qapp):
+    def chest(**kw):   # his chest, just under his chin, where the paws come up to
+        img = QImage(400, 480, QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        p = QPainter(img)
+        draw_bunny(p, QRectF(0, 0, 400, 480), outfit=(), **kw)
+        p.end()
+        return img.copy(120, 368, 160, 56)
+    calm = chest()
+    assert chest(sad=1.0) != calm
+    assert chest(angry=1.0) != calm
+    assert chest(angry=1.0, prop="bat") != chest(angry=1.0)   # the bat takes a paw
+
+
+def test_his_head_tilts_on_its_own_but_not_while_dancing(qapp):
+    b = BunnyWidget()
+    tilts = {round(b.pose(b._t0 + t)["tilt"], 2) for t in (0.5, 2.0, 4.0)}
+    assert len(tilts) > 1 and all(abs(t) < 8 for t in tilts)
+
+
+def test_pictures_of_bun_leave_room_for_an_upright_ear_and_a_wide_collar(qapp):
+    """bunny_image's canvas cut the tip off an upright ear (Light) and the sides off
+    Vampire's collar: they're inside the picture now, with clear edges."""
+    from soundboard import theme
+    from soundboard.bunny import bunny_image
+
+    for name, edge in (("Light", "top"), ("Vampire", "sides")):
+        with theme.previewing(name):
+            img = bunny_image(120)
+        w, h = img.width(), img.height()
+        if edge == "top":
+            line = [img.pixelColor(x, 0).alpha() for x in range(w)]
+        else:
+            line = [img.pixelColor(x, y).alpha() for y in range(h) for x in (0, w - 1)]
+        assert max(line) == 0, name
+
+
+def test_bits_of_bun_drawn_outside_draw_bunny_wear_his_theme_fur(qapp):
+    """A skit's paw was always plain white fur, even on Mocha's brown Bun."""
+    from soundboard import theme
+    from soundboard.style import bunnyfit
+    from soundboard.ui import bunskits
+
+    with theme.previewing("Mocha"):
+        img = QImage(40, 40, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bunskits.paw(p, 20, 20)
+        p.end()
+        assert img.pixelColor(20, 20).rgb() == QColor(bunnyfit.look()["fur"]).rgb()
+
+
+def test_a_small_bun_widget_has_room_above_him_for_an_upright_ear(qapp):
+    """The setup guide's 74 px Bun had 5 px above him: an upright ear's tip was cut off
+    at the top of every bob."""
+    from soundboard.bunny import ROOM_TOP, H
+    from soundboard.ui.bunnywidget import BOB_UP
+
+    b = BunnyWidget("star", height=74, pad=5)
+    b.resize(b.sizeHint())
+    assert b._bun_rect().top() >= 74 * ROOM_TOP / H + BOB_UP
+    assert b.height() - b._bun_rect().bottom() >= 5   # (his shadow's room kept)

@@ -28,7 +28,8 @@ The kinds:
   "triggers" The Triggers tab (Onion Watch, soundboard.watchaddon). A Python
              package (`package`, a folder inside the module's) loaded into the app
              from the module's folder, and `entry`, a module in it whose
-             `create(host)` makes the tab (see soundboard.ui.triggershost for the
+             `create(host)` makes the tab (or `create(host, parent)`, made on the
+             page it goes on; see soundboard.ui.triggershost for the
              host). `api_version` is the version of that host interface it was
              written for: TRIGGERS_API is what this app can host, and anything else
              is refused with a message. `imports` lists what it needs from outside
@@ -61,7 +62,7 @@ import threading
 import time
 import uuid
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -118,7 +119,7 @@ class ModuleInfo:
     error: str = ""
     loaded: bool = False
 
-    def resolved_command(self, extra: list[str] = ()) -> list[str]:
+    def resolved_command(self, extra: Sequence[str] = ()) -> list[str]:
         """argv for a service module, with {python} and {dir} filled in."""
         return [self._fill(a) for a in self.command] + list(extra)
 
@@ -137,7 +138,25 @@ class ModuleInfo:
             return translation.is_downloaded(self)
         if self.kind != "service" or not any("{python}" in a for a in self.command):
             return True
-        return (self.path / ".venv" / "Scripts" / "python.exe").exists()
+        return (self.path / ".venv" / "Scripts" / "python.exe").exists() and not self.broken
+
+    @property
+    def broken(self) -> bool:
+        """A service set up once whose environment can't start any more: the Python it
+        was made from is gone (uninstalled, or upgraded into another folder). Its
+        install, run again, repairs it (soundboard.pyget)."""
+        venv = self.path / ".venv"
+        if self.kind != "service" or not (venv / "Scripts" / "python.exe").exists():
+            return False
+        try:
+            cfg = (venv / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False   # can't tell: only a Python seen to be gone counts
+        for line in cfg.splitlines():
+            key, _eq, value = line.partition("=")
+            if key.strip().lower() == "home":
+                return not (Path(value.strip()) / "python.exe").is_file()
+        return False
 
 
 def _strings(v, what: str) -> list[str]:
@@ -217,10 +236,22 @@ def discover(dirs: list[Path] | None = None) -> list[ModuleInfo]:
     """Every module found; the first folder wins when two have the same id."""
     found: dict[str, ModuleInfo] = {}
     for base in dirs if dirs is not None else search_dirs():
-        if not base.is_dir():
+        try:
+            subs = sorted(p for p in base.iterdir() if p.is_dir()) if base.is_dir() else []
+        except OSError as e:
+            log.warning("can't list the add-ons in %s: %s", base, e)
             continue
-        for sub in sorted(p for p in base.iterdir() if p.is_dir()):
-            info = _read(sub)
+        for sub in subs:
+            # a folder Windows won't let us read (locked by an antivirus, no permission, a
+            # link it refuses to follow: WinError 448) is one broken add-on, never a crash
+            # at start-up
+            try:
+                info = _read(sub)
+            except OSError as e:
+                log.warning("can't read the add-on in %s: %s", sub, e)
+                info = ModuleInfo(id=sub.name, name=sub.name, version="?", description="",
+                                  kind="?", path=sub,
+                                  error=f"can't read its folder: {errors.plain(e)}")
             if info is not None and info.id not in found:
                 found[info.id] = info
     return list(found.values())
@@ -257,6 +288,7 @@ def load_effects(infos: list[ModuleInfo]) -> None:
         try:
             spec = importlib.util.spec_from_file_location(
                 f"soundboard_module_{info.id.replace('-', '_')}", info.path / info.entry)
+            assert spec is not None and spec.loader is not None   # a .py path
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             api = ModuleAPI(info)
@@ -287,11 +319,13 @@ def _load_all(package: str, pkg_dir: Path):
     The running copy then never reads its folder again, so an update installed
     while the app runs (it's used after a restart) can't hand the old code a new
     file, or none: a missing one crashed *Recently deleted*. A file that fails is
-    logged and left to fail where it's used, as it would have."""
+    logged and left to fail where it's used, as it would have. A `__main__.py` is
+    skipped: it's the add-on's own `python -m` start, and importing it runs the
+    add-on as an app of its own (a second QApplication)."""
     for path in sorted(pkg_dir.rglob("*.py")):
         rel = path.relative_to(pkg_dir).with_suffix("")
         parts = [p for p in rel.parts if p != "__init__"]
-        if any(not p.isidentifier() for p in parts):
+        if any(not p.isidentifier() for p in parts) or "__main__" in parts:
             continue
         name = ".".join([package, *parts])
         if name in sys.modules:
@@ -300,6 +334,37 @@ def _load_all(package: str, pkg_dir: Path):
             importlib.import_module(name)
         except Exception:  # noqa: BLE001 - one bad file can't stop the add-on loading
             log.warning("module file %s didn't load", name, exc_info=True)
+
+
+def precompile(infos: list[ModuleInfo], wait: Callable[[], bool] = lambda: False) -> int:
+    """Write the compiled copy (__pycache__) of each loaded-into-the-app add-on's files
+    that hasn't one yet, or an old one. The packaged app never writes them by itself
+    (PyInstaller turns that off), so the first open of the Triggers tab compiled all
+    of Onion Watch on the UI thread, every run: ~0.6 s holding Python's lock, and a
+    sound playing skipped. With them it loads in ~0.4 s and nothing skips. Runs off
+    the UI thread; a file is only compiled while `wait()` is False (nothing plays),
+    as compiling one still holds the lock for a few tens of ms. Returns how many."""
+    import py_compile
+    done = 0
+    for info in infos:
+        if info.kind not in PACKAGE_KINDS or not info.package:
+            continue
+        for src in sorted((info.path / info.package).rglob("*.py")):
+            try:
+                pyc = Path(importlib.util.cache_from_source(str(src)))
+                if pyc.exists() and pyc.stat().st_mtime >= src.stat().st_mtime:
+                    continue
+                for _try in range(600):   # up to ~10 min of sounds playing, then anyway
+                    if not wait():
+                        break
+                    time.sleep(1)
+                py_compile.compile(str(src), cfile=str(pyc), doraise=True)
+                done += 1
+            except Exception:  # noqa: BLE001 - it loads from source as before
+                log.debug("couldn't precompile %s", src, exc_info=True)
+    if done:
+        log.info("precompiled %d add-on files", done)
+    return done
 
 
 def load_package(info: ModuleInfo):
@@ -326,6 +391,7 @@ def load_package(info: ModuleInfo):
     else:
         spec = importlib.util.spec_from_file_location(
             info.package, pkg_dir / "__init__.py", submodule_search_locations=[str(pkg_dir)])
+        assert spec is not None and spec.loader is not None   # a .py path
         pkg = importlib.util.module_from_spec(spec)
         sys.modules[info.package] = pkg
         try:
@@ -413,7 +479,10 @@ def install_zip(path: Path, module_id: str, kind: str,
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     info = _read(dest)
+    if info is None:   # read fine in staging a moment ago
+        raise ModuleError(_("it has no module.json"))
     log.info("installed module %s %s into %s", module_id, info.version, dest)
+    precompile([info])   # (on the download's thread) it's loaded straight after
     return info
 
 
@@ -503,18 +572,6 @@ def prune_leftovers(app_dir: Path | None = None, loaded=None,
     return gone
 
 
-def base_python() -> str | None:
-    """A Python to build a module's own environment from. From source that's the one
-    running the app; the packaged exe has none of its own, so look on PATH."""
-    if not getattr(sys, "frozen", False):
-        return sys.executable
-    for name in ("py", "python"):
-        found = shutil.which(name)
-        if found and "WindowsApps" not in found:   # the Store stub only opens the Store
-            return found
-    return None
-
-
 def _job_for(p: subprocess.Popen):
     """A job object holding `p` and whatever it starts (Windows), or None."""
     if os.name != "nt":
@@ -551,9 +608,25 @@ def _kill_tree(p: subprocess.Popen, job) -> None:
         pass
 
 
-def install(info: ModuleInfo, on_line: Callable[[str], None]) -> bool:
+def install(info: ModuleInfo, on_line: Callable[[str], object],
+            on_note: Callable[[str], object] | None = None) -> bool:
+    """Run the module's "install" steps (see _install), counting how it went for the
+    daily usage count (usage.py: the add-on's name from a fixed list, nothing else)."""
+    from soundboard import usage
+    repair = info.broken
+    ok = _install(info, on_line, on_note)
+    usage.used(f"addon-{'installed' if ok else 'failed'}-{usage.addon_tag(info.id)}")
+    if ok and repair:
+        usage.used("addon-repaired")
+    return ok
+
+
+def _install(info: ModuleInfo, on_line: Callable[[str], object],
+             on_note: Callable[[str], object] | None = None) -> bool:
     """Run the module's "install" steps (module.json), streaming their output to
-    `on_line`. Blocking: call from a worker thread. Returns True on success."""
+    `on_line`; getting a Python for it first when the PC has no good one (pyget), whose
+    progress goes to `on_note` (our own words, not a step's output) or else `on_line`.
+    Blocking: call from a worker thread. Returns True on success."""
     if not info.install_steps:
         on_line(_("This add-on has no install steps."))
         return False
@@ -563,10 +636,14 @@ def install(info: ModuleInfo, on_line: Callable[[str], None]) -> bool:
     from soundboard import netlog
     netlog.cause("addons", f"You installed or updated the {netlog.quoted(info.name)} "
                            "add-on")
-    py = base_python()
-    if py is None:
-        on_line(_("Python isn't installed. Get it from python.org (tick \"Add python.exe to "
-                  "PATH\"), then press Install again."))
+    from soundboard import pyget
+    if info.broken:   # its Python is gone: a new environment, made from one that's there
+        log.info("module %s: its environment's Python is gone; making it again", info.id)
+        shutil.rmtree(info.path / ".venv", ignore_errors=True)
+    try:
+        py = pyget.for_module(info.path, on_note or on_line)
+    except pyget.GetError as e:
+        on_line(str(e))
         return False
     for step in info.install_steps:
         argv = [info._fill(a, py) for a in step]
@@ -596,6 +673,7 @@ def install(info: ModuleInfo, on_line: Callable[[str], None]) -> bool:
         timer.daemon = True
         timer.start()
         try:
+            assert p.stdout is not None   # stdout=PIPE
             for line in p.stdout:
                 if line.strip():
                     on_line(line.rstrip())

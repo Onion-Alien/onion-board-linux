@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from conftest import real_pc_timing
+from conftest import process_events, real_pc_timing
 from soundboard import radio
 from soundboard.ui import flatmap
 from soundboard.ui.flatmap import LAND_PART, FlatMap
@@ -17,6 +17,78 @@ from soundboard.ui.flatmap import LAND_PART, FlatMap
 def outlines():
     raw = (radio.ASSET_DIR / radio.COUNTRIES).read_bytes()
     return radio.outline_rings(raw), radio.outline_labels(raw)
+
+
+def landed(m):
+    """The rest of set_land's parts now (it makes them a step at a time)."""
+    m._land_steps.stop()
+    while m._rings:
+        m._land_step()
+    assert m._land_set
+    return m
+
+
+@pytest.mark.parametrize("dpr", [1.0, 1.25, 1.5, 1.75, 2.0])
+@pytest.mark.parametrize("solid", [False, True])
+def test_settled_world_tiles_cover_the_antimeridian(qapp, monkeypatch, dpr, solid):
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    m = FlatMap()
+    m.resize(240, 80)
+    monkeypatch.setattr(m, "_scale", lambda: 100.49 / 360)
+    monkeypatch.setattr(m, "devicePixelRatioF", lambda: dpr)
+    m.cy = flatmap.LAT_TOP
+    level = m._level()
+    colour = (QColor("white") if solid else
+              flatmap._mix(flatmap.theme.T["bg"], flatmap.theme.T["accent"], 0.06))
+    for i, j in m._all_tiles(level):
+        m._tile_now((level, i, j))
+        if solid:
+            m._tiles[level, i, j].fill(colour)
+    try:
+        for cx in (179.0, 180.0, 181.0, 182.0):
+            m.cx = cx
+            image = QImage(round(240 * dpr), round(80 * dpr), QImage.Format_RGB32)
+            image.setDevicePixelRatio(dpr)
+            painter = QPainter(image)
+            try:
+                m._paint(painter, dpr)
+            finally:
+                painter.end()
+            assert all(image.pixelColor(x, round(60 * dpr)).rgba() == colour.rgba()
+                       for x in range(round(25 * dpr), round(215 * dpr))), (dpr, cx)
+    finally:
+        m._stop_build()
+        m.close()
+
+
+@pytest.mark.parametrize("dpr", [1.0, 1.25, 1.5, 1.75, 2.0])
+def test_world_copy_seams_do_not_expose_the_background(qapp, monkeypatch, dpr):
+    from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+
+    m = FlatMap()
+    m.resize(240, 80)
+    m.cx = 180.0
+    m.cy = flatmap.LAT_TOP
+    # The cached world's rounded device width is slightly smaller than its
+    # fractional screen spacing, putting both anti-meridians inside the view.
+    scale = 100.49 / 360
+    monkeypatch.setattr(m, "_scale", lambda: scale)
+    pic = QPixmap(100, 80)
+    pic.fill(QColor("white"))
+    image = QImage(round(240 * dpr), round(80 * dpr), QImage.Format_RGB32)
+    image.setDevicePixelRatio(dpr)
+    image.fill(QColor("black"))
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform)
+    try:
+        m._draw_picture(painter, (scale, 1.0), (pic, 0, 0), (-360, 0, 360))
+    finally:
+        painter.end()
+        m.close()
+    row = round(60 * dpr)
+    assert all(image.pixelColor(x, row) == QColor("white")
+               for x in range(round(25 * dpr), round(215 * dpr)))
 
 
 def quietest(measure, limit, tries=5):
@@ -47,6 +119,7 @@ def world_map(rings, labels, zoom=2.0):
     m = FlatMap()
     m.resize(1200, 700)
     m.set_land(rings, labels)
+    landed(m)
     m.set_loading(False)   # no stations: Bun would wait on it (and move between grabs)
     m.zoom = zoom
     return m
@@ -56,10 +129,36 @@ def test_the_land_is_drawn_in_small_parts(qapp):
     rings, _ = outlines()
     m = FlatMap()
     m.set_land(rings)
+    landed(m)
     sizes = [sum(p.elementAt(i).isMoveTo() for i in range(p.elementCount()))
              for p in m._land]
     assert sum(sizes) == len(rings) and len(m._land) > 10   # every outline, in parts
     assert max(p.elementCount() for p in m._land) <= max(LAND_PART, *map(len, rings)) + 1
+
+
+def test_the_land_is_made_a_part_at_a_time(qapp):
+    """All ~30 parts of the outlines made in one go were 10-40 ms of back-to-back Qt
+    calls as the Radio tab first opened, and a sound playing came up to 33 ms late (a
+    skip): the audio threads wait on the UI thread. One part a step now, with a rest
+    between, and the land shows once all of them are made."""
+    rings, _ = outlines()
+    m = FlatMap()
+    m.set_land(rings)
+    assert len(m._land_new) == 1 and not m._land_set and not m._land   # one at once
+    steps = []
+    real = m._land_step
+
+    def step():
+        before = len(m._land_new)
+        real()
+        steps.append(len(m._land_new) - before)
+    m._land_steps.timeout.disconnect()
+    m._land_steps.timeout.connect(step)
+    assert process_events(qapp, lambda: m._land_set, 5)
+    assert steps and max(steps) == 1 and len(m._land) == len(steps) + 1 > 10
+    assert m._land_steps.interval() == flatmap.STEP_GAP_MS
+    m.set_land([[(0, 0), (10, 0), (10, 10)]])   # a small one: done at once
+    assert m._land_set and len(m._land) == 1
 
 
 def test_the_map_looks_the_same_drawn_in_parts(qapp, monkeypatch):
@@ -239,12 +338,16 @@ def test_a_new_zoom_shows_all_at_once_never_tile_by_tile(qapp):
     m.show()
 
     def done():
-        m.grab()                               # (offscreen, repaint() may not paint)
-        end = time.monotonic() + 5
-        while m.busy() and time.monotonic() < end:
+        # (offscreen, repaint() may not paint; a slow runner takes well over 5 s)
+        m.grab()
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            if not m.busy():
+                m.grab()
+                if m._stable is not None and m._stable[0] == m._level():
+                    break
             qapp.processEvents()
             time.sleep(0.0005)
-        m.grab()
         assert m._stable is not None and m._stable[0] == m._level()
 
     done()
@@ -255,7 +358,7 @@ def test_a_new_zoom_shows_all_at_once_never_tile_by_tile(qapp):
 
     seen = [look()]   # each different picture shown, in turn (this one starts it)
     assert m.busy()
-    end = time.monotonic() + 5
+    end = time.monotonic() + 30
     while m.busy() and time.monotonic() < end:
         h = look()
         if not seen or seen[-1] != h:
@@ -295,9 +398,11 @@ def test_bun_waits_on_the_map_and_the_first_stations_pop_in(qapp):
         time.sleep(0.005)
     assert not m.revealing()
     m.set_points([])
-    m.show_message("The station directory can't be reached right now.")
+    m.show_message("The radio is down right now.")
     m.set_loading(True)
-    assert not m._loading.isVisible()          # a message says what's wrong instead
+    assert m.oops.isVisible() and m.oops.bun.sad > 0.5   # sad Bun says what's wrong
+    assert m.oops.line.text() == "The radio is down right now."
+    assert not m._loading.isVisible()
     m.close()
 
 
@@ -313,8 +418,12 @@ def test_the_country_names_show_before_the_dots(qapp):
     m.set_points([{"id": f"s{i}", "la": 0.0, "lo": float(i), "k": i} for i in range(50)])
     assert m.revealing() and m._reveal_t0 is None   # no dots till the land is in
     m.set_land(rings, labels)
+    assert process_events(qapp, lambda: m._land_set, 5)   # (made a part a step)
     assert m._reveal_t0 > time.monotonic() + flatmap.NAMES_FIRST_S / 2
-    m.grab()
+    end = time.monotonic() + 2
+    while m._names_pic is None and time.monotonic() < end:   # (drawn a slice a paint)
+        m.grab()
+        qapp.processEvents()
     assert m._names_pic is not None                 # the names are on the map...
     t = time.monotonic() - m._reveal_t0
     assert (flatmap._pop((t - m._delay) / flatmap.POP_S) < 0.05).all()   # ...no dots yet
@@ -323,6 +432,38 @@ def test_the_country_names_show_before_the_dots(qapp):
         qapp.processEvents()
         time.sleep(0.005)
     assert not m.revealing() and m._names_pic is None
+    m.close()
+
+
+def test_the_dots_done_popping_in_are_drawn_once(qapp):
+    """Every frame of the pop-in drew all ~3000 dots again (4-7 ms of draw calls each
+    16 ms, the most as the last ones came in) and the sound playing skipped. A dot
+    done growing goes into a picture kept for the view, drawn once."""
+    from soundboard.ui import flatmap
+    m = FlatMap()
+    m.resize(600, 400)
+    m.show()
+    m.set_land([], [])
+    m.set_points([{"id": f"s{i}", "la": (i % 50) - 25.0, "lo": i * 1.1 - 165, "k": i}
+                  for i in range(300)])
+    m._delay[:] = 0                                # all in, still revealing
+    m._reveal_t0 = time.monotonic() - flatmap.POP_S - 0.1
+    m.grab()
+    view, pic, drawn = m._dots_pic
+    xs, ys = m._screen()
+    pad = m._r * m._grow() * np.where(m._hot, flatmap.GLOW, 1.0) + 2   # a glow counts
+    seen = (xs > -pad) & (xs < m.width() + pad) & (ys > -pad) & (ys < m.height() + pad)
+    assert drawn.sum() == seen.sum() > 100
+    m.grab()
+    assert m._dots_pic[1] is pic                  # the same picture, nothing drawn again
+    m.zoom = 2.0                                  # a new view: a new picture
+    m.grab()
+    assert m._dots_pic[0] != view
+    end = time.monotonic() + 2
+    while m.revealing() and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.005)
+    assert m._dots_pic is None                    # let go once they're all in
     m.close()
 
 
@@ -348,3 +489,61 @@ def test_the_decoder_is_loaded_off_the_ui_thread_once(qapp, monkeypatch):
     assert any(n.startswith("avcodec") for n in names)
     assert len(names) == len(set(names))                       # once, for both calls
     assert all(t == "radio-preload" for _, t in loaded)        # never the UI thread
+
+
+def test_each_decoder_image_is_made_before_the_loader_takes_it(qapp, monkeypatch):
+    """A file Windows hasn't seen yet (just installed) is checked as its image is made.
+    In LoadLibrary that's under the loader lock, and every thread start waits for it:
+    the window froze 6 s as the Apps tab started its lister. Each image is made first,
+    on the preload thread, outside the lock, and kept until it's loaded."""
+    import ctypes
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    steps = []
+    made = {}
+
+    def image(path):
+        steps.append(("image", Path(path).name, threading.current_thread().name))
+        made[Path(path).name] = (len(made) + 1, 0)
+        return made[Path(path).name]
+
+    monkeypatch.setattr(radio, "_image_section", image)
+    monkeypatch.setattr(radio, "_close", lambda h: steps.append(("close", h, "")))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda path: steps.append(
+        ("load", Path(path).name, threading.current_thread().name)))
+    monkeypatch.setattr(radio, "_preloaded", False)
+    radio.preload_decoder()
+    end = time.monotonic() + 5
+    while sum(s[0] == "close" for s in steps) < len(made or [1]) and time.monotonic() < end:
+        time.sleep(0.01)
+    images = [n for kind, n, _ in steps if kind == "image"]
+    loads = [n for kind, n, _ in steps if kind == "load"]
+    assert images and images == loads                       # every one, in load order
+    first_load = next(i for i, s in enumerate(steps) if s[0] == "load")
+    assert all(s[0] == "image" for s in steps[:first_load])  # all made before any load
+    assert all(t == "radio-preload" for kind, _, t in steps if kind != "close")
+    closes = [h for kind, h, _ in steps if kind == "close"]
+    assert sorted(closes) == sorted(made.values())          # let go of, after the loads
+    assert steps.index(("close", closes[0], "")) > max(
+        i for i, s in enumerate(steps) if s[0] == "load")
+
+
+def test_a_decoder_image_is_really_made(tmp_path):
+    """The real call: Windows makes the image of one of Qt's FFmpeg DLLs, and a file
+    that isn't one gets none (the load then goes on as before)."""
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    dll = radio._decoder_files()[0]
+    fh, section = radio._image_section(dll)
+    assert fh and section
+    radio._close((fh, section))
+    junk = tmp_path / "not-a.dll"
+    junk.write_bytes(b"not a program")
+    fh, section = radio._image_section(junk)
+    assert fh and not section
+    radio._close((fh, section))
+    assert radio._image_section(tmp_path / "missing.dll") == (0, 0)

@@ -3,7 +3,7 @@ interface the add-on talks to (onionwatch.host.Host, version TRIGGERS_API). It
 hands the add-on the board's sounds, plays them through the board, keeps the
 triggers in Config.screen and their pictures in %APPDATA%\\OnionBoard\\triggers
 (as the built-in Triggers tab did, so nothing moves), and gives it the theme's
-colours.
+colours, name and style kit (so it looks the same as the board).
 
 A trigger's sound plays like pressing its pad (into what others hear, whichever way
 it's sent, with the pad's volume and mode). A ringing trigger ("Ring until stopped") loops its sound
@@ -48,6 +48,13 @@ class BoardHost:
         self._adding: list[tuple[str, Callable[[str | None], None]]] = []   # (fingerprint, done)
         self._pressed: dict[str, set[str]] = {}     # tag -> pads its one-shots pressed
 
+    def count(self, key: str):
+        """The add-on's feature `key` was used or is set up (onionwatch/usage.py
+        FEATURES): `used/triggers-<key>` with the next daily usage count, when Count me
+        in is on. Names outside usage.FEATURES are dropped (usage.used)."""
+        from soundboard import usage
+        usage.used(f"triggers-{key}")
+
     def tab_info(self, title: str, text: str):
         """Onion Watch's explanation goes behind the ⓘ by the tabs, not a banner."""
         self.win.tab_info["triggers"] = (title, text)
@@ -79,6 +86,12 @@ class BoardHost:
     def sounds(self) -> list[tuple[str, str]]:
         return [(m.id, m.name) for m in self.win.cfg.sounds]
 
+    def sound_categories(self) -> list[tuple[str, list[str]]]:
+        """The board's categories in tab order, each with its sounds' ids: the
+        category list in a trigger's Play + menu."""
+        cfg = self.win.cfg
+        return [(cat, [m.id for m in cfg.sounds if cat in m.tags]) for cat in cfg.categories]
+
     def add_sound(self, path: str, done: Callable[[str | None], None]) -> None:
         """Add a file to the board (the board's own import, in the background), or
         use the pad it's already on."""
@@ -88,7 +101,7 @@ class BoardHost:
             done(known)
             return
         self._adding.append((fp, done))
-        self.win.import_files([path])
+        self.win.impctl.import_files([path])
 
     def sounds_changed(self):
         """The board's sounds changed: hand over the ones being added that are in."""
@@ -120,7 +133,7 @@ class BoardHost:
                          preview=True)
             return v is not None
         if not loop:
-            win.play(sid)            # like pressing its pad
+            win.playctl.play(sid)    # like pressing its pad
             if tag:
                 self._pressed.setdefault(tag, set()).add(sid)
             return True
@@ -142,7 +155,7 @@ class BoardHost:
         # and a press still waiting out the pad's wait or in the queue never starts
         for sid in self._pressed.pop(tag, ()):
             eng.stop(sid)
-            self.win.drop_pending(sid)
+            self.win.playctl.drop_pending(sid)
 
     def ringing(self) -> list[str]:
         return [sid.split(RING, 1)[1] for sid in self._ring_voices()]
@@ -161,6 +174,20 @@ class BoardHost:
     def palette(self) -> dict[str, str]:
         return dict(theme.T)
 
+    def style(self) -> dict:
+        """The board's look, for the add-on to follow: the theme's name (Hoot wears its
+        outfit), the user's own highlight colour ("" = the theme's) and whether
+        textures are on. Optional, like language(): an add-on asks with getattr."""
+        return {"theme": theme.current_name, "live_color": theme.live_override,
+                "textures": theme.textures_on}
+
+    def kit(self):
+        """The board's style kit (soundboard/style: themes, outfits, Hoot), for the
+        add-on to draw with instead of its own copy when the board's is newer
+        (KIT_VERSION), so Hoot in the Triggers tab always matches Bun. Optional."""
+        from soundboard import style
+        return style
+
     def language(self) -> str:
         """The board's language ("en", "de", "pt-BR", the pseudo-language "xx"…), so the
         add-on can show in it too. Optional: an add-on asks with getattr (older boards
@@ -175,4 +202,4 @@ class BoardHost:
         if tray is None or not tray.isVisible() or self.win.isActiveWindow():
             return
         from PySide6.QtWidgets import QSystemTrayIcon
-        tray.showMessage(title, body, QSystemTrayIcon.Information, 8000)
+        tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 8000)

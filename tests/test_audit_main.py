@@ -2,14 +2,19 @@
 switch, start with Windows vs Task Manager, the status line's text, hotkeys and
 categories, the effects preview, the crash dialog's state, loose empty files, the
 link bar's queue and the Discord check's clean-up. Offscreen, fake devices."""
+import os
 import numpy as np
-import shiboken6
-from PySide6.QtCore import QEvent, QSize, Qt
+import pytest
+from PySide6.QtCore import QEvent, QSize
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
 
-from soundboard import appaudio, applog, autostart, library, net
-from soundboard.ui import chatguide, crashdialog, responsive
+from conftest import own_module, said
+from soundboard import appaudio, autostart, library, net
+from soundboard.ui import chatguide, responsive
+from soundboard.ui import importcontrol, playbackcontrol
+from soundboard.ui.dialogs import EditDialog
 from soundboard.ui import mainwindow as main
+from soundboard.ui import worker
 from test_trim_updates_autostart import FakeReg
 
 import test_mainwindow
@@ -38,7 +43,8 @@ def test_a_height_step_hidden_for_width_comes_back_when_wider(qapp):
     f.add(20, "h", responsive.hide(b))
     root.show()
     f.fit(QSize(400, 400))
-    assert b.isHidden() and f.compact_count() == 2
+    # (a fits once b is hidden: it's given back)
+    assert b.isHidden() and not a.isHidden() and f.compact_count() == 1
     f.fit(QSize(1000, 400))   # the same height, wide again: both fit
     assert not b.isHidden() and not a.isHidden() and f.compact_count() == 0
     root.close()
@@ -62,16 +68,16 @@ def test_fitter_steps_can_be_removed(qapp):
 def test_radio_switched_off_and_on_swaps_its_fit_steps(window, qapp):
     first = window._radio_steps
     net.configure_features(off=["radio"])
-    window._radio_follow_switch()
+    window.netctl._radio_follow_switch()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)   # the old Radio tab is gone
     net.configure_features()
-    window._radio_follow_switch()
+    window.netctl._radio_follow_switch()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
-    ids = {id(s[2]) for s in window._fit.steps}
+    ids = {id(s[2]) for s in window.fitctl._fit.steps}
     assert window._radio_steps and all(id(s[2]) in ids for s in window._radio_steps)
     assert not any(id(s[2]) in ids for s in first)
-    window._fit.fit(QSize(300, 200))   # no step of a deleted tab: no RuntimeError
-    window._fit.fit(QSize(1600, 1000))
+    window.fitctl._fit.fit(QSize(300, 200))   # no step of a deleted tab: no RuntimeError
+    window.fitctl._fit.fit(QSize(1600, 1000))
 
 
 # --------------------------------------------------------------------------- autostart
@@ -86,25 +92,24 @@ def test_refresh_keeps_task_managers_off(monkeypatch):
     assert "OnionBoard" in reg.approved and not autostart.is_enabled()
 
 
-# --------------------------------------------------------------------------- status line
+# --------------------------------------------------------------------------- notices
 
-def test_status_line_is_always_rich_text(window):
-    assert window.status.textFormat() == Qt.RichText
-    window.status.setText("It&#x27;s here")
-    assert window.status.textFormat() == Qt.RichText
+def test_an_old_status_text_loses_its_colour_wrapper(window):
+    t = window.say("<span style='color:#f00'>It&#x27;s here</span>", "warn")
+    assert t.text() == "It&#x27;s here" and t.kind == "warn"
 
 
 # --------------------------------------------------------------------------- hotkeys
 
 def test_category_changes_reregister_scoped_hotkeys(window, monkeypatch):
     window.cfg.scoped_hotkeys = True
-    window.new_category(name="Memes")
+    window.catctl.new_category(name="Memes")
     calls = []
-    monkeypatch.setattr(window, "register_hotkeys", lambda: calls.append(1))
-    window.toggle_tag("s0", "Memes")
+    monkeypatch.setattr(window.hkctl, "register_hotkeys", lambda: calls.append(1))
+    window.catctl.toggle_tag("s0", "Memes")
     assert calls and "Memes" in window.meta("s0").tags
     calls.clear()
-    window.new_category("s1", name="Music")
+    window.catctl.new_category("s1", name="Music")
     assert calls and "Music" in window.meta("s1").tags
 
 
@@ -112,7 +117,7 @@ def test_a_sound_hotkey_takes_the_push_to_talk_key(window):
     window.cfg.ptt_key = "f8"
     m = window.meta("s0")
     m.hotkey = "f8"
-    lost = window._clear_dupe_hotkey(m)
+    lost = window.hkctl._clear_dupe_hotkey(m)
     assert window.cfg.ptt_key == "" and lost
 
 
@@ -122,56 +127,148 @@ def test_plain_preview_drops_a_render_in_flight(window, monkeypatch):
     played = []
     monkeypatch.setattr(window.engine, "play", lambda sid, *a, **k: played.append(sid))
     window.audio["s0"] = np.zeros((100, 2), np.float32)
-    window._preview_gen = 5
-    window._preview_done = lambda ok: played.append(("done", ok))
-    window.status.setText("Rendering the preview…")
-    assert window.preview("s0") == "playing"
-    assert window._preview_gen == 6 and window._preview_done is None
-    assert window.status.text() != "Rendering the preview…"
-    window._on_fx_preview("s0", np.zeros((10, 2), np.float32), 1.0, 5)   # the old render
+    window.playctl._preview_gen = 5
+    window.playctl._preview_done = lambda ok: played.append(("done", ok))
+    window.toast("Rendering the preview…", "busy", key="preview")
+    assert window.playctl.preview("s0") == "playing"
+    assert window.playctl._preview_gen == 6 and window.playctl._preview_done is None
+    assert "Rendering the preview" not in said(window)
+    window.playctl._on_fx_preview("s0", np.zeros((10, 2), np.float32), 1.0, 5)   # the old render
     assert played == ["s0:preview"]
 
 
-def test_closing_the_edit_dialog_mid_render_clears_the_status(window, monkeypatch):
-    class Closed(main.EditDialog):
-        def exec(self):
-            window._preview_done = lambda ok: None   # a render was going
-            window.status.setText("Rendering the preview…")
-            return 0
-    monkeypatch.setattr(main, "EditDialog", Closed)
-    window.edit("s0")
-    assert window.status.text() != "Rendering the preview…"
-    assert window._preview_done is None
+def test_a_long_sounds_effects_preview_renders_only_what_plays_first(window, qapp,
+                                                                    monkeypatch):
+    """A 2-hour song's pitch shift took minutes before its preview played."""
+    from tests.conftest import process_events
+    monkeypatch.setattr(playbackcontrol, "PREVIEW_WHOLE_S", 2)
+    monkeypatch.setattr(playbackcontrol, "PREVIEW_S", 1)
+    long_ = np.zeros((5 * main.SR, 2), np.int16)
+    window.audio["s0"] = long_
+    monkeypatch.setattr(playbackcontrol, "load_original", lambda m: long_)
+    monkeypatch.setattr(library, "render_cached", lambda *a, **k: pytest.fail("whole render"))
+    played = []
+    monkeypatch.setattr(window.engine, "play", lambda sid, data, *a, **k: played.append(
+        (sid, len(data))))
+    assert window.playctl.preview("s0", fx={"pitch": 5}) == "rendering"
+    assert process_events(qapp, lambda: played, timeout=10)
+    assert played == [("s0~fx:preview", main.SR)]
 
 
-# --------------------------------------------------------------------------- crash dialog
+def test_a_newer_preview_stops_the_render_still_going(window, monkeypatch):
+    seen = []
 
-def test_crash_dialog_state_clears_when_its_parent_goes(qapp, tmp_path, monkeypatch):
-    log_path = tmp_path / applog.LOG_NAME
-    log_path.write_text("x\n", encoding="utf-8")
-    monkeypatch.setattr(applog, "_state", {"log_path": log_path, "version": "t",
-                                           "dialogs": 0, "seen": set(), "open": None,
-                                           "bridge": None, "pending": None})
-    parent = QWidget()
+    def render(sid, data, fx, cancel=None):
+        seen.append(cancel())
+        window.playctl._preview_gen += 1          # a newer preview starts meanwhile
+        seen.append(cancel())
+        raise library.Cancelled
+    monkeypatch.setattr(library, "render_cached", render)
+    monkeypatch.setattr(playbackcontrol, "load_original", lambda m: np.zeros((10, 2), np.int16))
+    window.audio["s0"] = np.zeros((10, 2), np.int16)
+    threads = []
+    own_module(monkeypatch, worker, "threading",
+               Thread=lambda target, args=(), kwargs=None, **k: threads.append(
+                   lambda: target(*args, **(kwargs or {}))) or type(
+                   "T", (), {"start": lambda self: None})())
+    window.playctl.preview("s0", fx={"pitch": 5})
+    threads[-1]()                         # runs the render here: no error, nothing played
+    assert seen == [False, True]
 
-    class Fake(QDialog):
-        def __init__(self, rep, _path, parent=None):
-            super().__init__(parent)
 
-        def show(self):
-            pass
+def test_closing_the_edit_dialog_mid_render_clears_the_status(window, qapp):
+    d = window.editctl.edit("s0")
+    window.playctl._preview_done = lambda ok: None   # a render was going
+    window.toast("Rendering the preview…", "busy", key="preview")
+    d.done(0)
+    qapp.processEvents()
+    assert "Rendering the preview" not in said(window)
+    assert window.playctl._preview_done is None
 
-        def raise_(self):
-            pass
-    monkeypatch.setattr(crashdialog, "CrashDialog", Fake)
-    monkeypatch.setattr(applog, "_app_in_front", lambda: True)
-    monkeypatch.setattr("PySide6.QtWidgets.QApplication.activeWindow",
-                        staticmethod(lambda: parent))
-    rep = applog.Report(title="boom", text="x", fatal=False)
-    applog._show_dialog(rep)
-    assert applog._state["open"] is rep
-    shiboken6.delete(parent)   # takes the dialog with it, never finished
-    assert applog._state["open"] is None
+
+@pytest.mark.parametrize("ok", [0, 1])
+def test_closing_the_edit_dialog_stops_the_preview(window, monkeypatch, qapp, ok):
+    window.audio["s0"] = np.zeros((48000, 2), np.float32)
+    d = window.editctl.edit("s0")
+    assert window.playctl.preview("s0") == "playing"   # same effects: the plain preview
+    stopped = []
+    real = window.engine.stop
+    monkeypatch.setattr(window.engine, "stop", lambda sid: (stopped.append(sid), real(sid)))
+    d.done(ok)
+    qapp.processEvents()
+    assert "s0:preview" in stopped and "s0~fx:preview" in stopped
+
+
+def test_edit_sound_sits_beside_the_board_one_per_sound(window, qapp):
+    """Edit sound doesn't hold up the board any more, but it's still a draft:
+    Save puts it on, Cancel drops it. Editing the same sound raises its window."""
+    m = window.meta("s0")
+    d = window.editctl.edit("s0")
+    assert d.isVisible() and not d.isModal() and qapp.activeModalWidget() is None
+    assert window.editctl.edit("s0") is d                        # the same sound: the same window
+    other = window.editctl.edit("s1")
+    assert other is not d
+    d.name.setText("Renamed")
+    d.done(QDialog.Rejected)                              # Cancel: nothing changes
+    qapp.processEvents()
+    assert m.name == "Boom" and "s0" not in window.editctl._editors
+    d = window.editctl.edit("s0")                                 # a new draft after closing
+    d.name.setText("Renamed")
+    d.done(QDialog.Accepted)                              # Save
+    qapp.processEvents()
+    assert m.name == "Renamed"
+    other.done(QDialog.Rejected)
+    qapp.processEvents()
+    assert window.editctl._editors == {}
+    # each one freed but one, kept for the next sound edited
+    assert len(window.findChildren(EditDialog)) == 1
+
+
+def test_a_kept_edit_window_shows_the_next_sound_as_a_new_one_would(window, qapp):
+    """Edit sound is reused between sounds (building it took ~200 ms): nothing of the
+    last sound or its unsaved draft is left in it."""
+    d = window.editctl.edit("s0")
+    d.name.setText("Draft")
+    d.vol.setValue(5)
+    d.loop.setChecked(True)
+    d.tabs.setCurrentIndex(1)
+    d.done(QDialog.Rejected)
+    qapp.processEvents()
+    m1 = window.meta("s1")
+    e = window.editctl.edit("s1")
+    assert e is d and e.isVisible() and window.editctl._editors == {"s1": e}
+    assert e.meta is m1 and e.name.text() == m1.name and not e.as_copy
+    assert e.vol.value() == round(m1.volume * 100) and e.loop.isChecked() == m1.loop
+    assert e.tabs.currentIndex() == 0 and e.effects.fx() == (m1.fx or {})
+    e.name.setText("Saved one")
+    e.done(QDialog.Accepted)
+    qapp.processEvents()
+    assert m1.name == "Saved one" and window.meta("s0").name == "Boom"
+
+
+def test_removing_a_sound_closes_its_edit_window_unsaved(window, qapp):
+    d = window.editctl.edit("s0")
+    d.name.setText("Never saved")
+    window.rmctl.remove_sound("s0")
+    qapp.processEvents()
+    assert "s0" not in window.editctl._editors
+    window.rmctl.undo_remove()                                  # back as it was
+    assert window.meta("s0").name == "Boom"
+
+
+def test_saving_after_undo_puts_the_draft_on_the_sound_now_there(window, qapp):
+    """The sound's SoundMeta can be swapped for a new object while its window is open
+    (a reload): Save goes on the one in the list now, not the stale one."""
+    d = window.editctl.edit("s0")
+    old = window.meta("s0")
+    import copy
+    fresh = copy.copy(old)
+    window.cfg.sounds[window.cfg.sounds.index(old)] = fresh
+    window._index()
+    d.name.setText("On the new one")
+    d.done(QDialog.Accepted)
+    qapp.processEvents()
+    assert window.meta("s0") is fresh and fresh.name == "On the new one"
 
 
 # --------------------------------------------------------------------------- loose files
@@ -179,28 +276,32 @@ def test_crash_dialog_state_clears_when_its_parent_goes(qapp, tmp_path, monkeypa
 def test_an_empty_loose_file_stops_the_timer(window):
     library.SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
     (library.SOUNDS_DIR / "empty.wav").write_bytes(b"")
-    for _ in range(main.LOOSE_EMPTY_LOOKS + 2):
-        window._loose_timer.stop()
-        window._take_loose()
-    assert not window._loose_timer.isActive()
+    for _ in range(importcontrol.LOOSE_EMPTY_LOOKS + 2):
+        window.impctl._loose_timer.stop()
+        window.impctl._take_loose()
+    assert not window.impctl._loose_timer.isActive()
     (library.SOUNDS_DIR / "empty.wav").write_bytes(b"RIFF")   # written to: looked at again
-    window._take_loose()
-    assert window._loose_timer.isActive()
-    window._loose_timer.stop()
+    window.impctl._take_loose()
+    assert window.impctl._loose_timer.isActive()
+    window.impctl._loose_timer.stop()
 
 
 # --------------------------------------------------------------------------- link bar
 
-def test_link_bar_new_text_ends_a_queued_pick(qapp):
+def test_link_bar_new_text_keeps_a_queued_pick(qapp):
+    """Typing the next search while a download runs doesn't drop the Add or Play
+    clicked on that downloading link: it still runs once the download is over."""
     from soundboard.library import Config
     from soundboard.ui.linkbar import LinkBar
     bar = LinkBar(engine=None, cfg=Config(), color_for=lambda: "#fff", known_for=dict)
     bar.open("https://www.youtube.com/watch?v=abc", "Clip")
-    bar._queued = "add"
+    bar._busy, bar._busy_url = "play", bar.url
+    bar.add()
     got = []
     bar.done.connect(lambda *a: got.append(a))
     bar.set_text("something else")
-    assert got == [("https://www.youtube.com/watch?v=abc", "add", False)]
+    assert got == [] and bar._queued == "add"
+    assert bar._queued_pick[0] == "https://www.youtube.com/watch?v=abc"
 
 
 # --------------------------------------------------------------------------- discord check
@@ -242,3 +343,57 @@ def test_discord_check_cleans_up_when_play_fails(qapp, monkeypatch):
     assert process_events(qapp, lambda: got, timeout=5)
     assert "couldn't start" in got[0]["error"] and "no device" in got[0]["error"]
     assert not c.running and e.main_tap is None and stopped
+
+
+def test_settings_and_edit_built_behind_the_loading_screen(window, qapp):
+    """Built behind the loading screen (app.main): the first click of the cog or Edit
+    opens the ones already made, and the window stays as it was meanwhile."""
+    window.setctl.preload_dialogs()
+    window.show()
+    qapp.processEvents()
+    size = window.size()
+    window.setctl.warm_settings()
+    assert window.size() == size and not window.setctl.settings_open()
+    kept, spare = window.setctl._settings_kept, window.setctl._spare_editor
+    assert kept is not None and spare is not None
+    assert window.setctl.open_settings("audio") is kept and window.setctl.settings_open()
+    kept.accept()
+    qapp.processEvents()
+    sid = window.cfg.sounds[-1].id
+    d = window.editctl.edit(sid)
+    assert d is spare and d.meta is window.meta(sid) and d.name.text() == window.meta(sid).name
+    d.reject()
+    qapp.processEvents()
+
+
+def test_settings_made_ahead_again_after_a_page_it_cant_keep(window, qapp, monkeypatch):
+    """About (or Updates, Help...) shows live state, so that Settings isn't kept when it
+    closes: a new one is made ahead while nothing's going on, and the next open of the
+    cog builds nothing (it rebuilt all of Settings each time: 80-140 ms, seconds on a
+    busy PC)."""
+    import time
+    from tests.conftest import process_events
+    from soundboard.ui import settingscontrol
+    monkeypatch.setattr(settingscontrol, "REBUILD_MS", 0, raising=False)
+    sc = window.setctl
+    sc.preload_dialogs()
+    window.show()
+    qapp.processEvents()
+    first = sc._settings_kept
+    assert sc.open_settings("about") is first
+    sc.close_settings()
+    assert process_events(qapp, lambda: sc._settings_kept not in (None, first), timeout=5)
+    kept = sc._settings_kept
+    made = []
+    real = settingscontrol.SettingsDialog
+    monkeypatch.setattr(settingscontrol, "SettingsDialog",
+                        lambda *a, **k: made.append(a) or real(*a, **k))
+    t0 = time.perf_counter()
+    assert sc.open_settings() is kept and sc.settings_open()
+    ms = (time.perf_counter() - t0) * 1000
+    assert not made
+    sc.close_settings()
+    qapp.processEvents()
+    assert sc._settings_kept is kept   # nothing live shown: kept as it was
+    if not os.environ.get("CI"):   # (wall clock: hosted runners stall on their own)
+        assert ms < 100, f"opening the made-ahead Settings took {ms:.0f} ms"

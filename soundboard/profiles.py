@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from soundboard import destination
+from soundboard import i18n
 from soundboard.i18n import _
 
 
@@ -135,8 +136,9 @@ def current(cfg_dest: dict | None) -> Profile:
     """The simple mode a config's `dest` dict is in."""
     d = cfg_dest if isinstance(cfg_dest, dict) else {}
     mode = destination.resolve(d).key
-    p = BY_KEY.get(d.get("simple")) if isinstance(d.get("simple"), str) else None
-    if p is ADVANCED or (p is not None and mode in p.engines):
+    simple = d.get("simple")
+    p = BY_KEY.get(simple) if isinstance(simple, str) else None
+    if p is not None and (p is ADVANCED or mode in p.engines):
         return p
     if d.get("auto"):   # an older config switching between everything: keep doing that
         return ADVANCED
@@ -182,8 +184,12 @@ def pick(cfg_dest: dict, key: str, hints=()) -> str:
     return why
 
 
-def explain(cfg_dest: dict | None, why: str = "") -> str:
-    """What the current mode does right now, in one or two plain lines."""
+def explain(cfg_dest: dict | None, why: str = "", english: bool = False) -> str:
+    """What the current mode does right now, in one or two plain lines; `english`:
+    untranslated, for the control API (`why` from i18n.keep_english keeps its English)."""
+    if english:
+        with i18n.english():
+            return explain(cfg_dest, getattr(why, "english", "") or why)
     d = cfg_dest if isinstance(cfg_dest, dict) else {}
     p = current(d)
     m = destination.resolve(d)

@@ -230,6 +230,7 @@ def test_starts_bootstraps_and_hands_net_its_socks_port(fake_tor, tmp_path):
     assert f"__OwningControllerProcess {os.getpid()}" in torrc
 
 
+@pytest.mark.windows   # job objects
 def test_new_identity_and_stop(fake_tor, tmp_path, monkeypatch):
     monkeypatch.setattr(tor, "NEWNYM_EVERY_S", 0.0)
     t = fake_tor()
@@ -244,6 +245,7 @@ def test_new_identity_and_stop(fake_tor, tmp_path, monkeypatch):
                                                                             "SHUTDOWN"]
 
 
+@pytest.mark.windows   # job objects
 def test_turning_tor_mode_off_stops_it(fake_tor):
     t = fake_tor()
     t.configure(True)
@@ -255,6 +257,7 @@ def test_turning_tor_mode_off_stops_it(fake_tor):
         t.gate(1)
 
 
+@pytest.mark.windows   # job objects
 def test_changing_bridges_restarts_a_running_tor(fake_tor, tmp_path, monkeypatch):
     monkeypatch.setattr(tor, "load_pt_config", lambda path=None: PT)
     t = fake_tor()
@@ -266,6 +269,7 @@ def test_changing_bridges_restarts_a_running_tor(fake_tor, tmp_path, monkeypatch
     assert "Bridge snowflake" in (tmp_path / "tor" / "torrc").read_text()
 
 
+@pytest.mark.windows   # job objects
 def test_turning_tor_off_doesnt_wait_for_it_to_exit(fake_tor):
     t = fake_tor()
     t.configure(True)
@@ -358,6 +362,7 @@ def test_missing_tor_exe(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- job object
 
+@pytest.mark.windows   # job objects
 def test_job_object_kills_its_process_when_closed():
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
@@ -371,6 +376,7 @@ def test_job_object_kills_its_process_when_closed():
             sleeper.kill()
 
 
+@pytest.mark.windows   # job objects
 def test_tor_dies_when_the_app_crashes(tmp_path):
     """A process that put a child in its job object and then dies without cleaning up
     (os._exit, like a crash) takes the child with it."""
@@ -581,6 +587,56 @@ def test_no_retries_outside_tor_mode(monkeypatch):
     assert not isinstance(e.value, ytdl.TorBlocked)
 
 
+TIMEOUT = ("ERROR: [soundcloud:search] Unable to download API page: "
+           "(caused by TransportError('The read operation timed out'))")
+
+
+def test_a_site_that_doesnt_answer_tor_gets_a_new_identity(tor_mode, monkeypatch):
+    """SoundCloud ignores some Tor exits: the socket times out. Another exit, not a
+    longer wait, and never a direct connection."""
+    monkeypatch.setattr(net, "ytdlp_proxy", fake_relay)
+    answers = iter([Exception(TIMEOUT), {"entries": [
+        {"id": "1", "title": "what is love", "url": "https://soundcloud.com/a/b",
+         "duration": 30, "uploader": "a"}]}])
+
+    class TimesOutOnce(FakeYDL):
+        def extract_info(self, *a, **k):
+            r = next(answers)
+            if isinstance(r, Exception):
+                raise r
+            return r
+    import contextlib
+    import types
+    FakeYDL.opts = []
+    monkeypatch.setattr(ytdl, "_ydl", lambda: contextlib.nullcontext(
+        types.SimpleNamespace(YoutubeDL=TimesOutOnce)))
+    hits = ytdl.search("what is love", source="soundcloud")
+    assert [h.title for h in hits] == ["what is love"] and len(tor_mode) == 1
+    assert {o["proxy"] for o in FakeYDL.opts} == {fake_relay("sounds_web.soundcloud")}
+
+
+def test_a_site_silent_on_every_tor_route_names_the_site_not_your_internet(tor_mode):
+    def fetch():
+        raise ytdl._readable(Exception(TIMEOUT))
+    with pytest.raises(ytdl.TorBlocked, match="without Tor") as e:
+        ytdl._over_tor(fetch, "https://soundcloud.com")
+    assert len(tor_mode) == ytdl.TOR_TRIES
+    assert "soundcloud.com didn't answer over Tor" in str(e.value)
+    assert "internet" not in str(e.value)
+
+
+def test_a_timeout_outside_tor_mode_raises_at_once(monkeypatch):
+    monkeypatch.setattr(tor, "new_identity", lambda: pytest.fail("NEWNYM outside Tor mode"))
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        raise ytdl._readable(Exception(TIMEOUT))
+    with pytest.raises(ytdl.FetchError, match="timed out") as e:
+        ytdl._over_tor(fetch, "https://soundcloud.com")
+    assert not isinstance(e.value, ytdl.TorBlocked) and calls == [1]
+
+
 class FakeYDL:
     """yt_dlp.YoutubeDL that records its options and always hits the bot wall."""
     opts: list[dict] = []
@@ -677,7 +733,7 @@ def test_search_offers_without_tor(qapp, monkeypatch):
     panel.search("what is love")
     assert process_events(qapp, lambda: calls and not panel.loading.running())
     assert process_events(qapp, lambda: panel.direct_btn.isVisibleTo(panel))
-    assert "turned Tor away" in panel.title.text()
+    assert "turned Tor away" in panel.oops.line.text() and panel.oops.isVisibleTo(panel)
     panel.direct_btn.click()
     assert process_events(qapp, lambda: len(calls) == 2 and not panel.loading.running())
     assert calls == [False, True] and not panel.direct_btn.isVisibleTo(panel)
@@ -785,6 +841,20 @@ def test_offline_mode_stops_a_running_tor(fake_tor, monkeypatch):
     net.configure_features(offline=True)
     assert _wait(lambda: t.state == tor.OFF)
     net.configure_features()
+
+
+def test_offline_mode_after_a_failure_says_offline(fake_tor, monkeypatch):
+    t = fake_tor("die")
+    monkeypatch.setattr(tor, "_tor", t)
+    t.configure(True)
+    with pytest.raises(net.ProxyError):
+        t.gate(10)
+    assert t.state == tor.FAILED
+    net.configure_features(offline=True)
+    assert _wait(lambda: "Offline mode" in t.status_text())
+    assert t.state == tor.OFF
+    net.configure_features()
+    assert t.status_text() == "Tor starts the next time the app goes online."
 
 
 def test_leaving_offline_refreshes_status_without_starting_tor(fake_tor, monkeypatch):

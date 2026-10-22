@@ -19,6 +19,10 @@ The kinds, most certain first: `native-crash`, `windows-error`, `not-responding`
 at the last heartbeat: probably ended in Task Manager), `pc-restarted` (the PC
 started again since the last heartbeat: a power cut, a forced restart, a blue
 screen), `ended` (none of those: ended in Task Manager, or killed without a trace).
+
+Two of them aren't the app's problem and are neither counted nor reported (NOT_PROBLEMS):
+`windows-closed` (Windows logging off / restarting, or an installer, asked the app to
+close and then ended it before its quit finished) and `pc-restarted`.
 """
 from __future__ import annotations
 
@@ -47,18 +51,54 @@ EVENTS_MAX_AGE_MS = 14 * 24 * 3600 * 1000
 WEVTUTIL_TIMEOUT_S = 10
 LOG_LINES = 40          # of the last run's log, in the report
 
-_KINDS = ("native-crash", "windows-error", "not-responding", "while-closing", "frozen",
-          "pc-restarted", "ended")
+_KINDS = ("native-crash", "windows-error", "not-responding", "windows-closed",
+          "while-closing", "frozen", "pc-restarted", "ended")
+NOT_PROBLEMS = {"windows-closed", "pc-restarted"}
 # Windows exception codes worth a name; anything else is sent as its hex code
 _CODES = {0xC0000005: "access-violation", 0xC0000409: "fast-fail",
           0xC00000FD: "stack-overflow", 0xC0000374: "heap-corruption",
           0x80000003: "breakpoint", 0xC000001D: "illegal-instruction",
           0xC0000094: "divide-by-zero", 0xE06D7363: "cpp-exception",
           0xC0000420: "assertion", 0x40000015: "abort"}
+# Codes COM and RPC raise to tell a caller "not now / not here" and catch themselves.
+# faulthandler still writes stacks for them (0x8001010d came from a Qt window message
+# while a COM call was in flight), but they never end the app.
+_HARMLESS = {0x8001010D,   # RPC_E_CANTCALLOUT_ININPUTSYNCCALL
+             0x8001010E,   # RPC_E_WRONG_THREAD
+             0x800706BA,   # RPC_S_SERVER_UNAVAILABLE
+             0x800706BE}   # RPC_S_CALL_FAILED
+_FAULT_CODE = re.compile(r"^Windows fatal exception: code (0x[0-9a-f]+)", re.M | re.I)
+_FAULT_OTHER = re.compile(r"^(?:Fatal Python error|Windows fatal exception: (?!code ))", re.M)
 _DLL = re.compile(r"^[A-Za-z0-9_.\-]{1,40}\.(?:dll|exe|pyd)$", re.I)
 
 
 # -- while running ----------------------------------------------------------------
+
+_early_native = None   # the file faulthandler writes to before ExitWatch takes over
+
+
+def arm_early(app_dir: Path) -> None:
+    """Arm faulthandler before the window is built (app.py, right after applog.setup),
+    so a native crash while Qt and the sound library load -- before ExitWatch exists --
+    is written to native-crash.txt for the next start to read. `read_last` must run
+    first: this opens the file afresh. ExitWatch re-arms with its own handle at start()."""
+    global _early_native
+    try:
+        _early_native = open(Path(app_dir) / NATIVE, "w", encoding="utf-8")
+        faulthandler.enable(_early_native, all_threads=True)
+    except (OSError, RuntimeError, ValueError):
+        log.debug("faulthandler not on (early)", exc_info=True)
+
+
+def _disarm_early() -> None:
+    global _early_native
+    if _early_native is not None:
+        try:
+            _early_native.close()
+        except OSError:
+            pass
+        _early_native = None
+
 
 class ExitWatch:
     """The black box for this run. `ui_stuck()` says how many seconds the window has
@@ -83,6 +123,7 @@ class ExitWatch:
             faulthandler.enable(self._native, all_threads=True)
         except (OSError, RuntimeError, ValueError):
             log.debug("faulthandler not on", exc_info=True)
+        _disarm_early()   # arm_early's handle is replaced by the one above
         if old is not None:
             try:
                 old.close()
@@ -99,7 +140,11 @@ class ExitWatch:
             text = (self.dir / NATIVE).read_text(encoding="utf-8", errors="replace")
         except (OSError, ValueError):
             return
-        log.warning("a native error was caught and survived:\n%s", text[:4000].strip())
+        if only_harmless(text):   # Windows' own, handled by Windows: not worth a warning
+            log.debug("a harmless Windows error code was caught: %s",
+                      ", ".join(_FAULT_CODE.findall(text)))
+        else:
+            log.warning("a native error was caught and survived:\n%s", text[:4000].strip())
         self._arm()
 
     def _write(self):
@@ -123,6 +168,19 @@ class ExitWatch:
     def quitting(self):
         """A real quit has started (MainWindow.shutdown)."""
         self.state["quitting"] = True
+        self.state["alive"] = time.time()
+        self._write()
+
+    def closed_by_windows(self):
+        """Windows (log-off, restart) or an installer asked the app to close: it may
+        end the app before the quit finishes, and that's not a crash."""
+        self.state["closed_by_windows"] = True
+        self.state["alive"] = time.time()
+        self._write()
+
+    def staying(self):
+        """closed_by_windows taken back: the installer didn't start after all."""
+        self.state.pop("closed_by_windows", None)
         self.state["alive"] = time.time()
         self._write()
 
@@ -160,10 +218,21 @@ def quitting():
         w.quitting()
 
 
+def closed_by_windows():
+    for w in _current:
+        w.closed_by_windows()
+
+
+def staying():
+    for w in _current:
+        w.staying()
+
+
 def stopped():
     for w in _current:
         w.stopped()
     _current.clear()
+    _disarm_early()   # arm_early ran but ExitWatch never started (an early exit)
 
 
 # -- at the next start --------------------------------------------------------------
@@ -252,6 +321,14 @@ def code_name(code: str) -> str:
     return _CODES.get(n, f"0x{n:08x}")
 
 
+def only_harmless(native: str) -> bool:
+    """faulthandler's output holds only codes Windows raises and handles itself
+    (_HARMLESS): no crash, nothing to report."""
+    codes = _FAULT_CODE.findall(native)
+    return (bool(codes) and not _FAULT_OTHER.search(native)
+            and all(int(c, 16) & 0xFFFFFFFF in _HARMLESS for c in codes))
+
+
 def native_summary(native: str) -> tuple[str, str]:
     """From faulthandler's output: the error (`access-violation`) and the deepest of
     our own lines on the crashing thread (`soundboard/engine.py:1090`)."""
@@ -278,7 +355,7 @@ def native_summary(native: str) -> tuple[str, str]:
 def diagnose(state: dict, native: str, events: list[dict], booted: float) -> tuple[str, str]:
     """(kind, detail tag) for a run that ended without closing itself; the tag is short
     and safe to count (an error name, a DLL name, our own file:line), or ""."""
-    err, where = native_summary(native)
+    err, where = native_summary("" if only_harmless(native) else native)
     if err or where:
         return "native-crash", "@".join(p for p in (err, where) if p)
     for ev in events:
@@ -286,6 +363,8 @@ def diagnose(state: dict, native: str, events: list[dict], booted: float) -> tup
             return "windows-error", "@".join(p for p in (ev["code"], ev["module"]) if p)
     if any(ev["kind"] == "not-responding" for ev in events):
         return "not-responding", ""
+    if state.get("closed_by_windows"):
+        return "windows-closed", ""
     if state.get("quitting"):
         return "while-closing", ""
     if float(state.get("stuck_s") or 0) >= FROZEN_S:
@@ -355,10 +434,14 @@ def report_text(state: dict, native: str, events: list[dict], kind: str, tag: st
 def check_last(app_dir: Path, state: dict, native: str, unclean_event: str):
     """After an unclean exit (usage.mark_running's `unclean_event`): work out why, add
     it to the usage event, and save a report beside the crash reports. Runs off the UI
-    thread (wevtutil takes a moment). Returns (event, report path)."""
+    thread (wevtutil takes a moment). Returns (event, report path); ("", None) when it
+    wasn't the app's problem (NOT_PROBLEMS)."""
     from soundboard import applog
     events = windows_events(int(state.get("pid") or 0))
     kind, tag = diagnose(state, native, events, boot_time())
+    if kind in NOT_PROBLEMS:   # Windows or the power ended it: nothing to count or report
+        log.info("the last run was ended from outside: %s", kind)
+        return "", None
     log.warning("the last run ended without closing itself: %s%s", kind,
                 f" ({tag})" if tag else "")
     rep = applog.Report(title="ended without closing",

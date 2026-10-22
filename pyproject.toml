@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "PySide6==6.11.2",
-    "numpy==2.5.3",
+    "numpy==2.5.4",
     "sounddevice==0.5.6",
     "soundfile==0.14.0",
     "soxr==1.1.0",
@@ -31,7 +31,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==9.1.1", "pytest-xdist==3.8.0", "ruff==0.16.9", "pyinstaller==6.22.3"]
+dev = ["pytest==9.1.1", "pytest-xdist==3.8.0", "pytest-rerunfailures==16.7", "ruff==0.17.0", "pyinstaller==6.22.3"]
 
 [project.urls]
 Homepage = "https://github.com/Onion-Alien/onion-board"
@@ -67,6 +67,18 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "soundboard/theme.py" = ["E501"]   # the stylesheet is one rule per line
 "tests/*" = ["BLE"]
+
+# ---------------------------------------------------------------- pyright
+# Type checking, basic mode. Old errors are in scripts/pyright_baseline.json and only
+# new ones fail: scripts/check_types.py (precommit: changed files; CI: the whole repo).
+[tool.pyright]
+include = ["soundboard", "main.py"]
+exclude = ["**/.venv", "build", "dist", "modules"]
+typeCheckingMode = "basic"
+pythonVersion = "3.12"
+pythonPlatform = "Windows"
+venvPath = "."
+venv = ".venv"
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]

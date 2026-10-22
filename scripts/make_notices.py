@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ROOTS = ["PySide6", "numpy", "scipy", "sounddevice", "soundfile", "soxr",
-         "yt-dlp", "yt-dlp-ejs"]
+         "yt-dlp", "yt-dlp-ejs", "curl_cffi"]
 LICENSE_FILE = re.compile(r"(?i)^(licen[cs]e|copying|notice|authors)|licen[cs]e")
 SKIP_FILE = re.compile(r"(?i)commercial")  # Qt's commercial terms don't apply to us
 RULE = "=" * 78
@@ -45,6 +45,21 @@ FFmpeg (through Qt Multimedia)  --  LGPL-2.1-or-later
 The Radio tab decodes streams with Qt Multimedia's FFmpeg backend. The FFmpeg
 libraries (avcodec, avformat, avutil, swresample, swscale) ship with PySide6 as
 separate, replaceable DLLs. Source code and licence: https://ffmpeg.org/legal.html
+
+{RULE}
+curl-impersonate (through curl_cffi)  --  MIT and curl licence
+{RULE}
+Pasted TikTok links (and some other sites) are fetched with curl_cffi's build of
+curl-impersonate: libcurl with BoringSSL, nghttp2, brotli and zstd, shipped as
+libcurl-impersonate*.dll. Licences: https://github.com/lexiforest/curl-impersonate
+and https://curl.se/docs/copyright.html
+
+{RULE}
+QuickJS-ng  --  MIT
+{RULE}
+YouTube's player challenge is solved with QuickJS-ng's qjs.exe (the app's qjs
+folder) when no other JavaScript engine is installed. https://github.com/quickjs-ng/quickjs
+Its licence is reproduced at the end of this file.
 
 {RULE}
 Country outlines
@@ -102,8 +117,11 @@ def main() -> None:
     parts = ["Onion Board includes the following third-party software.\n",
              "Onion Board itself is MIT licensed with the Commons Clause (free to use\n"
              "and share, not to sell); see LICENSE.txt.\n", EXTRA]
+    backgrounds = ROOT / "assets" / "backgrounds"
+    parts += ["CC0 voice backgrounds\n", (backgrounds / "README.md").read_text("utf-8"),
+              (backgrounds / "credits.json").read_text("utf-8")]
     parts += [section(d) for d in closure(ROOTS)]
-    for name in ("LGPL-3.0.txt", "GPL-3.0.txt"):
+    for name in ("QuickJS-ng-MIT.txt", "LGPL-3.0.txt", "GPL-3.0.txt"):
         parts += [f"{RULE}\n{name}\n{RULE}\n", (ROOT / "licenses" / name).read_text("utf-8")]
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text("\n".join(parts), encoding="utf-8")

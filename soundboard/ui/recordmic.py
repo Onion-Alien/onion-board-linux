@@ -1,8 +1,8 @@
 """The Sounds tab's *Record a sound* window: record your own voice with the mic
 (raw, or through the voice changer while it's on), or a bit of whatever is playing
-(a sound, a web search result, the radio), cut the ends, listen, name it and add it
+(a sound, a web search result, the radio), or both at once, cut the ends, listen, name it and add it
 as a pad. The audio comes from Engine.start_mic_take / start_play_take via
-recorder.MicTake, spooled to disk as it's recorded. The window doesn't block the
+recorder.MicTake (BothTake for both), spooled to disk as it's recorded. The window doesn't block the
 board, so you can start the song you want a bit of while it records."""
 from __future__ import annotations
 
@@ -11,14 +11,14 @@ import re
 from collections.abc import Callable
 
 import numpy as np
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import (QButtonGroup, QDialog, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
 from soundboard import library
 from soundboard.engine import SR
 from soundboard.library import MAX_SECONDS
-from soundboard.recorder import MicTake
+from soundboard.recorder import BothTake, MicTake
 from soundboard.ui import fit, icons
 from soundboard.ui.panel import hint_label
 from soundboard.ui.trim import TrimPanel
@@ -62,27 +62,48 @@ class RecordDialog(QDialog):
     """`voice_on()`: the voice changer is changing the mic right now. `names()`: the
     sounds' names (for "Recording N"). `save(data, name)` adds the pad and returns
     whether it could. `open_devices()` shows Setup → Devices. `playing_name()`: the
-    name of what's playing now ("" for nothing), for a recording of it."""
+    name of what's playing now ("" for nothing), for a recording of it, and
+    `playing_picture()` its pad's picture file ("" for none): a recording of a pad
+    gets its picture, passed as save()'s third argument."""
     last_source = "mic"   # what the window offers first: the last one used
 
     def __init__(self, engine, voice_on: Callable[[], bool], names: Callable[[], list],
-                 save: Callable[[np.ndarray, str], bool], open_devices: Callable[[], None],
-                 parent=None, playing_name: Callable[[], str] | None = None):
+                 save: Callable[..., bool], open_devices: Callable[[], None],
+                 parent=None, playing_name: Callable[[], str] | None = None,
+                 playing_picture: Callable[[], str] | None = None):
         super().__init__(parent)
         fit.watch(self)
         self.engine = engine
         self._voice_on, self._names, self._save, self._open_devices = \
             voice_on, names, save, open_devices
         self._playing_name = playing_name or (lambda: "")
+        self._playing_picture = playing_picture or (lambda: "")
         self._taken_name = ""   # what was playing while it recorded
-        self.take: MicTake | None = None
+        self._taken_pic = ""    # ...and its pad's picture
+        self.take: MicTake | BothTake | None = None
         self.data: np.ndarray | None = None   # the finished take, (n, 2) float32 at SR
         self.saved = 0                        # pads added from this window
         self.setWindowTitle(_("Record a sound"))
+        self.setObjectName("recorddialog")
         lay = QVBoxLayout(self)
-        lay.setSpacing(10)
-        lay.addWidget(hint_label(_("Record your voice, or a bit of a sound, song or the "
-                                   "radio while it plays, and keep it as a sound.")))
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(16)
+        heading = QHBoxLayout()
+        mark = QPushButton()
+        mark.setObjectName("recordmark")
+        mark.setFixedSize(44, 44)
+        mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        mark.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        icons.set_icon(mark, "wave", "accent", size=24)
+        mark.setIconSize(QSize(24, 24))
+        heading.addWidget(mark)
+        title = QLabel(_("Record a sound"))
+        title.setObjectName("recordtitle")
+        heading.addWidget(title, 1)
+        lay.addLayout(heading)
+        lay.addWidget(hint_label(_("Record your voice, a bit of a sound, song or the radio "
+                                   "while it plays, or both at once, and keep it as a "
+                                   "sound.")))
 
         # no mic / the mic can't open: one line and the way to fix it
         self.problem = QWidget()
@@ -110,35 +131,49 @@ class RecordDialog(QDialog):
         self.opt_play.setToolTip(_("Your sounds, a web search result or the radio as you "
                                    "hear them (not your mic): press Record, then play it, "
                                    "or record a song that's already playing"))
-        {"fx": self.opt_fx, "play": self.opt_play}.get(self.last_source,
-                                                      self.opt_raw).setChecked(True)
+        self.opt_both = QRadioButton(_("Both"))
+        self.opt_both.setToolTip(_("Your voice and what's playing together, as one sound. "
+                                   "What's playing goes down while you talk, so your voice "
+                                   "stays on top"))
+        {"fx": self.opt_fx, "play": self.opt_play,
+         "both": self.opt_both}.get(self.last_source, self.opt_raw).setChecked(True)
         group = QButtonGroup(self)
-        for b in (self.opt_raw, self.opt_fx, self.opt_play):
+        for b in (self.opt_raw, self.opt_fx, self.opt_play, self.opt_both):
             group.addButton(b)
             sr.addWidget(b)
             b.toggled.connect(lambda _on: self._show_state())
-        sr.addStretch(1)
+        sr.setSpacing(6)
+        for i, b in enumerate((self.opt_raw, self.opt_fx, self.opt_play, self.opt_both)):
+            b.setObjectName("recordsource")
+            sr.setStretch(i, 1)
         lay.addWidget(self.source)
 
-        self.rec_row = QWidget()
+        self.rec_row = QFrame()
+        self.rec_row.setObjectName("recordstudio")
         row = QHBoxLayout(self.rec_row)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
+        row.setContentsMargins(20, 20, 20, 20)
+        row.setSpacing(24)
         self.btn_rec = QPushButton(_("Record"))
         self.btn_rec.setObjectName("rec")
         self.btn_rec.setCheckable(True)
-        self.btn_rec.setMinimumHeight(40)
-        self.btn_rec.setMinimumWidth(120)
-        icons.set_icon(self.btn_rec, "record", "#ff4d4f", "#ffffff", size=16)
+        self.btn_rec.setMinimumHeight(52)
+        self.btn_rec.setMinimumWidth(132)
+        icons.set_icon(self.btn_rec, "record", "danger_text", "#ffffff", size=16)
         self.btn_rec.clicked.connect(self._rec_clicked)
         row.addWidget(self.btn_rec)
         col = QVBoxLayout()
-        col.setSpacing(4)
+        col.setSpacing(10)
+        clock_row = QHBoxLayout()
         self.time = QLabel("0:00")
-        self.time.setObjectName("fxname")
-        col.addWidget(self.time)
+        self.time.setObjectName("recordtime")
+        clock_row.addWidget(self.time, 1)
+        self.phase = QLabel()
+        self.phase.setObjectName("recordphase")
+        clock_row.addWidget(self.phase)
+        col.addLayout(clock_row)
         self.meter = Meter()
         self.meter.setMinimumWidth(140)
+        self.meter.setFixedHeight(6)
         col.addWidget(self.meter)
         row.addLayout(col, 1)
         lay.addWidget(self.rec_row)
@@ -148,10 +183,11 @@ class RecordDialog(QDialog):
         lay.addWidget(self.status)
 
         # after Stop: the take, its ends, a listen and a name
-        self.review = QWidget()
+        self.review = QFrame()
+        self.review.setObjectName("recordreview")
         rv = QVBoxLayout(self.review)
-        rv.setContentsMargins(0, 0, 0, 0)
-        rv.setSpacing(8)
+        rv.setContentsMargins(16, 16, 16, 16)
+        rv.setSpacing(12)
         self.trim_home = QVBoxLayout()
         self.trim_home.setContentsMargins(0, 0, 0, 0)
         rv.addLayout(self.trim_home)
@@ -200,13 +236,18 @@ class RecordDialog(QDialog):
         """Recording what's playing, not the mic."""
         return self.opt_play.isChecked()
 
+    def from_both(self) -> bool:
+        """Recording your voice and what's playing together."""
+        return self.opt_both.isChecked()
+
     def mic_problem(self) -> str:
         """Why the mic (or, for what's playing, the sound) can't record, in one line
         ("" when it can)."""
         e = self.engine
+        if (self.from_playing() or self.from_both()) and not e.active_outputs():
+            return _("No audio device is open. Pick one in Setup → Devices.")
         if self.from_playing():
-            return ("" if e.active_outputs() else
-                    _("No audio device is open. Pick one in Setup → Devices."))
+            return ""
         if not e.names.get("mic"):
             return _("No mic is picked. Pick one in Setup → Devices.")
         if e.mic_stream is None:
@@ -229,8 +270,12 @@ class RecordDialog(QDialog):
         self.rec_row.setVisible(not have)
         self.btn_rec.setEnabled(recording or not problem)
         self.btn_rec.setChecked(recording)
+        self.phase.setText(_("Recording…") if recording else _("Ready"))
+        self.phase.setProperty("recording", recording)
+        self.phase.style().unpolish(self.phase)
+        self.phase.style().polish(self.phase)
         self.btn_rec.setText(_("Stop") if recording else _("Record"))
-        icons.set_icon(self.btn_rec, "stop" if recording else "record", "#ff4d4f", "#ffffff",
+        icons.set_icon(self.btn_rec, "stop" if recording else "record", "danger_text", "#ffffff",
                        size=16)
         self.review.setVisible(have)
         self.btn_again.setVisible(have)
@@ -248,14 +293,20 @@ class RecordDialog(QDialog):
             self._show_state()
             return False
         self.engine.stop(PREVIEW)
-        playing = self.from_playing()
+        playing, both = self.from_playing(), self.from_both()
         processed = self.opt_fx.isChecked() and not self.opt_fx.isHidden()
-        RecordDialog.last_source = "play" if playing else "fx" if processed else "mic"
-        self.take = MicTake(self.engine, processed=processed, playing=playing)
+        RecordDialog.last_source = ("play" if playing else "both" if both else
+                                    "fx" if processed else "mic")
+        # both: your voice as others hear it now (changed while the voice changer is on)
+        self.take = (BothTake(self.engine, processed=self._voice_on()) if both else
+                     MicTake(self.engine, processed=processed, playing=playing))
         self._quiet_s = 0.0
         self._taken_name = self._playing_name() if playing else ""
+        self._taken_pic = self._playing_picture() if playing else ""
         self.status.setText(_("Recording what's playing… play a sound, a search result or "
                               "the radio now, then click Stop.") if playing else
+                            _("Recording your voice and what's playing… talk, play a sound, "
+                              "then click Stop.") if both else
                             _("Recording… click Stop when you're done."))
         self._show_state()
         return True
@@ -265,7 +316,7 @@ class RecordDialog(QDialog):
         if take is None:
             return
         data = take.stop()
-        if take.playing and len(data) and not np.any(data):   # silence: nothing played
+        if (take.playing or take.both) and len(data) and not np.any(data):   # silence
             data = data[:0]
         if not len(data):
             self.status.setText(_("Nothing was recorded: nothing played while it recorded.")
@@ -299,11 +350,14 @@ class RecordDialog(QDialog):
     def _tick(self):
         take = self.take
         e = self.engine
-        self.meter.set_level(e.level_play if self.from_playing() else e.level_mic)
+        self.meter.set_level(e.level_play if self.from_playing() else
+                             max(e.level_play, e.level_mic) if self.from_both() else
+                             e.level_mic)
         if take is None:
             return
         if take.playing and not self._taken_name:
             self._taken_name = self._playing_name()   # started after Record was pressed
+            self._taken_pic = self._playing_picture()
         got = take.pump()
         s = take.seconds
         left = MAX_SECONDS - s
@@ -351,7 +405,8 @@ class RecordDialog(QDialog):
             return False
         name = self.name.text().strip() or next_name(self._names())
         self.engine.stop(PREVIEW)
-        if not self._save(data, name):
+        if not (self._save(data, name, self._taken_pic) if self._taken_pic
+                else self._save(data, name)):
             return False
         self.saved += 1
         self.accept_take()
@@ -368,7 +423,7 @@ class RecordDialog(QDialog):
     def _to_devices(self):
         self.discard()
         self._open_devices()
-        self.done(QDialog.Rejected)
+        self.done(QDialog.DialogCode.Rejected)
 
     def discard(self):
         """Stop and forget whatever is recorded (closing)."""
@@ -383,15 +438,16 @@ class RecordDialog(QDialog):
         if self._unsaved():
             if self.take is not None and self.take.seconds < 0.5 and self.data is None:
                 pass   # just started: nothing worth asking about
-            elif QMessageBox.question(self, _("Record a sound"), _("Throw this recording away?"),
-                                      QMessageBox.Yes | QMessageBox.No,
-                                      QMessageBox.No) != QMessageBox.Yes:
+            elif QMessageBox.question(
+                    self, _("Record a sound"), _("Throw this recording away?"),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
         self.discard()
         super().reject()
 
     def done(self, r):
-        if r == QDialog.Accepted:
+        if r == QDialog.DialogCode.Accepted:
             self.discard()
         super().done(r)
 

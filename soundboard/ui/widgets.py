@@ -7,24 +7,81 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import (QEvent, QMimeData, QObject, QPoint, QPointF, QRectF, QSize, Qt,
-                            QTimer, QVariantAnimation, Signal)
+from PySide6.QtCore import (QEasingCurve, QEvent, QMimeData, QObject, QPoint, QPointF, QRectF,
+                            QSize, Qt, QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QLinearGradient, QPainter,
-                           QPainterPath, QPen)
-from PySide6.QtWidgets import (QAbstractButton, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
-                               QSlider, QStackedWidget, QStyle, QTabWidget, QVBoxLayout,
-                               QWidget)
+                           QPainterPath, QPen, QPixmap)
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QApplication, QComboBox,
+                               QGridLayout, QLabel, QMainWindow, QMenu, QTabBar,
+                               QScrollArea,
+                               QSlider, QStackedWidget, QStyle, QStyleOptionSlider,
+                               QTabWidget, QToolTip,
+                               QVBoxLayout, QWidget)
+from shiboken6 import delete as qt_delete
+from shiboken6 import invalidate as qt_invalidate
+from shiboken6 import isValid as qt_valid
 
-from soundboard import midi, theme, thumbs
+from soundboard import library, midi, theme, thumbs
 from soundboard.eq import MAX_DB as EQ_MAX_DB
 from soundboard.eq import response_db as eq_response
 from soundboard.engine import SR
 from soundboard.library import AUDIO_EXTS, SoundMeta
 from soundboard.settings import pretty_key
+from soundboard.ui import icons
 from soundboard.ui.bunnywidget import BunnyWidget
 from soundboard.i18n import _
+from soundboard.ui.pixels import snap_to_pixels
 
 PAD_MIME = "application/x-soundboard-pad"
+
+
+def take_out(layout, i: int = 0) -> None:
+    """Take item `i` out of `layout` and free it; its widget stays alive.
+
+    Qt's takeAt() hands the item to the caller, and from Python nobody ever frees it.
+    A widget remembers the first item made for it, so after it's added back to a
+    layout (columns re-stacked, a grid reflowed) its size changes kept going to the
+    old, orphaned item: the new one kept a stale height for that width, and a card
+    whose text grew was squeezed (its buttons drawn over the text) until the
+    width changed."""
+    item = layout.takeAt(i)
+    if item is not None:
+        qt_delete(item)
+
+
+def widget_at(layout, i: int):
+    """The widget of `layout`'s item `i` (None for a spacer, a nested layout or past
+    the end). Use it, never ``layout.itemAt(i).widget()``.
+
+    itemAt() makes a Python wrapper for the item that the layout keeps. When Qt
+    deletes the item itself (its widget deleted or moved), the wrapper stays listed at
+    that address, and the next Qt object made there reaches Python as that dead
+    item: a new menu was handed to the style's polish() as a QWidgetItem. So the
+    wrapper is dropped from the list right away; the item itself is untouched.
+    (Not for our own layouts, e.g. panel.py's: they keep their items' wrappers in
+    a list of their own, and that wrapper is the item.)"""
+    item = layout.itemAt(i)
+    if item is None:
+        return None
+    w = item.widget()
+    if type(layout).__module__.startswith("PySide6."):
+        qt_invalidate(item)
+    return w
+
+
+class DropdownMenu(QMenu):
+    """A button's dropdown menu. Like every dropdown it opens a short gap from its
+    button, not stuck to it: the app style does that (wheelguard.drop_gap)."""
+
+
+class WindowRoot(QWidget):
+    """The main window's page: it paints the theme's window background itself (flat, or
+    the Textured accent glow), the same picture opaque widgets copy (PadGrid)."""
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        theme.paint_window_bg(p, e.rect(), QPointF(0, 0), self.width(), self.height())
+        p.end()
 
 
 class Meter(QWidget):
@@ -33,6 +90,10 @@ class Meter(QWidget):
         self.level = 0.0
         self._hot = False
         self._drawn = None        # (bar width in px, colour) as last painted
+        self._col = "#13ce66"
+        # the loudest the level can get: full bar and the red zone sit under it (the
+        # send limiter holds what others hear at sendfx.CEILING_DB, under 0 dB)
+        self.top_db = 0.0
         self.setFixedHeight(8)
         self.setAccessibleName(_("Level meter"))
 
@@ -46,10 +107,23 @@ class Meter(QWidget):
         self.update()
 
     def _bar(self) -> tuple[float, str]:
-        db = 20 * np.log10(max(self.level, 1e-5))
+        db = 20 * np.log10(max(self.level, 1e-5)) - self.top_db
         frac = float(np.clip((db + 50) / 50, 0, 1))
-        col = "#13ce66" if db < -9 else "#ffb020" if db < -2 else "#ff4d4f"
-        return frac, "#ff4d4f" if self._hot else col
+        # Hysteresis keeps levels near the thresholds from flashing between colours.
+        if self._col == "#ff4d4f":
+            if db < -3.5:
+                self._col = "#ffb020" if db >= -11.0 else "#13ce66"
+        elif self._col == "#ffb020":
+            if db >= -2.0:
+                self._col = "#ff4d4f"
+            elif db < -11.0:
+                self._col = "#13ce66"
+        else:
+            if db >= -2.0:
+                self._col = "#ff4d4f"
+            elif db >= -9.0:
+                self._col = "#ffb020"
+        return frac, "#ff4d4f" if self._hot else self._col
 
     def set_level(self, v):
         self.level = v
@@ -66,9 +140,10 @@ class Meter(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.rect()
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(theme.T["groove"]))
         rad = min(4.0, r.height() / 2)
         p.drawRoundedRect(r, rad, rad)
@@ -100,9 +175,10 @@ class EqCurve(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(theme.T["bg"]))
         p.drawRoundedRect(r, 8, 8)
         mid = r.center().y()
@@ -118,28 +194,175 @@ class EqCurve(QWidget):
             path.moveTo(x, y) if i == 0 else path.lineTo(x, y)
         col = QColor(theme.T["accent"] if self.on else theme.T["off"])
         p.setPen(QPen(col, 2.2))
-        p.setBrush(Qt.NoBrush)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
         if not self.on:   # on a little plate, so the flat line doesn't strike it through
             fm = p.fontMetrics()
             off = _("EQ off")
             plate = QRectF(0, 0, fm.horizontalAdvance(off) + 14, fm.height() + 4)
             plate.moveCenter(r.center())
-            p.setPen(Qt.NoPen)
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(theme.T["bg"]))
             p.drawRoundedRect(plate, plate.height() / 2, plate.height() / 2)
             p.setPen(QColor(theme.T["muted"]))
-            p.drawText(plate, Qt.AlignCenter, off)
+            p.drawText(plate, Qt.AlignmentFlag.AlignCenter, off)
 
 
-class SeekSlider(QSlider):
+def _clicked_kind(w) -> bool:
+    """A control a click works (a button, a drop-down, a slider, a tab): no text to type."""
+    if isinstance(w, QComboBox):
+        return not w.isEditable()
+    return isinstance(w, (QAbstractButton, QAbstractSlider, QTabBar))
+
+
+class ClickFocusFilter(QObject):
+    """The focus ring is for the keyboard: a click, a drag or a pick from a drop-down
+    left the control it touched ringed until something else was clicked. Those
+    controls take the focus from the Tab key only, so a click never rings them (and
+    never moves the focus off whatever had it)."""
+    EVENTS = (QEvent.Type.Polish,)   # all it reads (theme.app_filter)
+
+    def eventFilter(self, obj, event):   # noqa: N802 - Qt API
+        if event.type() == QEvent.Type.Polish and _clicked_kind(obj):
+            policy = obj.focusPolicy()
+            if policy in (Qt.FocusPolicy.StrongFocus, Qt.FocusPolicy.WheelFocus):
+                obj.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            elif policy == Qt.FocusPolicy.ClickFocus:
+                obj.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        return False
+
+
+def install_click_focus(app: QApplication) -> None:
+    """ClickFocusFilter on every widget the app shows from now on."""
+    f = ClickFocusFilter(app)
+    app._click_focus_filter = f   # pyright: ignore[reportAttributeAccessIssue]  # kept alive with the app
+    theme.app_filter(app, f)
+
+
+class CrispSlider(QSlider):
+    """Themed horizontal slider with a circle aligned to physical pixels."""
+
+    def paintEvent(self, e):
+        if self.orientation() != Qt.Orientation.Horizontal:
+            return super().paintEvent(e)
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        style = self.style()
+        handle = style.subControlRect(QStyle.ComplexControl.CC_Slider, opt,
+                                      QStyle.SubControl.SC_SliderHandle, self)
+        groove = QRectF(style.subControlRect(QStyle.ComplexControl.CC_Slider, opt,
+                                            QStyle.SubControl.SC_SliderGroove, self))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(theme.T["groove"]))
+        radius = groove.height() / 2
+        p.drawRoundedRect(groove, radius, radius)
+        if self.isEnabled() and self.sliderPosition() > self.minimum():
+            fill = QRectF(groove)
+            if opt.upsideDown:
+                fill.setLeft(handle.center().x())
+            else:
+                fill.setRight(handle.center().x())
+            p.setBrush(QColor(theme.T["accent" if self.objectName() == "seek" else "muted"]))
+            p.drawRoundedRect(fill, radius, radius)
+        # A stylesheet's rounded box with a transparent border leaves a soft rim.
+        # Paint one circle instead, with its bounds on physical pixel boundaries.
+        transform = p.deviceTransform()
+        scale = transform.m11()
+        bounds = transform.mapRect(QRectF(handle))
+        diameter = math.floor(min(bounds.width(), bounds.height()) + 0.5)
+        x = math.floor(bounds.center().x() - diameter / 2 + 0.5)
+        y = math.floor(bounds.center().y() - diameter / 2 + 0.5)
+        circle = QRectF((x - transform.dx()) / scale, (y - transform.dy()) / scale,
+                        diameter / scale, diameter / scale)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(theme.T["text_hi" if self.isEnabled() else
+                                 ("off" if self.objectName() == "seek" else "inset")]))
+        p.drawEllipse(circle)
+        hovered = opt.activeSubControls == QStyle.SubControl.SC_SliderHandle
+        if self.isEnabled() and (self.hasFocus() or hovered or self.isSliderDown()):
+            ring = self.hasFocus() or self.isSliderDown()   # Tab, or held by the mouse
+            width = 2 if ring else 1
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(theme.T["accent" if ring else "border_hi"]), width))
+            p.drawEllipse(circle.adjusted(width / 2, width / 2, -width / 2, -width / 2))
+
+
+class SeekSlider(CrispSlider):
     """Slider that jumps straight to where you click (then drags from there)."""
 
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.setAccessibleName(_("Playback position"))   # a screen reader said nothing on it
+        # at 0:00 Qt still paints a sliver of fill beside the handle (it looked a few
+        # seconds in): the theme hides the fill while "atstart" is set
+        self.setProperty("atstart", True)
+
+    def sliderChange(self, change):
+        super().sliderChange(change)
+        if change not in (QSlider.SliderChange.SliderValueChange,
+                          QSlider.SliderChange.SliderRangeChange):
+            return
+        # Playback blocks signals to avoid seeking on each tick. This virtual
+        # callback still runs, so the fill follows both playback and user input.
+        at = self.value() <= self.minimum()
+        if self.property("atstart") != at:   # restyle only when it flips, not every tick
+            self.setProperty("atstart", at)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.update()
+
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
+        if e.button() == Qt.MouseButton.LeftButton:
             self.setValue(QStyle.sliderValueFromPosition(
                 self.minimum(), self.maximum(), int(e.position().x()), self.width()))
         super().mousePressEvent(e)
+
+
+class EdgeMatch(QObject):
+    """Lines up the right ends of two bars in different rows (the player's seek
+    slider and the "What others hear" meter): the one that reaches further gives up
+    the difference through its ``set_pad`` callable, so the two end in one line. Only
+    while both show, left to right, and the difference is small (a narrow window
+    lays the rows out differently: a big gap there looked worse)."""
+
+    MAX = 24
+
+    def __init__(self, a: QWidget, pad_a, b: QWidget, pad_b):
+        super().__init__(a)
+        self._bars = ((a, pad_a), (b, pad_b))
+        self._pads = [0, 0]
+        self._queued = False
+        for w in (a, b):
+            w.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show,
+                            QEvent.Type.Hide) and not self._queued:
+            self._queued = True   # after the layouts have placed both
+            QTimer.singleShot(0, self, self.match)
+        return False
+
+    def match(self):
+        self._queued = False
+        bars = [w for w, _ in self._bars]
+        if not all(qt_valid(w) for w in bars):
+            return
+        pads = [0, 0]
+        win = bars[0].window()
+        if (all(w.isVisible() and w.isLeftToRight() and w.window() is win for w in bars)):
+            # where each would end with no pad
+            ends = [w.mapTo(win, QPoint(w.width(), 0)).x() + p
+                    for w, p in zip(bars, self._pads)]
+            give = [e - min(ends) for e in ends]
+            if max(give) <= self.MAX:
+                pads = give
+        for i, (_w, set_pad) in enumerate(self._bars):
+            if pads[i] != self._pads[i]:
+                self._pads[i] = pads[i]
+                set_pad(pads[i])
 
 
 class NameAndSeek(QWidget):
@@ -149,28 +372,52 @@ class NameAndSeek(QWidget):
     every pad press, and a hint change would lay out the whole page again."""
 
     GAP = 10
+    SEEK_MIN = 120   # the slider, at the least
 
     def __init__(self, name: QLabel, seek: QWidget, max_name: int, parent=None):
         super().__init__(parent)
         self.name, self.seek, self.max_name = name, seek, max_name
+        self.pad_right = 0   # room left after the slider (EdgeMatch)
         name.setParent(self)
         seek.setParent(self)
+        name.installEventFilter(self)
 
     def sizeHint(self):
         return QSize(self.max_name + 120, max(self.name.height(), self.seek.sizeHint().height()))
 
     def minimumSizeHint(self):
-        return QSize(160, self.sizeHint().height())
+        # honest, so the window's fitter hides other things (or the name) before the
+        # slider gets too short to aim at or the name is cut: the name as it is now (up
+        # to max_name). Not announced on a new name (no relayout per pad press): the
+        # fitter measures it fresh on the next resize
+        # (asked while the window closes too: nothing here may raise, overridepin.py)
+        if not (qt_valid(self.name) and qt_valid(self.seek)):
+            return QSize(self.SEEK_MIN, 0)
+        name = 0 if self.name.isHidden() else self.GAP + min(
+            self.max_name, self.name.fontMetrics().horizontalAdvance(self.name.text()) + 4)
+        return QSize(self.SEEK_MIN + name, self.sizeHint().height())
 
     def relayout(self):
         h = self.height()
         fm = self.name.fontMetrics()
-        w = min(self.max_name, fm.horizontalAdvance(self.name.text()) + 4,
-                max(0, self.width() - 60 - self.GAP))
+        w = 0 if self.name.isHidden() else min(
+            self.max_name, fm.horizontalAdvance(self.name.text()) + 4,
+            max(0, self.width() - self.SEEK_MIN - self.GAP))
         self.name.setGeometry(0, 0, w, h)
         sh = self.seek.sizeHint().height()
-        x = w + self.GAP
-        self.seek.setGeometry(x, (h - sh) // 2, max(0, self.width() - x), sh)
+        x = w + self.GAP if not self.name.isHidden() else 0
+        self.seek.setGeometry(x, (h - sh) // 2,
+                              max(0, self.width() - self.pad_right - x), sh)
+
+    def set_pad_right(self, px: int):
+        self.pad_right = px
+        self.relayout()
+
+    def eventFilter(self, obj, event):
+        if obj is self.name and event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            self.updateGeometry()   # the minimum has room for the name or not
+            self.relayout()
+        return super().eventFilter(obj, event)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -178,7 +425,7 @@ class NameAndSeek(QWidget):
 
     def changeEvent(self, e):
         super().changeEvent(e)
-        if e.type() in (QEvent.FontChange, QEvent.StyleChange):
+        if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
             self.relayout()
 
 
@@ -226,10 +473,11 @@ class LoadingBar(QWidget):
 
     def paintEvent(self, _e):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect())
         rad = r.height() / 2
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(theme.T.get("groove", "#343849")))
         p.drawRoundedRect(r, rad, rad)
         # the pill eases from one end to the other and back, stretching mid-glide
@@ -254,8 +502,8 @@ def paint_now_playing(p: QPainter, rect: QRectF, color: QColor, paused: bool = F
     gap = rect.width() / (n * 3 - 1)   # a bar is two gaps wide
     bw = gap * 2
     p.save()
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(color)
     for i in range(n):
         f = 0.3 if paused else 0.25 + 0.75 * abs(math.sin(t * (2.3 + i * 0.9) + i * 1.7))
@@ -281,24 +529,6 @@ _HANN = np.hanning(FFT_N).astype(np.float32)
 _FREQS = np.fft.rfftfreq(FFT_N, 1 / SR)
 
 
-class TabInfoCorner(QWidget):
-    """Give Qt's corner the tab row's height so its buttons are vertically centered."""
-
-    def __init__(self, tabs, *buttons):
-        super().__init__()
-        self.tabs = tabs
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        for button in buttons:
-            layout.addWidget(button, 0, Qt.AlignVCenter)
-
-    def sizeHint(self):
-        size = super().sizeHint()
-        size.setHeight(max(size.height(), self.tabs.tabBar().sizeHint().height()))
-        return size
-
-
 class SteadyTabs(QObject):
     """Keeps a QTabWidget from repainting all of itself when nothing it lays out
     changed. It answers every layout request from inside (a label's new text, a
@@ -312,21 +542,24 @@ class SteadyTabs(QObject):
         super().__init__(tabs)
         self._tabs = tabs
         self._stack = tabs.findChild(QStackedWidget, "qt_tabwidget_stackedwidget",
-                                     Qt.FindDirectChildrenOnly)
+                                     Qt.FindChildOption.FindDirectChildrenOnly)
         self._last = None
         tabs.installEventFilter(self)
 
     def _state(self):
         t, bar = self._tabs, self._tabs.tabBar()
+        if self._stack is not None and not qt_valid(self._stack):   # (seen once: find it again)
+            self._stack = t.findChild(QStackedWidget, "qt_tabwidget_stackedwidget",
+                                      Qt.FindChildOption.FindDirectChildrenOnly)
         corners = tuple(w.sizeHint() if w is not None and w.isVisible() else None
-                        for w in (t.cornerWidget(Qt.TopLeftCorner),
-                                  t.cornerWidget(Qt.TopRightCorner)))
+                        for w in (t.cornerWidget(Qt.Corner.TopLeftCorner),
+                                  t.cornerWidget(Qt.Corner.TopRightCorner)))
         return (t.size(), t.isVisible(), t.count(), t.currentIndex(), bar.sizeHint(),
                 bar.minimumSizeHint(), corners,
                 self._stack.minimumSizeHint() if self._stack is not None else None)
 
     def eventFilter(self, obj, ev):
-        if obj is self._tabs and ev.type() == QEvent.LayoutRequest:
+        if obj is self._tabs and ev.type() == QEvent.Type.LayoutRequest:
             state = self._state()
             if state == self._last:
                 return True
@@ -334,12 +567,16 @@ class SteadyTabs(QObject):
         return False
 
 
-def spectrum(data: np.ndarray, frac: float, n: int) -> np.ndarray:
+def spectrum(data: np.ndarray | None, frac: float, n: int) -> np.ndarray:
     """`n` log-spaced band levels (0..1) of int16/float (m, 2) audio around position
     `frac` (0..1): what a pad's visualizer shows. Cheap: one 2048-point FFT."""
     if data is None or not len(data) or n <= 0:
         return np.zeros(max(n, 0), np.float32)
-    pos = int(min(max(frac, 0.0), 1.0) * len(data))
+    # the stretch just played, not the one coming: a long sound is read from disk
+    # (mapped.py) and what's ahead may not be in yet, while the rest of the file is
+    # being read in behind it. On a slow drive each frame waited its turn: the pad's
+    # equalizer ran at 2 a second until that finished. What was just played is in.
+    pos = max(0, int(min(max(frac, 0.0), 1.0) * len(data)) - FFT_N)
     seg = data[pos:pos + FFT_N]
     if len(seg) < FFT_N:
         seg = np.concatenate([seg, np.zeros((FFT_N - len(seg), 2), seg.dtype)])
@@ -353,6 +590,23 @@ def spectrum(data: np.ndarray, frac: float, n: int) -> np.ndarray:
     out = np.sqrt((power[start + count] - power[start]) / count)
     db = 20 * np.log10(out + 1e-9) + tilt
     return np.clip((db + 62) / 52, 0.0, 1.0).astype(np.float32)
+
+
+def loudness(data: np.ndarray | None, frac: float, gain: float = 1.0) -> float:
+    """How loud (0..1) the stretch just played around `frac` is: its RMS times `gain`,
+    -48 dBFS..0 dBFS. What a playing pad's level meter shows; the same window as
+    spectrum() (what's ahead of a long sound may not be read in yet)."""
+    if data is None or not len(data):
+        return 0.0
+    pos = max(0, int(min(max(frac, 0.0), 1.0) * len(data)) - FFT_N)
+    seg = data[pos:pos + FFT_N]
+    if not len(seg):
+        return 0.0
+    mono = seg.mean(axis=1, dtype=np.float32)
+    if data.dtype == np.int16:
+        mono /= 32768.0
+    rms = float(np.sqrt(np.mean(mono * mono))) * max(gain, 0.0)
+    return min(max((20 * math.log10(rms + 1e-9) + 48) / 48, 0.0), 1.0)
 
 
 @lru_cache(maxsize=16)
@@ -370,7 +624,11 @@ MINI_PAD_MIN_W = 96   # the mini player's two-a-row pads get no smaller than thi
 
 
 SLIM_PAD_H = 30      # a pad as a one-line row: the mini player when it's too small for cards
-LIST_ROW_W = 260     # the Sounds tab's list view: rows at least this wide, as many a line as fit
+# the Sounds tab's list view, by its row size (Config.list_rows): how tall a row is,
+# and how wide at least (as many a line as fit)
+LIST_ROW_H = {"small": 26, "medium": 30, "large": 38}
+LIST_ROW_W = {"small": 220, "medium": 260, "large": 300}
+ROW_MAX_H = max(LIST_ROW_H.values())   # a pad this short or shorter is drawn as a row
 
 
 def pad_height(width: int) -> int:
@@ -380,6 +638,9 @@ def pad_height(width: int) -> int:
 # a picture on a pad is darkened towards the bottom so the text reads on it:
 # (where 0..1, black's alpha), lighter while the mouse is over it
 PAD_RADIUS = 12      # a pad card's rounded corners
+HOVER_LIFT = 2.0     # how far a card rises under the mouse (it has 2 px spare above)
+HOVER_MS = 120       # ...and how quickly: short, so moving across the board feels light
+PAD_SHRINK = 0.8     # a row takes one more pad when that shrinks them by a fifth at most
 PIC_SHADE = ((0.0, 100), (0.55, 150), (1.0, 205))
 PIC_SHADE_HOVER = ((0.0, 70), (0.55, 120), (1.0, 205))
 
@@ -387,8 +648,23 @@ _PAD_COLOURS = ("card", "card_hi", "border", "border_hi", "accent", "on_accent",
                 "muted", "error_text", "badge", "badge_text")
 _pad_palette: list = [None, {}]   # (the theme's values, QColor for each) - see pad_colours
 _SHADOW, _WHITE = QColor(0, 0, 0, 200), QColor("#ffffff")   # text on a picture
+_METER_WARM, _METER_HOT = QColor("#ffb84d"), QColor("#ff5a4f")   # a level meter near full scale
 _WHITE_DIM, _WHITE_MUTED = QColor(255, 255, 255, 170), QColor(255, 255, 255, 200)
 _ERROR_ON_PIC = QColor("#ff6b6b")
+LINK_PX = 12         # the linked-file mark: the footer text's height
+STOP_PX = 12         # the ✕ on an effects render in progress...
+STOP_HIT_PX = 24     # ...and where a click on it counts (WCAG 2.2 target size)
+_link_pm: dict = {}  # (colour, real pixels) -> its pixmap
+
+
+def _link_pixmap(colour: QColor, dpr: float) -> QPixmap:
+    px = round(LINK_PX * dpr)
+    key = (colour.rgba(), px)
+    pm = _link_pm.get(key)
+    if pm is None:
+        pm = _link_pm[key] = icons.pixmap("link", px, colour.name(QColor.NameFormat.HexArgb))
+        pm.setDevicePixelRatio(dpr)
+    return pm
 
 
 def pad_colours() -> dict[str, QColor]:
@@ -415,39 +691,52 @@ class Pad(QAbstractButton):
     menu = Signal(str, QPoint)
     step = Signal(object, int, int)   # arrow key: this pad, columns, rows to move focus
     nudge = Signal(str, int)    # Ctrl+wheel: its volume this many steps up (+) or down (-)
-    single_click = False        # Settings: a click plays it (activated) instead of selecting
+    stop_render = Signal(str)   # the ✕ on its effects render: stop it, keep the old effects
+    single_click = True         # Settings: a click plays it (activated) instead of selecting
 
     def __init__(self, meta: SoundMeta, width: int):
         super().__init__()
         self.setProperty("own_space", True)   # Space pauses / plays this pad (ui/spacekey.py)
         self.meta = meta
-        self.progress = None     # None = not playing
+        self.progress: float | None = None     # None = not playing
         self.paused = False
-        self.bands = None        # visualizer levels (0..1) while playing
-        self.peaks = None        # the little caps that fall slowly
+        self.bands: np.ndarray | None = None   # visualizer levels (0..1) while playing
+        self.peaks: np.ndarray | None = None   # the little caps that fall slowly
+        self.meter = None        # how loud it is right now (0..1) while playing
+        self.meter_peak = 0.0    # the meter's peak mark, falling slowly
         self.selected = False    # the sound in the transport bar
         self.picked = False      # one of several picked for a batch change (ui.padbatch)
-        self.state = "loading"   # loading | ready | error
+        self.state = "loading"   # loading | rendering | ready | error
         self.error = ""
+        self.render_frac: float | None = None   # rendering: how far, 0..1 (EditControl)
+        self.can_stop = False    # rendering: its ✕ shows (there are old effects to go back to)
+        self._stop_rect: QRectF | None = None   # where the ✕ was painted
         self.hover = False
         self._hover_k = 0.0      # 0..1, eased in and out (the card lights up smoothly)
         self._hover_anim = QVariantAnimation(self)
-        self._hover_anim.setDuration(140)
+        self._hover_anim.setDuration(HOVER_MS)
+        self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)   # quick up, soft landing
         self._hover_anim.valueChanged.connect(self._on_hover_k)
         self._down = False       # pressed: the card sinks a little
-        self._play_t = None      # when it started playing (the flash on start)
+        self.name_cut = False    # the name is cut short with "…" (_fit_name)
+        self._play_t: float | None = None   # when it started playing (the flash on start)
         self._press = None
+        self._last_click = -1e9   # when a plain left click was let go (ms): see _second_click
         self._kbd_focus = False  # focus came from the keyboard: draw the focus ring
         self._described = None
         self._name_fit = None    # (what it was fitted to, how) - see _fit_name
         self._font_key = self.font().key()
-        self._accent = (None, None)   # (meta.color, its QColor)
-        self._foot = (None, None)     # (what the footer shows, its font, text and badge)
+        self._accent: tuple[str | None, QColor] = (None, QColor())   # (meta.color, its QColor)
+        # (what the footer shows, its font, text and badge)
+        self._foot: tuple[tuple | None, tuple[QFont, str, tuple[str, int] | None] | None] = \
+            (None, None)
+        self._linked = (None, "")     # (meta.file, its path when outside the library)
+        self._link_rect: QRectF | None = None   # where the linked-file mark was painted
         self._wheel = 0               # Ctrl+wheel turned less than a notch (touchpads)
         self.setFixedSize(width, pad_height(width))
-        self.setCursor(Qt.PointingHandCursor)
-        self.setAttribute(Qt.WA_Hover)
-        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.clicked.connect(lambda: self.activated.emit(self.meta.id))   # keyboard / a11y
         self.describe()
 
@@ -464,7 +753,9 @@ class Pad(QAbstractButton):
             bits.append(_("paused") if self.paused else _("playing"))
         if self.picked:
             bits.append(_("selected"))
-        if self.state in ("loading", "rendering"):
+        if self.state == "rendering" and self.render_frac is not None:
+            bits.append(_("applying effects… {pct}%", pct=int(self.render_frac * 100)))
+        elif self.state in ("loading", "rendering"):
             bits.append(_("loading"))
         elif self.state == "error":
             bits.append(_("can't load the file"))
@@ -474,15 +765,19 @@ class Pad(QAbstractButton):
             bits.append(_("hotkey {key}", key=pretty_key(m.hotkey)))
         if m.loop:
             bits.append(_("loops"))
-        if m.mode in ("overlap", "toggle", "solo"):
-            bits.append({"overlap": _("presses overlap"), "toggle": _("press again stops"),
-                         "solo": _("stops the other sounds")}[m.mode])
+        if m.mode in ("overlap", "toggle"):
+            bits.append({"overlap": _("presses overlap"),
+                         "toggle": _("press again stops")}[m.mode])
         if m.hold:
             bits.append(_("plays while its hotkey is held"))
         if m.fx:
             bits.append(_("effects"))
         if m.tags:
-            bits.append(_("in {categories}", categories=", ".join(m.tags)))
+            bits.append(_("in {categories}", categories=", ".join(
+                t if "/" not in t else t.replace(" / ", " › ") for t in m.tags
+                if not any(o.startswith(t + " / ") for o in m.tags))))
+        if self.linked_file():
+            bits.append(_("Plays from: {path}", path=self.linked_file()))
         desc = ", ".join(bits)
         if (m.name, desc) != self._described:
             self._described = (m.name, desc)
@@ -490,9 +785,41 @@ class Pad(QAbstractButton):
             self.setAccessibleName(m.name)
             self.setAccessibleDescription(desc)
 
+    def linked_file(self) -> str:
+        """The sound's file on the disk when the library didn't copy it in ("Copy into
+        library" is off: the pad plays the original), else ""."""
+        f = self.meta.file
+        if self._linked[0] != f:
+            self._linked = (f, str(Path(f)) if f and not library.owns(f) else "")
+        return self._linked[1]
+
+    def event(self, e):
+        """The linked-file mark's tooltip shows over the mark only; elsewhere on the pad,
+        the whole name when it's cut short."""
+        if e.type() == QEvent.Type.ToolTip:
+            box = self._link_rect
+            hit = box.adjusted(-4, -4, 4, 4) if box is not None else None
+            stop = self._stop_hit(QPointF(e.pos()))
+            if stop is not None:
+                QToolTip.showText(e.globalPos(), _("Stop, keep the old effects"), self,
+                                  stop.toAlignedRect())
+            elif hit is not None and hit.contains(QPointF(e.pos())) and self.linked_file():
+                QToolTip.showText(e.globalPos(), _("Plays from: {path}",
+                                                   path=self.linked_file()),
+                                  self, hit.toAlignedRect())
+            elif self.name_cut:
+                QToolTip.showText(e.globalPos(), self.meta.name, self)
+            else:
+                QToolTip.hideText()
+                e.ignore()
+            return True
+        return super().event(e)
+
     def focusInEvent(self, e):
-        self._kbd_focus = e.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason,
-                                         Qt.ShortcutFocusReason, Qt.OtherFocusReason)
+        self._kbd_focus = e.reason() in (Qt.FocusReason.TabFocusReason,
+                                         Qt.FocusReason.BacktabFocusReason,
+                                         Qt.FocusReason.ShortcutFocusReason,
+                                         Qt.FocusReason.OtherFocusReason)
         super().focusInEvent(e)
 
     def focusOutEvent(self, e):
@@ -501,54 +828,49 @@ class Pad(QAbstractButton):
 
     def keyPressEvent(self, e):
         k, mods = e.key(), e.modifiers()
-        arrows = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1),
-                  Qt.Key_Down: (0, 1)}
-        if k == Qt.Key_Space and mods & Qt.ControlModifier:
+        arrows = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1),
+                  Qt.Key.Key_Down: (0, 1)}
+        if k == Qt.Key.Key_Space and mods & Qt.KeyboardModifier.ControlModifier:
             self.pick.emit(self.meta.id, False)
-        elif k == Qt.Key_Space and not mods:
+        elif k == Qt.Key.Key_Space and not mods:
             if not e.isAutoRepeat():
                 self.space.emit(self.meta.id)
-        elif k in (Qt.Key_Return, Qt.Key_Enter) and mods & Qt.AltModifier:
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and mods & Qt.KeyboardModifier.AltModifier:
             self.edit.emit(self.meta.id)
-        elif k in (Qt.Key_Return, Qt.Key_Enter):
+        elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.activated.emit(self.meta.id)
-        elif k == Qt.Key_F2 and not mods:
+        elif k == Qt.Key.Key_F2 and not mods:
             self.rename.emit(self.meta.id)
-        elif k == Qt.Key_Menu or (k == Qt.Key_F10 and mods & Qt.ShiftModifier):
+        elif k == Qt.Key.Key_Menu or (k == Qt.Key.Key_F10
+                                      and mods & Qt.KeyboardModifier.ShiftModifier):
             self.menu.emit(self.meta.id, self.mapToGlobal(self.rect().center()))
-        elif k in arrows and not mods & (Qt.ControlModifier | Qt.AltModifier):
+        elif k in arrows and not mods & (Qt.KeyboardModifier.ControlModifier
+                                         | Qt.KeyboardModifier.AltModifier):
             self.step.emit(self, *arrows[k])
         else:
             super().keyPressEvent(e)
 
     def changeEvent(self, e):
-        if e.type() == QEvent.FontChange:
+        if e.type() == QEvent.Type.FontChange:
             self._font_key = self.font().key()
         super().changeEvent(e)
 
     def _fit_name(self, room: QRectF) -> tuple[QFont, Qt.AlignmentFlag, str]:
-        """The name's font, flags and text so it fits the pad: wrapped over two lines,
-        then a size smaller, then on one line cut short with "…" (small pads cut
-        words in half and lost the line below)."""
-        key = (self.meta.name, room.width(), room.height(), self._font_key)
+        """The name's font, flags and text: one line from the top, cut short with "…"
+        when it doesn't fit (hovering the pad shows all of it). Wrapping it, or a size
+        smaller, changed with the pad's width: a resize made names jump between one
+        line and two."""
+        key = (self.meta.name, room.width(), self._font_key)
         if self._name_fit is None or self._name_fit[0] != key:
             name = self.meta.name
-            wrap = Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap
-            box = room.toRect()
             f = QFont(self.font())
             f.setBold(True)
-            for pt in (10.5, 9.0):
-                f.setPointSizeF(pt)
-                fm = QFontMetrics(f)
-                longest = max(name.split(), key=len, default="")   # no word cut in half
-                if (fm.boundingRect(box, wrap, name).height() <= box.height()
-                        and fm.horizontalAdvance(longest) <= box.width()):
-                    self._name_fit = (key, (f, wrap, name))
-                    break
-            else:
-                one = Qt.AlignLeft | Qt.AlignVCenter
-                self._name_fit = (key, (f, one, fm.elidedText(name, Qt.ElideRight,
-                                                              box.width())))
+            f.setPointSizeF(10.5)
+            text = QFontMetrics(f).elidedText(name, Qt.TextElideMode.ElideRight,
+                                              room.toRect().width())
+            self._name_fit = (key, (f, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+                                    text))
+            self.name_cut = text != name
         return self._name_fit[1]
 
     def _accent_colour(self) -> QColor:
@@ -556,7 +878,7 @@ class Pad(QAbstractButton):
             self._accent = (self.meta.color, QColor(self.meta.color))
         return self._accent[1]
 
-    def _footer(self, foot: QRectF, name_font: QFont):
+    def _footer(self, foot: QRectF, name_font: QFont) -> tuple[QFont, str, tuple[str, int] | None]:
         """(font, the right-hand text, the hotkey badge's (text, width) or None): only
         worked out again when something it shows changes."""
         m = self.meta
@@ -567,7 +889,7 @@ class Pad(QAbstractButton):
             f.setBold(False)
             f.setPointSizeF(8.5)
             flags = ("FX " if m.fx else "") + ("⟳ " if m.loop else "") + \
-                {"overlap": "⧉ ", "toggle": "⏯ ", "solo": "◉ "}.get(m.mode, "") + \
+                {"overlap": "⧉ ", "toggle": "⏯ "}.get(m.mode, "") + \
                 (_("hold") + " " if m.hold else "")
             right = _("❚❚ paused") if self.paused else f"{flags}{m.duration:.1f}s"
             hk = m.hotkey and (midi.short(m.hotkey) if midi.is_midi(m.hotkey)
@@ -578,7 +900,9 @@ class Pad(QAbstractButton):
             if hk and fm.horizontalAdvance(hk) + 12 <= foot.width() * 0.68:
                 badge = (hk, fm.horizontalAdvance(hk) + 12)
             self._foot = (key, (f, right, badge))
-        return self._foot[1]
+        out = self._foot[1]
+        assert out is not None   # made above
+        return out
 
     @property
     def n_bands(self) -> int:
@@ -593,8 +917,19 @@ class Pad(QAbstractButton):
         if self.bands is None or len(self.bands) != len(levels):
             self.bands, self.peaks = levels.copy(), levels.copy()
             return
+        assert self.peaks is not None   # set with the bands
         self.bands = np.maximum(levels, self.bands * 0.78)
         self.peaks = np.maximum(self.bands, self.peaks - 0.025)
+
+    def set_meter(self, v):
+        """The level meter's new reading (None clears): up at once, down smoothly, so
+        it reads as loudness rather than flicker; the peak mark falls slower still."""
+        if v is None:
+            self.meter, self.meter_peak = None, 0.0
+            return
+        v = min(max(float(v), 0.0), 1.0)
+        self.meter = v if self.meter is None else max(v, self.meter * 0.86)
+        self.meter_peak = max(self.meter, self.meter_peak - 0.012)
 
     def _on_hover_k(self, v):
         self._hover_k = float(v)
@@ -614,12 +949,28 @@ class Pad(QAbstractButton):
         self._down = False
         self._fade_hover(False)
 
+    def _second_click(self, e) -> bool:
+        """A second plain left click soon after the first, anywhere on the pad. Qt only
+        counts a double-click when both land a few pixels apart, so top-left then
+        bottom-right was two single clicks (and a drag if the mouse was still moving)."""
+        return (not Pad.single_click and e.button() == Qt.MouseButton.LeftButton
+                and not e.modifiers() & (Qt.KeyboardModifier.ShiftModifier
+                                         | Qt.KeyboardModifier.ControlModifier)
+                and time.monotonic() * 1000 - self._last_click
+                <= QApplication.doubleClickInterval())
+
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
+        if self._second_click(e):
+            self._last_click = -1e9   # a third click starts over
+            self._press = None        # no drag, no select on release
+            self._down = True
+            self.update()
+            self.activated.emit(self.meta.id)
+        elif e.button() == Qt.MouseButton.LeftButton:
             self._press = e.position().toPoint()
             self._down = True
             self.update()
-        elif e.button() == Qt.RightButton:
+        elif e.button() == Qt.MouseButton.RightButton:
             self.menu.emit(self.meta.id, e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e):
@@ -638,21 +989,32 @@ class Pad(QAbstractButton):
             shot = self.grab()
             dpr = shot.devicePixelRatio()
             half = shot.scaled(round(self.width() / 2 * dpr), round(self.height() / 2 * dpr),
-                               Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                               Qt.AspectRatioMode.KeepAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation)
             half.setDevicePixelRatio(dpr)
             drag.setPixmap(half)
-            drag.exec(Qt.MoveAction)
+            drag.exec(Qt.DropAction.MoveAction)
 
     def mouseReleaseEvent(self, e):
         if self._down:
             self._down = False
             self.update()
-        if e.button() == Qt.LeftButton and self._press is not None:
+        if e.button() == Qt.MouseButton.LeftButton and self._press is not None:
             self._press = None
             mods = e.modifiers()
-            if mods & Qt.ShiftModifier:
+            if self._stop_hit(e.position()) is not None:
+                self.stop_render.emit(self.meta.id)
+                return
+            if self.state == "rendering" and not mods & (Qt.KeyboardModifier.ShiftModifier
+                                                         | Qt.KeyboardModifier.ControlModifier):
+                self.activated.emit(self.meta.id)   # it says why it can't play yet
+                return
+            if not mods & (Qt.KeyboardModifier.ShiftModifier
+                           | Qt.KeyboardModifier.ControlModifier):
+                self._last_click = time.monotonic() * 1000
+            if mods & Qt.KeyboardModifier.ShiftModifier:
                 self.pick.emit(self.meta.id, True)
-            elif mods & Qt.ControlModifier:
+            elif mods & Qt.KeyboardModifier.ControlModifier:
                 self.pick.emit(self.meta.id, False)
             elif Pad.single_click:
                 self.activated.emit(self.meta.id)
@@ -661,7 +1023,7 @@ class Pad(QAbstractButton):
 
     def wheelEvent(self, e):
         """Ctrl+wheel: the sound's volume. A plain wheel still scrolls the pads."""
-        if not e.modifiers() & Qt.ControlModifier:
+        if not e.modifiers() & Qt.KeyboardModifier.ControlModifier:
             e.ignore()
             return
         self._wheel += e.angleDelta().y()
@@ -672,27 +1034,33 @@ class Pad(QAbstractButton):
         e.accept()
 
     def mouseDoubleClickEvent(self, e):
-        if Pad.single_click:   # a quick second click is just another click
-            self.mousePressEvent(e)
-            return
-        if e.button() == Qt.LeftButton and not e.modifiers() & (Qt.ShiftModifier |
-                                                                  Qt.ControlModifier):
-            self._press = None
-            self.activated.emit(self.meta.id)
+        # Qt sends this in place of the second press: the same as a press (it plays when
+        # it's a second click: _second_click; a quick second click is just another click
+        # when one click plays)
+        self.mousePressEvent(e)
 
     def paintEvent(self, e):
         self.describe()
-        if self.height() <= SLIM_PAD_H:
+        if self.height() <= ROW_MAX_H:
             self._paint_slim()
             return
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
-        if self._down:
-            r.adjust(1.5, 1.5, -1.5, -1.5)
         accent = self._accent_colour()
         C = pad_colours()
         lo, hi, k = C["card"], C["card_hi"], self._hover_k
+        if self._down:
+            r.adjust(1.5, 1.5, -1.5, -1.5)
+        elif k > 0.0:   # the mouse over it: it lifts off a soft shadow
+            p.setPen(Qt.PenStyle.NoPen)
+            for grow, alpha in ((0.0, 60), (1.0, 30), (2.0, 14)):   # a blur, cheaply
+                p.setBrush(QColor(0, 0, 0, int(alpha * k)))
+                p.drawRoundedRect(r.adjusted(-grow, HOVER_LIFT - grow + 0.5,
+                                             grow, HOVER_LIFT + grow),
+                                  PAD_RADIUS + grow, PAD_RADIUS + grow)
+            r.translate(0, -HOVER_LIFT * k)
         if k <= 0.0:
             base = lo
         elif k >= 1.0:
@@ -715,57 +1083,67 @@ class Pad(QAbstractButton):
             self._play_t = now
         if pic is not None:   # already the pad's size, shade and corners: a plain copy
             p.drawPixmap(r.topLeft(), pic)
+        else:   # its colour as a soft wash from the top, not a stripe
+            tint = QLinearGradient(0, r.top(), 0, r.bottom())
+            top, clear = QColor(accent), QColor(accent)
+            top.setAlpha(32)
+            clear.setAlpha(0)
+            tint.setColorAt(0.0, top)
+            tint.setColorAt(0.75, clear)
+            p.fillPath(path, tint)
         if playing:
             p.save()
             p.setClipPath(path)
-            flash = 1 - (now - self._play_t) / 0.35
+            done = QColor(accent)   # how far it's got: the card fills from the left
+            done.setAlpha(34)
+            progress = self.progress or 0.0   # (playing: set)
+            p.fillRect(QRectF(r.left(), r.top(), r.width() * progress, r.height()), done)
+            flash = 1 - (now - (self._play_t if self._play_t is not None else now)) / 0.35
             if flash > 0:   # a quick wash of its colour as it starts
                 wash = QColor(accent)
                 wash.setAlpha(int(90 * flash))
                 p.fillPath(path, wash)
             self._paint_visualizer(p, r, accent)
+            self._paint_meter(p, r, accent)
             # progress: a thin accent line along the bottom edge
-            p.fillRect(QRectF(r.left(), r.bottom() - 3, r.width() * self.progress, 3), accent)
+            p.fillRect(QRectF(r.left(), r.bottom() - 3, r.width() * progress, 3), accent)
             p.restore()
-        p.setBrush(Qt.NoBrush)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         if playing:
             glow = QColor(accent)   # breathes while it plays
             glow.setAlpha(60 if self.paused else int(105 + 35 * math.sin(now * 5)))
             p.setPen(QPen(glow, 6))
             p.drawPath(path)
-            pen = QPen(accent, 2.2)
-            if self.paused:
-                pen.setStyle(Qt.DashLine)
+            ink = QColor(accent)
+            if self.paused:   # paused: the same line, faded
+                ink.setAlpha(110)
+            pen = QPen(ink, 2.2)
             p.setPen(pen)
         elif self.picked:
             p.setPen(QPen(C["accent"], 2.4))
         elif self.selected:
             p.setPen(QPen(C["border_hi"], 1.6))
-        else:
-            p.setPen(QPen(C["border"], 1.2))
+        else:   # at rest: no outline, the card's own shade is enough
+            p.setPen(Qt.PenStyle.NoPen)
         p.drawPath(path)
         if self.picked:   # a tick in the corner, so it reads as picked while playing too
             c = QRectF(r.right() - 24, r.top() + 6, 18, 18)
-            p.setPen(Qt.NoPen)
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(C["accent"])
             p.drawEllipse(c)
             tick = QPen(C["on_accent"], 2.2)   # white vanished on yellow accents
-            tick.setCapStyle(Qt.RoundCap)
+            tick.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(tick)
             p.drawPolyline([QPointF(c.left() + 5, c.center().y()),
                             QPointF(c.left() + 8, c.bottom() - 5),
                             QPointF(c.right() - 4, c.top() + 5)])
-            p.setBrush(Qt.NoBrush)
+            p.setBrush(Qt.BrushStyle.NoBrush)
         if self.hasFocus() and self._kbd_focus:
-            p.setPen(QPen(C["text_hi"], 1.4, Qt.DashLine))
+            p.setPen(QPen(C["text_hi"], 1.4))
             p.drawRoundedRect(r.adjusted(3, 3, -3, -3), 10, 10)
-        # accent bar
-        p.setPen(Qt.NoPen)
-        p.setBrush(accent)
-        p.drawRoundedRect(QRectF(r.left() + 10, r.top() + 10, 22, 4), 2, 2)
         on_pic = pic is not None
         # name
-        text_r = r.adjusted(10, 20, -10, -24)
+        text_r = r.adjusted(10, 12, -10, -24)
         f, flags, name = self._fit_name(text_r)
         p.setFont(f)
         if on_pic:   # a soft shadow keeps it readable on any picture
@@ -780,24 +1158,39 @@ class Pad(QAbstractButton):
         foot = r.adjusted(10, r.height() - 24, -10, -6)
         f, right, badge = self._footer(foot, f)
         p.setFont(f)
-        if self.state in ("loading", "rendering"):
+        self._link_rect = None
+        self._stop_rect = None
+        if self.state == "rendering" and self.render_frac is not None:
+            self._paint_render(p, foot, QRectF(foot.left(), r.bottom() - 4.5, foot.width(), 3),
+                               muted, on_pic, _("applying… {pct}%",
+                                                pct=int(self.render_frac * 100)))
+        elif self.state in ("loading", "rendering"):
             p.setPen(muted)
-            p.drawText(foot, Qt.AlignLeft | Qt.AlignVCenter,
+            p.drawText(foot, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                        _("applying effects…") if self.state == "rendering" else _("loading…"))
         elif self.state == "error":
             p.setPen(_ERROR_ON_PIC if on_pic else C["error_text"])   # readable on light
-            p.drawText(foot, Qt.AlignLeft | Qt.AlignVCenter, _("can't load file"))
+            p.drawText(foot, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       _("can't load file"))
         else:
             p.setPen(muted)
-            p.drawText(foot, Qt.AlignRight | Qt.AlignVCenter, right)
+            p.drawText(foot, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, right)
+            # a small chain link just before the length, while the mouse is on the pad
+            # only: on every pad it was noise ("is it a web link?")
+            if self.hover and self.linked_file():
+                x = foot.right() - QFontMetrics(f).horizontalAdvance(right) - 5 - LINK_PX
+                if x >= foot.left() + (badge[1] + 6 if badge is not None else 0):
+                    box = QRectF(x, foot.center().y() - LINK_PX / 2, LINK_PX, LINK_PX)
+                    p.drawPixmap(box.topLeft(), _link_pixmap(muted, self.devicePixelRatioF()))
+                    self._link_rect = box
             if badge is not None:
                 hk, w = badge
                 box = QRectF(foot.left(), foot.top() + 1, w, foot.height() - 2)
-                p.setPen(Qt.NoPen)
+                p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(C["badge"])
                 p.drawRoundedRect(box, 5, 5)
                 p.setPen(C["badge_text"])
-                p.drawText(box, Qt.AlignCenter, hk)
+                p.drawText(box, Qt.AlignmentFlag.AlignCenter, hk)
 
     def _picture(self, r: QRectF):
         """The pad's picture fitted to `r` in real pixels with its shade drawn on, or
@@ -816,7 +1209,7 @@ class Pad(QAbstractButton):
     def _paint_slim(self):
         """A one-line row: accent dot, name, duration; progress along the bottom."""
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         T = theme.T
         accent = QColor(self.meta.color)
@@ -836,31 +1229,46 @@ class Pad(QAbstractButton):
             wash = QColor(accent)
             wash.setAlpha(40)
             p.fillPath(path, wash)
-            p.fillRect(QRectF(r.left(), r.bottom() - 2, r.width() * self.progress, 2), accent)
+            p.fillRect(QRectF(r.left(), r.bottom() - 2, r.width() * (self.progress or 0.0), 2),
+                       accent)
             p.restore()
         if playing:
-            pen = QPen(accent, 1.8)
-            if self.paused:
-                pen.setStyle(Qt.DashLine)
+            ink = QColor(accent)
+            if self.paused:   # paused: the same line, faded
+                ink.setAlpha(110)
+            pen = QPen(ink, 1.8)
         elif self.picked:
             pen = QPen(QColor(T["accent"]), 2)
         elif self.selected:
             pen = QPen(QColor(T["border_hi"]), 1.4)
         else:
-            pen = QPen(QColor(T["border"]), 1)
+            pen = Qt.PenStyle.NoPen
         p.setPen(pen)
         p.drawPath(path)
         if self.hasFocus() and self._kbd_focus:
-            p.setPen(QPen(QColor(T["text_hi"]), 1.2, Qt.DashLine))
+            p.setPen(QPen(QColor(T["text_hi"]), 1.2))
             p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 5, 5)
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
+        dot = QRectF(r.left() + 9, r.center().y() - 4, 8, 8)
+        if self.meter:   # the row's level meter: a halo round the dot, as loud as it is
+            halo = QColor(accent)
+            halo.setAlpha(60 if self.paused else 140)
+            p.setBrush(halo)
+            grow = 1 + 5 * self.meter
+            p.drawEllipse(dot.adjusted(-grow, -grow, grow, grow))
         p.setBrush(QColor(T["accent"]) if self.picked else accent)
-        p.drawEllipse(QRectF(r.left() + 9, r.center().y() - 4, 8, 8))
+        p.drawEllipse(dot)
         f = QFont(self.font())
-        f.setPointSizeF(8.5)
+        h = self.height()   # bigger rows (the list's row size), bigger text
+        f.setPointSizeF(8.0 if h < SLIM_PAD_H else 8.5 if h < ROW_MAX_H else 9.5)
         p.setFont(f)
         fm = p.fontMetrics()
-        if self.state in ("loading", "rendering"):
+        self._stop_rect = None
+        rendering = self.state == "rendering" and self.render_frac is not None
+        if rendering:
+            right = _("applying… {pct}%", pct=int((self.render_frac or 0.0) * 100))
+            rc = T["muted"]
+        elif self.state in ("loading", "rendering"):
             right = _("applying…") if self.state == "rendering" else _("loading…")
             rc = T["muted"]
         elif self.state == "error":
@@ -868,31 +1276,133 @@ class Pad(QAbstractButton):
         else:
             m = self.meta
             flags = ("⟳ " if m.loop else "") + \
-                {"overlap": "⧉ ", "toggle": "⏯ ", "solo": "◉ "}.get(m.mode, "")
+                {"overlap": "⧉ ", "toggle": "⏯ "}.get(m.mode, "")
             right = "❚❚" if self.paused else f"{flags}{m.duration:.1f}s"
             rc = T["muted"]
         rw = fm.horizontalAdvance(right) + 4
-        p.setPen(QColor(rc))
-        p.drawText(r.adjusted(0, 0, -9, 0), Qt.AlignRight | Qt.AlignVCenter, right)
+        self._link_rect = None
+        if self.state == "ready" and self.hover and self.linked_file() and r.width() >= 160:
+            box = QRectF(r.right() - 9 - rw - 2 - LINK_PX, r.center().y() - LINK_PX / 2,
+                         LINK_PX, LINK_PX)
+            p.drawPixmap(box.topLeft(), _link_pixmap(QColor(T["muted"]),
+                                                     self.devicePixelRatioF()))
+            self._link_rect = box
+            rw += LINK_PX + 6
+        if rendering:   # the ✕ at the end, the bar along the bottom
+            text_end = r.right() - 9
+            if self.can_stop:
+                text_end -= STOP_PX + 8
+                rw += STOP_PX + 8
+            self._paint_render(p, QRectF(r.left(), r.top(), r.right() - 9 - r.left(),
+                                         r.height()),
+                               QRectF(r.left() + 9, r.bottom() - 3, r.width() - 18, 2),
+                               QColor(rc), False, None)
+            p.setPen(QColor(rc))
+            p.drawText(QRectF(r.left(), r.top(), text_end - r.left(), r.height()),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, right)
+        else:
+            p.setPen(QColor(rc))
+            p.drawText(r.adjusted(0, 0, -9, 0), Qt.AlignmentFlag.AlignRight
+                       | Qt.AlignmentFlag.AlignVCenter, right)
         hk = self.meta.hotkey and (midi.short(self.meta.hotkey) if midi.is_midi(self.meta.hotkey)
                                    else pretty_key(self.meta.hotkey))
         if hk and r.width() >= 200:   # the key as a badge left of the length, room allowing
             bw = fm.horizontalAdvance(hk) + 10
             if bw <= r.width() * 0.4:
                 box = QRectF(r.right() - 9 - rw - 4 - bw, r.center().y() - 9, bw, 18)
-                p.setPen(Qt.NoPen)
+                p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(pad_colours()["badge"])
                 p.drawRoundedRect(box, 5, 5)
                 p.setPen(pad_colours()["badge_text"])
-                p.drawText(box, Qt.AlignCenter, hk)
+                p.drawText(box, Qt.AlignmentFlag.AlignCenter, hk)
                 rw += bw + 8
         f.setBold(True)
         p.setFont(f)
         text_r = r.adjusted(24, 0, -14 - rw, 0)
         p.setPen(QColor(T["text_hi"] if self.state == "ready" else T["muted"]))
-        p.drawText(text_r, Qt.AlignLeft | Qt.AlignVCenter,
-                   p.fontMetrics().elidedText(self.meta.name, Qt.ElideRight,
+        p.drawText(text_r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   p.fontMetrics().elidedText(self.meta.name, Qt.TextElideMode.ElideRight,
                                               int(text_r.width())))
+
+    def _stop_hit(self, pos: QPointF) -> QRectF | None:
+        """The ✕'s target (grown to a finger's size) when `pos` is on it."""
+        box = self._stop_rect
+        if box is None or self.state != "rendering" or not self.can_stop:
+            return None
+        grow = max(0.0, (STOP_HIT_PX - box.width()) / 2)
+        hit = box.adjusted(-grow, -grow, grow, grow)
+        return hit if hit.contains(pos) else None
+
+    def _paint_render(self, p: QPainter, row: QRectF, bar: QRectF, ink: QColor,
+                      on_pic: bool, text: str | None):
+        """An effects render in progress: `text` on the left of `row` (None: the caller
+        writes it), its ✕ at the right end (when it can be stopped) and the bar."""
+        x_w = STOP_PX if self.can_stop else 0
+        hi = QColor(theme.T.get("text_hi", "#ffffff"))
+        if text is not None:
+            p.setPen(ink)
+            tr = row.adjusted(0, 0, -(x_w + 6) if x_w else 0, 0)
+            p.drawText(tr, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight,
+                                                  int(tr.width())))
+        if x_w:
+            c = QPointF(row.right() - x_w / 2, row.center().y())
+            box = QRectF(c.x() - x_w / 2, c.y() - x_w / 2, x_w, x_w)
+            self._stop_rect = box
+            if self.hover:   # a soft disc behind it while the mouse is on the pad
+                disc = QColor(_WHITE if on_pic else hi)
+                disc.setAlpha(40)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(disc)
+                p.drawEllipse(box.adjusted(-3, -3, 3, 3))
+            pen = QPen((_WHITE if on_pic else hi) if self.hover else ink, 1.5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            k = x_w * 0.3
+            p.drawLine(QPointF(c.x() - k, c.y() - k), QPointF(c.x() + k, c.y() + k))
+            p.drawLine(QPointF(c.x() - k, c.y() + k), QPointF(c.x() + k, c.y() - k))
+        rad = bar.height() / 2
+        groove = QColor(_WHITE if on_pic else theme.T.get("groove", "#343849"))
+        if on_pic:
+            groove.setAlpha(70)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(groove)
+        p.drawRoundedRect(bar, rad, rad)
+        frac = min(1.0, max(0.0, self.render_frac or 0.0))
+        if frac > 0:
+            p.setBrush(QColor(theme.T.get("accent", "#7c5cff")))
+            p.drawRoundedRect(QRectF(bar.left(), bar.top(),
+                                     max(bar.height(), bar.width() * frac), bar.height()),
+                              rad, rad)
+
+    def _paint_meter(self, p: QPainter, r: QRectF, accent: QColor):
+        """A slim level meter up the card's left edge: how loud it is right now, with a
+        peak mark. Its own colour, warming to amber then red near full scale."""
+        if self.meter is None:
+            return
+        # from under the top corner to just above the footer (the hotkey badge)
+        track = QRectF(r.left() + 4, r.top() + PAD_RADIUS, 3, r.height() - PAD_RADIUS - 28)
+        p.setPen(Qt.PenStyle.NoPen)
+        dim = QColor(accent)
+        dim.setAlpha(40)
+        p.setBrush(dim)
+        p.drawRoundedRect(track, 1.5, 1.5)
+        h = track.height() * self.meter
+        if h >= 1.0:
+            grad = QLinearGradient(0, track.bottom(), 0, track.top())
+            grad.setColorAt(0.0, QColor(accent).lighter(115))
+            grad.setColorAt(0.72, QColor(accent).lighter(130))
+            grad.setColorAt(0.86, _METER_WARM)
+            grad.setColorAt(1.0, _METER_HOT)
+            if self.paused:
+                p.setOpacity(0.45)
+            p.setBrush(grad)
+            p.drawRoundedRect(QRectF(track.left(), track.bottom() - h, track.width(), h),
+                              1.5, 1.5)
+            if self.meter_peak > self.meter + 0.02:
+                y = track.bottom() - track.height() * self.meter_peak
+                p.drawRect(QRectF(track.left(), y, track.width(), 1.5))
+            p.setOpacity(1.0)
 
     def _paint_visualizer(self, p: QPainter, r: QRectF, accent: QColor):
         """Spectrum bars rising from the bottom, behind the text."""
@@ -900,16 +1410,16 @@ class Pad(QAbstractButton):
         if bands is None or not len(bands):
             return
         n = len(bands)
-        area = r.adjusted(8, r.height() * 0.28, -8, -5)
+        area = r.adjusted(8, r.height() * 0.58, -8, -5)   # under the name, not through it
         gap = 2.0 if area.width() / n > 6 else 1.0
         bw = (area.width() - gap * (n - 1)) / n
         top, bottom = QColor(accent).lighter(135), QColor(accent)
-        top.setAlpha(120 if self.paused else 235)
-        bottom.setAlpha(25 if self.paused else 60)
+        top.setAlpha(70 if self.paused else 150)
+        bottom.setAlpha(15 if self.paused else 40)
         grad = QLinearGradient(0, area.top(), 0, area.bottom())
         grad.setColorAt(0.0, top)
         grad.setColorAt(1.0, bottom)
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(grad)
         rad = min(bw / 2, 2.5)
         for i, lv in enumerate(bands):
@@ -918,7 +1428,7 @@ class Pad(QAbstractButton):
             p.drawRoundedRect(QRectF(x, area.bottom() - h, bw, h), rad, rad)
         if self.peaks is not None:
             cap = QColor(accent).lighter(160)
-            cap.setAlpha(110 if self.paused else 230)
+            cap.setAlpha(70 if self.paused else 160)
             p.setBrush(cap)
             for i, pk in enumerate(self.peaks):
                 x = area.left() + i * (bw + gap)
@@ -930,46 +1440,72 @@ class PadGrid(QWidget):
     reorder = Signal(str, int)   # sound id, new index
     files_dropped = Signal(list)
     image_dropped = Signal(str, str)   # sound id, picture file dropped on its pad
-    HOW_TO = _("Drop sound files here\nor click  ＋ Add sounds\n\n"
-               "mp3 · wav · ogg · flac\nm4a · even video files")
+    laid_out = Signal()   # after each relayout: slack() may have changed
+    HOW_TO = DROP_HINT = _("Drop sound files here")
     NO_MATCH = _("No sounds match the search\nor this category")
+    DROP_HINT_HEIGHT = 110
 
     def __init__(self):
         super().__init__()
         self.pads: list[Pad] = []
+        self.background_image = ""
+        self.background_opacity = 0
+        self.background_pad_height = 0
         self.pad_w = 150         # the size picked (Pad size); narrower only when it won't fit
         self.two_up = False      # the mini player: two smaller pads a row rather than one
         self.slim = False        # a tiny mini player: one-line rows instead of cards
         self.listed = False      # the list view (Sounds tab): one-line rows in columns
+        self.row_size = "medium"   # ...and how big those rows are (LIST_ROW_H)
         self.grid = QGridLayout(self)
         self.grid.setSpacing(10)
         self.grid.setContentsMargins(4, 4, 4, 4)
-        self.grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.setAcceptDrops(True)
-        self.setAttribute(Qt.WA_OpaquePaintEvent)   # see event()
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)   # see event()
         # no sounds yet: Bun waits (sadly) above the how-to, and cheers up when
         # files are dragged over
         self.empty = QWidget()
+        self.empty.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         ev = QVBoxLayout(self.empty)
-        ev.setContentsMargins(0, 24, 0, 0)
-        ev.setSpacing(0)
+        ev.setContentsMargins(0, 24, 0, 4)
+        ev.setSpacing(12)
         self.bun = BunnyWidget(
-            height=96, pad=16, sad=0.9,
+            height=130, pad=16, sad=0.9,
             lines=(_("add a sound?"), _("pleeease?"), _("it's so quiet…"),
                    _("drop one on me!"), _("just one sound?"), _("I'm bored…")),
             hope_lines=(_("yes! drop it!"), _("ooh, for me?!")),
-            joy_lines=(_("yay!!"), _("↑ Add sounds!"), _("hehe!")))
-        self.bun.setToolTip(_("Bun is waiting for some sounds"))
-        ev.addWidget(self.bun, 0, Qt.AlignHCenter)
+            joy_lines=(_("yay!!"), _("↑ Add sounds!"), _("hehe!")), pong=True, naps=True,
+            dances=True)
+        ev.addWidget(self.bun, 0, Qt.AlignmentFlag.AlignHCenter)
         self.empty_text = QLabel(self.HOW_TO)
-        self.empty_text.setAlignment(Qt.AlignCenter)   # short lines: fits the mini player
+        # short lines: fits the mini player
+        self.empty_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_text.setWordWrap(True)   # and wraps rather than losing both ends
         self.empty_text.setObjectName("empty")
+        self.empty_text.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.empty_text.setStyleSheet("padding:8px 12px; background:transparent;")
+        self.empty_text.setFixedHeight(self.DROP_HINT_HEIGHT)
         ev.addWidget(self.empty_text)
         self._cols = 0
+        self._n_shown = 0        # pads in the grid now (drop_area)
         self._shape = None       # (columns, pad width) last laid out
+        self._slack = 0          # pixels right of a full row (slack())
         self._placed = None      # (columns, the pads shown) in the grid now
         self._slots: dict[Pad, tuple[int, int]] = {}   # the pads in the grid: row, column
+
+    def set_background(self, image: str, opacity: int):
+        opacity = min(100, max(0, opacity))
+        if (image, opacity) != (self.background_image, self.background_opacity):
+            self.background_image, self.background_opacity = image, opacity
+            self.update()
+
+    def background_rect(self, size: QSize) -> QRectF:
+        view = self.parentWidget()
+        area = QRectF(0, -self.y(), self.width(),
+                      view.height() if view else self.height())
+        if size.isEmpty() or area.width() <= 0 or area.height() <= 0:
+            return QRectF()
+        return area
 
     def minimumSizeHint(self):
         # never wider than the scroll area around it: the pads fit themselves to its
@@ -1011,6 +1547,12 @@ class PadGrid(QWidget):
             self._spacing()
             self.relayout(force=True)
 
+    def set_row_size(self, size: str):
+        if size in LIST_ROW_H and size != self.row_size:
+            self.row_size = size
+            if self.listed:
+                self.relayout(force=True)
+
     def _spacing(self):
         self.grid.setSpacing(4 if self.slim else 6 if self.listed else 10)
 
@@ -1019,7 +1561,18 @@ class PadGrid(QWidget):
         return self.slim or self.listed
 
     def pad_h(self, w: int) -> int:
-        return SLIM_PAD_H if self.rows() else pad_height(w)
+        return self.background_pad_height or self.natural_pad_h(w)
+
+    def natural_pad_h(self, w: int) -> int:
+        # as tall as the picked size while a row only stretches or squeezes them (the
+        # height followed the width: each row losing a pad as the window narrowed
+        # jolted every row below); only pads squeezed past that (a narrow window, the
+        # mini player) get shorter
+        if self.slim:
+            return SLIM_PAD_H
+        if self.listed:
+            return LIST_ROW_H[self.row_size]
+        return pad_height(min(self.pad_w, round(w / PAD_SHRINK)))
 
     def fit_width(self, room: int, slim: bool | None = None) -> tuple[int, int]:
         """(columns, pad width) for `room` pixels: the picked size, but never wider than
@@ -1031,13 +1584,23 @@ class PadGrid(QWidget):
             if self.two_up:
                 return 1, max(1, room)
             sp = 6
-            cols = max(1, (room + sp) // (LIST_ROW_W + sp))
+            cols = max(1, (room + sp) // (LIST_ROW_W[self.row_size] + sp))
             return cols, max(1, (room - sp * (cols - 1)) // cols)
         sp = 10
         w = max(1, min(self.pad_w, room))
         if self.two_up and (room + sp) // (w + sp) < 2 and room - sp >= 2 * MINI_PAD_MIN_W:
             w = (room - sp) // 2
-        return max(1, (room + sp) // (w + sp)), w
+        # the picked size is roughly what they get: the pads stretch so the row ends at
+        # the edge (a fixed size left a strip as wide as most of a pad on the right),
+        # or take one more a row when that shrinks them by a fifth at most
+        cols = max(1, (room + sp) // (w + sp))
+        if (room - sp * cols) // (cols + 1) >= w * PAD_SHRINK:
+            cols += 1
+        return cols, max(1, (room - sp * (cols - 1)) // cols)
+
+    def slack(self) -> int:
+        """Pixels left over right of a full row (the width rarely splits evenly)."""
+        return self._slack if self.pads else 0
 
     def row_height(self) -> int:
         """One row of pads as they're laid out now, margins included (0 with none)."""
@@ -1048,7 +1611,10 @@ class PadGrid(QWidget):
 
     def relayout(self, force=False):
         m = self.grid.contentsMargins()
-        cols, w = self.fit_width(self.width() - m.left() - m.right())
+        room = self.width() - m.left() - m.right()
+        cols, w = self.fit_width(room)
+        self._slack = max(0, room - cols * w - self.grid.horizontalSpacing() * (cols - 1))
+        self.laid_out.emit()
         if (cols, w) == self._shape and not force:
             return
         self._shape = (cols, w)
@@ -1062,6 +1628,10 @@ class PadGrid(QWidget):
         finally:
             self.grid.setEnabled(True)
             self.grid.activate()
+            # Moving children only repaints the strips they expose. The drop hint
+            # also moves (or disappears), including background below every pad:
+            # repaint it with the completed layout so its old border/text is erased.
+            self.update()
 
     def _place(self, cols: int, w: int):
         h = self.pad_h(w)
@@ -1069,6 +1639,7 @@ class PadGrid(QWidget):
             if p.width() != w or p.height() != h:
                 p.setFixedSize(w, h)
         shown = [p for p in self.pads if not p.property("filtered")]
+        self._n_shown = len(shown)
         placed = (cols, tuple(map(id, shown)))
         if shown and placed == self._placed:
             return   # the same pads in the same columns: only their size changed
@@ -1079,22 +1650,26 @@ class PadGrid(QWidget):
         # the hundreds out of sight
         slots, grid = self._slots, self.grid
         for i in reversed(range(grid.count())):   # from the end: each take is cheap
-            it = grid.itemAt(i).widget()
-            if it not in want or slots.get(it) != want[it]:   # (Bun's never wanted)
-                grid.takeAt(i)
-                slots.pop(it, None)
+            it = widget_at(grid, i)
+            pad = it if isinstance(it, Pad) else None
+            # (Bun's never wanted)
+            if pad is None or pad not in want or slots.get(pad) != want[pad]:
+                take_out(grid, i)
+                if pad is not None:
+                    slots.pop(pad, None)
         if not shown:
             # every pad filtered out showed nothing at all: Bun says why instead
             for p in self.pads:
                 p.hide()
             self.empty_text.setText(self.NO_MATCH if self.pads else self.HOW_TO)
             # across the whole width, however wide that is now (a fixed width here kept
-            # the grid as wide as the window once was: a shrunk window showed nothing)
-            grid.setAlignment(Qt.AlignTop)
+            # the grid as wide as the window once was: a shrunk window showed nothing),
+            # halfway down the page rather than stuck to its top
+            grid.setAlignment(Qt.AlignmentFlag.AlignVCenter)
             grid.addWidget(self.empty, 0, 0)
             self.empty.show()
             return
-        grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.empty.hide()
         self.empty_text.setText(self.HOW_TO)
         for p, at in want.items():
@@ -1112,19 +1687,79 @@ class PadGrid(QWidget):
 
     def event(self, e):
         done = super().event(e)
-        if e.type() in (QEvent.Polish, QEvent.StyleChange, QEvent.ParentChange):
+        if e.type() in (QEvent.Type.Polish, QEvent.Type.StyleChange, QEvent.Type.ParentChange):
             # opaque: it paints the page colour behind itself (paintEvent), so a scroll
             # copies what's on screen and only the strip that came into view is drawn.
             # See-through, every pad in view was painted again on each wheel step. Qt
             # clears the flag when the scroll area adopts it and on each restyle (a
             # theme change), so it's set again after those
-            self.setAttribute(Qt.WA_OpaquePaintEvent)
+            self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         return done
 
     def paintEvent(self, e):
         # the same colour the page behind it shows; read on each paint, so a theme
         # change (theme.apply repaints every widget) follows
-        QPainter(self).fillRect(e.rect(), QColor(theme.T["bg"]))
+        p = QPainter(self)
+        # no snap_to_pixels until the background is down: it's opaque (nothing is
+        # cleared first), and the half-pixel nudge left a one-pixel strip of the old
+        # picture at the edge of each repaint, lines behind the cards at 125 %
+        # the window's faint glow, fixed to the pads (so a scroll can still copy
+        # what's on screen): it lines up with the window at the top of the board
+        win, view = self.window(), self.parentWidget()
+        root = win.centralWidget() if isinstance(win, QMainWindow) else None
+        if root is not None and view is not None:
+            at = view.mapTo(root, QPoint(0, 0))
+            theme.paint_window_bg(p, e.rect(), QPointF(-at.x(), -at.y()),
+                                  root.width(), root.height())
+        else:
+            p.fillRect(e.rect(), QColor(theme.T["bg"]))
+        if self.background_image and self.background_opacity:
+            pm = thumbs.pixmap(self.background_image, waiter=self)
+            if pm is not None and not pm.isNull():
+                # Stretch the whole thumbnail across the visible board, with breathing
+                # room beside the scrollbar. Keep it fixed while the cards scroll.
+                target = self.background_rect(pm.size())
+                clip = QPainterPath()
+                clip.addRoundedRect(target, PAD_RADIUS, PAD_RADIUS)
+                p.save()
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                p.setClipPath(clip)
+                p.setOpacity(self.background_opacity / 100)
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                p.drawPixmap(target, pm, QRectF(pm.rect()))
+                p.restore()
+        snap_to_pixels(p)
+        drop = self.drop_area()
+        if drop is not None and drop.intersects(QRectF(e.rect())):
+            # the empty room under the pads says what it's for, faintly
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            pen = QPen(QColor(theme.T["border"]), 1.4)
+            p.setPen(pen)
+            p.drawRoundedRect(drop, PAD_RADIUS, PAD_RADIUS)
+            if self._n_shown:
+                p.setPen(QColor(theme.T["faint"]))
+                p.drawText(drop, Qt.AlignmentFlag.AlignCenter, self.DROP_HINT)
+
+    def drop_area(self) -> QRectF | None:
+        """The same drop box below Bun on an empty board or below the last card row."""
+        if not self.pads and not self.empty.isHidden():
+            m = self.grid.contentsMargins()
+            top = self.empty.y() + self.empty_text.y()
+            return QRectF(m.left() + 2, top, self.width() - m.left() - m.right() - 4,
+                          self.DROP_HINT_HEIGHT)
+        if not self._n_shown or self._shape is None or self.rows():
+            return None
+        cols, w = self._shape
+        m, sp = self.grid.contentsMargins(), self.grid.spacing()
+        rows = -(-self._n_shown // cols)
+        top = m.top() + rows * (self.pad_h(w) + sp) + 2
+        room = self.height() - top - m.bottom() - 4
+        if room < 90:
+            return None
+        # the full width, whatever the pad size: as wide as the pads' columns, it
+        # jumped about as Pad size moved
+        return QRectF(m.left() + 2, top, self.width() - m.left() - m.right() - 4,
+                      min(room, self.DROP_HINT_HEIGHT))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -1141,8 +1776,9 @@ class PadGrid(QWidget):
             return
         i = shown.index(pad) + dx + dy * max(1, self._cols)
         if 0 <= i < len(shown):
-            shown[i].setFocus(Qt.TabFocusReason)
-            area = self.parentWidget() and self.parentWidget().parentWidget()
+            shown[i].setFocus(Qt.FocusReason.TabFocusReason)
+            view = self.parentWidget()
+            area = view.parentWidget() if view is not None else None
             if isinstance(area, QScrollArea):
                 area.ensureWidgetVisible(shown[i])
 
@@ -1181,7 +1817,9 @@ class PadGrid(QWidget):
         if md.hasFormat(PAD_MIME):
             sid = bytes(md.data(PAD_MIME)).decode()
             pos = e.position().toPoint()
-            self.reorder.emit(sid, self._drop_target(pos))
+            over = self.pad_at(pos)
+            if over is None or over.meta.id != sid:   # back on itself: nothing moved
+                self.reorder.emit(sid, self._drop_target(pos))
             e.acceptProposedAction()
         elif md.hasUrls():
             files = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]

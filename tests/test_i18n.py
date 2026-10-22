@@ -74,6 +74,36 @@ def test_available_lists_each_catalog_by_its_own_name(langs):
                                 ("pt-BR", "Português (Brasil)"), ("ru", "Русский")]
 
 
+def test_own_names_come_from_the_head_of_each_shipped_catalog(monkeypatch):
+    """The language list reads a few KB of each catalog, not all ~300 KB of 32 of them
+    (that was 86 ms of opening Settings > Appearance), even with keys above _meta."""
+    def whole(path):
+        raise AssertionError(f"read all of {path.name} for its name")
+    monkeypatch.setattr(i18n, "_read", whole)
+    got = dict(i18n.available())
+    assert len(got) > 10 and got["de"] == "Deutsch"
+    assert all(name and name != code for code, name in got.items())
+
+
+def test_own_name_found_below_other_keys_and_in_a_minified_file(langs):
+    (langs / "de.json").write_text(
+        '{\n  "Themes": "Themen",\n  "_meta": {\n    "name": "Deutsch"\n  }\n}', encoding="utf-8")
+    (langs / "ru.json").write_text('{"_meta":{"name":"Русский"},"a":"b"}', encoding="utf-8")
+    assert dict(i18n.available())["de"] == "Deutsch"
+    assert dict(i18n.available())["ru"] == "Русский"
+
+
+def test_available_reads_each_catalog_once(langs, monkeypatch):
+    first = i18n.available()
+    opened = []
+    real = i18n._own_name
+    monkeypatch.setattr(i18n, "_own_name", lambda f: opened.append(f) or real(f))
+    assert i18n.available() == first and opened == []
+    (langs / "fr.json").write_text(json.dumps({"_meta": {"name": "Français"}}),
+                                   encoding="utf-8")
+    assert ("fr", "Français") in i18n.available() and [f.stem for f in opened] == ["fr"]
+
+
 def test_resolve_follows_windows_and_matches_regions(langs, monkeypatch):
     monkeypatch.setattr(i18n, "windows_language", lambda: "de-AT")
     assert i18n.resolve(i18n.WINDOWS) == "de"
@@ -211,6 +241,7 @@ def _import_time_translations(path) -> list[int]:
     return found
 
 
+@pytest.mark.windows   # imports the app in a child process
 def test_modules_imported_before_the_language_is_picked_translate_on_use():
     """app.main imports some modules before i18n.startup(): text they translate at
     import time would stay English for good. Finds them (app.py's own imports and
@@ -343,6 +374,13 @@ def test_every_shipped_catalog_keeps_the_placeholders():
                     assert set(ph.findall(v)) == set(ph.findall(key)), (code, key, v)
             if plural[key] and all(value):
                 assert len(value) == i18n.forms(code), (code, key)
+
+
+def test_no_text_the_app_shows_has_a_long_dash():
+    """CLAUDE.md "Text the app shows": no long dashes (a colon or a comma instead). A
+    range like "A–Z" keeps its short one."""
+    texts, _plural, _problems = extract_script().scan()
+    assert [t for t in texts if "—" in t] == []
 
 
 def test_qt_standard_buttons_follow_the_language(qapp, langs):

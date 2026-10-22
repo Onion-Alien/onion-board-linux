@@ -50,6 +50,7 @@ def test_key_sequence_orders_modifiers_around_the_key():
     assert wk.key_sequence("nope", up=False) is None
 
 
+@pytest.mark.windows   # SendInput
 def test_key_input_record_flags():
     plain = wk.key_input(ord("V"), up=False)
     assert plain.type == wk.INPUT_KEYBOARD and plain.ki.wVk == ord("V")
@@ -60,6 +61,7 @@ def test_key_input_record_flags():
 
 # ---------------------------------------------------------------- live registration
 
+@pytest.mark.windows   # RegisterHotKey
 def test_register_reports_combos_another_thread_owns(qapp):
     from conftest import process_events
     combo = "ctrl+alt+shift+f24"                          # nothing on a PC uses this
@@ -122,6 +124,7 @@ def test_numpad_plus_round_trips():
     assert wk.parse("ctrl+num +") == (wk.MOD_CONTROL, vk)   # saved by 0.x
 
 
+@pytest.mark.windows   # the window in front
 def test_foreground_monitor_info_shape():
     """Device name plus the monitor's native rectangle; the old name-only call still works."""
     name, rect = wk.foreground_monitor_info()
@@ -130,3 +133,163 @@ def test_foreground_monitor_info_shape():
     if rect is not None:
         assert rect[2] > 0 and rect[3] > 0
     assert wk.foreground_monitor() == name
+
+
+@pytest.mark.parametrize("combo, out", [("f12", True), ("F12", True), ("alt+f12", False),
+                                        ("f11", False), ("", False)])
+def test_bare_f12_is_windows_own(combo, out):
+    assert wk.reserved(combo) is out
+
+
+def test_bare_f12_is_watched_not_refused(qapp):
+    """F12 alone can't be a RegisterHotKey, so it's watched: it works and isn't reported
+    as taken (it used to warn on every start)."""
+    from conftest import process_events
+    from soundboard import midi
+    from test_midi import FakeWinMM
+    hk = wk.Hotkeys(midi.MidiIn(FakeWinMM([])))
+    got = []
+    hk.failed_changed.connect(got.append)
+    try:
+        hk.register({"f12": "sound:a", "f11": "sound:b"})
+        assert process_events(qapp, lambda: got)
+        assert got[-1] == [] and hk._watched == {0x7B: "sound:a"} and hk._watch_timer
+        hk.register({"f11": "sound:b"})
+        assert process_events(qapp, lambda: len(got) > 1)
+        assert not hk._watched and not hk._watch_timer
+    finally:
+        hk.stop()
+
+
+def test_a_watched_key_fires_alone_and_releases(qapp, monkeypatch):
+    from PySide6.QtCore import QObject
+    hk = wk.Hotkeys.__new__(wk.Hotkeys)
+    QObject.__init__(hk)
+    hk._watched, hk._watch_seen, hk._watch_down = {0x7B: "sound:a"}, set(), set()
+    down: set[int] = set()
+    monkeypatch.setattr(wk, "is_down", lambda vk: vk in down)
+    fired, released = [], []
+    hk.fired.connect(fired.append)
+    hk.released.connect(released.append)
+    down.add(0x7B)
+    hk._poll_watched()
+    hk._poll_watched()                  # still held: once only
+    assert fired == ["sound:a"] and not released
+    down.clear()
+    hk._poll_watched()
+    assert released == ["sound:a"]
+    down.update({0x11, 0x7B})           # Ctrl+F12 is another hotkey: not this one
+    hk._poll_watched()
+    down.clear()
+    hk._poll_watched()
+    assert fired == ["sound:a"] and released == ["sound:a"]
+
+
+# ---------------------------------------------------------------- shared keys (raw input)
+
+@pytest.mark.parametrize("vkey, scan, flags, numlock, out", [
+    (0x23, 0x4F, 0, True, 0x61),                # numpad 1 with Num Lock on: Num 1
+    (0x23, 0x4F, 0, False, 0x23),               # ...off: End, as Windows says
+    (0x23, 0x4F, wk.RI_KEY_E0, True, 0x23),     # the End key itself
+    (0x61, 0x4F, 0, True, 0x61),                # already the digit
+    (0x57, 0x11, 0, True, 0x57),                # W is W
+])
+def test_raw_keys_are_named_like_registered_ones(vkey, scan, flags, numlock, out):
+    assert wk.raw_vk(vkey, scan, flags, numlock) == out
+
+
+def _shared(monkeypatch, mapping, down=(), own_front=False, text_focus=False):
+    from PySide6.QtCore import QObject
+    hk = wk.Hotkeys.__new__(wk.Hotkeys)
+    QObject.__init__(hk)
+    hk._held, hk._timer = {}, 1                 # a timer already running: none started
+    hk._shared = {wk.parse(c): a for c, a in mapping.items()}
+    hk.text_focus = text_focus
+    held = set(down)
+    monkeypatch.setattr(wk, "is_down", lambda vk: vk in held)
+    monkeypatch.setattr(wk, "own_window_in_front", lambda: own_front)
+    fired = []
+    hk.fired.connect(fired.append)
+    return hk, held, fired
+
+
+def test_a_shared_key_fires_once_while_held(monkeypatch):
+    hk, held, fired = _shared(monkeypatch, {"w": "sound:a", "ctrl+w": "sound:b"})
+    held.add(0x57)
+    hk._key_down(0x57)
+    hk._key_down(0x57)                          # Windows repeats a held key: once only
+    assert fired == ["sound:a"] and hk._held == {0x57: "sound:a"}
+    held.clear()
+    hk._held.clear()                            # (the held-key timer lets it go)
+    held.add(0x11)
+    hk._key_down(0x57)                          # Ctrl+W is its own hotkey
+    hk._key_down(0x11)                          # a modifier alone is nothing
+    assert fired == ["sound:a", "sound:b"]
+
+
+def test_a_shared_key_needs_its_exact_modifiers(monkeypatch):
+    hk, held, fired = _shared(monkeypatch, {"ctrl+f1": "sound:a"})
+    hk._key_down(0x70)                          # F1 without Ctrl
+    held.update({0x11, 0x10})
+    hk._key_down(0x70)                          # Ctrl+Shift+F1
+    assert fired == []
+
+
+def test_typing_in_the_board_itself_doesnt_play_shared_letters(monkeypatch):
+    """Shared keys reach the window in front too: in the board's search box, W types."""
+    hk, held, fired = _shared(monkeypatch, {"w": "sound:a", "f1": "sound:b",
+                                            "ctrl+q": "sound:c"}, own_front=True,
+                              text_focus=True)
+    hk._key_down(0x57)
+    hk._key_down(0x70)                          # F1 doesn't type: it plays
+    held.add(0x11)
+    hk._key_down(0x51)                          # nor does Ctrl+Q
+    assert fired == ["sound:b", "sound:c"]
+
+
+def test_shared_letters_play_in_the_board_away_from_text_boxes(monkeypatch):
+    """The board in front with a pad or tab focused: W plays, as with a grabbed key."""
+    hk, held, fired = _shared(monkeypatch, {"w": "sound:a"}, own_front=True)
+    hk._key_down(0x57)
+    assert fired == ["sound:a"]
+
+
+def test_text_focus_follows_the_cursor(qapp):
+    """Only a text box that takes typing counts: not a button, not a read-only box."""
+    from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton, QSpinBox
+    hk = wk.Hotkeys.__new__(wk.Hotkeys)
+    ro = QPlainTextEdit()
+    ro.setReadOnly(True)
+    for w, typing in ((QLineEdit(), True), (QSpinBox(), True), (QPlainTextEdit(), True),
+                      (ro, False), (QPushButton(), False), (None, False)):
+        hk._focus_changed(w)
+        assert hk.text_focus is typing, w
+
+
+@pytest.mark.windows   # RegisterHotKey and raw input
+def test_shared_keys_are_read_not_registered_and_grabbed_ones_still_taken(qapp):
+    from conftest import process_events
+    shared, grabbed = "ctrl+alt+shift+f22", "ctrl+alt+shift+f21"   # nothing uses these
+    a, b = wk.Hotkeys(), wk.Hotkeys()
+    got = {"a": None, "b": None}
+    a.failed_changed.connect(lambda f: got.__setitem__("a", f))
+    b.failed_changed.connect(lambda f: got.__setitem__("b", f))
+    try:
+        a.share, a.grab = True, {grabbed}
+        a.register({shared: "x", grabbed: "y"})
+        assert process_events(qapp, lambda: got["a"] is not None, 3)
+        assert got["a"] == [] and a._raw_on and set(a._shared.values()) == {"x"}
+        b.register({shared: "z", grabbed: "w"})   # b takes keys the old way
+        assert process_events(qapp, lambda: got["b"] is not None, 3)
+        assert got["b"] == [grabbed]              # a still holds the grabbed one, not the other
+        got["a"] = None
+        a.share = False
+        a.register({})
+        assert process_events(qapp, lambda: got["a"] is not None, 3)
+        assert not a._raw_on and not a._shared
+    finally:
+        for h in (a, b):
+            h.register({})
+        process_events(qapp, lambda: False, 0.2)
+        a.stop()
+        b.stop()

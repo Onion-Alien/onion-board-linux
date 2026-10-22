@@ -23,7 +23,8 @@ A mode pre-shapes the sounds bus for that pipeline:
            starts): levelling measured it *with* its sub-bass, so a bass-heavy song
            was levelled 8-10 dB quieter than the others and then lost its bass too
   ceiling  low-pass at the codec's ceiling: the encoder stops spending bits on
-           content nobody will hear, and what you monitor matches what they get
+           content nobody will hear, and Hear what they hear matches what they get
+           (your own playback is never shaped)
   comp     gentle RMS compressor, for custom modes. None of the engines wants it:
            it cost 2-5 dB and added distortion in every one, even behind an automatic
            gain, and pushed songs under a voice gate where the make-up kept them over
@@ -374,13 +375,15 @@ class Processor:
         The band is divided by its own envelope before the saturator, so a quiet bass
         line gets the same harmonics as a loud one (just quieter): |u| makes the even
         ones (mostly the 2nd, an octave up), tanh the odd ones."""
-        low = self._lp(x.mean(axis=1, keepdims=True))[:, 0]
+        lp, bp = self._lp, self._bp
+        assert lp is not None and bp is not None   # _design made them: bass > 0
+        low = lp(x.mean(axis=1, keepdims=True))[:, 0]
         a = math.exp(-1.0 / (self.rate * self.ENV_S))
         env, self._env_zi = lfilter([1.0 - a], [1.0, -a], np.abs(low), zi=self._env_zi)
         env = np.maximum(env, 1e-5)
         u = low / env
         drive = (np.abs(u) + 0.5 * np.tanh(1.5 * u)) * env
-        return self._bp(drive.astype(F32)[:, None]) * F32(self.BASS_GAIN * amount)
+        return bp(drive.astype(F32)[:, None]) * F32(self.BASS_GAIN * amount)
 
     def _compress(self, x: np.ndarray, amount: float) -> np.ndarray:
         """Block-wise RMS compressor (one gain per block, ramped; no sample loop).

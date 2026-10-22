@@ -13,13 +13,34 @@ them again.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QBoxLayout, QLayout, QPushButton, QWidget
 
-Step = tuple[int, str, Callable[[bool], None]]   # (priority, "w" / "h", apply(compact))
+from soundboard.ui import icons
 
-MIN_SIZE = QSize(260, 120)   # the mini player (see MainWindow._refit)
+Step = tuple[int, str, Callable[[bool], object]]   # (priority, "w" / "h", apply(compact))
+
+MIN_SIZE = QSize(260, 120)   # the mini player (see FitControl._refit)
+
+
+@contextmanager
+def hold_updates(widget: QWidget):
+    """Keep nested layout changes inside the caller's paint transaction."""
+    enabled = widget.updatesEnabled()
+    if enabled:
+        widget.setUpdatesEnabled(False)
+    try:
+        yield
+    finally:
+        if enabled:
+            # Commit the visible layout before painting resumes. Hidden pages
+            # must keep their deferred layout until they are shown.
+            layout = widget.layout()
+            if layout is not None:
+                layout.activate()
+            widget.setUpdatesEnabled(True)
 
 
 def touch(*widgets: QWidget):
@@ -36,12 +57,15 @@ def touch(*widgets: QWidget):
 
 
 def _invalidate(layout):
-    """A layout and the rows / columns nested in it (each caches its own size)."""
+    """A layout and the rows / columns nested in it (each caches its own size).
+
+    The nested ones are found as the layout's children, never with itemAt(): that
+    gives each item a Python wrapper the layout keeps, and a page removed from a
+    QStackedWidget (Radio switched off) frees its item behind PySide's back. The next
+    object made at that address then got the dead wrapper: a native crash."""
     layout.invalidate()
-    for i in range(layout.count()):
-        sub = layout.itemAt(i).layout()
-        if sub is not None:
-            _invalidate(sub)
+    for sub in layout.findChildren(QLayout):
+        sub.invalidate()
 
 
 def hide(*widgets: QWidget) -> Callable[[bool], None]:
@@ -56,14 +80,19 @@ def icon_only(button: QPushButton) -> Callable[[bool], None]:
     """Drop a button's text but keep its icon (its tooltip still explains it).
 
     The full text is kept in the "full_text" property, read back when it grows again,
-    so a label the app changes meanwhile (set that property too) isn't lost."""
+    so a label the app changes meanwhile (set that property too) isn't lost. A button
+    with a "short_text" property keeps that word instead (an icon alone said nothing to
+    someone new)."""
     def apply(compact: bool):
+        button.setProperty("compact", compact)
         if compact:
-            if button.text():
+            short = button.property("short_text") or ""
+            if button.text() and button.text() != short:
                 button.setProperty("full_text", button.text())
-            button.setText("")
+            button.setText(short)
         elif not button.text() and button.property("full_text"):
             button.setText(button.property("full_text"))
+        icons.text_gap(button)
         touch(button)
     return apply
 
@@ -71,7 +100,8 @@ def icon_only(button: QPushButton) -> Callable[[bool], None]:
 def stack(layout: QBoxLayout) -> Callable[[bool], None]:
     """Side-by-side columns become one column."""
     def apply(compact: bool):
-        layout.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+        layout.setDirection(QBoxLayout.Direction.TopToBottom if compact
+                            else QBoxLayout.Direction.LeftToRight)
     return apply
 
 
@@ -105,8 +135,13 @@ class Fitter:
         # the last need() (good until a step is applied or undone)
         self._layouts: list[QLayout] | None = None
         self._known: QSize | None = None
+        # the window's edge is being dragged (FitControl.live): need() trusts the sizes
+        # Qt has cached, a step's touch() having dropped those it changed. Walking and
+        # invalidating every layout made Qt measure the whole window again on each
+        # mouse move; a fit with live off, on release, measures it all fresh
+        self.live = False
 
-    def add(self, priority: int, axis: str, apply: Callable[[bool], None]):
+    def add(self, priority: int, axis: str, apply: Callable[[bool], object]):
         self.reset()
         self.steps.append((priority, axis, apply))
         self.steps.sort(key=lambda s: s[0])   # stable: same priority keeps its order
@@ -121,6 +156,17 @@ class Fitter:
         gone = {id(s[2]) for s in steps}
         self.reset()
         self.steps = [s for s in self.steps if id(s[2]) not in gone]
+
+    def retry(self, steps: list[Step]):
+        """Undo these steps (by their apply function) if they're applied, so the next
+        fit() applies them again only if they're still needed: for a part whose own
+        size changed without the window's (the download bar showing a longer list)."""
+        again = {id(s[2]) for s in steps}
+        for i in sorted(self._at, reverse=True):
+            if id(self.steps[i][2]) in again:
+                self.steps[i][2](False)
+                del self._at[i]
+        self._known = None
 
     def reset(self):
         """Undo every step (everything shows again)."""
@@ -138,9 +184,10 @@ class Fitter:
         step changed something."""
         if self._known is not None:
             return QSize(self._known)
-        for lay in (self._layouts if self._layouts is not None
-                    else self.root.findChildren(QLayout)):
-            lay.invalidate()
+        if not self.live:
+            for lay in (self._layouts if self._layouts is not None
+                        else self.root.findChildren(QLayout)):
+                lay.invalidate()
         need = self.root.minimumSizeHint()
         if self._layouts is not None:
             self._known = QSize(need)
@@ -155,6 +202,22 @@ class Fitter:
         self.steps[i][2](on)
         self._known = None   # measure again
 
+    def _fits(self, size: QSize) -> bool:
+        return not (self._over(size, "w") or self._over(size, "h"))
+
+    def _give_back(self, new: list[int], size: QSize):
+        """Undo the steps in `new` (applied in that order, until it fit) that weren't
+        needed after all, last first. Steps go in order until one fits, and the ones
+        before it may not have narrowed the widest part: at 1100 px the levels strip
+        was it, and the speed button, the radio's volume and Say's Stop went first for
+        nothing, staying hidden until the window grew past 1100."""
+        for i in reversed(new[:-1]):
+            self._apply(i, False)
+            if self._fits(size):
+                del self._at[i]
+            else:
+                self._apply(i, True)
+
     def fit(self, size: QSize) -> QSize:
         """Apply as few steps as it takes for the content to fit `size`. Returns
         need() for what it left."""
@@ -162,9 +225,10 @@ class Fitter:
         # found once for the whole fit, not on each need(): with a few hundred pads the
         # search through every widget took longer than the measuring (a step only
         # shows, hides or retitles things, so the layouts stay the same meanwhile)
-        self._layouts, self._known = self.root.findChildren(QLayout), None
-        self.root.setUpdatesEnabled(False)
-        try:
+        self._layouts = [] if self.live else self.root.findChildren(QLayout)
+        self._known = None
+        with hold_updates(self.root):
+            new: list[int] = []   # applied by this fit
             for axis in ("h", "w"):   # hiding the mixer (height) narrows the window too
                 for i, (_, ax, _fn) in enumerate(self.steps):
                     if ax != axis or i in self._at:
@@ -173,31 +237,55 @@ class Fitter:
                         break
                     self._apply(i, True)
                     self._at[i] = (dim["w"], dim["h"], False)
+                    new.append(i)
             # still over (a diagonal drag): the other axis' steps can help too (hiding
             # the mixer narrows the window), so try them before anyone calls it too small
             for i in range(len(self.steps)):
-                if not (self._over(size, "w") or self._over(size, "h")):
+                if self._fits(size):
                     break
                 if i not in self._at:
                     self._apply(i, True)
                     self._at[i] = (dim["w"], dim["h"], True)
+                    new.append(i)
+            self._give_back(new, size)
             for axis in ("w", "h"):   # grown: bring back what fits again, last-hidden first
                 for i in sorted((i for i in self._at if self.steps[i][1] == axis),
                                 reverse=True):
+                    if i not in self._at:
+                        continue   # given back meanwhile
                     w, h, cross = self._at[i]
                     grown = dim[axis] > (w if axis == "w" else h)
                     if cross:   # hidden for the other axis: that one growing counts too
                         grown = grown or (dim["h"] > h if axis == "w" else dim["w"] > w)
                     if not grown:
-                        break   # no bigger than when it had to go
+                        continue   # no bigger than when it had to go
                     self._apply(i, False)
-                    if self._over(size, "w") or self._over(size, "h"):
-                        self._apply(i, True)
-                        self._at[i] = (dim["w"], dim["h"], cross)
-                        break
-                    del self._at[i]
-        finally:
-            self.root.setUpdatesEnabled(True)
+                    if self._fits(size):
+                        del self._at[i]
+                        continue
+                    # still too big: the steps that go before it make room first
+                    room = []
+                    for j in range(i):
+                        if self._fits(size):
+                            break
+                        if j not in self._at and self.steps[j][1] == axis:
+                            self._apply(j, True)
+                            self._at[j] = (dim["w"], dim["h"], False)
+                            room.append(j)
+                    if self._fits(size):
+                        del self._at[i]
+                        self._give_back(room, size)
+                        continue
+                    # no room yet: try it again once the window is as big as it needs
+                    # with them out of the way, not on every pixel of a drag. The others
+                    # go on: one in another row may fit
+                    need = self.need()
+                    for j in reversed(room):
+                        self._apply(j, False)
+                        del self._at[j]
+                    self._apply(i, True)
+                    self._at[i] = (max(dim["w"], need.width() - 1),
+                                   max(dim["h"], need.height() - 1), cross)
         try:
             return self.need()
         finally:

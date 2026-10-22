@@ -1,5 +1,4 @@
 """Settings → Audio → Who's listening, and the custom-mode editor."""
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel
 
 from soundboard import destination
@@ -34,7 +33,7 @@ def test_saved_mode_is_applied_at_startup(qapp, app_dir, monkeypatch):
     Config(dest={"mode": "discord"}, mic_first=True).save()   # (on the cable)
     w = main.MainWindow()
     try:
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         assert w.engine.dest is not None and w.engine.dest.key == "discord"
     finally:
         w.close()
@@ -82,7 +81,7 @@ def test_typing_into_the_empty_editor_makes_a_mode(window):  # noqa: F811
     (it used to be disabled, which looked the same and just ignored typing)."""
     dlg = CustomDestDialog(window)
     assert window.cfg.dest.get("custom", []) == []
-    assert dlg.name.isEnabled() and dlg.note.isEnabled() and dlg.empty.isVisibleTo(dlg)
+    assert dlg.name.isEnabled() and dlg.note.isEnabled() and dlg.list.count() == 0
     dlg.name.setText("Mumble")
     dlg.name.textEdited.emit("Mumble")
     dlg.bass.setValue(40)
@@ -90,7 +89,7 @@ def test_typing_into_the_empty_editor_makes_a_mode(window):  # noqa: F811
     assert len(custom) == 1 and custom[0]["label"] == "Mumble"
     assert abs(custom[0]["bass"] - 0.4) < 1e-9
     assert dlg.list.count() == 1 and dlg.list.item(0).text() == "Mumble"
-    assert dlg.b_del.isEnabled() and not dlg.empty.isVisibleTo(dlg)
+    assert dlg.b_del.isEnabled()
     dlg.accept()
 
 
@@ -138,33 +137,36 @@ def test_the_setup_tab_has_the_picker_and_settings_follows_it(window):  # noqa: 
     d.close()
 
 
-def test_the_sounds_tab_has_a_mode_dropdown_that_follows_the_picker(window):  # noqa: F811
-    mode = window.mode_combo
-    assert window.sounds_page.isAncestorOf(mode)
-    assert [mode.itemData(i) for i in range(mode.count())] == [
-        "game", "voice", "clean", "advanced"]
-    assert mode.currentData() == "clean" and mode.itemText(3) == "Advanced…"
-    for i in range(mode.count()):                     # each one says what it does
-        assert len(mode.itemData(i, Qt.ToolTipRole)) > 80
-    mode.setCurrentIndex(mode.findData("voice"))      # picked on the Sounds tab
+def test_mode_controller_follows_setup_without_a_duplicate_rail_control(window):  # noqa: F811
+    mode = window.mode_btn
+    window.rail.set_open(False)   # shut: icons only
+    assert mode.isHidden() and mode not in window.rail.status
+    acts = [a for a in mode.menu_.actions() if a.isCheckable()]
+    assert [a.text() for a in acts] == ["Game", "Voice chat", "Clean", "Advanced"]
+    assert mode.currentData() == "clean" and acts[2].isChecked()
+    assert all(len(a.toolTip()) > 80 for a in acts)   # each one says what it does
+    assert mode.property("railfull") == "Who's listening: Clean"
+    acts[1].trigger()                                 # shared mode command
     assert window.engine.dest is not None and window.engine.dest.key == "discord"
     assert window.cfg.dest == {"mode": "discord", "simple": "voice", "auto": False}
     assert window._save_timer.isActive()
-    assert "Voice chat: shaping for Discord." in mode.toolTip()
+    assert "Voice chat: shaping for Discord." in mode.property("railtip")
+    assert mode.property("railfull") == "Who's listening: Voice chat"
     window.dest_panel.refresh()                       # the Setup tab shows it
     assert window.dest_panel.buttons["voice"].isChecked()
     assert window.dest_panel.advanced.isHidden()      # the full list is Advanced's
     d = SettingsDialog(window, "audio")               # changed in Settings: it follows
     _dest_combo(d.tabs.currentWidget()).setCurrentIndex(
         _dest_combo(d.tabs.currentWidget()).findData("steam"))
-    assert mode.currentData() == "advanced" and mode.itemText(3) == "Advanced: Steam voice"
+    assert mode.currentData() == "advanced"
+    assert mode.property("railfull") == "Who's listening: Advanced: Steam voice"
     d.close()
 
 
-def test_picking_advanced_on_the_sounds_tab_opens_its_settings(window, monkeypatch):  # noqa: F811
+def test_picking_advanced_on_the_rail_opens_its_settings(window, monkeypatch):  # noqa: F811
     opened = []
-    monkeypatch.setattr(window, "open_settings", lambda page="privacy": opened.append(page))
-    window.mode_combo.setCurrentIndex(window.mode_combo.findData("advanced"))
+    monkeypatch.setattr(window.setctl, "open_settings", lambda page="privacy": opened.append(page))
+    window.mode_btn.pick("advanced")
     QApplication.processEvents()
     assert opened == ["audio"] and window.cfg.dest["simple"] == "advanced"
     assert window.engine.dest is None                 # kept the mode it had (Off)
@@ -177,7 +179,7 @@ def test_mode_buttons_switch_and_show_what_they_do(window):  # noqa: F811
     panel.buttons["game"].click()
     assert window.cfg.dest["simple"] == "game" and window.engine.dest.key == "game"
     assert "Game: shaping for Vivox" in panel.now.text()
-    assert window.mode_combo.currentData() == "game"
+    assert window.mode_btn.currentData() == "game"
     panel.buttons["advanced"].click()
     assert not panel.advanced.isHidden() and window.engine.dest.key == "game"
     assert panel.combo.currentData() == "game"
@@ -212,17 +214,17 @@ def test_game_mode_picks_the_shaping_by_itself(window, monkeypatch):  # noqa: F8
             return self.key
     window.voice_watch = Watch()
     window.listeners = Heard()
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     assert window.engine.dest.key == "unity" and window.cfg.dest["simple"] == "game"
     assert toasts and "Game mode" in toasts[-1] and "Unity" in toasts[-1]
     assert "The game you have open uses" in panel.now.text()
     assert panel.suggest.isHidden()
     window.voice_watch.key = None                     # the game closed: keeps it
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     assert window.engine.dest.key == "unity"
     # Discord listening while in Game: suggested, never switched
     window.listeners.found = (("discord", "Discord"),)
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     assert window.engine.dest.key == "unity" and not panel.suggest.isHidden()
     assert "Voice chat" in panel.suggest_text.text()
     panel.suggest_btn.click()
@@ -249,7 +251,7 @@ def test_main_window_starts_with_a_bad_custom_dest(qapp, app_dir, monkeypatch):
     Config(dest={"mode": "discord", "custom": 5}).save()
     w = main.MainWindow()
     try:
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         assert w.engine.dest is not None and w.engine.dest.key == "discord"
     finally:
         w.close()
@@ -266,7 +268,7 @@ def test_the_game_in_front_suggests_its_voice_engine(window):  # noqa: F811
         def poll(self):
             return self.key
     window.voice_watch = Watch()
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     assert window.voice_suggestion == "game" and not panel.suggest.isHidden()
     assert "Vivox" in panel.suggest_text.text()
     assert window.engine.dest.key == "discord"     # only suggested, never switched
@@ -274,12 +276,12 @@ def test_the_game_in_front_suggests_its_voice_engine(window):  # noqa: F811
     assert window.cfg.dest["mode"] == "game" and window.engine.dest.key == "game"
     assert panel.suggest.isHidden()                # already picked: nothing to suggest
     window.voice_watch.key = None                  # the game closed
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     panel.combo.setCurrentIndex(panel.combo.findData("off"))
     assert panel.suggest.isHidden()
     d = SettingsDialog(window, "audio")            # a second picker hears it too
     window.voice_watch.key = "game"
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     other = next(p for p in d.findChildren(DestPanel))
     assert not other.suggest.isHidden()
     d.close()
@@ -304,7 +306,7 @@ def test_the_program_listening_to_the_cable_beats_the_game_in_front(window, monk
     window.voice_watch = Watch()
     window.listeners = Heard()
     window.listeners.found = (("discord", "Discord"),)   # ...but Discord has the cable
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     assert window.voice_suggestion == "discord"
     assert "Discord is listening" in panel.suggest_text.text()   # Clean: Voice chat suits
     assert "<b>Voice chat</b> mode" in panel.suggest_text.text()
@@ -313,7 +315,7 @@ def test_the_program_listening_to_the_cable_beats_the_game_in_front(window, monk
     assert "Discord is listening" in panel.suggest_text.text()
     assert "<b>Discord</b> suits it" in panel.suggest_text.text()
     window.listeners.found = (("discord", "Discord"), ("game", "Valorant"))
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     assert window.voice_suggestion == "game"       # both: the game in front wins
     assert "Valorant is listening" in panel.suggest_text.text()
 
@@ -329,15 +331,38 @@ def test_switch_by_itself_follows_whoever_listens(window, monkeypatch):  # noqa:
     panel.chk_auto.setChecked(True)
     assert window.cfg.dest["auto"] is True and window.engine.dest is None
     window.listeners.found = (("discord", "Discord"),)
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     assert window.cfg.dest["mode"] == "discord" and window.engine.dest.key == "discord"
     assert panel.combo.currentData() == "discord" and panel.suggest.isHidden()
     assert toasts and "Discord" in toasts[-1]
     window.listeners.found = ()                    # Discord closed: the mode stays
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     assert window.engine.dest.key == "discord"
     panel.chk_auto.setChecked(False)
     window.listeners.found = (("game", "TeamSpeak"),)
-    window._poll_voice()
+    window.appsetctl._poll_voice()
     assert window.engine.dest.key == "discord"     # off: back to only suggesting
     assert not panel.suggest.isHidden()
+
+
+def test_mode_buttons_pick_with_arrow_keys(window, qapp):  # noqa: F811
+    """The mode buttons are an exclusive group, so arrows move the pick like radio
+    buttons and apply it (DESIGN section 0: keyboard selection for button groups)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    panel = DestPanel(window)
+    panel.show()
+    keys = list(panel.buttons)
+    first = panel.buttons[keys[0]]
+    first.click()
+    first.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(first, Qt.Key_Right)
+    assert panel.buttons[keys[1]].isChecked() and not first.isChecked()
+    assert profiles_key(window) == keys[1]
+    panel.close()
+
+
+def profiles_key(mw) -> str:
+    from soundboard import profiles
+    return profiles.current(mw.cfg.dest).key

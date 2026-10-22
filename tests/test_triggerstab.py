@@ -8,19 +8,20 @@ import zipfile
 
 import numpy as np
 import pytest
-
 from conftest import process_events
+from test_triggers_module import make_module, zip_of
+
 from soundboard import updates, watchaddon
 from soundboard.library import SoundMeta
 from soundboard.ui import triggershost
 from soundboard.ui.livedot import is_tab_live
+from soundboard.ui.tabcontrol import TAB_INDEX
 from soundboard.ui.triggershost import BoardHost
 from soundboard.ui.triggerstab import TriggersTab
-from test_triggers_module import make_module, zip_of
 
 PANEL = '''
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QMenu, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 from . import __version__
 
 
@@ -33,6 +34,7 @@ class Panel(QWidget):
         v = QVBoxLayout(self)
         self.hint = QLabel("hint")
         self.watch = QPushButton("Start watching")
+        self.watch.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)   # (Watch's bar wraps)
         v.addWidget(self.hint)
         v.addWidget(self.watch)
         if not host.screen.get("no_more"):
@@ -126,6 +128,54 @@ def test_without_the_add_on_it_shows_hoot_and_keeps_the_triggers(qapp, tmp_path)
     assert TriggersTab(FakeHost(), [tmp_path / "m"]).kept.isHidden()
 
 
+def test_the_tab_itself_offers_it_no_window_pops_up(qapp, tmp_path, monkeypatch):
+    """Not installed: the tab is Hoot's card (what it does, Get Onion Watch), not a
+    window popping up on entering it and a lone button once that was closed."""
+    from PySide6.QtWidgets import QDialog
+
+    from soundboard.ui import triggerstab
+    seen = []
+    monkeypatch.setattr(triggerstab.usage, "used", seen.append)
+    tab = TriggersTab(FakeHost(), [tmp_path / "modules"])
+    try:
+        tab.resize(1700, 800)
+        tab.show()
+        assert process_events(qapp, lambda: "watch-prompt-shown" in seen)
+        assert not [d for d in tab.findChildren(QDialog) if d.isVisible()]
+        assert tab.stack.currentWidget() is tab.get_page
+        assert tab.hoot.isVisible() and tab.btn_get.isVisible()
+        assert tab.btn_get.objectName() == "primary"
+        assert tab.blurb.wordWrap() and tab.privacy.wordWrap() and tab.privacy.toolTip()
+        assert tab.title.text() == "Onion Watch"
+        card = tab.hoot.parentWidget()
+        assert card.maximumWidth() <= 620
+        # the wrapped words get their height: nothing under the button overlaps it
+        assert tab.btn_get.parentWidget() is card is tab.blurb.parentWidget()
+        assert tab.blurb.geometry().bottom() < tab.btn_get.y()
+    finally:
+        tab.shutdown()
+        tab.close()
+        tab.deleteLater()
+
+
+def test_deferred_tab_shows_hoot_once_visible_and_cancel_keeps_the_page(qapp, tmp_path):
+    tab = TriggersTab(FakeHost(), [tmp_path / "modules"], defer=True)
+    try:
+        tab.load()
+        tab.show()
+        assert process_events(qapp, lambda: tab.btn_get.isVisible())
+        tab._busy = True
+        tab.btn_cancel.show()
+        tab.btn_cancel.click()
+        assert tab._cancel
+        tab._finish(None, "Cancelled", False)
+        assert tab.stack.currentWidget() is tab.get_page and tab.error.isVisible()
+    finally:
+        tab.shutdown()
+        tab.close()
+        tab.deleteLater()
+
+
 def test_a_deferred_tab_loads_the_add_on_only_when_asked(qapp, tmp_path, pkg, monkeypatch):
     """The window builds the tab with defer=True and loads Onion Watch once it's up:
     loading it took up to a second before the window could show."""
@@ -144,8 +194,10 @@ def test_a_deferred_tab_loads_the_add_on_only_when_asked(qapp, tmp_path, pkg, mo
     tab.shutdown()
 
 
-def test_the_window_loads_onion_watch_after_it_is_built(qapp, app_dir, monkeypatch):
+def test_the_window_loads_onion_watch_while_it_is_built(qapp, app_dir, monkeypatch):
+    """Behind the loading screen, so the tab's first click is instant."""
     from PySide6.QtCore import QEvent
+
     from soundboard import engine, winkeys
     from soundboard.library import Config
     from soundboard.ui import mainwindow as main
@@ -158,12 +210,11 @@ def test_the_window_loads_onion_watch_after_it_is_built(qapp, app_dir, monkeypat
     Config().save()
     w = main.MainWindow()
     try:
-        assert not loads and w.triggers.pending          # not while the window is built
-        assert process_events(qapp, lambda: bool(loads), timeout=5)
+        assert loads == [w.triggers] and not w.triggers.pending
         w.load_triggers()
         assert loads == [w.triggers]                     # once
     finally:
-        w._load_thread.join(15)
+        w.soundctl._load_thread.join(15)
         w.close()
         w.deleteLater()
         qapp.sendPostedEvents(None, QEvent.DeferredDelete)
@@ -180,58 +231,106 @@ def watch_window(qapp, app_dir, monkeypatch, pkg, screen):
     make_module(app_dir / "modules" / "onion-watch", package=pkg, board=PANEL)
     Config(screen=screen, mic_first=True).save()
     w = main.MainWindow()
-    w._load_thread.join(15)
+    w.soundctl._load_thread.join(15)
     return w
 
 
 def close_window(qapp, w):
     from PySide6.QtCore import QEvent
     w.close()
-    w._load_thread.join(15)
+    w.soundctl._load_thread.join(15)
     w.deleteLater()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
-def test_not_watching_the_window_leaves_onion_watch_until_the_tab_is_shown(
-        qapp, app_dir, monkeypatch, pkg):
-    """Watching off: loading the add-on (~0.5 s, 40+ MB, a dozen threads) waits for
-    the Triggers tab; showing it switches at once, then loads it."""
-    from soundboard.ui import mainwindow as main
-    w = watch_window(qapp, app_dir, monkeypatch, pkg, two_triggers(on=False))
+@pytest.mark.parametrize("screen", [two_triggers(on=False), two_triggers(on=True),
+                                    {"on": True, "triggers": []}])
+def test_an_installed_onion_watch_is_in_the_tab_before_the_window_shows(
+        qapp, app_dir, monkeypatch, pkg, screen):
+    """Watching on or off, triggers or none: the add-on loads while the window is built
+    (behind the loading screen), so the Triggers tab opens at once, already there."""
+    w = watch_window(qapp, app_dir, monkeypatch, pkg, screen)
     try:
-        w.show()
-        process_events(qapp, lambda: False, timeout=0.5)   # well past its start timer
-        assert w.triggers.pending and w.triggers.panel is None
-        assert w.triggers.info is not None                 # Settings > Add-ons knows it
-        assert w.triggers.stack.currentWidget() is w.triggers.wait_page
-        assert not is_tab_live(w.tabs, main.TAB_INDEX["triggers"])
-        w.tabs.setCurrentWidget(w.triggers)
-        assert w.tabs.currentWidget() is w.triggers and w.triggers.panel is None
-        assert process_events(qapp, lambda: w.triggers.panel is not None, timeout=5)
+        assert not w.triggers.pending and w.triggers.panel is not None
         assert w.triggers.stack.currentWidget() is w.triggers.board_page
         assert w.triggers.panel.host.screen is w.cfg.screen
+        assert not is_tab_live(w.tabs, TAB_INDEX["triggers"])
+        w.show()
+        w.tabs.setCurrentWidget(w.triggers)
+        assert w.tabs.currentWidget() is w.triggers and w.triggers.panel is not None
     finally:
         close_window(qapp, w)
 
 
-def test_watching_on_loads_onion_watch_at_the_start(qapp, app_dir, monkeypatch, pkg):
-    w = watch_window(qapp, app_dir, monkeypatch, pkg, two_triggers(on=True))
+def test_the_tab_is_shown_once_behind_the_loading_screen(qapp, app_dir, monkeypatch, pkg):
+    """warm_triggers: its first show (layout, the editor) done before the first click,
+    quietly: the tab you were on stays, nothing saved or counted as opened."""
+    w = watch_window(qapp, app_dir, monkeypatch, pkg, two_triggers(on=False))
+    shown = []
     try:
-        assert w.triggers.pending                          # not while it's built...
-        assert process_events(qapp, lambda: w.triggers.panel is not None, timeout=5)
-        assert w.tabs.currentWidget() is not w.triggers    # ...without the tab shown
+        w.resize(1200, 800)
+        w.show()
+        qapp.processEvents()
+        before, saved_tab = w.tabs.currentIndex(), w.cfg.tab
+        w.triggers.panel.showEvent = lambda e: shown.append(1)
+        w.setctl.warm_triggers()
+        assert shown                                       # it was shown once
+        assert w.tabs.currentIndex() == before and w.cfg.tab == saved_tab
+        assert w.updatesEnabled()
+        assert w.tabs.currentIndex() != TAB_INDEX["triggers"]
     finally:
         close_window(qapp, w)
 
 
-def test_watching_on_with_no_triggers_still_waits(qapp, app_dir, monkeypatch, pkg):
-    """Onion Watch only starts watching again when there's a trigger to watch."""
-    w = watch_window(qapp, app_dir, monkeypatch, pkg, {"on": True, "triggers": []})
+def test_without_onion_watch_the_tab_is_not_shown_behind_the_loading_screen(
+        qapp, app_dir, monkeypatch):
+    """No add-on installed (Hoot's page): warm_triggers leaves the tabs alone."""
+    from soundboard import engine, winkeys
+    from soundboard.library import Config
+    from soundboard.ui import mainwindow as main
+    for name in ("set_main_device", "set_mon_device", "set_mic_device"):
+        monkeypatch.setattr(engine.Engine, name, lambda self, n: None)
+    monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)
+    Config(mic_first=True).save()
+    w = main.MainWindow()
     try:
-        process_events(qapp, lambda: False, timeout=0.3)
-        assert w.triggers.pending and w.triggers.panel is None
-        w.load_triggers()                                  # asked for: loads now
-        assert w.triggers.panel is not None and not w.triggers.pending
+        w.soundctl._load_thread.join(15)
+        w.show()
+        qapp.processEvents()
+        assert w.triggers.panel is None                    # not installed
+        switched = []
+        w.tabs.currentChanged.connect(switched.append)
+        monkeypatch.setattr(w.tabs, "setCurrentWidget", lambda *a: switched.append(a))
+        w.setctl.warm_triggers()
+        assert not switched and w.updatesEnabled()
+    finally:
+        close_window(qapp, w)
+
+
+def test_the_bar_keeps_its_words_while_it_has_room(qapp, app_dir, monkeypatch, pkg):
+    """The bar's buttons go icon only by the bar's own room, not the window's: another
+    tab not fitting used to take their words, and they stayed off until the window
+    grew (whatever the tab showed meanwhile, or which tab was picked)."""
+    w = watch_window(qapp, app_dir, monkeypatch, pkg, {"on": False, "triggers": []})
+    try:
+        w.load_triggers()
+        w.resize(900, 700)
+        w.show()
+        w.tabs.setCurrentWidget(w.triggers)
+        qapp.processEvents()
+        watch = w.triggers.panel.watch
+        assert w.fitctl._fit.compact_count()        # the window squeezed parts of other tabs...
+        assert watch.text() == "Start watching"   # ...and left the bar's words alone
+        w.tabs.setCurrentIndex(0)
+        w.resize(880, 700)                   # (while another tab shows)
+        w.tabs.setCurrentWidget(w.triggers)
+        qapp.processEvents()
+        assert watch.text() == "Start watching"
+        w.triggers.resize(80, w.triggers.height())   # the bar itself too narrow
+        assert watch.text() == "" and watch.property("full_text") == "Start watching"
+        w.resize(900, 700)
+        qapp.processEvents()
+        assert watch.text() == "Start watching"
     finally:
         close_window(qapp, w)
 
@@ -249,6 +348,31 @@ def test_a_waiting_tab_loads_when_first_shown(qapp, tmp_path, pkg):
     tab.show()                                             # once: never loaded twice
     process_events(qapp, lambda: False, timeout=0.2)
     tab.shutdown()
+
+
+def test_an_add_on_that_can_is_made_on_the_tab_not_moved_in(qapp, tmp_path, pkg):
+    """create(host, parent) (newer Onion Watch): its tab is made on the board's page,
+    not moved there finished (that restyled every widget of it again, slowing the tab's
+    opening); an add-on with create(host) loads as before (the tests above)."""
+    made_on = []
+    board = PANEL.replace("    def __init__(self, host):\n        super().__init__()",
+                          "    def __init__(self, host, parent=None):\n"
+                          "        super().__init__(parent)") + (
+        "\n\ndef create(host, parent=None):\n"
+        "    MADE_ON.append(parent)\n"
+        "    return Panel(host, parent)\n")
+    make_module(tmp_path / "modules" / "onion-watch", package=pkg, board=board)
+    from soundboard import modules
+    (info,) = modules.discover([tmp_path / "modules"])
+    modules.load_package(info)
+    import sys
+    sys.modules[f"{pkg}.board"].MADE_ON = made_on
+    tab = TriggersTab(FakeHost(), [tmp_path / "modules"])
+    try:
+        assert made_on == [tab.board_page] and tab.panel.parent() is tab.board_page
+        assert tab.stack.currentWidget() is tab.board_page
+    finally:
+        tab.shutdown()
 
 
 def test_a_waiting_tab_hidden_again_before_it_loads_waits_on(qapp, tmp_path, pkg):
@@ -327,16 +451,23 @@ def test_get_installs_it_and_loads_it_into_the_tab(qapp, tmp_path, addon_zip, mo
     monkeypatch.setattr(updates, "_get", lambda url, *_f: pytest.fail("asked GitHub"))
     host = FakeHost(two_triggers())
     tab = TriggersTab(host, [tmp_path / "modules"])
-    step = dict((p, f) for p, _axis, f in tab.fit_steps() if p in (20, 28))
-    step[28](True)                        # the window is small before it's even loaded
     live = []
     tab.active_changed.connect(live.append)
+    tab.show()
+    assert process_events(qapp, tab.btn_get.isVisible)
     tab.btn_get.click()
     assert process_events(qapp, lambda: tab.panel is not None)
     assert tab.stack.currentWidget() is tab.board_page and not tab.needs_nudge()
     assert (tmp_path / "modules" / "onion-watch" / "module.json").is_file()
     assert tab.panel.host is host
-    assert tab.panel.watch.text() == ""   # ...so its Watch button came in icon only
+    qapp.processEvents()                  # (laid out in the tab)
+    assert tab.panel.watch.text() == "Start watching"
+    tab.panel.setFixedWidth(60)           # its bar has no room for the words...
+    qapp.processEvents()
+    assert tab.panel.watch.text() == ""   # ...so its Watch button shows its icon only
+    tab.panel.setFixedWidth(400)
+    qapp.processEvents()
+    assert tab.panel.watch.text() == "Start watching"   # room again: its words are back
     tab.panel.set_active(True)
     assert live == [True] and tab.is_active()
     tab.sounds_changed()
@@ -373,6 +504,11 @@ def test_an_installed_add_on_loads_on_start(qapp, tmp_path, addon_zip):
     watchaddon.install(addon_zip(), tmp_path / "modules")
     tab = TriggersTab(FakeHost(), [tmp_path / "modules"])
     assert tab.panel is not None and tab.stack.currentWidget() is tab.board_page
+    tab.show()
+    qapp.processEvents()
+    assert not tab.hoot.isVisible()
+    tab.shutdown()
+    tab.close()
 
 
 def test_one_that_breaks_shows_hoot_with_why(qapp, tmp_path, addon_zip):
@@ -417,7 +553,7 @@ def test_remove_asks_first_then_uninstalls_it_and_keeps_the_triggers(qapp, tmp_p
     assert process_events(qapp, lambda: tab.panel is not None)
     menu = tab.panel.btn_more.menu()
     assert menu.actions()[-1] is tab.act_remove and tab.btn_remove.isHidden()
-    assert tab.act_remove.text() == "Remove Onion Watch…"
+    assert tab.act_remove.text() == "Remove Onion Watch"
     lay = tab.board_page.layout()
     assert lay.itemAt(lay.count() - 1).widget() is tab.panel     # no row of its own
     panel = tab.panel
@@ -462,7 +598,7 @@ def test_a_broken_one_can_be_removed_from_hoots_page(qapp, tmp_path, addon_zip, 
     monkeypatch.setattr(tab, "confirm_remove", lambda: True)
     tab.btn_remove_broken.click()
     assert watchaddon.installed([tmp_path / "modules"]) is None
-    assert tab.title.text() == "Get Onion Watch for the Triggers tab"
+    assert tab.title.text() == "Onion Watch"
     assert tab.error.isHidden() and tab.btn_remove_broken.isHidden()
 
 
@@ -514,6 +650,8 @@ class FakeWindow:
         self.played, self.imports, self.saves = [], [], 0
         self.tray = FakeTray()
         self.active = False
+        self.impctl = self   # the board's import controller: import_files below
+        self.playctl = self   # ...and its playback one: play, drop_pending
 
     def meta(self, sid):
         return next((m for m in self.cfg.sounds if m.id == sid), None)
@@ -547,6 +685,16 @@ def test_the_board_plays_a_trigger_like_its_pad_and_rings_in_the_headphones():
     assert host.ringing() == ["t1"]
     host.stop_tag("t1")
     assert host.ringing() == [] and not host.play("gone")
+
+
+def test_the_host_hands_triggers_its_categories_in_tab_order():
+    # a trigger's Play + menu lists the board's categories, each with its sounds
+    win = FakeWindow()
+    win.cfg.sounds.append(SoundMeta(id="s2", name="Bruh", file="b.wav", tags=["Memes"]))
+    win.cfg.sounds[0].tags = ["Alerts", "Memes"]
+    win.cfg.categories = ["Memes", "Alerts", "Empty"]
+    assert BoardHost(win).sound_categories() == [
+        ("Memes", ["s1", "s2"]), ("Alerts", ["s1"]), ("Empty", [])]
 
 
 def test_the_host_says_which_trigger_sounds_still_play():
@@ -592,7 +740,7 @@ def test_a_tagged_one_shot_stops_by_its_tag():
     host = BoardHost(win)
     assert host.play("s1", tag="t1/s1")
     assert win.played == ["s1"]
-    win.engine.voices["s1"] = False                 # the pad playing, as win.play does
+    win.engine.voices["s1"] = False                 # the pad playing, as win.playctl.play does
     host.stop_tag("t2/s1")                          # another trigger's: left alone
     assert "s1" in win.engine.voices
     host.stop_tag("t1/s1")
@@ -634,3 +782,29 @@ def test_notifications_only_while_the_board_is_not_in_front():
 def test_the_zip_names_its_own_folder(addon_zip):
     with zipfile.ZipFile(addon_zip()) as z:
         assert all(n.startswith("onion-watch/") for n in z.namelist())
+
+
+def test_addon_download_keeps_focus(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from soundboard import net
+    from soundboard.ui import busy, triggerstab
+    monkeypatch.setattr(net, "allowed", lambda key: True)
+    tab = TriggersTab(FakeHost(), [tmp_path / "modules"])
+    workers = []
+    class Thread:
+        def __init__(self, target, **kw): self.target = target
+        def start(self): workers.append(self.target)
+    monkeypatch.setattr(triggerstab, "threading", type("Threads", (), {"Thread": Thread}))
+    tab.show()
+    qapp.processEvents()
+    tab.btn_get.setFocus()
+    QTest.mouseClick(tab.btn_get, Qt.LeftButton)
+    assert tab.focusWidget() is tab.btn_get and busy.is_busy(tab.btn_get)
+    QTest.mouseClick(tab.btn_get, Qt.LeftButton)
+    assert len(workers) == 1
+    tab._finish(None, "offline", False)
+    assert tab.focusWidget() is tab.btn_get and not busy.is_busy(tab.btn_get)
+    tab.shutdown()
+    tab.close()

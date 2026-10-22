@@ -215,13 +215,13 @@ def test_setup_tab_offers_and_applies_the_cable_fix(wizard, monkeypatch):
         return True
     monkeypatch.setattr(cableformat, "set_rate", set_rate)
     w.cfg.main_device = "CABLE Input (VB-Audio Virtual Cable)"
-    w._check_cable_format()
-    assert w.cable_bad == [bad]
-    w._update_status()
+    w.micctl._check_cable_format()
+    assert w.micctl.cable_bad == [bad]
+    w.statusctl._update_status()
     assert "44.1 kHz" in w.setup_hint.text()
-    assert w.fix_cable_format()
+    assert w.micctl.fix_cable_format()
     assert state["set"] == [(bad.name, 48000)]
-    assert w.cable_bad == []
+    assert w.micctl.cable_bad == []
 
 
 @pytest.mark.parametrize("rate", [44100, 96000])
@@ -230,6 +230,7 @@ def test_cable_end_ok_only_at_48k(rate):
     assert cableformat.CableEnd("x", "render", "i", 48000, 24, 2).ok
 
 
+@pytest.mark.windows   # Windows' struct layouts (a 4-byte long)
 def test_with_rate_rewrites_rate_and_byte_rate():
     from soundboard.appaudio import WAVEFORMATEX
     wf = WAVEFORMATEX(1, 2, 44100, 44100 * 4, 4, 16, 0)

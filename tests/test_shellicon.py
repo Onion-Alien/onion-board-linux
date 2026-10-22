@@ -38,6 +38,7 @@ def test_icon_file_is_named_by_its_picture(qapp, tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([a.name, b.name])
 
 
+@pytest.mark.windows   # Windows paths ignore case
 def test_is_ours_matches_only_this_copy(tmp_path):
     exe = str(tmp_path / "OnionBoard" / "OnionBoard.exe")
     assert shellicon.is_ours(exe, "", frozen=True, exe=exe)
@@ -52,6 +53,54 @@ def test_is_ours_matches_only_this_copy(tmp_path):
     assert not shellicon.is_ours(str(tmp_path / "node.exe"), f'"{main_py}"',
                                  frozen=False, main=main_py)
     assert not shellicon.is_ours("", "", frozen=False, main=main_py)
+
+
+def test_source_wrapper_shortcuts_follow_theme(tmp_path, monkeypatch):
+    py = tmp_path / "runtime" / "pythonw.exe"
+    launcher = tmp_path / "launch" / "Board.pyw"
+    main_py = tmp_path / "live" / "main.py"
+    monkeypatch.setattr(shellicon.sys, "executable", str(py))
+    monkeypatch.setattr(shellicon.sys, "orig_argv", [str(py), str(launcher)])
+    monkeypatch.setattr(shellicon.sys, "argv", [str(main_py)])
+    monkeypatch.setattr(shellicon.sys, "frozen", False, raising=False)
+    folder = tmp_path / "shortcuts"
+    folder.mkdir()
+    link = folder / shellicon.LINK_NAME
+    link.write_bytes(b"lnk")
+    monkeypatch.setattr(FakeLink, "store", {
+        link: dict(target=str(py), args=f'"{launcher}"', icon=("old.ico", 0)),
+    })
+    icon = tmp_path / "mint.ico"
+    told = []
+    assert shellicon.update_shortcuts(icon, [folder], open_link=FakeLink,
+                                     notify=told.extend) == [link]
+    assert FakeLink.store[link]["icon"] == (str(icon), 0)
+    assert told == [link]
+    assert shellicon._first_arg(shellicon.relaunch_command()) == str(py)
+    assert str(launcher) in shellicon.relaunch_command()
+    assert str(main_py) not in shellicon.relaunch_command()
+    assert not shellicon.is_ours(str(tmp_path / "other" / "pythonw.exe"),
+                                f'"{launcher}"', main=str(main_py))
+    assert not shellicon.is_ours(str(py), f'"{tmp_path / "other.pyw"}"',
+                                main=str(main_py))
+
+
+@pytest.mark.parametrize("args", [[], ["python"], ["python", "-m", "soundboard"],
+                                 ["python", "-c", "pass"], ["python", "relative.py"],
+                                 ["python", "C:/example/readme.txt"]])
+def test_only_absolute_source_script_is_a_wrapper(args, monkeypatch):
+    monkeypatch.setattr(shellicon.sys, "orig_argv", args)
+    monkeypatch.setattr(shellicon.sys, "frozen", False, raising=False)
+    assert shellicon._source_launcher() is None
+
+
+def test_frozen_relaunch_ignores_source_wrapper(tmp_path, monkeypatch):
+    exe = tmp_path / "OnionBoard.exe"
+    monkeypatch.setattr(shellicon.sys, "executable", str(exe))
+    monkeypatch.setattr(shellicon.sys, "orig_argv", [str(exe), str(tmp_path / "Board.pyw")])
+    monkeypatch.setattr(shellicon.sys, "frozen", True, raising=False)
+    assert shellicon._source_launcher() is None
+    assert shellicon.relaunch_command() == f'"{exe}"'
 
 
 class FakeLink:
@@ -136,11 +185,11 @@ def win(qapp, app_dir, monkeypatch):
     monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)
     monkeypatch.setattr(setupwizard, "resume_after_restart", lambda on: None)
     w = main.MainWindow()
-    w._load_thread.join(15)
+    w.soundctl._load_thread.join(15)
     yield w
     w._quitting = True
     w.close()
-    w._load_thread.join(15)
+    w.soundctl._load_thread.join(15)
     w.deleteLater()
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
@@ -149,15 +198,12 @@ def test_theme_change_refreshes_the_shell_icon(qapp, win, monkeypatch):
     calls = []
     monkeypatch.setattr(shellicon, "follow_theme",
                         lambda w, c1, c2: calls.append((w, c1, c2)))
-    win.apply_theme("Mint")
+    win.themectl.apply_theme("Mint")
     try:
         assert calls == [(win, theme.THEMES["Mint"]["accent"],
                           theme.THEMES["Mint"]["accent2"])]
-        # the playing glow swaps the window icon often: that never rewrites files
-        win._glow_icons(1.0, 1e9, force=True)
-        assert len(calls) == 1
     finally:
-        win.apply_theme("Dark")
+        win.themectl.apply_theme("Dark")
 
 
 def test_follow_theme_writes_the_icon_and_points_the_window_at_it(qapp, tmp_path,

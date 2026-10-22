@@ -23,6 +23,7 @@ import hashlib
 import logging
 import os
 import struct
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -50,9 +51,10 @@ def ico_bytes(c1: str, c2: str, sizes=ICO_SIZES) -> bytes:
     pngs = []
     for sz in sizes:
         buf = QBuffer()
-        buf.open(QIODevice.WriteOnly)
-        theme.logo_pixmap(sz, c1, c2).toImage().save(buf, "PNG")
-        pngs.append(bytes(buf.data()))
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        # a str format: the stubs say bytes, which PySide6 refuses at run time
+        theme.logo_pixmap(sz, c1, c2, theme.ICON_INSET).toImage().save(buf, "PNG")   # pyright: ignore[reportCallIssue, reportArgumentType]
+        pngs.append(buf.data().data())
         buf.close()
     head = struct.pack("<HHH", 0, 1, len(pngs))   # reserved, type 1 = icon, count
     offset = len(head) + 16 * len(pngs)
@@ -106,7 +108,7 @@ if sys.platform == "win32":
         ctypes.oledll.ole32.CLSIDFromString(ctypes.c_wchar_p(text), ctypes.byref(g))
         return g
 
-    def _call(obj, index: int, argtypes, *args, restype=ctypes.HRESULT):
+    def _call(obj, index: int, argtypes, *args, restype: type = ctypes.HRESULT):
         """Method `index` of a COM interface pointer (HRESULT failures raise OSError)."""
         vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
         fn = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vtbl[index])
@@ -148,8 +150,8 @@ if sys.platform == "win32":
     PID_ID, PID_COMMAND, PID_ICON, PID_DISPLAY_NAME = 5, 2, 3, 4
     VT_EMPTY, VT_LPWSTR = 0, 31
     STGM_READ = 0
-    SHCNE_UPDATEITEM, SHCNE_ASSOCCHANGED = 0x00002000, 0x08000000
-    SHCNF_IDLIST, SHCNF_PATHW = 0x0000, 0x0005
+    SHCNE_UPDATEITEM = 0x00002000
+    SHCNF_PATHW = 0x0005
 
     def _known_folder(guid_text: str) -> Path | None:
         out = ctypes.c_wchar_p()
@@ -230,6 +232,11 @@ if sys.platform == "win32":
 # --------------------------------------------------------------------------- window
 
 def relaunch_command() -> str:
+    launcher = _source_launcher()
+    if launcher is not None:
+        exe = Path(sys.executable)
+        gui = exe.with_name("pythonw.exe")
+        return subprocess.list2cmdline([str(gui if gui.exists() else exe), str(launcher)])
     from soundboard import autostart
     return autostart.command(hidden=False)
 
@@ -275,10 +282,25 @@ def _first_arg(args: str) -> str:
     return args.split(" ", 1)[0]
 
 
+def _source_launcher() -> Path | None:
+    """Keep a source wrapper's identity even when it replaces sys.argv to run main.
+
+    orig_argv records Python's actual entry point; -m/-c and interpreter options
+    aren't script paths and must not be mistaken for an app launcher.
+    """
+    if getattr(sys, "frozen", False):
+        return None
+    args = getattr(sys, "orig_argv", ())
+    if len(args) < 2 or args[1].startswith("-"):
+        return None
+    entry = Path(args[1])
+    return entry if entry.is_absolute() and entry.suffix.lower() in (".py", ".pyw") else None
+
+
 def is_ours(target: str, args: str, *, frozen: bool | None = None,
             exe: str | None = None, main: str | None = None) -> bool:
     """Does a shortcut start this copy of the app: the installed .exe, or (from
-    source) python / pythonw with this checkout's main.py?"""
+    source) python / pythonw with this checkout's main.py or its startup wrapper?"""
     if not target:
         return False
     if frozen is None:
@@ -289,7 +311,15 @@ def is_ours(target: str, args: str, *, frozen: bool | None = None,
         return False
     main = main or str(Path(__file__).resolve().parent.parent / "main.py")
     first = _first_arg(args)
-    return bool(first) and _norm(first) == _norm(main)
+    if not first:
+        return False
+    if _norm(first) == _norm(main):
+        return True
+    launcher = _source_launcher()
+    # A wrapper only belongs to this app when it uses this Python installation.
+    # Matching a name alone would also change shortcuts for separate test copies.
+    return (launcher is not None and _norm(first) == _norm(launcher)
+            and _norm(Path(target).parent) == _norm(Path(exe or sys.executable).parent))
 
 
 def shortcut_folders() -> list[Path]:
@@ -305,13 +335,16 @@ def shortcut_folders() -> list[Path]:
 
 
 def _notify(paths: list[Path]) -> None:
+    """Tell Explorer just these shortcuts changed. Never SHCNE_ASSOCCHANGED: that
+    drops the whole icon cache and redraws every Desktop icon (a visible flash on
+    each start that re-icons them). Not needed: every look has its own .ico name,
+    so re-reading the .lnk is enough to show the new one."""
     if sys.platform != "win32" or not paths:
         return
     try:
         for p in paths:
             _shell32.SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW,
                                     ctypes.c_wchar_p(str(p)), None)
-        _shell32.SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None)  # icon caches
     except OSError:
         log.debug("SHChangeNotify failed", exc_info=True)
 

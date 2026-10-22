@@ -28,6 +28,18 @@ def test_sounds_not_a_list_is_ignored(app_dir):
     assert Config.load().sounds == []
 
 
+def test_sounds_of_the_wrong_type_load_the_backup_not_an_empty_board(app_dir):
+    """A hand-edited "sounds" that isn't a list is damage, not "no pads": the backup's
+    pads load and the edited file is kept, instead of the next save emptying the board."""
+    _write(library.CONFIG_PATH.with_name("config.json.1"),
+           {"stop_hotkey": "f9", "sounds": [_pad("a", "Boom")]})
+    _write(library.CONFIG_PATH, {"version": 1, "sounds": {"Boom": 1}})
+    cfg = Config.load()
+    assert [s.id for s in cfg.sounds] == ["a"] and cfg.stop_hotkey == "f9"
+    assert "damaged" in cfg.load_note and "config.json.1" in cfg.load_note
+    assert list(app_dir.glob("config.json.broken-*"))   # the edited file is kept
+
+
 def test_broken_config_uses_the_newest_backup_that_loads(app_dir):
     library.CONFIG_PATH.write_text("{not json", encoding="utf-8")
     library.CONFIG_PATH.with_name("config.json.1").write_text("{also broken", encoding="utf-8")
@@ -36,6 +48,8 @@ def test_broken_config_uses_the_newest_backup_that_loads(app_dir):
     assert cfg.stop_hotkey == "f9"
     assert "config.json.2" in cfg.load_note
     assert list(app_dir.glob("config.json.broken-*"))   # the damaged file is kept
+    # ...and the recovered copy is config.json again, without waiting for a change
+    assert json.loads(library.CONFIG_PATH.read_text(encoding="utf-8"))["stop_hotkey"] == "f9"
 
 
 def test_nothing_loadable_says_so(app_dir):
@@ -43,6 +57,53 @@ def test_nothing_loadable_says_so(app_dir):
     cfg = Config.load()
     assert cfg.sounds == [] and "default settings" in cfg.load_note
 
+
+
+def _pad(sid, name):
+    return {"id": sid, "name": name, "file": f"{name}.wav", "hotkey": f"ctrl+{sid}"}
+
+
+def test_pads_only_in_a_half_written_config_are_put_back(app_dir):
+    """A save cut off part-way: the backup is loaded, and the pads still whole in the
+    damaged file (added after the backup was made) come back with their settings."""
+    _write(library.CONFIG_PATH.with_name("config.json.1"),
+           {"stop_hotkey": "f9", "sounds": [_pad("a", "Boom")]})
+    whole = json.dumps({"version": library.CONFIG_VERSION, "stop_hotkey": "f8",
+                        "sounds": [_pad("a", "Boom"), _pad("b", "New one"), _pad("c", "Cut")]})
+    library.CONFIG_PATH.write_text(whole[:whole.index('"Cut"')], encoding="utf-8")
+    cfg = Config.load()
+    assert cfg.stop_hotkey == "f9"   # the settings are the backup's...
+    assert [(s.id, s.name, s.hotkey) for s in cfg.sounds] == [("a", "Boom", "ctrl+a"),
+                                                              ("b", "New one", "ctrl+b")]
+    assert "config.json.1" in cfg.load_note and "1 pad was found" in cfg.load_note
+    saved = json.loads(library.CONFIG_PATH.read_text(encoding="utf-8"))
+    assert [s["id"] for s in saved["sounds"]] == ["a", "b"]   # on disk again at once
+
+
+def test_sound_files_no_pad_uses_come_back_after_a_damaged_config(app_dir):
+    """Junk with no pads in it and no backup: the library's own audio files come back
+    as pads (a file dragged into the folder by hand is the loose-sounds offer's)."""
+    folder = library.SOUNDS_DIR / library.MY_SOUNDS
+    folder.mkdir(parents=True)
+    (folder / "Airhorn.wav").write_bytes(b"RIFF")
+    (library.SOUNDS_DIR / "0123456789_Boom.wav").write_bytes(b"RIFF")
+    (library.SOUNDS_DIR / "dragged in.wav").write_bytes(b"RIFF")
+    library.CONFIG_PATH.write_text("garbage {{{ not json", encoding="utf-8")
+    cfg = Config.load()
+    assert sorted(s.name for s in cfg.sounds) == ["Airhorn", "Boom"]
+    assert "default settings" in cfg.load_note and "2 pads were found" in cfg.load_note
+    assert len(json.loads(library.CONFIG_PATH.read_text(encoding="utf-8"))["sounds"]) == 2
+
+
+def test_a_backup_with_every_pad_has_nothing_put_back(app_dir):
+    folder = library.SOUNDS_DIR / library.MY_SOUNDS
+    folder.mkdir(parents=True)
+    (folder / "Boom.wav").write_bytes(b"RIFF")
+    _write(library.CONFIG_PATH.with_name("config.json.1"),
+           {"sounds": [{"id": "a", "name": "Boom", "file": f"{library.MY_SOUNDS}/Boom.wav"}]})
+    library.CONFIG_PATH.write_text("{not json", encoding="utf-8")
+    cfg = Config.load()
+    assert [s.id for s in cfg.sounds] == ["a"] and "found" not in cfg.load_note
 
 def test_first_start_has_defaults_and_nothing_to_say(app_dir):
     cfg = Config.load()
@@ -57,6 +118,9 @@ def test_missing_config_with_backups_recovers_the_newest(app_dir):
     assert cfg.stop_hotkey == "f9" and [s.id for s in cfg.sounds] == ["a"]
     assert "missing" in cfg.load_note and "config.json.1" in cfg.load_note
     assert not list(app_dir.glob("config.json.broken-*"))   # nothing to set aside
+    assert json.loads(library.CONFIG_PATH.read_text(encoding="utf-8"))["stop_hotkey"] == "f9"
+    # the backups it came from are all still there
+    assert library.CONFIG_PATH.with_name("config.json.2").exists()
 
 
 def test_missing_config_with_only_bad_backups_says_so(app_dir):

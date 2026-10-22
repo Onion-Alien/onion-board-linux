@@ -6,6 +6,7 @@ them through whatever tools they use.
 """
 from __future__ import annotations
 
+import html
 from urllib.parse import quote
 
 from PySide6.QtCore import Qt
@@ -14,8 +15,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLa
 
 from soundboard import remote, theme
 from soundboard.ui import busy, fit, icons
-from soundboard.ui.bunnywidget import BunnyWidget
-from soundboard.ui.chatguide import _header, _label
+from soundboard.ui.chatguide import _bun, _header, _label
 from soundboard.i18n import _
 
 
@@ -30,7 +30,8 @@ def copy_prompt(mw, with_key: bool) -> str:
     """Put the AI setup prompt on the clipboard; returns what to say about it."""
     cfg = mw.cfg
     token = cfg.api_token if with_key and cfg.api_enabled else ""
-    QApplication.clipboard().setText(remote.setup_prompt(cfg, cfg.api_port, token))
+    voices = remote.voice_names(mw) if mw.tabctl.tab_on("voice") else None
+    QApplication.clipboard().setText(remote.setup_prompt(cfg, cfg.api_port, token, voices))
     if token:
         return _("Copied, with your key in it. Paste it into ChatGPT, Claude or any AI "
                  "chat and say which tools you use.")
@@ -45,7 +46,7 @@ class StreamerGuide(QDialog):
         super().__init__(parent)
         fit.watch(self)
         self.mw = mw
-        self.setWindowTitle(_("Streamer guide — play sounds from your Stream Deck and chat"))
+        self.setWindowTitle(_("Streamer guide: play sounds from your Stream Deck and chat"))
         self.setMinimumWidth(660)
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 20, 24, 18)
@@ -54,14 +55,14 @@ class StreamerGuide(QDialog):
             "Remote control lets your other stream tools press Onion Board's buttons for "
             "you: a <b>Stream Deck</b> key, a <b>channel point</b> reward, a <b>!command</b> "
             "in chat. Each one is just a link. Everything stays on this PC.")),
-            BunnyWidget("star")))
+            _bun("star")))
 
         ok = theme.status("ok")
         li = "<li style='margin-bottom:8px'>{}</li>"
         items = [
             _("<b>Turn it on.</b> Click <b>Turn it on</b> below (or tick <i>Enable remote "
-              "control</i> in Settings → Remote). Onion Board has to be open — the tray is "
-              "fine."),
+              "control</i> in Settings → Remote). Onion Board has to be open (the tray is "
+              "fine)."),
             _("<b>Test it.</b> Click <b>Random sound</b> below to copy its link, paste it "
               "into your web browser's address bar and press Enter. You hear a random sound "
               "and the page shows <span style='color:{ok_colour}'>\"playing\"</span>. It "
@@ -79,8 +80,13 @@ class StreamerGuide(QDialog):
             _("<b>A panic button.</b> Make a key with the <b>Panic mute</b> link: one press "
               "and nobody hears anything (your sounds or your mic); press it again to go "
               "live. <b>Stop all</b> just stops the sounds."),
-            _("<b>Let your stream hear the sounds.</b> Setup → Devices → <b>Also send "
-              "to</b>: add a device set to <b>Clean, for streaming</b>, then add that device "
+            _("<b>More than sounds.</b> A link can also switch your voice changer straight "
+              "to a voice, say a typed line in the computer voice (a channel point reward "
+              "that reads out what the viewer wrote), play a whole category in a row, "
+              "make every sound fast or echoey, pick a sound mode or play the radio. "
+              "<b>Copy AI prompt</b> has the whole list."),
+            _("<b>Let your stream hear the sounds.</b> Setup → Devices → <b>Also play "
+              "on</b>: add a device set to <b>Clean, for streaming</b>, then add that device "
               "in OBS: Sources → + → "
               "<i>Audio Output Capture</i> (for a virtual cable: an <i>Audio Input "
               "Capture</i> of its Output end). Your sounds get their own volume slider in "
@@ -93,14 +99,14 @@ class StreamerGuide(QDialog):
             + "".join(li.format(t) for t in items)
             + "<li>" + _("<b>Keep the key secret.</b> Every link holds your key. Don't show "
                          "it on stream or paste it into chat. If it leaks, click <b>New "
-                         "key</b> in Settings → Remote — the old links stop working and you "
+                         "key</b> in Settings → Remote: the old links stop working and you "
                          "paste the new ones.") + "</li></ol>"
             "<span style='font-size:9.5pt'>"
             + _("Stuck, or want something fancier (a key per category, a random sound for "
                 "every new follower, AutoHotkey)? Click <b>Copy AI prompt</b> and paste it "
                 "into ChatGPT or Claude: it knows how Onion Board's links work and which "
                 "sounds you have, and walks you through it.") + "</span>")
-        steps.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        steps.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         body = QWidget()
         bl = QVBoxLayout(body)
         bl.setContentsMargins(0, 0, 8, 0)
@@ -109,8 +115,8 @@ class StreamerGuide(QDialog):
         scroll = QScrollArea()
         scroll.setWidget(body)
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setMinimumHeight(300)
         v.addWidget(scroll, 1)
 
@@ -126,7 +132,7 @@ class StreamerGuide(QDialog):
         self.sound.setAccessibleName(_("Sound to copy a link for"))
         self.sound.addItems([m.name for m in mw.cfg.sounds])
         self.sound.setMinimumWidth(180)
-        row.addWidget(self.sound, 1)
+        row.addWidget(self.sound)
         self.btn_play = QPushButton(_("Copy"))
         icons.set_icon(self.btn_play, "copy")
         self.btn_play.setToolTip(_("Copy the link that plays this sound"))
@@ -134,6 +140,7 @@ class StreamerGuide(QDialog):
             lambda: self._copy(self.btn_play, "play",
                                "name=" + quote(self.sound.currentText())))
         row.addWidget(self.btn_play)
+        row.addStretch(1)
         v.addLayout(row)
         row = QHBoxLayout()
         self.link_btns = [self.btn_play]
@@ -141,7 +148,8 @@ class StreamerGuide(QDialog):
                 (_("Random sound"), "random", "category=", _("Plays any of your sounds")),
                 (_("Stop all"), "stop", "", _("Stops every sound")),
                 (_("Panic mute"), "live", "on=toggle",
-                 _("Muted / live: while muted nobody hears your sounds or your mic"))):
+                 _("Muted / live: while muted nobody hears your sounds (your mic still goes out "
+                   "unless a voice changer is on or Send my mic is off)"))):
             b = QPushButton(text)
             b.setToolTip(_("Copy the link: {tip}", tip=tip))
             b.clicked.connect(lambda __=False, b=b, a=action, q=query: self._copy(b, a, q))
@@ -182,11 +190,11 @@ class StreamerGuide(QDialog):
     def turn_on(self):
         self.mw.cfg.api_enabled = True
         self.mw.cfg.save()
-        self.mw.apply_remote()
+        self.mw.remctl.apply_remote()
         self.refresh()
 
     def _copy(self, btn, action: str, query: str):
         QApplication.clipboard().setText(link(self.mw.cfg, action, query))
         busy.flash(btn, _("✓  Copied"))
-        self.state.setText(_("Copied. It holds your key: paste it only into your own tools, "
-                             "never into chat."))
+        busy.toast(self, html.escape(_("Copied. It holds your key: paste it only into your "
+                                       "own tools, never into chat.")), "ok")

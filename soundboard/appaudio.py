@@ -22,12 +22,19 @@ import os
 import sys
 import threading
 import time
+import typing
 from collections.abc import Callable
 from ctypes import (POINTER, Structure, Union, addressof, byref, c_float, c_int, c_int64,
                     c_long, c_ubyte, c_uint, c_ulong, c_ushort, c_void_p, c_wchar_p, cast, sizeof)
 from dataclasses import dataclass, field
 
-import numpy as np
+if typing.TYPE_CHECKING:
+    import numpy as np
+else:
+    try:
+        import numpy as np
+    except ImportError:   # the mic helper (soundboard/michelper.py) ships without numpy:
+        np = None         # it only uses mic_is_silent(), which never needs it
 
 from soundboard import errors
 from soundboard.i18n import _
@@ -38,6 +45,7 @@ SR = 48000            # what the sink gets (the engine's storage rate)
 MIN_BUILD = 19041     # Windows 10 2004: process loopback works there (OBS relies on it),
                       # though Microsoft only documents it from 20348, a Server build
 GAP_S = 0.03          # no packets from the program this long: it's quiet, send silence
+MAX_GAP_S = 0.2       # most silence handed over at once (about the engine's cushion)
 
 S_OK = 0
 E_NOINTERFACE = -2147467262
@@ -46,6 +54,7 @@ COINIT_MULTITHREADED = 0
 RPC_E_CHANGED_MODE = -2147417850
 VT_BLOB = 0x41
 VT_LPWSTR = 31
+VT_UI4 = 19
 STGM_READ = 0
 E_RENDER, E_CAPTURE, DEVICE_STATE_ACTIVE = 0, 1, 1
 E_CONSOLE = 0   # ERole: the default device (not the communications one)
@@ -136,7 +145,7 @@ class GUID(Structure):
     def __eq__(self, other):
         return isinstance(other, GUID) and bytes(self) == bytes(other)
 
-    __hash__ = None
+    __hash__ = None   # pyright: ignore[reportAssignmentType]  # unhashable: __eq__ compares bytes
 
 
 IID_IUnknown = GUID.of("00000000-0000-0000-C000-000000000046")
@@ -158,6 +167,8 @@ class PROPERTYKEY(Structure):
 
 
 PKEY_Device_FriendlyName = PROPERTYKEY(GUID.of("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 14)
+# what Windows thinks the device is (EndpointFormFactor): soundboard.howl reads it
+PKEY_AudioEndpoint_FormFactor = PROPERTYKEY(GUID.of("1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E"), 0)
 
 
 class BLOB(Structure):
@@ -165,7 +176,7 @@ class BLOB(Structure):
 
 
 class _PVU(Union):
-    _fields_ = [("blob", BLOB), ("pwszVal", c_void_p)]
+    _fields_ = [("blob", BLOB), ("pwszVal", c_void_p), ("ulVal", c_ulong)]
 
 
 class PROPVARIANT(Structure):
@@ -214,7 +225,9 @@ class Com:
         proto = _protos.get(key)
         if proto is None:
             proto = _protos[key] = WINFUNCTYPE(restype, c_void_p, *argtypes)
-        vtbl = cast(self.ptr, POINTER(c_void_p))[0]
+        ptr = self.ptr
+        assert ptr, "the interface was released"
+        vtbl = cast(ptr, POINTER(c_void_p))[0]
         return proto(cast(vtbl, POINTER(c_void_p))[slot])
 
     def call(self, slot: int, argtypes: tuple, *args, what: str = "") -> int:
@@ -303,6 +316,46 @@ def _device_name(dev: Com) -> str:
     return ""
 
 
+def _form_factor(dev: Com) -> int | None:
+    store = c_void_p()
+    try:
+        dev.call(4, (c_ulong, POINTER(c_void_p)), STGM_READ, byref(store), what="OpenPropertyStore")
+        with Com(store.value) as s:
+            pv = PROPVARIANT()
+            s.call(5, (POINTER(PROPERTYKEY), POINTER(PROPVARIANT)),
+                   byref(PKEY_AudioEndpoint_FormFactor), byref(pv), what="GetValue")
+            try:
+                return int(pv.u.ulVal) if pv.vt == VT_UI4 else None
+            finally:
+                _ole32.PropVariantClear(byref(pv))
+    except ComError:
+        log.debug("form factor unavailable", exc_info=True)
+    return None
+
+
+def output_form_factors() -> dict[str, int]:
+    """Each playback device's name -> what Windows thinks it is (EndpointFormFactor:
+    1 speakers, 3 headphones, 5 a headset, 9 a screen over HDMI, ...). Asks Windows:
+    never on the UI thread. Empty when it can't be asked."""
+    if not _win:
+        return {}
+    out: dict[str, int] = {}
+    own = _co_init()
+    try:
+        with _enumerator() as en:
+            for dev in _render_devices(en):
+                with dev:
+                    name, ff = _device_name(dev), _form_factor(dev)
+                    if name and ff is not None:
+                        out[name] = ff
+    except ComError:
+        log.debug("no playback devices", exc_info=True)
+    finally:
+        if own:
+            _ole32.CoUninitialize()
+    return out
+
+
 def _cotaskmem_str(p: c_void_p) -> str:
     if not p.value:
         return ""
@@ -340,6 +393,57 @@ def process_path(pid: int, exe: str = "") -> str:
     with _names_lock:
         _names[pid] = path
     return path
+
+
+_descriptions: dict[str, str] = {}   # .exe path -> its file description; see file_description
+_version = None   # version.dll, its own copy (argtypes set here don't leak elsewhere)
+
+
+def file_description(path: str) -> str:
+    """The program's own name for itself: its .exe's FileDescription version info, what
+    Windows' volume mixer shows ('VLC media player' for vlc.exe, 'OBS Studio' for
+    obs64.exe); '' if it has none. Reads the file, so never on the UI thread; cached
+    per path (a program's name doesn't change while it runs)."""
+    global _version
+    if not _win or not path:
+        return ""
+    with _names_lock:
+        if path in _descriptions:
+            return _descriptions[path]
+    desc = ""
+    try:
+        if _version is None:
+            v = ctypes.WinDLL("version")
+            v.GetFileVersionInfoSizeW.restype = c_ulong
+            v.GetFileVersionInfoSizeW.argtypes = (c_wchar_p, c_void_p)
+            v.GetFileVersionInfoW.restype = c_int
+            v.GetFileVersionInfoW.argtypes = (c_wchar_p, c_ulong, c_ulong, c_void_p)
+            v.VerQueryValueW.restype = c_int
+            v.VerQueryValueW.argtypes = (c_void_p, c_wchar_p, c_void_p, c_void_p)
+            _version = v
+        size = _version.GetFileVersionInfoSizeW(path, None)
+        buf = ctypes.create_string_buffer(size) if size else None
+        if buf is not None and _version.GetFileVersionInfoW(path, 0, size, buf):
+            ptr, n = c_void_p(), c_uint()
+            langs = []   # the file's own language + code page pairs first, then the usual
+            if (_version.VerQueryValueW(buf, "\\VarFileInfo\\Translation", byref(ptr),
+                                        byref(n)) and ptr.value and n.value >= 4):
+                w = (c_ushort * (n.value // 2)).from_address(ptr.value)
+                langs = [f"{w[i]:04x}{w[i + 1]:04x}" for i in range(0, len(w) - 1, 2)]
+            for lang in (*langs, "040904b0", "040904e4", "04090000"):
+                if (_version.VerQueryValueW(buf, f"\\StringFileInfo\\{lang}\\FileDescription",
+                                            byref(ptr), byref(n)) and ptr.value and n.value):
+                    desc = ctypes.wstring_at(ptr.value, n.value).split("\0", 1)[0].strip()
+                    if desc:
+                        break
+    except (OSError, ValueError):
+        log.debug("version info of %s unavailable", path, exc_info=True)
+    if desc.lower().endswith(".exe"):   # Notepad and Snipping Tool say 'Notepad.exe'
+        desc = desc[:-4].rstrip()
+    desc = desc[:60]
+    with _names_lock:
+        _descriptions[path] = desc
+    return desc
 
 
 def forget_dead_pids(table: dict[int, tuple[int, str]]):
@@ -435,11 +539,12 @@ class PidTable:
             return self._full.get(pid)
         if pid in self._rows:
             return self._rows[pid]
-        row = _open_row(pid)
-        if row is _DENIED:
+        found = _open_row(pid)
+        if found is _DENIED:
             self._full = _process_table()
             self.snapshots += 1
             return self._full.get(pid)
+        row = typing.cast("tuple[int, str] | None", found)
         self._rows[pid] = row
         return row
 
@@ -559,10 +664,14 @@ class App:
     peak: float = 0.0        # 0..1, from Windows' own session meter
     devices: list[str] = field(default_factory=list)   # where it's playing
     session_pids: set = field(default_factory=set)
+    description: str = ""    # the .exe's own name for itself (file_description)
 
     @property
     def name(self) -> str:
-        """Short display name: 'Spotify' from spotify.exe."""
+        """Display name: the program's own ('VLC media player', as Windows' volume
+        mixer shows it), else from its .exe: 'Spotify' from spotify.exe."""
+        if self.description:
+            return self.description
         stem = os.path.splitext(self.exe)[0]
         return stem[:1].upper() + stem[1:] if stem else f"pid {self.pid}"
 
@@ -586,6 +695,117 @@ def default_output_name() -> str | None:
     finally:
         if own:
             _ole32.CoUninitialize()
+
+
+IID_IAudioEndpointVolume = GUID.of("5CDF2C82-841E-4546-9722-0CF74078229A")
+CAPTURE_ID = "{0.0.1.00000000}."   # a recording endpoint's id: this + its GUID
+
+
+def mic_is_silent(guid: str, seconds: float = 1.0, wait: float = 8.0) -> bool | None:
+    """Open the recording endpoint `guid` (as in MMDevices\\Audio\\Capture) for up to
+    `seconds` and say whether it delivers nothing but exact zeros: True for digital
+    silence (a quiet room still has noise, so a working mic never does), False at the
+    first real sample. None when it can't tell: the mic isn't back within `wait`
+    seconds, it's muted or at 0%, Windows refused, or too little audio came."""
+    if not _win:
+        return None
+    own = _co_init()
+    try:
+        return _mic_is_silent(guid if guid.startswith("{") else "{" + guid + "}",
+                              seconds, wait)
+    except ComError:
+        log.info("couldn't listen to mic %s", guid, exc_info=True)
+        return None
+    finally:
+        if own:
+            _ole32.CoUninitialize()
+
+
+def _mic_is_silent(guid: str, seconds: float, wait: float) -> bool | None:
+    dev = None
+    give_up = time.monotonic() + wait
+    with _enumerator() as en:
+        while dev is None:   # right after an audio restart it takes a moment to be back
+            d, state, got = c_void_p(), c_ulong(), None
+            try:
+                en.call(5, (c_wchar_p, POINTER(c_void_p)), CAPTURE_ID + guid.lower(),
+                        byref(d), what="GetDevice")
+                got = Com(d.value)
+                got.call(6, (POINTER(c_ulong),), byref(state), what="GetState")
+                if state.value == DEVICE_STATE_ACTIVE:
+                    dev, got = got, None
+                    break
+            except ComError:
+                pass
+            finally:
+                if got is not None:
+                    got.release()
+            if time.monotonic() > give_up:
+                return None
+            time.sleep(0.25)
+    with dev:
+        out = c_void_p()
+        dev.call(3, (POINTER(GUID), c_ulong, c_void_p, POINTER(c_void_p)),
+                 byref(IID_IAudioEndpointVolume), CLSCTX_ALL, None, byref(out),
+                 what="Activate(IAudioEndpointVolume)")
+        with Com(out.value) as vol:
+            muted, level = c_int(), c_float()
+            vol.call(15, (POINTER(c_int),), byref(muted), what="GetMute")
+            vol.call(9, (POINTER(c_float),), byref(level), what="GetMasterVolumeLevelScalar")
+            if muted.value or level.value <= 0:
+                return None   # silent on purpose
+        out = c_void_p()
+        dev.call(3, (POINTER(GUID), c_ulong, c_void_p, POINTER(c_void_p)),
+                 byref(IID_IAudioClient), CLSCTX_ALL, None, byref(out),
+                 what="Activate(IAudioClient)")
+        with Com(out.value) as client:
+            pfmt = c_void_p()
+            client.call(8, (POINTER(c_void_p),), byref(pfmt), what="GetMixFormat")
+            try:
+                # its own format: exact zeros are zero bytes in every sample format
+                align = cast(pfmt, POINTER(WAVEFORMATEX))[0].nBlockAlign
+                rate = cast(pfmt, POINTER(WAVEFORMATEX))[0].nSamplesPerSec
+                client.call(3, (c_ulong, c_ulong, c_int64, c_int64, c_void_p, c_void_p),
+                            AUDCLNT_SHAREMODE_SHARED, 0, 2_000_000, 0, pfmt, None,
+                            what="Initialize")
+            finally:
+                _ole32.CoTaskMemFree(pfmt)
+            out = c_void_p()
+            client.call(14, (POINTER(GUID), POINTER(c_void_p)), byref(IID_IAudioCaptureClient),
+                        byref(out), what="GetService(IAudioCaptureClient)")
+            with Com(out.value) as cap:
+                client.call(10, (), what="Start")
+                try:
+                    zeros = _all_zero(cap, align, seconds)
+                finally:
+                    client.call(11, (), what="Stop")
+    if zeros is None:
+        return False
+    return True if zeros >= rate * seconds / 2 else None
+
+
+def _all_zero(cap: Com, align: int, seconds: float) -> int | None:
+    """How many frames came, all exact zeros; None at the first one that isn't."""
+    n, frames, flags, data = c_uint(), c_uint(), c_ulong(), c_void_p()
+    count = 0
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(0.01)
+        while True:
+            cap.call(5, (POINTER(c_uint),), byref(n), what="GetNextPacketSize")
+            if not n.value:
+                break
+            cap.call(3, (POINTER(c_void_p), POINTER(c_uint), POINTER(c_ulong), c_void_p,
+                         c_void_p), byref(data), byref(frames), byref(flags), None, None,
+                     what="GetBuffer")
+            try:
+                if not flags.value & AUDCLNT_BUFFERFLAGS_SILENT and data.value \
+                        and any(ctypes.string_at(data.value, frames.value * align)):
+                    return None
+                count += frames.value
+            finally:
+                cap.call(4, (c_uint,), frames.value, what="ReleaseBuffer")
+    return count
 
 
 def endpoint_names(kind: str) -> set[str] | None:
@@ -655,7 +875,8 @@ def recording_apps(device: str, mine: bool = False) -> list[App]:
 
 def _list_apps(meters: dict | None = None, flow: int = E_RENDER,
                only: str | None = None, alive: dict[int, str] | None = None,
-               titles: bool | None = None, table: PidTable | None = None,
+               titles: bool | None = None,
+               table: PidTable | dict[int, tuple[int, str]] | None = None,
                mine: bool = False) -> list[App]:
     """With `meters`, also keeps each session's IAudioMeterInformation there
     (root pid -> [Com]) for the caller to read and release; window titles are then
@@ -668,6 +889,7 @@ def _list_apps(meters: dict | None = None, flow: int = E_RENDER,
         table = _process_table()
         forget_dead_pids(table)
     if alive is not None:
+        assert isinstance(table, dict), "alive needs the full snapshot"
         alive.update((pid, exe) for pid, (_, exe) in table.items())
     apps: dict[int, App] = {}
     with _enumerator() as en:
@@ -740,7 +962,7 @@ def _read_session(c: Com, dname: str, me: int, table, apps: dict[int, App],
         path = (process_path(root, table.get(root, (0, ""))[1])   # a helper's host, not it
                 or (process_path(pid.value, exe) if exe not in HELPER_EXES else ""))
         exe = os.path.basename(path) or table.get(root, (0, ""))[1] or f"pid {root}"
-        app = apps[root] = App(root, exe, path)
+        app = apps[root] = App(root, exe, path, description=file_description(path))
     app.session_pids.add(pid.value)
     app.active = app.active or state.value == 1
     app.peak = max(app.peak, float(peak.value))
@@ -875,7 +1097,9 @@ def _release_meters(meters: dict):
 
 # --------------------------------------------------------------------------- capture
 
-_QI_T = _REF_T = _DONE_T = None
+_QI_T: typing.Any = None
+_REF_T: typing.Any = None
+_DONE_T: typing.Any = None
 if _win:
     _QI_T = WINFUNCTYPE(c_long, c_void_p, POINTER(GUID), POINTER(c_void_p))
     _REF_T = WINFUNCTYPE(c_ulong, c_void_p)
@@ -1126,6 +1350,7 @@ class AppCapture:
                 client = None
                 if e.hr != AUDCLNT_E_UNSUPPORTED_FORMAT & 0xFFFFFFFF or kind == "i16":
                     raise
+        assert client is not None and fmt is not None   # the last try raises instead
         is_float = fmt.wFormatTag == WAVE_FORMAT_IEEE_FLOAT
         evt = _k32.CreateEventW(None, False, False, None)
         cap = None
@@ -1196,6 +1421,8 @@ class AppCapture:
                 # a program with nothing to play sends no packets at all: hand over
                 # the silence ourselves, or the engine's cushion for it runs dry, grows
                 # (more delay), and stays grown
+                if now - heard > MAX_GAP_S:   # stalled (sleep, a hang): don't catch up
+                    heard = now - MAX_GAP_S
                 x = np.zeros((int((now - heard) * SR), 2), np.float32)
                 heard += len(x) / SR
                 if len(x) and not self._hand_over(x):

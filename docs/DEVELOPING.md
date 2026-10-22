@@ -9,7 +9,8 @@ root in PowerShell unless noted.
 ```powershell
 py -3.13 -m venv .venv                 # Python 3.12+ works
 .venv\Scripts\pip install -r requirements.txt -r requirements-dev.txt
-git config core.hooksPath .githooks    # secrets check on every commit
+git config core.hooksPath .githooks    # secrets check, commit times in UTC (required)
+git config merge.langjson.driver "python scripts/merge_json.py %O %A %B"   # catalogs merge by key (precommit sets it too)
 ```
 
 Build tools, only needed for step 4 (and for the mic effect's own tests):
@@ -24,6 +25,11 @@ winget install JRSoftware.InnoSetup    # for OnionBoardSetup.exe
 (g++ on `PATH`, winget's WinLibs folder, or `MINGW_GXX`); `--testhost` also builds
 `testhost.exe` for the tests.
 
+YouTube's player challenge uses Deno, Node or Bun if one is installed; otherwise a
+source run uses the QuickJS the build ships once `.venv\Scripts\python scripts\fetch_qjs.py`
+has put it in `build\qjs\` (pinned release, SHA-256-checked). Without either, yt-dlp
+goes without (fewer YouTube formats).
+
 A `.venv` can't be moved or copied to another folder (its launchers hard-code the
 path). If the repo moves, delete `.venv` and recreate it. The same goes for a
 module's own `.venv` (e.g. `modules\live-voice\.venv`: recreate it with that
@@ -31,32 +37,32 @@ module's `install.bat` or `pip install -r requirements.txt`).
 
 ## 2. Change the code
 
-- Layout: [CODE.md](CODE.md) → *Code layout*. Rules: [CONTRIBUTING.md](../CONTRIBUTING.md).
-- Real-time audio callbacks never block and never take the engine lock.
-- Anything user-visible goes in `CHANGELOG.md` under *Unreleased*.
-- The Triggers tab is the [Onion Watch](https://github.com/Onion-Alien/onion-watch)
-  add-on, a separate project. Onion Board's side is `ui/triggerstab.py` (the tab,
-  Hoot and the download), `ui/triggershost.py` (the host interface the add-on
-  talks to; `modules.TRIGGERS_API` is the version of it this app can host) and
-  `watchaddon.py` (its releases). To try an Onion Watch build before it's
-  released, or while its repo isn't reachable, build its zip
-  (`scripts\build_module.py` there) and start Onion Board with
-  `ONIONBOARD_ONION_WATCH_ZIP` set to it: *Get Onion Watch* and the update check
-  then use that file instead of GitHub. The add-on may only import what the built
-  app ships (it has no pip): the standard library, numpy, soxr, scipy.fft and
-  PySide6's QtCore / QtGui / QtWidgets. The app's own code doesn't import scipy (its
-  filters are `soundboard/dsp.py`); `build.ps1` bundles only scipy.fft, with
-  `--hidden-import`, for Onion Watch's matcher (which falls back to numpy's slower FFTs
-  without it), and scipy.ndimage, which released Onion Watch 0.5.6 imports (its
-  module.json lists it, so without it the Triggers tab refuses to load for everyone
-  still on 0.5.6). The rest of scipy (signal, stats…) isn't shipped. **Never drop a
-  part a released Onion Watch lists in its `imports`:** `RELEASED_WATCH_IMPORTS` in
-  `tests/test_triggers_module.py` fails the tests if `build.ps1` stops shipping one;
-  add each new release's list there. Removing scipy.fft from the build makes the
-  Triggers tab slower; check it still runs: `OnionBoard.exe --selftest-addon <zip>`
-  proves a build can run it (build.ps1 does that when `ONIONBOARD_ONION_WATCH_ZIP` is
-  set). Before a release, run it on the newest *released* Onion Watch zip from
-  GitHub too, not only one built from its main.
+- Layout: [CODE.md](CODE.md) → *Code layout*. Rules: [CONTRIBUTING.md](../CONTRIBUTING.md)
+  (audio callbacks, UI thread, tests).
+- Anything user-visible gets a changelog line: [changelog.d/README.md](../changelog.d/README.md).
+
+### The Triggers tab (Onion Watch)
+
+The Triggers tab is the [Onion Watch](https://github.com/Onion-Alien/onion-watch)
+add-on, a separate project. Onion Board's side is `ui/triggerstab.py` (the tab, Hoot
+and the download), `ui/triggershost.py` (the host interface the add-on talks to;
+`modules.TRIGGERS_API` is the version of it this app can host) and `watchaddon.py`
+(its releases).
+
+- **Try an unreleased build:** build its zip (`scripts\build_module.py` in that repo)
+  and start Onion Board with `ONIONBOARD_ONION_WATCH_ZIP` set to it. *Get Onion Watch*
+  and the update check then use that file instead of GitHub.
+- **It can only import what the built app ships** (it has no pip): the standard
+  library, numpy, soxr, PySide6's QtCore / QtGui / QtWidgets, and of scipy only
+  `scipy.fft` and `scipy.ndimage` (why: the comment above the PyInstaller call in
+  `build.ps1`). The app itself never imports scipy; its filters are `soundboard/dsp.py`.
+- **Never drop a part a released Onion Watch lists in its `imports`**: everyone still
+  on that version would lose the tab. `RELEASED_WATCH_IMPORTS` in
+  `tests/test_triggers_module.py` fails if `build.ps1` stops shipping one; add each
+  new release's list there.
+- **Check a build runs it:** `OnionBoard.exe --selftest-addon <zip>` (`build.ps1` does
+  it when `ONIONBOARD_ONION_WATCH_ZIP` is set). Before a release, run it on the newest
+  *released* Onion Watch zip too, not only one built from its main.
 
 ## 3. Check it (headless)
 
@@ -66,6 +72,9 @@ module's `install.bat` or `pip install -r requirements.txt`).
 .venv\Scripts\python scripts\check_sensitive.py
 ```
 
+Or the quick checks (ruff, the sensitive scan, translations, CODE.md) in one go,
+`scripts\precommit.ps1`, before every commit. The full test suite is left to CI.
+
 The tests are fully headless: `tests/conftest.py` forces Qt's `offscreen`
 platform and a separate single-instance name, and never touches the real
 `%APPDATA%\OnionBoard`. No window appears and no global hotkey is registered.
@@ -73,29 +82,49 @@ platform and a separate single-instance name, and never touches the real
 callback at the device's pace but plays nothing, so no test is ever heard on
 the speakers or headphones (set `ONIONBOARD_TEST_REAL_AUDIO=1` to
 opt out).
-They're safe to run while someone is using the PC. The mic effect's tests
-(`tests\test_directmic.py`) run the real DLL in `testhost.exe`, never on a real mic or
-the registry; the ones that need the DLL are skipped until
-`scripts\build_directmic.py --testhost` has built it (CI doesn't build it, so run them
-locally after touching `native\directmic\` or the ring in `directmic.py`).
-`scripts\build_directmic.py --fuzz` also builds `fuzzhost.exe`, which throws hostile and
-half-written ring files at the effect (built with sanitizer traps);
-`scripts\fuzz_directmic.py [seconds] [workers]` runs it for longer than the tests do.
-`fuzzhost --lead` replays a late board block by block (no timing luck) and checks the
-effect's lead grows just enough and comes back; the real-time tests can't pin that down.
+They're safe to run while someone is using the PC.
+
+**The mic effect** (`native/directmic/`, `soundboard/directmic.py`) has checks of its
+own. CI's `mic-effect` job runs the first three on a PR that touches the effect:
+
+| Command | What it checks |
+|---|---|
+| `scripts\build_directmic.py --testhost`, then `pytest tests\test_directmic.py` | the real DLL in `testhost.exe`, loaded the way Windows does; never a real mic or the registry (the DLL tests are skipped until it's built) |
+| `scripts\check_directmic.py` | the C++ without running it: g++ warnings as errors, GCC's static analyzer, cppcheck (WinLibs ships it). Run it before pushing C++ changes |
+| `scripts\build_directmic.py --fuzz`, then `scripts\fuzz_directmic.py [seconds] [workers]` | `fuzzhost.exe` (sanitizer traps on) throws hostile and half-written ring files at the effect; `fuzzhost --lead` replays a late board block by block and checks the effect's lead grows just enough and comes back |
+| `scripts\sim_directmic.py` | the admin install / uninstall against a fake registry, killed at every write (and the mic helper at every step): the mic must always end up as it started. **Run it after changing the install / uninstall or the ring layout** |
+
+**Not on Windows?** The suite also runs on Linux and macOS: `tests/offwindows.py`
+stands in for Windows' registry (every key missing) and DLLs (every call fails), so the
+app imports, and tests marked `@pytest.mark.windows` (or a file's `pytestmark`) are
+skipped. Everything else (mixing, effects, config, the windows on Qt's offscreen
+platform) runs as on Windows. CI runs the Linux tests only when asked:
+`gh workflow run checks.yml -f linux=true`. On Debian / Ubuntu:
+
+```sh
+sudo apt-get install libportaudio2 libsndfile1 libegl1 libxkbcommon0 libgl1 libfontconfig1 libdbus-1-3 \
+  libpulse0 libx11-xcb1 libxrandr2
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt pytest==9.1.1 pytest-xdist==3.8.0 pytest-rerunfailures==16.7 ruff==0.16.10
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest
+```
+
+`-m windows` or `-m "not windows"` picks either set on any system. Mark a test
+`windows` only when it fails off Windows because of Windows itself (its registry, a
+DLL, a Windows-only process or file), never to hide a real failure; anything that
+changes Windows (the mic effect, the registry) is still checked only on Windows.
 
 To iterate faster, run just the file you touched, e.g.
-`.venv\Scripts\python -m pytest -q tests\test_engine.py`, and the full suite
-before committing. The full suite runs on 4 workers (pytest-xdist, about a minute);
-one or two files run in a single process. `-n 2` caps the workers (say, while a
+`.venv\Scripts\python -m pytest -q tests\test_engine.py`; CI runs the rest.
+`python scripts\pick_tests.py` lists the test files your branch's
+changes need (what a PR runs on CI). The full suite runs on 4 workers (pytest-xdist,
+about 4 minutes); one or two files run in a single process. `-n 2` caps the workers (say, while a
 game is running) and `-n 0` turns them off. You don't need to rebuild to see a change: `scripts\run.bat` runs
 from source.
 
 Keeping it fast: Windows takes ~2 s to refuse a connection to a closed port, even
-on 127.0.0.1, and `localhost` tries `::1` first. A test that needs "nothing is
-listening" takes its port from `conftest.closed_port()` (refused at once), and a
-test server on 127.0.0.1 only marks its port with `conftest.ipv4_only()`.
-`--durations=20` shows what's slow (CI lists them on every run).
+on 127.0.0.1, and `localhost` tries `::1` first (hence the tests' `closed_port()` /
+`ipv4_only()` helpers in `tests/conftest.py`). `--durations=20` shows what's slow (CI lists them on every run).
 
 Hangs and flakes: a test still running after 2 minutes is hung; every thread's stack
 is printed and its worker stopped (`faulthandler_timeout` in `pyproject.toml`), and
@@ -141,17 +170,15 @@ py -3.13 -m venv .venv-bench
 The real-world checks play test signals into the virtual cable (they need it
 installed, even if you normally send your sounds elsewhere), so they aren't
 headless: mute your mic in the app and stay out of calls that use the cable.
-`game_capture.py` (which device Windows gives a game, its resampling, ducking;
-with no flags it only reports), `steam_voice_roundtrip.py` (Steam's own voice
-codec, one PC, one account), `discord_roundtrip.py` and `game_roundtrip.py` (a
+`scripts\voicetests\game_capture.py` (which device Windows gives a game, its resampling, ducking;
+with no flags it only reports), `scripts\voicetests\steam_voice_roundtrip.py` (Steam's own voice
+codec, one PC, one account), `scripts\voicetests\discord_roundtrip.py` and `scripts\voicetests\game_roundtrip.py` (a
 friend records the game on their end). The stacks, their sources and what the
 bench found: [GAME-VOICE.md](GAME-VOICE.md).
 
-**After any change to the sending path** (the mic effect, `directmic.py`, routes, send volume or the *Who's listening* modes), run the maintainer's silent voice check (`voicecheck.py`, kept outside the repo because it needs Vivox and Epic developer keys; ~3 min) and paste its table into the PR: it shows what Discord, Vivox and Epic voice do to 3 songs, and whether apps opening the mic each way still get our sounds.
-
 **Launching the real app is not headless.** It opens a window, grabs global
-hotkeys and opens audio devices. Agents: ask the user before running
-`scripts\run.bat`, `python -m soundboard`, `OnionBoard.exe` or the installer.
+hotkeys and opens audio devices: `scripts\run.bat`, `python -m soundboard`,
+`OnionBoard.exe` and the installer all do (agents: ask first, CLAUDE.md).
 
 ## 4. Build the app and the installer
 
@@ -179,25 +206,44 @@ installer's *Private connection (Tor)* box runs `OnionBoard.exe --get-tor`). To 
 Tor mode from source without pressing *Get Tor*, `scripts\fetch_tor.py` unpacks the
 same files into the gitignored `vendor\tor`.
 
-Build steps, in order: `scripts\version_info.py` (the .exe's version resource),
+Build steps, in order: `scripts\build_bootloader.ps1` (only when `.venv` has
+PyInstaller's stock bootloader: rebuilds PyInstaller with one compiled here by
+MinGW-w64's gcc, as virus scanners flag the stock one, which is in thousands of
+programs, some of them malware; that build is then `-Clean`. Without gcc this step
+warns and the build falls back to the stock bootloader, so a dev build still works —
+install gcc for a clean release build),
+`scripts\version_info.py` (the .exe's version resource),
 `scripts\build_directmic.py` (the mic effect; the build stops
-if g++ is missing), PyInstaller (bundles `installer\install-vbcable.ps1` and
+if g++ is missing), `scripts\fetch_qjs.py` (QuickJS for YouTube, bundled in
+`_internal\qjs\`), `scripts\build_michelper.py` (the mic helper `obmichelper.exe`,
+a `--console` build whose Python archive sits beside the .exe rather than appended to
+it — both to avoid antivirus false positives; it warns, but still builds, on the stock
+bootloader), PyInstaller (bundles `installer\install-vbcable.ps1` and
 `assets\onionboard.ico` as data, both at the root of `_internal\`, and `obmic.dll` in
 `_internal\directmic\`),
+`scripts\vc_runtime.py` (overwrites any older copy of the C++ runtime, `msvcp140.dll`
+and the rest, with the newest, PySide6's own: an older one from the build PC stops the
+app at start with "The specified procedure could not be found"; it also deletes any
+ICU DLL another program on PATH slipped in, as Qt uses Windows' own; PyInstaller
+itself runs with only Windows' folders on PATH),
 `scripts\prune_build.py` (removes the parts of Qt the app never loads — QML, 3D,
 charts, the web engine, unused image formats, translations — by walking the DLL import tables; the
 build fails if a kept file would lose an import), `OnionBoard.exe --selftest` (the
 trimmed app loads Qt, Multimedia and the audio stack headless, no window
 or device), licence files,
 the add-ons in `modules\` copied into `dist\OnionBoard\modules\` (all but
-`ai-voices`, which has its own release), `scripts\make_bunny.py` (renders the installer artwork
+`ai-voices`, which has its own release), `scripts\pictures\make_bunny.py` (renders the installer artwork
 `installer\wizard*.bmp`, gitignored), then `ISCC` with `/DAppVersion` taken from
 `soundboard/__init__.py`. Bump `__version__` there for a release.
 
-Rebuild after changing anything under `soundboard\`, `main.py`, `native\`,
-`assets\`, `installer\` (including `install-vbcable.ps1`) or `modules\` (the build
-copies the add-ons from there). Changes to docs, tests
-or `scripts\` don't need a rebuild, except `scripts\make_bunny.py` (the installer art).
+**When to build.** Not to try a change: `scripts\run.bat` runs from source. Build for a
+release, or to check something only the built app shows: `build.ps1`, `installer\`
+(including `install-vbcable.ps1`), PyInstaller hooks, `scripts\prune_build.py`,
+`scripts\vc_runtime.py`, `scripts\pictures\make_bunny.py` or bundled data (then
+`build.ps1 -NoInstaller` and start it once). An existing `dist\` or install is out of
+date after any change under `soundboard\`, `main.py`, `native\`, `assets\`,
+`installer\` or `modules\` (the build copies the add-ons from there); docs, tests and
+other `scripts\` never need one.
 
 ## 5. Install / reinstall / uninstall
 
@@ -259,7 +305,13 @@ Get-Process OnionBoard -ErrorAction SilentlyContinue      # is it running?
 - Themed app icons: `%APPDATA%\OnionBoard\icons\` (the shortcuts point at one;
   deleting it leaves them blank until the next start writes it again).
 - Straight into my mic: the admin step logs to
-  `%ProgramData%\OnionBoard\directmic-admin.log`; the ring shared with the effect is
+  `%ProgramData%\OnionBoard\directmic-admin.log` when Windows' prompt (or the
+  uninstaller, or a `--direct-mic` command by hand) ran it, setting up the helper
+  included; to `michelper.log` beside it when the mic helper ran it (a fix by itself, a
+  click with no prompt), so that file only appears once the helper has done something
+  (helper: `%ProgramFiles%\Onion Board Mic Helper\`, task `\Onion Board\Mic helper`,
+  `schtasks /query /tn "\Onion Board\Mic helper"`; from source it's built by
+  `scripts\build_michelper.py` after `build_directmic.py`); the ring shared with the effect is
   `%ProgramData%\OnionBoard\MicPlugin\ring2.bin`, and what the set-up changed is noted
   under `HKLM\SOFTWARE\OnionBoard\MicPlugin`. `directmic.status()` says where it
   stands on a mic (missing / other / wiped / outdated / ready).
@@ -268,46 +320,84 @@ Get-Process OnionBoard -ErrorAction SilentlyContinue      # is it running?
 
 ## 7. Commit and release
 
+### Commit and merge
+
 1. Section 3 passes. The pre-commit hook re-runs the secrets scan.
-2. Commit, push, and open a pull request (main takes changes by PR only). CI
-   (`.github/workflows/checks.yml`) runs on the PR and on main after a merge: the
-   secrets scan over the full history, gitleaks, ruff and pytest. A newer push to
-   the PR cancels its unfinished run.
-3. For a release: bump `__version__`, move *Unreleased* in the CHANGELOG under
-   the version, build, then upload `dist\OnionBoardSetup.exe` to a GitHub Release
-   with its SHA-256 (`certutil -hashfile dist\OnionBoardSetup.exe SHA256`).
-   Keep the asset named exactly `OnionBoardSetup.exe` and don't mark the release
-   as a pre-release: the README's download button links to
-   `releases/latest/download/OnionBoardSetup.exe`, and installed copies update
-   themselves from the latest release's `OnionBoardSetup.exe` (`soundboard/updates.py`
-   only installs it when GitHub lists its SHA-256, and runs it with `/RELAUNCH=1`,
-   see `installer/OnionBoard.iss`). Upload the same file a second time as
-   `OnionBoardSetup-update.exe` (`gh release upload vX.Y.Z
-   "dist\OnionBoardSetup.exe#OnionBoardSetup-update.exe"` doesn't rename it: copy it
-   to that name first): *Update now* fetches that one when a release has it, so
-   GitHub's download counts tell updates apart from new downloads. A release with a broken installer reaches
-   everyone who clicks *Update now*: install the built one over your own copy
-   before publishing.
-   **An urgent fix** (a crash, sounds cutting out, a security problem): add a line
-   `Urgent: <what it fixes, in a few plain words>` to the notes. Copies that check
-   (every 6 hours) then show a banner across the window with that reason and
-   *Update now*, and *Skip this version* isn't offered. The same line works in Onion
-   Watch's release notes. Only the newest release is read, so if a normal release
-   follows soon after, keep the line there too while the fix still matters.
-   The notes start with a one-line headline, then a download line, because GitHub
-   adds two *Source code* files that people mistake for the app:
-   `**[⬇ Download OnionBoardSetup.exe](https://github.com/Onion-Alien/onion-board/releases/download/vX.Y.Z/OnionBoardSetup.exe)**: the one file you need (Windows 10 / 11). Already have Onion Board? The *Update* button at the top of the app offers this version. (The *Source code* files are for developers.)`
-   Keep it second, not first: the app's *Update* dialog shows the start of the notes
-   (`updates.summary` skips the ⬇ line, but 1.6.4 and older don't). Those show
-   whole paragraphs up to 420 characters, so make the headline paragraph at least
-   ~220 characters: then their dialog stops before the ⬇ line instead of telling
-   someone who's already updating to go and download the file.
-   Never commit build output. Run `python scripts/check_sensitive.py --history`
-   once more before pushing the release.
-4. Linux: publishing the release starts `.github/workflows/linux.yml`, which builds
+2. Commit, push and open a pull request (main takes changes by PR only). Merge it with
+   `sh scripts/merge_pr.sh N` (why: CLAUDE.md, *Commit times and merging*).
+
+CI (`.github/workflows/checks.yml`) runs the secrets scan over the full history,
+gitleaks, ruff and pytest:
+
+- **On a PR**, pytest runs only the test files the change needs
+  (`scripts/pick_tests.py`: tests that import a changed module or name a changed file;
+  all of them when `conftest.py`, `pyproject.toml`, the requirements, the workflow or a
+  hub (`ui/mainwindow.py`, `engine.py`, `library.py`, `settings.py`) changes; none for
+  a change no test is about, like the changelog). A newer push cancels the unfinished run.
+- **On main after a merge**, and when the workflow is run by hand on a branch: the
+  whole suite.
+- **Every night** the whole suite runs on main, and its `flaky-trend` job fails when a
+  test needed a rerun that didn't the night before (the run's summary lists them).
+
+### Release
+
+1. **main's full run must have passed.** `release.py` refuses to start unless the
+   checkout is exactly `origin/main` (it fetches first) and main's `checks` run passed
+   on that commit (`gh run list --workflow checks.yml --branch main --commit <sha>`): a
+   PR only runs the tests its change imports, so that run is the first time the whole
+   suite sees the change. Still going: wait. Failed or cancelled: fix main, or rerun it
+   (`gh run rerun <id>`). `--skip-ci-check` releases anyway with a loud warning: only
+   for an urgent fix when CI itself is broken.
+2. **Bump:** `.venv\Scripts\python scripts\release.py X.Y.Z` (bumps `__version__`,
+   moves the `changelog.d/` entries into the CHANGELOG under the version, checks the
+   translations, refreshes the README's release line; `--dry-run` checks only).
+3. **Build** (`build.ps1 -Clean`, section 4) and **install the built installer over
+   your own copy** first: a broken installer reaches everyone who clicks *Update now*.
+4. **Publish** a GitHub Release `vX.Y.Z`, not marked pre-release, with two assets:
+   - `OnionBoardSetup.exe`, named exactly that. The README's download button links to
+     `releases/latest/download/OnionBoardSetup.exe`, and installed copies update from
+     it (`soundboard/updates.py` installs it only when GitHub lists its SHA-256, and
+     runs it with `/RELAUNCH=1`, see `installer/OnionBoard.iss`).
+   - The same file again as `OnionBoardSetup-update.exe` (copy it to that name first:
+     `gh release upload` with `#name` doesn't rename the file). *Update now* fetches
+     this one when a release has it, so the download counts tell updates apart from
+     new downloads.
+5. Run `python scripts/check_sensitive.py --history` once more before pushing the
+   release. Never commit build output.
+6. Linux: publishing the release starts `.github/workflows/linux.yml`, which builds
    `OnionBoard-x86_64.AppImage` from the release's tag and attaches it, with a copy
    named `OnionBoard-x86_64-update.AppImage` for *Update now* (about 15
    minutes; keep that name: the Linux self-update and the download links look for
    it). Until it's there, Linux copies only say what's new. The download line can
    name it too:
    `🐧 Linux: [OnionBoard-x86_64.AppImage](https://github.com/Onion-Alien/onion-board/releases/download/vX.Y.Z/OnionBoard-x86_64.AppImage)`.
+
+**Or let GitHub build it:** after the bump is merged, `git tag vX.Y.Z <main's sha>` and
+`git push origin vX.Y.Z`. The `release` workflow builds the installer from the tag
+(`build.ps1 -Clean`), scans it and the mic helper on VirusTotal (when the `VT_API_KEY`
+secret is set) and makes a **draft** release with both assets, the SHA-256 and the scan
+line. Write the headline, install the draft's installer over your own copy, then
+publish. A tag that already has a release is left alone.
+
+**Other scheduled workflows:** `security` (weekly CodeQL + pip-audit), `links` (weekly
+dead-link check of the README, docs and website) and `packages` (each Monday, bumps
+winget and Chocolatey to the newest release once it is 2 days old; needs the
+`WINGET_TOKEN` and `CHOCO_API_KEY` secrets).
+
+**The release notes** start with a headline paragraph, then this download line
+(GitHub adds two *Source code* files that people mistake for the app):
+
+```
+**[⬇ Download OnionBoardSetup.exe](https://github.com/Onion-Alien/onion-board/releases/download/vX.Y.Z/OnionBoardSetup.exe)**: the one file you need (Windows 10 / 11). Already have Onion Board? The *Update* button at the top of the app offers this version. (The *Source code* files are for developers.)
+```
+
+Keep it second, and make the headline paragraph at least ~220 characters: the app's
+*Update* dialog shows the start of the notes, and copies before 1.6.5 show whole
+paragraphs up to 420 characters without skipping the ⬇ line (`updates.summary` skips
+it now), so a long headline stops them before it.
+
+**An urgent fix** (a crash, sounds cutting out, a security problem): add a line
+`Urgent: <what it fixes, in a few plain words>` to the notes. Copies that check (every
+hour) show a banner with that reason and *Update now*, and don't offer *Skip this
+version*. The same line works in Onion Watch's notes. Only the newest release is read,
+so keep the line in a normal release that follows soon after while the fix still matters.

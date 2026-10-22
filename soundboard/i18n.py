@@ -25,11 +25,14 @@ import locale
 import logging
 import re
 import sys
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-LANG_DIR = (Path(sys._MEIPASS) / "lang" if hasattr(sys, "_MEIPASS")
+# _MEIPASS: set by PyInstaller in the frozen app
+LANG_DIR = (Path(sys._MEIPASS) / "lang" if hasattr(sys, "_MEIPASS")   # pyright: ignore[reportAttributeAccessIssue]
             else Path(__file__).resolve().parent.parent / "assets" / "lang")
 ENGLISH = "en"
 PSEUDO = "xx"
@@ -37,7 +40,7 @@ WINDOWS = ""     # Config.language: follow Windows' display language
 # The board doesn't switch to Windows' language by itself yet (that's for 2.0): until a
 # language is picked (Settings → Appearance → Language, saved as config.json's
 # `language`) it stays in English and offers Windows' language in a bar, in that
-# language (MainWindow._offer_language). ONIONBOARD_LANG overrides both.
+# language (LanguageControl._offer_language). ONIONBOARD_LANG overrides both.
 FOLLOW_WINDOWS = False
 
 # plural rules: n -> index into a catalog entry's list of forms (FORMS: how many)
@@ -93,12 +96,15 @@ FONTS = {"zh-CN": "Microsoft YaHei UI", "zh-TW": "Microsoft JhengHei UI",
 
 _lang = ENGLISH
 _catalog: dict[str, str | list[str]] = {}
+_here = threading.local()   # .english: this thread's _() / ngettext() stay English (english())
 
 
 # ------------------------------------------------------------------ looking up
 def _(text: str, /, **kw) -> str:
     """`text` in the current language, its `{placeholders}` filled from `kw`."""
-    if _lang == PSEUDO:
+    if getattr(_here, "english", False):
+        out = text
+    elif _lang == PSEUDO:
         out = pseudo(text)
     else:
         t = _catalog.get(text)
@@ -109,6 +115,8 @@ def _(text: str, /, **kw) -> str:
 def ngettext(singular: str, plural: str, n: int, /, **kw) -> str:
     """The form for `n` ("1 sound" / "{n} sounds"); `{n}` is filled in too."""
     kw.setdefault("n", n)
+    if getattr(_here, "english", False):
+        return _fill(singular if n == 1 else plural, kw)
     if _lang == PSEUDO:
         return _fill(pseudo(singular if n == 1 else plural), kw)
     forms = _catalog.get(singular)
@@ -128,6 +136,33 @@ def _fill(text: str, kw: dict) -> str:
         return text
 
 
+@contextmanager
+def english():
+    """Inside it, _() and ngettext() give the English on this thread only: for text
+    that must stay untranslated (the control API's JSON) made by code the UI uses
+    too."""
+    was = getattr(_here, "english", False)
+    _here.english = True
+    try:
+        yield
+    finally:
+        _here.english = was
+
+
+class Said(str):
+    """A text in the current language that remembers its English (`.english`)."""
+    english = ""
+
+
+def keep_english(make) -> Said:
+    """`make()` (a lambda around `_()`) in the current language, its English kept as
+    `.english` for the control API: `keep_english(lambda: _("{n} is on", n=n))`."""
+    out = Said(make())
+    with english():
+        out.english = make()
+    return out
+
+
 # ------------------------------------------------------------------ languages
 def current() -> str:
     return _lang
@@ -145,15 +180,16 @@ def codes() -> list[str]:
     return [ENGLISH, *(f.stem for f in _files())]
 
 
-_META_NAME = re.compile(r'^\{\s*"_meta"\s*:\s*\{\s*"name"\s*:\s*("(?:[^"\\]|\\.)*")')
+_META_NAME = re.compile(r'"_meta"\s*:\s*\{\s*"name"\s*:\s*("(?:[^"\\]|\\.)*")')
+META_HEAD = 4096   # _meta sits near the top, not always first (new keys can land above it)
 
 
 def _own_name(f: Path) -> str:
-    """Catalog `f`'s `_meta.name`, from its first lines when it's at the top (a whole
+    """Catalog `f`'s `_meta.name`, from its first lines when it's near the top (a whole
     catalog is ~300 KB: reading all of them took 0.1 s), else from the whole file."""
     try:
         with f.open(encoding="utf-8") as fh:
-            m = _META_NAME.match(fh.read(512))
+            m = _META_NAME.search(fh.read(META_HEAD))
         if m:
             return json.loads(m.group(1)) or f.stem
     except (OSError, ValueError):
@@ -162,9 +198,19 @@ def _own_name(f: Path) -> str:
     return meta.get("name", f.stem) if isinstance(meta, dict) else f.stem
 
 
+_names: dict[Path, str] = {}   # catalog -> its own name: read once per run
+
+
 def available() -> list[tuple[str, str]]:
-    """(code, the language's own name) for every catalog shipped, English first."""
-    return [(ENGLISH, "English"), *((f.stem, _own_name(f)) for f in _files())]
+    """(code, the language's own name) for every catalog shipped, English first.
+    Each name is read once: opening 32 catalogs on every Settings visit stalled the
+    window on a slow disk or a busy virus scanner."""
+    out = [(ENGLISH, "English")]
+    for f in _files():
+        if f not in _names:
+            _names[f] = _own_name(f)
+        out.append((f.stem, _names[f]))
+    return out
 
 
 def windows_language() -> str:

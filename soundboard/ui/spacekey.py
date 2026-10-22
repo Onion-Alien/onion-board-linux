@@ -14,10 +14,10 @@ from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox,
                                QLineEdit, QPlainTextEdit, QTextEdit, QWidget)
 
-KEYBOARD_FOCUS = (Qt.TabFocusReason, Qt.BacktabFocusReason)
+KEYBOARD_FOCUS = (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason)
 
 
-def types_text(w: QWidget) -> bool:
+def types_text(w: QWidget | None) -> bool:
     """Space types a space here."""
     if isinstance(w, (QLineEdit, QAbstractSpinBox)):
         return True
@@ -40,6 +40,7 @@ class SpaceKey(QObject):
     """Installed on the application. `action()` gives what Space does right now (a
     callable, or None to leave Space alone: another tab, a dialog in front);
     `window` is the main window, so other windows keep their Space."""
+    EVENTS = (QEvent.Type.FocusIn, QEvent.Type.KeyPress)   # all it reads (theme.app_filter)
 
     def __init__(self, window: QWidget, action: Callable[[], Callable[[], None] | None]):
         super().__init__(window)
@@ -49,11 +50,11 @@ class SpaceKey(QObject):
 
     def eventFilter(self, obj, ev) -> bool:
         t = ev.type()
-        if t == QEvent.FocusIn:
+        if t == QEvent.Type.FocusIn:
             self._kbd = obj if ev.reason() in KEYBOARD_FOCUS else None
             return False
-        if t != QEvent.KeyPress or ev.key() != Qt.Key_Space or ev.modifiers() not in (
-                Qt.NoModifier, Qt.KeypadModifier):
+        if t != QEvent.Type.KeyPress or ev.key() != Qt.Key.Key_Space or ev.modifiers() not in (
+                Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
             return False
         fw = QApplication.focusWidget()
         # the key goes to the focus widget first, then up to its parents: act once

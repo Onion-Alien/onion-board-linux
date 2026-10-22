@@ -21,7 +21,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from soundboard import library
+from soundboard import library, sourceinfo
 from soundboard.i18n import _, ngettext
 from soundboard.library import SoundMeta
 
@@ -112,10 +112,8 @@ def _set_aside() -> bool:
 def _save(items: list[Item]) -> None:
     try:
         folder().mkdir(parents=True, exist_ok=True)
-        tmp = _index().with_suffix(".tmp")
-        tmp.write_text(json.dumps({"items": [asdict(i) for i in items]}, indent=1),
-                       encoding="utf-8")
-        tmp.replace(_index())
+        library.atomic_write_text(
+            _index(), json.dumps({"items": [asdict(i) for i in items]}, indent=1))
     except OSError:
         log.exception("couldn't save %s", _index())
 
@@ -138,18 +136,42 @@ def _move(src: Path, dest_dir: Path) -> Path:
 
 
 def put_sound(meta: SoundMeta, index: int) -> None:
-    """A sound came off the board: keep its files and its pad in the bin. Its decoded
-    cache is just deleted (it's made again from the audio)."""
+    """A sound came off the board: keep its files and its pad in the bin."""
+    put_sounds([(meta, index)])
+
+
+def put_sounds(removed: list[tuple[SoundMeta, int]]) -> int | None:
+    """Sounds came off the board (meta, where it was): keep their files and pads in
+    the bin. All the files move first, then the bin's list is read and written once,
+    so a whole pack is one save, not one per sound. Their decoded caches are just
+    deleted (made again from the audio). Disk work: never on the UI thread. Returns
+    how many sounds the bin now holds, or None if its list was locked."""
+    new = [it for it in (_bin_files(m, i) for m, i in removed) if it is not None]
+    if not new:
+        return None
+    saved = _add(*new)
+    if saved is None:   # unlisted, they could never come back: removed instead, the
+        for it in new:  # audio to the Recycle Bin, as a removal used to
+            _destroy(it)
+        return None
+    return sum(i.kind == SOUND for i in saved)
+
+
+def _bin_files(meta: SoundMeta, index: int) -> Item | None:
+    """Move one sound's audio and picture into the bin: its entry, not listed yet.
+    None if its audio couldn't be moved (it's removed instead)."""
     d = library._with_raw(asdict(meta), meta)   # a newer version's fields too
     try:
         p = Path(meta.file)
-        if p.parent == library.SOUNDS_DIR and p.exists():
-            d["file"] = _move(p, folder()).name
+        if library.owns(p) and p.exists():   # kept in the bin in its library folder
+            sub = p.parent.relative_to(library.SOUNDS_DIR)   # ("YouTube/Song.flac")
+            d["file"] = _move(p, folder() / sub).relative_to(folder()).as_posix()
+            sourceinfo.remove(p)   # only a copy of meta.source: written again on take()
     except OSError:
         log.warning("couldn't move %s to the bin; removing it instead", meta.file,
                     exc_info=True)
         library.delete_file(meta)
-        return
+        return None
     try:
         if meta.image and Path(meta.image).parent == library.THUMBS_DIR \
                 and Path(meta.image).exists():
@@ -157,9 +179,87 @@ def put_sound(meta: SoundMeta, index: int) -> None:
     except OSError:   # the audio is in the bin already: the picture stays where it is
         log.warning("couldn't move %s to the bin", meta.image, exc_info=True)
     library.unlink_cache(meta.id)
-    item = Item(uuid.uuid4().hex[:12], SOUND, meta.name, time.time(), d, index)
-    if not _add(item):   # unlisted, it could never come back: removed instead, the
-        _destroy(item)   # audio to the Recycle Bin, as a removal used to
+    return Item(uuid.uuid4().hex[:12], SOUND, meta.name, time.time(), d, index)
+
+
+def _held() -> Path:
+    return folder() / "removing.json"
+
+
+def _read_held() -> list[dict]:
+    try:
+        raw = json.loads(_held().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        log.warning("couldn't read %s", _held(), exc_info=True)
+        return []
+    held = raw.get("sounds") if isinstance(raw, dict) else None
+    return [e for e in held if isinstance(e, dict)] if isinstance(held, list) else []
+
+
+def _write_held(held: list[dict]) -> None:
+    try:
+        if not held:
+            _held().unlink(missing_ok=True)
+            return
+        folder().mkdir(parents=True, exist_ok=True)
+        library.atomic_write_text(_held(), json.dumps({"sounds": held}, indent=1))
+    except OSError:
+        log.warning("couldn't write %s", _held(), exc_info=True)
+
+
+def hold(entries: list[tuple[SoundMeta, int]]) -> None:
+    """Sounds on the Undo bar: off the board but not in the bin yet. Written down
+    before the settings are saved without them, so a crash or power cut before they
+    reach the bin doesn't lose their pads (finish_held() bins them on the next start).
+    Added to any still on their way to the bin from an earlier removal."""
+    new = [{"index": i, "data": library._with_raw(asdict(m), m)} for m, i in entries]
+    ids = {m.id for m, _i in entries}
+    with _lock:
+        _write_held([e for e in _read_held() if _held_id(e) not in ids] + new)
+
+
+def release(ids: list[str]) -> None:
+    """These held sounds were put back (Undo) or are in the bin now."""
+    gone = set(ids)
+    with _lock:
+        held = _read_held()
+        kept = [e for e in held if _held_id(e) not in gone]
+        if len(kept) != len(held):
+            _write_held(kept)
+
+
+def _held_id(e: dict):
+    d = e.get("data")
+    return d.get("id") if isinstance(d, dict) else None
+
+
+def finish_held(on_board: set[str]) -> int:
+    """At startup: sounds that were on their way to the bin when the app last stopped
+    without closing go in now, with their pads (one save). Ones still on the board (it
+    stopped before the settings were saved) or already in the bin are skipped. How
+    many went in."""
+    with _lock:
+        held = _read_held()
+        if not held:
+            return 0
+        binned = {i.data.get("id") for i in load() if i.kind == SOUND}
+        todo = []
+        for e in held:
+            try:
+                m = meta_of(Item("", SOUND, "", 0, dict(e["data"])))
+                index = int(e.get("index", 0))
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            if m is not None and m.id not in on_board and m.id not in binned:
+                todo.append((m, index))
+        if todo:
+            put_sounds(todo)
+            log.info("put %d sound(s) left on the Undo bar into Recently deleted",
+                     len(todo))
+        _write_held([])
+        return len(todo)
 
 
 def put_app(exe: str, spec: dict, name: str, hidden: bool = False, path: str = "") -> Item:
@@ -170,20 +270,27 @@ def put_app(exe: str, spec: dict, name: str, hidden: bool = False, path: str = "
     if path:
         data["path"] = path
     item = Item(uuid.uuid4().hex[:12], APP, name or exe, time.time(), data)
-    _add(item)
+    # asked on the UI thread: letting go of old sounds sends their audio to the
+    # Recycle Bin, which can take Windows many seconds. The next sound put in the
+    # bin (on a worker) or the next start does it instead
+    _add(item, prune=False)
     return item
 
 
-def _add(item: Item) -> bool:
-    """False if the bin's list is locked: the rest of the bin is kept, unchanged."""
+def _add(*new: Item, prune: bool = True) -> list[Item] | None:
+    """List `new` in the bin (one read, one save): the bin as saved, or None if its
+    list is locked: the rest of the bin is kept, unchanged. `prune`: also let go of
+    what's been in it too long (disk work)."""
     with _lock:
         all_, ok = _read(tries=10)
         if not ok:
-            log.warning("the bin's list is locked: %s isn't listed in it", item.name)
-            return False
-        all_.append(item)
-        _save(_prune(all_))
-        return True
+            log.warning("the bin's list is locked: %s isn't listed in it",
+                        ", ".join(i.name for i in new))
+            return None
+        all_.extend(new)
+        kept = _prune(all_) if prune else all_
+        _save(kept)
+        return kept
 
 
 def _in_bin(name: str) -> Path | None:
@@ -192,7 +299,14 @@ def _in_bin(name: str) -> Path | None:
     if not name:
         return None
     p = Path(name)
+    if ".." in p.parts:   # never a file outside the bin by way of its list
+        return None
     return p if p.is_absolute() else folder() / p
+
+
+def _ours(p: Path) -> bool:
+    """A file the bin keeps itself (in it, or in a library folder's copy in it)."""
+    return p != folder() and p.is_relative_to(folder())
 
 
 def take(item_id: str) -> Item | None:
@@ -208,18 +322,19 @@ def take(item_id: str) -> Item | None:
             f = _in_bin(d.get("file", ""))
             moved = None
             try:
-                if f is not None and f.parent == folder():
+                if f is not None and _ours(f):
                     if not f.exists():
                         log.warning("the bin lost %s", f)
-                        return None
-                    moved = _move(f, library.SOUNDS_DIR)
+                        return None   # back into its library folder
+                    moved = _move(f, library.SOUNDS_DIR / f.parent.relative_to(folder()))
                     d["file"] = str(moved)
+                    sourceinfo.write(moved, sourceinfo.clean(d.get("source")))
                 img = _in_bin(d.get("image", ""))
                 if img is not None and img.parent == folder():
                     d["image"] = str(_move(img, library.THUMBS_DIR)) if img.exists() else ""
             except OSError:
                 log.warning("couldn't bring %s back", item.name, exc_info=True)
-                if moved is not None:   # the audio came back but the picture didn't
+                if moved is not None and f is not None:   # the audio came back, the picture didn't
                     try:
                         shutil.move(str(moved), f)
                     except OSError:   # then the entry follows the audio where it is now
@@ -259,7 +374,8 @@ def adopt(src: Path) -> bool:
                 for k in ("file", "image"):
                     name = it.data.get(k, "")
                     if name and not Path(name).is_absolute() and (src / name).exists():
-                        it.data[k] = _move(src / name, folder()).name
+                        to = folder() / Path(name).parent
+                        it.data[k] = _move(src / name, to).relative_to(folder()).as_posix()
             except OSError:
                 log.warning("couldn't bring %s back into the bin", it.name, exc_info=True)
                 whole = False
@@ -271,7 +387,7 @@ def adopt(src: Path) -> bool:
         all_.sort(key=lambda i: i.when)
         _save(_prune(all_))
     try:   # anything still in src (a file no entry names) mustn't be deleted with it
-        left = [p for p in src.iterdir() if p.name != "deleted.json"]
+        left = [p for p in src.rglob("*") if p.is_file() and p.name != "deleted.json"]
     except OSError:
         return False
     return whole and not left
@@ -287,11 +403,12 @@ def meta_of(item: Item) -> SoundMeta | None:
     except TypeError:
         return None
     m.tags = library.clean_tags(m.tags)
+    m.source = sourceinfo.clean(m.source)
     extra = {k: v for k, v in item.data.items() if k not in fields_}
-    if extra:
-        m._raw_extra = extra
+    if extra:   # not dataclass fields on purpose (library._raw_extra)
+        m._raw_extra = extra   # pyright: ignore[reportAttributeAccessIssue]
     if m.mode not in library.MODES:   # a newer version's mode: played as restart
-        m._raw_kept = {"mode": ("restart", m.mode)}
+        m._raw_kept = {"mode": ("restart", m.mode)}   # pyright: ignore[reportAttributeAccessIssue]
         m.mode = "restart"
     return m
 
@@ -344,7 +461,7 @@ def _destroy(item: Item) -> None:
     f = _in_bin(item.data.get("file", ""))
     img = _in_bin(item.data.get("image", ""))
     try:
-        if f is not None and f.parent == folder() and f.exists() \
+        if f is not None and _ours(f) and f.exists() \
                 and not (library.USE_RECYCLE_BIN and library.recycle(f)):
             f.unlink(missing_ok=True)
         if img is not None and img.parent == folder():

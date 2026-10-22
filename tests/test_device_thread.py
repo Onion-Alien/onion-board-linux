@@ -79,13 +79,43 @@ def test_a_stalled_stream_is_reopened_off_the_ui_thread(monkeypatch, gate):
     assert e.stalls == 1 and len(opened) == 2 and e.mon_stream is opened[-1]
 
 
+def test_a_device_pulled_out_after_a_rescan_is_still_noticed(monkeypatch, gate):
+    opened = []
+    hanging_driver(monkeypatch, gate, opened)
+    gate.set()
+    e = Engine()
+    e.set_mon_device("Headphones")
+    e.close_streams()                               # a re-scan closes them all...
+    e.set_mon_device("Headphones")                  # ...and opens them again
+    e._last_cb["mon"] = time.monotonic() - 10       # then the headset is pulled out
+    e.check_streams()
+    assert e.devices.wait(5)
+    assert e.check_streams() == ["mon"]             # noticed: the status says so
+    assert e.stalls == 1 and len(opened) == 3
+    e.shutdown()                                    # quitting: never reopened again
+    e._last_try["mon"] = 0.0
+    assert e.check_streams() == [] and not e.devices.busy
+
+
+def test_the_app_s_rescans_keep_the_device_watchdog_on(default_window, monkeypatch,  # noqa: F811
+                                                       qapp):
+    w = default_window
+    monkeypatch.setattr(eng, "rescan", lambda: True)
+    w.devctl.refresh_devices()                      # the Re-scan button
+    assert not w.engine._shut
+    done = []
+    w.devctl._when_devices_free(lambda: w.devctl._refresh_off_ui(done.append))   # its own
+    process_events(qapp, lambda: done and not w.engine.devices.busy, timeout=5)
+    assert done and not w.engine._shut
+
+
 def test_a_missing_device_is_retried_off_the_ui_thread(monkeypatch, gate):
     opened = []
     hanging_driver(monkeypatch, gate, opened)
     e = Engine()
     e.names["mic"] = "Microphone (USB Mic)"
     e.tap_name = "CABLE Input"                      # straight into the mic, and the cable
-    e.copy_names = ("Speakers",)                    # Also send to
+    e.copy_names = ("Speakers",)                    # Also play on
     e.errors["mic"] = "device not found"
     assert quick(e.check_streams) == []
     gate.set()
@@ -127,13 +157,13 @@ def test_a_listed_device_is_rescanned_off_the_ui_thread(default_window, monkeypa
     monkeypatch.setitem(e.names, "mic", "Microphone (USB Mic)")
     monkeypatch.setitem(e.errors, "mic", "device not found")
     e.mic_stream = None
-    quick(w._recover_devices)
-    quick(w._recover_devices)                       # the first is still asking Windows
+    quick(w.devctl._recover_devices)
+    quick(w.devctl._recover_devices)                       # the first is still asking Windows
     gate.set()
     process_events(qapp, lambda: scans and not e.devices.busy, timeout=5)
     assert asked == ["input"] and len(scans) == 1
     assert scans[0] is not threading.main_thread()
-    assert w._recover_n == 1
+    assert w.devctl._recover_n == 1
 
 
 def test_a_new_default_output_is_found_by_a_rescan_off_the_ui_thread(
@@ -150,9 +180,81 @@ def test_a_new_default_output_is_found_by_a_rescan_off_the_ui_thread(
 
     monkeypatch.setattr(eng, "rescan", rescan)
     w.cfg.mon_follows_default = True
-    quick(w._on_default_found, "Speakers (Realtek Audio)")
+    quick(w.devctl._on_default_found, "Speakers (Realtek Audio)")
     gate.set()
     process_events(qapp, lambda: w.cfg.mon_device == OUTS[1] and not w.engine.devices.busy,
                    timeout=5)
     assert w.cfg.mon_device == OUTS[1] and w.opened[-1] == OUTS[1]
     assert w.cb_mon.currentData() == OUTS[1]
+
+
+class held_elsewhere:
+    """DEVICES held by another thread (a recovery stuck on a hung driver) until the
+    block ends."""
+    def __enter__(self):
+        self.go, self.held = threading.Event(), threading.Event()
+
+        def hold():
+            with eng.DEVICES:
+                self.held.set()
+                self.go.wait(10)
+        self.t = threading.Thread(target=hold, daemon=True)
+        self.t.start()
+        assert self.held.wait(5)
+        return self
+
+    def __exit__(self, *exc):
+        self.go.set()
+        self.t.join(5)
+
+
+def recording(calls, key):
+    """An engine device method that, like the real ones, opens under DEVICES."""
+    def opener(self, *a):
+        with eng.DEVICES:
+            calls.append((key, *a))
+    return opener
+
+
+def test_latency_and_stream_output_changes_never_wait_on_the_ui_thread(
+        main_window, monkeypatch, qapp):  # noqa: F811
+    """Audio buffering (reopens every stream) and Also play on's stream output were
+    opened on the UI thread: a recovery holding the devices froze the window."""
+    from conftest import devices_done
+    w = main_window
+    devices_done(w)
+    calls = []
+    for name in ("set_mic_device", "set_main_device", "set_tap_device", "set_mon_device",
+                 "set_obs_device", "set_copy_devices"):
+        monkeypatch.setattr(eng.Engine, name, recording(calls, name))
+    with held_elsewhere():
+        quick(w.devctl.set_latency, "high" if w.cfg.latency != "high" else "low")
+        quick(w.routectl.set_obs_device, "Speakers")
+        assert calls == []                       # waiting their turn, off the UI thread
+    devices_done(w)
+    assert [c[0] for c in calls].count("set_obs_device") == 2   # reopened, then picked
+    assert ("set_obs_device", w.routectl._obs_name("Speakers")) in calls
+
+
+def test_default_output_switch_and_reopening_all_never_wait_on_the_ui_thread(
+        main_window, monkeypatch, qapp):  # noqa: F811
+    """Following Windows' default output and reopening every device (the setup guide
+    closing) opened their streams on the UI thread: a recovery holding the devices
+    froze the window."""
+    from conftest import devices_done
+    w = main_window
+    devices_done(w)
+    calls = []
+    for name in ("set_mic_device", "set_main_device", "set_tap_device", "set_mon_device",
+                 "set_obs_device", "set_copy_devices"):
+        monkeypatch.setattr(eng.Engine, name, recording(calls, name))
+    w.cfg.mon_follows_default = True
+    with held_elsewhere():
+        quick(w.devctl._use_default_output, "Speakers")
+        quick(w.devctl._reopen_devices)
+        assert calls == []                       # waiting their turn, off the UI thread
+        assert w.cfg.mon_device == "Speakers"    # the window shows it straight away
+    devices_done(w)
+    assert ("set_mon_device", "Speakers") in calls
+    assert [c[0] for c in calls].count("set_mon_device") == 2   # switched, then all reopened
+    assert "set_mic_device" in [c[0] for c in calls]

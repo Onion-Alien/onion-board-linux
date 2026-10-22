@@ -16,7 +16,39 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--direct-mic"]:
     from soundboard.directmic import cli as direct_mic_cli
     sys.exit(direct_mic_cli(sys.argv[2:]))
 
-from soundboard.app import main  # noqa: E402
+if __name__ == "__main__" and sys.argv[1:2] == ["--ytdl-worker"]:
+    # the app's helper that runs yt-dlp's searches and downloads (soundboard.ytworker)
+    from soundboard.ytworker import child_main
+    sys.exit(child_main())
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--render-worker"]:
+    # the app's helper that renders a slow sound's effects (soundboard.renderworker)
+    from soundboard.renderworker import child_main as render_main
+    sys.exit(render_main())
+
+from soundboard import installmark  # noqa: E402  (os, sys and time only)
+
+# the installer is replacing these files: it opens the app once it's done. First, before
+# anything that a half-copied install could fail to import
+if __name__ == "__main__" and installmark.step_aside(sys.argv[1:]):
+    sys.exit(0)
+
+from soundboard import bootmark  # noqa: E402  (small: no Qt, no sound library)
+
+# no breadcrumb for the one-off commands app.main() runs and exits (one would look like
+# a start that failed: see soundboard/bootmark.py)
+if __name__ == "__main__" and not (set(sys.argv[1:]) & set(bootmark.ONE_OFF)):
+    # a breadcrumb before the heavy import below, so a crash while it loads is counted
+    from soundboard import __version__  # noqa: E402
+    bootmark.start(__version__)
+
+try:
+    from soundboard.app import main  # noqa: E402
+except Exception:
+    # the installer started replacing the files while this loaded (installmark)
+    if __name__ == "__main__" and installmark.installing():
+        sys.exit(0)
+    raise
 
 if __name__ == "__main__":
     main()

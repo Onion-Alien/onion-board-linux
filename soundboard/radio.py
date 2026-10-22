@@ -32,6 +32,7 @@ import logging
 import random
 import re
 import socket
+import tempfile
 import threading
 import sys
 import time
@@ -47,6 +48,7 @@ from PySide6.QtMultimedia import QAudioBufferOutput, QAudioFormat, QMediaMetaDat
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from soundboard import library, net, netlog, quality
+from soundboard.i18n import _
 from soundboard.engine import SR
 
 log = logging.getLogger(__name__)
@@ -55,6 +57,9 @@ log = logging.getLogger(__name__)
 API_BASES = ("https://all.api.radio-browser.info", "https://de1.api.radio-browser.info",
              "https://de2.api.radio-browser.info")
 GLOBE_LIMIT = 3000         # stations fetched for the map (the most listened-to)
+# With no saved list the most listened-to few come first: the directory takes 5-15 s
+# to send all 3000 (~3.8 MB, never compressed), and ~1-2 s for these
+GLOBE_FIRST = 300
 SEARCH_LIMIT = 150
 SEARCH_MAX_CHARS = 80
 CACHE_S = 24 * 3600        # how long the map's station list is reused
@@ -64,6 +69,10 @@ FEATURE = "radio"           # its switch in Settings > Privacy & security (sound
 RETRIES = 3                # a dropped stream is reopened this many times in a row
 CONNECT_S = 20.0           # a station that sends no audio this long after opening is dead
 STALL_S = 8.0              # ...and one that goes quiet this long while playing is reopened
+# A reopen only counts as having worked once the station plays this long without
+# dropping: one that sends a few seconds and dies each time is given up on, not
+# reopened forever while the tab still says it's playing
+STEADY_S = 30.0
 # Over Tor a stream's circuit can break (a relay in it goes away, or Tor restarts) and a
 # new one takes longer to open: more reopens, more time, and no giving up while Tor
 # itself is still connecting (its own wait fails the stream if it never does)
@@ -72,7 +81,7 @@ TOR_CONNECT_S = 60.0
 
 # The map's outlines ship with the app: assets/radio in a source checkout, radio/ in the
 # frozen app (build.ps1 bundles it). Nothing is fetched from a CDN.
-ASSET_DIR = (Path(sys._MEIPASS) / "radio" if hasattr(sys, "_MEIPASS")
+ASSET_DIR = (Path(sys._MEIPASS) / "radio" if hasattr(sys, "_MEIPASS")   # pyright: ignore[reportAttributeAccessIssue]
              else Path(__file__).resolve().parent.parent / "assets" / "radio")
 # Natural Earth country outlines (public domain): the map's land, where its names go
 COUNTRIES = "ne_110m_admin_0_countries.geojson"
@@ -120,7 +129,7 @@ def radio_dir():
     return library.APP_DIR / "radio"
 
 
-def _http(url: str) -> str:
+def _http(url: object) -> str:
     """A station's web address, or "" if it isn't http(s) or points into this PC / the
     home network (the directory is community-edited: a listing must not be able to make
     the app send requests to the user's router or local services)."""
@@ -163,14 +172,20 @@ def _local_ip(ip) -> bool:
 
 def _name_is_local(host: str) -> bool:
     """Does the station's host name lead into this PC / the home network? A name that
-    doesn't resolve isn't refused here: the stream just fails to connect, as it would."""
+    doesn't resolve isn't refused here: the stream just fails to connect, as it would.
+
+    Only an early, readable refusal: FFmpeg looks the name up again when it opens the
+    stream, and a name can answer differently the second time (DNS rebinding). That
+    lookup isn't FFmpeg's own: the stream goes through the relay (http_proxy), which
+    looks the name up once, checks it and connects to the address it checked
+    (net._connect_away)."""
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except (OSError, UnicodeError):
         return False
     for info in infos:
         try:
-            if _local_ip(ipaddress.ip_address(info[4][0].split("%")[0])):
+            if _local_ip(ipaddress.ip_address(str(info[4][0]).split("%")[0])):
                 return True
         except ValueError:
             continue
@@ -300,11 +315,13 @@ class Station:
     @cached_property
     def map_point(self) -> dict:
         """globe_points()'s dict for it (it must have lat and lon). Shared: don't change it."""
+        lat, lon = self.lat, self.lon
+        assert lat is not None and lon is not None
         return {"id": self.uuid, "n": self.name, "c": self.country, "cc": self.cc,
                 "s": self.state, "l": self.language, "t": self.tags[:6], "co": self.codec,
                 "b": self.bitrate, "v": self.votes, "tr": self.trend, "h": self.hls,
-                "ck": self.checked, "ch": self.changed, "la": round(self.lat, 4),
-                "lo": round(self.lon, 4), "k": self.clicks}
+                "ck": self.checked, "ch": self.changed, "la": round(lat, 4),
+                "lo": round(lon, 4), "k": self.clicks}
 
 
 def fold(text: str) -> str:
@@ -386,19 +403,24 @@ _DECODER = json.JSONDecoder()
 _SPACE = re.compile(r"[ \t\n\r]*")
 
 
+def _skip(s: str, i: int) -> int:
+    """The index after the whitespace at s[i] (i when there's none)."""
+    return _SPACE.match(s, i).end()   # pyright: ignore[reportOptionalMemberAccess]  # * always matches
+
+
 def _array(s: str, i: int) -> tuple[list, int]:
     """The JSON array at s[i] (its "["), decoded one element at a time; returns it and
     the index just after its "]"."""
     out = []
-    i = _SPACE.match(s, i + 1).end()
+    i = _skip(s, i + 1)
     if s.startswith("]", i):
         return out, i + 1
     while True:
         v, i = _DECODER.raw_decode(s, i)
         out.append(v)
-        i = _SPACE.match(s, i).end()
+        i = _skip(s, i)
         if s.startswith(",", i):
-            i = _SPACE.match(s, i + 1).end()
+            i = _skip(s, i + 1)
         elif s.startswith("]", i):
             return out, i + 1
         else:
@@ -412,28 +434,28 @@ def loads_gently(raw: bytes | str):
     radio and your mic all stuttered. Here a top-level array (or the arrays in a
     top-level object) is decoded one element at a time."""
     s = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
-    i = _SPACE.match(s).end()
+    i = _skip(s, 0)
     if s.startswith("[", i):
         value, i = _array(s, i)
     elif s.startswith("{", i):
         value = {}
-        i = _SPACE.match(s, i + 1).end()
+        i = _skip(s, i + 1)
         if s.startswith("}", i):
             i += 1
         else:
             while True:
                 key, i = _DECODER.raw_decode(s, i)
-                i = _SPACE.match(s, i).end()
+                i = _skip(s, i)
                 if not isinstance(key, str) or not s.startswith(":", i):
                     raise ValueError(f"expected a key at {i}")
-                i = _SPACE.match(s, i + 1).end()
+                i = _skip(s, i + 1)
                 if s.startswith("[", i):
                     value[key], i = _array(s, i)
                 else:
                     value[key], i = _DECODER.raw_decode(s, i)
-                i = _SPACE.match(s, i).end()
+                i = _skip(s, i)
                 if s.startswith(",", i):
-                    i = _SPACE.match(s, i + 1).end()
+                    i = _skip(s, i + 1)
                 elif s.startswith("}", i):
                     i += 1
                     break
@@ -441,7 +463,7 @@ def loads_gently(raw: bytes | str):
                     raise ValueError(f"expected ',' or '}}' at {i}")
     else:
         value, i = _DECODER.raw_decode(s, i)
-    if _SPACE.match(s, i).end() != len(s):
+    if _skip(s, i) != len(s):
         raise ValueError("extra data after the JSON")
     return value
 
@@ -469,6 +491,28 @@ def parse_stations(raw: bytes | str) -> list[Station]:
 
 # --------------------------------------------------------------------------- directory
 
+def _server_down(status) -> bool:
+    """An HTTP answer saying the directory itself is down or overloaded (not you)."""
+    return isinstance(status, int) and (status >= 500 or status == 429)
+
+
+# What the Radio tab says when something isn't working: plain words, never Qt's or
+# FFmpeg's (those name the whole address and are logged instead). Functions: the
+# language is picked after this module is imported.
+def directory_down() -> str:
+    return _("The radio is down right now. It's not you: the station list's server "
+             "isn't working. Try again in a little while.")
+
+
+def directory_unreachable() -> str:
+    return _("Can't reach the radio station list. Check your internet, or try again in "
+             "a little while.")
+
+
+def station_off_air() -> str:
+    return _("That station isn't on the air right now. Try another one.")
+
+
 def _refused(url: str) -> str:
     """Radio switched off (or Offline mode): `url` listed as blocked in Network
     activity (netlog), as a connection refused before anything was looked up. The
@@ -478,6 +522,10 @@ def _refused(url: str) -> str:
     netlog.blocked(FEATURE, q.host(), q.port(443 if q.scheme() == "https" else 80), why)
     return why
 
+
+# Directory instances can overlap while a Radio tab is replaced. On Windows even
+# a reader holding stations.json open can prevent its atomic replacement.
+_cache_lock = threading.Lock()
 
 _kept: list[tuple[threading.Thread, QObject]] = []   # UI thread only (see _start_for)
 
@@ -502,6 +550,22 @@ def _let_go():
         QTimer.singleShot(100, _let_go)
 
 
+_nam: QNetworkAccessManager | None = None
+
+
+def _the_nam() -> QNetworkAccessManager:
+    """The one network manager every RadioDirectory asks through, made on first use and
+    kept as long as the app. One per directory was made and freed with every Radio
+    tab: switching the tab off and on, making the next one crashed Windows now and
+    then (an access violation in QNetworkAccessManager's constructor, issue #339)."""
+    global _nam
+    if _nam is None:
+        from PySide6.QtCore import QCoreApplication
+        _nam = QNetworkAccessManager(QCoreApplication.instance())
+        net.apply_qt(_nam, FEATURE)   # Settings > Connection and Privacy & security
+    return _nam
+
+
 class RadioDirectory(QObject):
     """Talks to Radio Browser. Every call answers with a signal on the UI thread."""
     globe_ready = Signal(list)          # [Station] with a location, most listened first
@@ -515,10 +579,9 @@ class RadioDirectory(QObject):
         super().__init__(parent)
         self.cache_dir = cache_dir or radio_dir()
         self.bases = list(bases)
-        self.nam = QNetworkAccessManager(self)
-        net.apply_qt(self.nam, FEATURE)   # Settings > Connection and Privacy & security
         self._search_gen = 0
         self._pending: dict[int, list] = {}
+        self._searching = ""   # the text of the newest search
         self._call.connect(self._run_call)
 
     def _run_call(self, f):
@@ -536,10 +599,10 @@ class RadioDirectory(QObject):
                 if not isinstance(e, ValueError):
                     log.warning("radio directory: reading the answer failed", exc_info=True)
                 after = bad
-            try:
-                self._call.emit(after)
-            except RuntimeError:   # the Radio tab was closed meanwhile
-                pass
+            # emitted on the UI thread: the Radio tab switched off during an emit from
+            # here freed this mid-emit (an access violation, issue #339)
+            from soundboard.ui import busy
+            busy.emit(self._call, after)
         _start_for(self, run, "radio-directory")
 
     @property
@@ -557,29 +620,43 @@ class RadioDirectory(QObject):
             QTimer.singleShot(0, lambda: fail(why))
             return None
         req = QNetworkRequest(QUrl(base + path))
-        req.setHeader(QNetworkRequest.UserAgentHeader, USER_AGENT)
+        req.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, USER_AGENT)
         req.setTransferTimeout(TIMEOUT_MS)
-        req.setAttribute(QNetworkRequest.RedirectPolicyAttribute,
-                         QNetworkRequest.NoLessSafeRedirectPolicy)
+        req.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
+                         QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
         started = time.monotonic()
-        reply = self.nam.get(req)
+        reply = _the_nam().get(req)
+        reply.setParent(self)   # this directory going (its tab switched off) aborts it
 
         def finished():
+            # freed later, and freeing it lets go of this function, which holds the
+            # directory: when that was the last hold, the directory went mid-way through
+            # and freed the reply a second time (Qt aborted). So it's the network
+            # manager's to free now, not the directory's.
+            reply.setParent(_the_nam())
             reply.deleteLater()
-            if reply.error() != QNetworkReply.NoError:
-                retry(net.explain(reply.errorString(), started))
+            if reply.error() != QNetworkReply.NetworkError.NoError:
+                status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+                # the relay's own 502 is "couldn't connect", not the directory being down
+                ours = reply.hasRawHeader(net.RELAY_HEADER)
+                retry(f"{reply.errorString()} (HTTP {status}{', relay' if ours else ''})",
+                      net.last_failure(started) or (
+                          directory_down() if _server_down(status) and not ours
+                          else directory_unreachable()))
                 return
-            raw = bytes(reply.readAll())
+            raw = reply.readAll().data()
             # a maintenance page or a captive portal, say, raises in parse
             self._off_thread(lambda: parse(raw), done, lambda: retry(
-                "the directory sent something that isn't station data"))
+                "the directory sent something that isn't station data", directory_down()))
 
-        def retry(err):
+        def retry(err, words):
+            """`err` for the log (Qt's words, with the address); `words` for people."""
             if attempt + 1 < len(self.bases):
                 log.info("radio directory %s failed (%s); trying another mirror", base, err)
                 self._get(path, done, fail, attempt + 1, parse)
             else:
-                fail(err)
+                log.warning("radio directory %s failed (%s), the last mirror", base, err)
+                fail(words)
         reply.finished.connect(finished)
         return reply
 
@@ -604,8 +681,11 @@ class RadioDirectory(QObject):
                      "Radio tab: fetching the station list (saved for a day)")
         # Settings > Data & quality: low data mode asks for a third of the list
         limit = quality.GLOBE_LOW if quality.current.low_data else GLOBE_LIMIT
-        path = ("/json/stations/search?has_geo_info=true&hidebroken=true"
-                f"&order=clickcount&reverse=true&limit={limit}{_kbps_query()}")
+        got: dict = {"full": False, "first": []}   # first: the first few's ids, once shown
+
+        def path(n):
+            return ("/json/stations/search?has_geo_info=true&hidebroken=true"
+                    f"&order=clickcount&reverse=true&limit={n}{_kbps_query()}")
 
         def fresh(raw):   # on a thread
             stations = [s for s in _stations(raw) if s.lat is not None]
@@ -617,24 +697,43 @@ class RadioDirectory(QObject):
             if not stations:
                 fail("the directory sent no stations")
                 return
+            got["full"] = True
             self.globe_stale = ""
+            if got["first"] and [s.uuid for s in stations] == got["first"]:
+                return   # the first few were all there is: nothing new to show
             self.globe_ready.emit(stations)
 
         def fail(msg):
             log.warning("radio directory unavailable: %s", msg)
-            if quiet:   # the old list is up already
+            if quiet or got["first"]:   # the old list (or the first few) is up already
                 self.globe_stale = msg or "no answer"
             elif cached is not None:   # an old list beats none
                 self.globe_stale = msg or "no answer"
                 self.globe_ready.emit(fits(cached[1]))
             else:
                 self.failed.emit("globe", msg)
-        self._get(path, done, fail, parse=fresh)
+        self._get(path(limit), done, fail, parse=fresh)
+        if force or cached is not None or limit <= GLOBE_FIRST:
+            return   # (Refresh: the list showing stays till the full one is in)
+
+        # nothing to show meanwhile (a first start, a reset): the first few, asked for
+        # alongside, fill the list and the map in a second or two instead of Bun
+        # waiting on the whole list. Never saved: the full list replaces them.
+        def first(stations):
+            if stations and not got["full"]:
+                got["first"] = [s.uuid for s in stations]
+                self.globe_ready.emit(stations)
+        self._get(path(GLOBE_FIRST), first, lambda _msg: None,
+                  parse=lambda raw: [s for s in _stations(raw) if s.lat is not None])
 
     def _read_cache(self) -> tuple[float, list[Station]] | None:
         try:
             p = self.cache_path
-            raw = loads_gently(p.read_text(encoding="utf-8"))
+            with _cache_lock:
+                text = p.read_text(encoding="utf-8")
+            raw = loads_gently(text)
+            if not isinstance(raw, dict):
+                return None
             stations = [s for s in map(Station.from_saved, raw.get("stations", [])) if s]
             return (float(raw.get("time", 0)), stations) if stations else None
         except (OSError, ValueError, AttributeError, TypeError):
@@ -643,12 +742,21 @@ class RadioDirectory(QObject):
     def _write_cache(self, stations: list[Station]):
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self.cache_path.with_suffix(".tmp")
             # the same JSON as one json.dumps, made a station at a time (see loads_gently)
             body = ", ".join(json.dumps(s.to_saved()) for s in stations)
-            tmp.write_text(f'{{"time": {json.dumps(time.time())}, "stations": [{body}]}}',
-                           encoding="utf-8")
-            tmp.replace(self.cache_path)
+            with _cache_lock:
+                tmp = None
+                try:
+                    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                                     dir=self.cache_dir, prefix="stations-",
+                                                     suffix=".tmp") as out:
+                        tmp = Path(out.name)
+                        out.write(f'{{"time": {json.dumps(time.time())}, "stations": [{body}]}}')
+                    # Windows requires the source file to be closed before replacing.
+                    tmp.replace(self.cache_path)
+                finally:
+                    if tmp is not None:
+                        tmp.unlink(missing_ok=True)
         except OSError:
             log.warning("can't cache the radio station list", exc_info=True)
 
@@ -674,6 +782,9 @@ class RadioDirectory(QObject):
         """Stations whose name, tags or place (city / region) contain `text`, most
         listened first. A newer search makes an older one's results be dropped."""
         text = search_text(text)
+        if text and text == self._searching and self._search_gen in self._pending:
+            return   # Enter spammed: the same search is still on its way
+        self._searching = text
         self._search_gen += 1
         gen = self._search_gen
         if not text:
@@ -745,13 +856,13 @@ def buffer_to_array(buf) -> np.ndarray:
     if raw is None:
         return np.zeros((0, 2), np.float32)
     kind = fmt.sampleFormat()
-    if kind == QAudioFormat.Float:
+    if kind == QAudioFormat.SampleFormat.Float:
         x = np.frombuffer(raw, np.float32).copy()
-    elif kind == QAudioFormat.Int16:
+    elif kind == QAudioFormat.SampleFormat.Int16:
         x = np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
-    elif kind == QAudioFormat.Int32:
+    elif kind == QAudioFormat.SampleFormat.Int32:
         x = np.frombuffer(raw, np.int32).astype(np.float32) / 2147483648.0
-    elif kind == QAudioFormat.UInt8:
+    elif kind == QAudioFormat.SampleFormat.UInt8:
         x = (np.frombuffer(raw, np.uint8).astype(np.float32) - 128.0) / 128.0
     else:
         return np.zeros((0, 2), np.float32)
@@ -788,11 +899,73 @@ def preload_decoder():
     def load():
         import ctypes
         try:
-            for f in _decoder_files():
-                ctypes.WinDLL(str(f))   # (ctypes lets go of the lock while it loads)
+            files = _decoder_files()
+            # read through first: Windows holds its loader lock for the whole of a DLL
+            # load, so a cold disk (and the virus scan) under it held up every thread
+            # that loaded a DLL or started a thread meanwhile, the window included: a
+            # 14 s freeze as the Radio tab first opened. Read beforehand, they're in
+            # memory and already scanned, and each load takes milliseconds.
+            for f in files:
+                with open(f, "rb") as fh:
+                    while fh.read(1 << 20):
+                        pass
+            # and each one's image made first, outside the loader: a file Windows hasn't
+            # seen yet (just installed) is checked as its image is made, which in
+            # LoadLibrary is under that lock, and the window froze 6 s opening the Apps
+            # tab (starting a thread waits for it). Made here, the load reuses it:
+            # ~50 ms under the lock became ~4 ms.
+            images = [_image_section(f) for f in files]
+            try:
+                for f in files:
+                    ctypes.WinDLL(str(f))   # (ctypes lets go of the lock while it loads)
+            finally:
+                for handles in images:
+                    _close(handles)
         except OSError as e:   # Qt finds them itself later, as before
             log.debug("radio: preloading the decoder failed: %s", e)
     threading.Thread(target=load, daemon=True, name="radio-preload").start()
+
+
+def _kernel32(name: str, restype, *argtypes):
+    """A kernel32 function with its own prototype (the shared ctypes.windll one is left
+    as it is)."""
+    import ctypes
+    return ctypes.WINFUNCTYPE(restype, *argtypes, use_last_error=True)(
+        (name, ctypes.windll.kernel32))
+
+
+def _image_section(path: Path) -> tuple[int, int]:
+    """Make `path`'s executable image (what LoadLibrary maps) without loading it:
+    (file, section) handles, kept until the load has used it. (0, 0) if it can't."""
+    import ctypes
+    from ctypes import wintypes
+    open_file = _kernel32("CreateFileW", wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD,
+                          wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                          wintypes.HANDLE)
+    make_section = _kernel32("CreateFileMappingW", wintypes.HANDLE, wintypes.HANDLE,
+                             ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                             wintypes.DWORD, wintypes.LPCWSTR)
+    GENERIC_READ, GENERIC_EXECUTE = 0x80000000, 0x20000000
+    SHARE_READ, SHARE_DELETE, OPEN_EXISTING = 0x1, 0x4, 3
+    PAGE_READONLY, SEC_IMAGE = 0x02, 0x1000000
+    invalid = ctypes.c_void_p(-1).value
+    fh = open_file(str(path), GENERIC_READ | GENERIC_EXECUTE, SHARE_READ | SHARE_DELETE,
+                   None, OPEN_EXISTING, 0, None)
+    if not fh or fh == invalid:
+        log.debug("radio: couldn't open %s (%d)", path.name, ctypes.get_last_error())
+        return 0, 0
+    section = make_section(fh, None, PAGE_READONLY | SEC_IMAGE, 0, 0, None)
+    if not section:
+        log.debug("radio: no image for %s (%d)", path.name, ctypes.get_last_error())
+    return fh, section or 0
+
+
+def _close(handles: tuple[int, int]):
+    from ctypes import wintypes
+    close = _kernel32("CloseHandle", wintypes.BOOL, wintypes.HANDLE)
+    for h in reversed(handles):
+        if h:
+            close(h)
 
 
 class RadioPlayer(QObject):
@@ -812,6 +985,7 @@ class RadioPlayer(QObject):
         self.station: Station | None = None
         self._player: QMediaPlayer | None = None
         self._out: QAudioBufferOutput | None = None
+        self._halting = False
         self._retries = 0
         self._got_audio = False
         self._reconnecting = False   # a stream that played dropped: reopen until it's back
@@ -819,7 +993,7 @@ class RadioPlayer(QObject):
         self._gen = 0                # bumped by play/stop so a stale reopen does nothing
         self._first_sent = -1        # the generation _first_audio was last sent for
         self._state = "stopped"
-        self._opened = self._last_audio = 0.0
+        self._opened = self._last_audio = self._steady_from = 0.0
         # FFmpeg can sit on a station that never answers (or stops sending) for
         # minutes, so the player keeps its own watch
         self._watch = QTimer(self)
@@ -838,14 +1012,14 @@ class RadioPlayer(QObject):
         fmt = QAudioFormat()
         fmt.setSampleRate(SR)
         fmt.setChannelCount(2)
-        fmt.setSampleFormat(QAudioFormat.Float)
+        fmt.setSampleFormat(QAudioFormat.SampleFormat.Float)
         self._player = QMediaPlayer(self)
         self._out = QAudioBufferOutput(fmt, self)
         # no QAudioOutput: Qt decodes (at real-time pace) but never plays it itself
         self._player.setAudioBufferOutput(self._out)
         # straight on the decoding thread: queued to the window, the chunks waited out
         # every busy moment there and the radio ran dry (it skipped)
-        self._out.audioBufferReceived.connect(self._on_buffer, Qt.DirectConnection)
+        self._out.audioBufferReceived.connect(self._on_buffer, Qt.ConnectionType.DirectConnection)
         self._player.errorOccurred.connect(self._on_error)
         self._player.mediaStatusChanged.connect(self._on_status)
         self._player.metaDataChanged.connect(self._on_meta)
@@ -884,7 +1058,8 @@ class RadioPlayer(QObject):
         except ValueError:   # a name: where it leads is looked up first, off the UI thread
             self._set_state("connecting")
             gen = self._gen
-            _start_for(self, lambda: self._looked_up.emit(gen, _name_is_local(host)),
+            from soundboard.ui import busy   # (emitted on the UI thread, as above)
+            _start_for(self, lambda: busy.emit(self._looked_up, gen, _name_is_local(host)),
                        "radio-lookup")
             return
         self._open()
@@ -899,7 +1074,7 @@ class RadioPlayer(QObject):
                     self.station.url)
         self.station = None
         self._set_state("error")
-        self.error.emit("this station points into your home network, so it isn't played")
+        self.error.emit(_("This station points into your home network, so it isn't played."))
 
     def _open(self):
         self._got_audio = False
@@ -907,10 +1082,11 @@ class RadioPlayer(QObject):
         self._opened = time.monotonic()
         self._watch.start()
         self._set_state("connecting")
-        self._player.stop()
-        self._player.setSource(QUrl())   # the same URL again is ignored: really reopen it
-        self._player.setSource(QUrl(self.station.url))
-        self._player.play()
+        player, station = self._player, self.station
+        assert player is not None and station is not None   # play() made and set them
+        self._halt_player()   # also empties the source: the same URL again would be ignored
+        player.setSource(QUrl(station.url))
+        player.play()
 
     def _on_connection(self):
         """The Connection setting changed: a playing station reconnects the new way at
@@ -922,8 +1098,7 @@ class RadioPlayer(QObject):
             log.info("radio: stopped, it was switched off")
             self.stop()
             self._set_state("error")
-            self.error.emit(net.off_message(FEATURE) if net.offline() else
-                            "Radio was switched off in Settings > Privacy & security.")
+            self.error.emit(net.off_message(FEATURE))
             return
         if net.generation() != self._conn:   # the connection itself changed, not a switch
             self._conn = net.generation()
@@ -941,9 +1116,40 @@ class RadioPlayer(QObject):
         self._gen += 1
         self._watch.stop()
         if self._player is not None:
-            self._player.stop()
-            self._player.setSource(QUrl())
+            self._halt_player()
         self._set_state("stopped")
+
+    def _halt_player(self):
+        """Qt's stop() waits for its decoding thread while this thread holds Python's
+        lock; a buffer that thread is handing to _on_buffer needs that lock too: a
+        deadlock (stopping, and reopening a station that dropped). So _on_buffer is
+        unhooked first and a buffer already on its way gets a moment (the GIL let go)
+        to finish; _halting makes it return."""
+        player = self._player
+        if player is None:
+            return
+        self._halting = True
+        try:
+            self._unhook_buffers()
+            time.sleep(0.005)
+            player.stop()
+            player.setSource(QUrl())
+        finally:
+            self._halting = False
+            if not self._closed:
+                self._hook_buffers()
+
+    def _hook_buffers(self):
+        if self._out is not None:
+            self._out.audioBufferReceived.connect(self._on_buffer,
+                                                  Qt.ConnectionType.DirectConnection)
+
+    def _unhook_buffers(self):
+        if self._out is not None:
+            try:
+                self._out.audioBufferReceived.disconnect(self._on_buffer)
+            except (RuntimeError, TypeError):   # not connected / already gone
+                pass
 
     def _set_state(self, st: str):
         if st != self._state:
@@ -958,7 +1164,7 @@ class RadioPlayer(QObject):
                 self._take_buffer(buf)
 
     def _take_buffer(self, buf):
-        if self.station is None:
+        if self.station is None or self._halting:
             return
         gen = self._gen
         x = buffer_to_array(buf)
@@ -975,9 +1181,8 @@ class RadioPlayer(QObject):
     def _on_first_audio(self, gen: int):
         if gen != self._gen or self.station is None or self._got_audio:
             return
-        self._last_audio = time.monotonic()
+        self._last_audio = self._steady_from = time.monotonic()
         self._got_audio = True
-        self._retries = 0
         self._reconnecting = False
         self._set_state("playing")
 
@@ -996,6 +1201,8 @@ class RadioPlayer(QObject):
             self._retry("the station didn't answer")
         elif self._got_audio and now - self._last_audio > STALL_S * _patience():
             self._retry("the station stopped sending")
+        elif self._got_audio and self._retries and now - self._steady_from > STEADY_S:
+            self._retries = 0   # it's back for good: a later drop gets its reopens again
 
     def _on_error(self, _err, msg: str):
         if self.station is None:
@@ -1006,9 +1213,10 @@ class RadioPlayer(QObject):
     def _on_status(self, st):
         if self.station is None:
             return
-        if st == QMediaPlayer.EndOfMedia:        # the server hung up: live radio never ends
+        # the server hung up: live radio never ends
+        if st == QMediaPlayer.MediaStatus.EndOfMedia:
             self._retry("the station stopped sending")
-        elif st == QMediaPlayer.InvalidMedia:
+        elif st == QMediaPlayer.MediaStatus.InvalidMedia:
             self._retry("the stream can't be played")
 
     def _retry(self, msg: str):
@@ -1025,13 +1233,16 @@ class RadioPlayer(QObject):
             gen = self._gen
             QTimer.singleShot(delay, lambda: self._reopen(gen))
             return
+        url = self.station.url if self.station is not None else ""
         self.station = None
         self._reconnecting = False
         self._watch.stop()
         if self._player is not None:
             self._player.stop()
         self._set_state("error")
-        self.error.emit(net.explain(msg, self._opened))
+        log.warning("radio: gave up on %s (%s)", url, msg)
+        # the proxy's / a switch's reason if that's what failed it, else plain words
+        self.error.emit(net.last_failure(self._opened) or station_off_air())
 
     def _reopen(self, gen: int):
         if gen != self._gen or self.station is None:
@@ -1042,7 +1253,7 @@ class RadioPlayer(QObject):
     def _on_meta(self):
         if self._player is None:
             return
-        title = self._player.metaData().stringValue(QMediaMetaData.Title)
+        title = self._player.metaData().stringValue(QMediaMetaData.Key.Title)
         title = " ".join(str(title or "").split())[:160]
         if title:
             self.now_playing.emit(title)
@@ -1053,14 +1264,9 @@ class RadioPlayer(QObject):
         waited out, so it never calls into a freed player (a crash)."""
         if self._closed:
             return
-        self.stop()
-        if self._out is not None:
-            try:
-                self._out.audioBufferReceived.disconnect(self._on_buffer)
-            except (RuntimeError, TypeError):   # never connected / already gone
-                pass
         with self._buffer_lock:
-            self._closed = True
+            self._closed = True   # stop() leaves the buffers unhooked
+        self.stop()
 
 
 def _tor_ready() -> bool:

@@ -55,13 +55,14 @@ def test_trim_all_silence_is_empty():
 
 # ---------------------------------------------------------------- Config
 
+@pytest.mark.windows   # Windows paths (D:\...)
 def test_config_round_trip(app_dir):
     inside = str(library.SOUNDS_DIR / "x.wav")
     c = Config(sound_vol=1.5, stop_hotkey="ctrl+alt+x", latency="high",
                sounds=[SoundMeta(id="abc", name="Boom", file=inside, hotkey="f5"),
                        SoundMeta(id="def", name="Out", file=r"D:\elsewhere\y.wav")])
     assert c.save()
-    assert not (app_dir / "config.tmp").exists()          # atomic replace cleaned up
+    assert not list(app_dir.glob("*.tmp"))                # atomic replace cleaned up
     d = Config.load()
     assert d.sound_vol == 1.5 and d.stop_hotkey == "ctrl+alt+x" and d.latency == "high"
     assert d.sounds == c.sounds                           # absolute again in memory
@@ -237,8 +238,117 @@ def test_non_finite_numbers_in_a_config_fall_back_to_defaults():
     assert library.fits_type(1.0, 2)
 
 
-def test_live_tabs_are_tinted_green_by_default_even_after_1_6_6():
-    # 1.6.5-1.6.6 saved live_tab_tint=False, their default: it doesn't keep it off
-    assert Config.from_raw({"live_tab_tint": False}).live_tab_green
-    assert Config().live_tab_green
+def test_live_tabs_default_to_a_dot_and_preserve_saved_preferences():
+    assert Config.from_raw({"live_tab_tint": False}).live_tab_green is False
+    assert Config().live_tab_green is False
     assert Config.from_raw({"live_tab_green": False}).live_tab_green is False
+    assert Config.from_raw({"live_tab_green": True}).live_tab_green is True
+
+
+def test_ffmpeg_finding_no_sound_says_so_in_words(tmp_path, monkeypatch):
+    """A link to a page with only a picture on it: ffmpeg's "[out#0/f32le @ 0000…]
+    Output file does not contain any stream" was shown as is."""
+    import io
+    pic = tmp_path / "page.jpg"
+    pic.write_bytes(b"\xff\xd8\xff\xe0 not a sound")
+
+    class Ffmpeg:   # what ffmpeg does with it: no audio out, this on stderr, exit -22
+        def __init__(self, args, stdout=None, stderr=None, **kw):
+            stderr.write(b"[out#0/f32le @ 0000020f82c35040] Output file does not contain "
+                         b"any stream\r\nError opening output file -.\r\nError opening "
+                         b"output files: Invalid argument")
+            self.stdout, self.returncode = io.BytesIO(b""), 4294967274
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(library, "_ffmpeg", lambda: "ffmpeg.exe")
+    monkeypatch.setattr(library.subprocess, "Popen", Ffmpeg)
+    with pytest.raises(RuntimeError) as e:
+        library.decode(str(pic))
+    assert str(e.value) == "this file has no audio in it"
+    assert library._ffmpeg_words("[in#0 @ 01] Invalid data found when processing input") \
+        == "It isn't a sound file that can be read, or it's damaged."
+    assert library._ffmpeg_words("something new") == "something new"
+
+
+def test_settings_named_like_the_windows_own_state_are_ignored():
+    # in config.json they made Config(**known) fail, and a good config was set aside
+    c = Config.from_raw({"read_only": True, "load_note": "hi", "mon_vol": 0.5})
+    assert c.mon_vol == 0.5 and c.read_only is False and c.load_note == ""
+
+
+def test_settings_reach_the_disk_before_they_replace_the_old_file(app_dir, monkeypatch):
+    """Renamed over config.json without a flush, a power cut could leave it empty or
+    full of NULs."""
+    steps, real_fsync, real_replace = [], library.os.fsync, Path.replace
+
+    def fsync(fd):
+        steps.append("fsync")
+        real_fsync(fd)
+
+    def replace(self, target):
+        steps.append(("replace", Path(target).name))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(library.os, "fsync", fsync)
+    monkeypatch.setattr(Path, "replace", replace)
+    library.atomic_write_text(app_dir / "x.json", "{}")
+    assert steps == ["fsync", ("replace", "x.json")]
+    steps.clear()
+    assert Config(sound_vol=0.3).save()
+    assert steps[-2:] == ["fsync", ("replace", "config.json")]
+    assert not list(app_dir.glob("*.tmp"))
+
+
+def test_a_write_that_cant_reach_the_disk_leaves_the_old_file(app_dir, monkeypatch):
+    assert Config(sound_vol=0.3).save()
+
+    def full(fd):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(library.os, "fsync", full)
+    assert not Config(sound_vol=0.9).save()
+    assert json.loads(library.CONFIG_PATH.read_text())["sound_vol"] == 0.3
+    assert not list(app_dir.glob("*.tmp"))
+
+
+def test_a_config_locked_for_a_moment_still_saves(app_dir, monkeypatch):
+    """An antivirus scan holding config.json open made one save fail outright."""
+    real, locked = Path.replace, [2]
+
+    def replace(self, target):
+        if Path(target) == library.CONFIG_PATH and locked[0]:
+            locked[0] -= 1
+            raise PermissionError(32, "being used by another process")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    c = Config(sound_vol=0.42)
+    assert c.save()
+    assert json.loads(library.CONFIG_PATH.read_text())["sound_vol"] == 0.42
+    locked[0] = 99                                        # never lets go: still a failure
+    c.sound_vol = 0.5
+    assert not c.save()
+
+
+def test_lowering_the_sounds_while_you_talk_is_on_once_for_older_settings():
+    """Ducking is on by default: older settings (Off was the default) move to -12 dB
+    once; a depth someone picked stays, and Off chosen after that stays off."""
+    old = library.Config().to_raw()
+    old.pop("duck_on")
+    old["duck_db"] = 0.0
+    assert library.Config.from_raw(old).duck_db == -12.0
+    old.pop("duck_db")   # saved before ducking existed
+    assert library.Config.from_raw(old).duck_db == -12.0
+    old["duck_db"] = -20.0
+    assert library.Config.from_raw(old).duck_db == -20.0
+    off = library.Config.from_raw({**old, "duck_db": 0.0, "duck_on": True})
+    assert off.duck_db == 0.0
+    assert library.Config.from_raw(off.to_raw()).duck_db == 0.0
+    assert library.Config.first_start().duck_db == -12.0

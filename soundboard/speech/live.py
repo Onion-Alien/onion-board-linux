@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -29,10 +30,13 @@ from soundboard.speech.service import ServiceHost
 from soundboard.speech.tts import Speaker
 from soundboard.voicefx import VoiceChain
 
+if TYPE_CHECKING:
+    from soundboard.speech.aivoice import AiVoiceController
+
 log = logging.getLogger(__name__)
 
 TTS_SID = "tts"
-NO_OUTPUT = "No audio device is open — pick one in Setup"
+NO_OUTPUT = "No audio device is open, pick one in Setup"
 MAX_GAIN = 4.0          # the voice volume box goes to 400 %
 
 
@@ -41,10 +45,10 @@ def clean_settings(raw) -> dict:
     of the wrong type dropped, so the panel falls back to its default for it instead
     of failing to open. Numbers are brought into range; unknown keys are kept."""
     out = dict(raw) if isinstance(raw, dict) else {}
-    for k in ("voice", "model", "language", "translate"):
+    for k in ("voice", "model", "language", "spoken", "translate"):
         if k in out and not isinstance(out[k], str):
             del out[k]
-    for k in ("mute_real_voice", "voice_fx"):
+    for k in ("mute_real_voice", "voice_fx", "translate_on"):
         if k in out and not isinstance(out[k], bool):
             del out[k]
     for k, lo, hi in (("rate", -10, 10), ("gain", 0.0, MAX_GAIN)):
@@ -59,11 +63,15 @@ def clean_settings(raw) -> dict:
 
 
 class SpeechController:
-    def __init__(self, engine, chain: VoiceChain, on_event: Callable[[dict], None]):
+    def __init__(self, engine, chain: VoiceChain, on_event: Callable[[dict], None],
+                 tts: VoiceSet | None = None):
         """`on_event(dict)` gets every module event plus {"type": "tts_error"} —
-        from background threads, so the UI must hop to its own thread."""
+        from background threads, so the UI must hop to its own thread. `engine` plays
+        the lines (Engine.play / stop: a stream's livesetup.Lines does too); `tts`: the
+        voices of another controller to share (it keeps them open)."""
         self.engine, self.chain, self.on_event = engine, chain, on_event
-        self.tts = VoiceSet()     # Windows voices + custom ones
+        self._own_tts = tts is None
+        self.tts = VoiceSet() if tts is None else tts     # Windows voices + custom ones
         self.gain = 1.0
         self.speaker = Speaker(self.tts, self._play,
                                lambda m: self.on_event({"type": "tts_error", "text": m}))
@@ -71,7 +79,7 @@ class SpeechController:
         self.mute_real_voice = True
         self.voice_fx = True    # the voice changer's effects go on the computer voice too
         self.live_voice: str | None = None   # voice for live lines (None: the chosen one)
-        self.dub = None         # the AI voice controller saying the lines, or None
+        self.dub: AiVoiceController | None = None   # the AI voice controller saying the lines
         self.fx_always = False  # translating for the voice changer: its effect, always
         self._ready = False     # the module said "ready": an error after that isn't fatal
         self._replace = False   # live voice mutes your real voice
@@ -115,7 +123,7 @@ class SpeechController:
     def live(self) -> bool:
         return self.host is not None
 
-    def start_live(self, module: ModuleInfo, args: list[str] = (),
+    def start_live(self, module: ModuleInfo, args: Sequence[str] = (),
                    replace: bool | None = None):
         """`replace`: mute your real voice (None: the mute_real_voice setting)."""
         self.stop_live()
@@ -189,4 +197,5 @@ class SpeechController:
     def shutdown(self):
         self.stop_live()
         self.speaker.close()
-        self.tts.close()
+        if self._own_tts:
+            self.tts.close()

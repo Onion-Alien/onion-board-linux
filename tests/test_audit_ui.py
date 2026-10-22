@@ -49,11 +49,11 @@ def test_settings_changed_while_the_voice_list_loads_keep_the_saved_voice(speech
 
 def test_a_reload_asked_for_mid_load_runs_after_it(speech, qapp, monkeypatch):
     s = speech
-    assert process_events(qapp, lambda: not s._loading())
-    s._loading_since = time.monotonic()          # a load in flight
-    s._recheck_voices()                          # e.g. a voice server was just added
+    assert process_events(qapp, lambda: not s.installs._loading())
+    s.installs._loading_since = time.monotonic()  # a load in flight
+    s.installs._recheck_voices()                 # e.g. a voice server was just added
     calls = []
-    monkeypatch.setattr(s, "_recheck_voices", lambda: calls.append(1))
+    monkeypatch.setattr(s.installs, "_recheck_voices", lambda: calls.append(1))
     s._fill_voices(["Microsoft Zira Desktop"], "")   # the first load answers
     assert process_events(qapp, lambda: calls)
     s._fill_voices(["Microsoft Zira Desktop"], "")   # and only once
@@ -145,8 +145,11 @@ def test_installing_greys_the_guide_buttons_without_disabling_them(qapp):
     stack.setCurrentIndex(2)
     went = []
     fake = SimpleNamespace(stack=stack, btn_next=QPushButton(), btn_back=QPushButton(),
-                           _proc=object(), PAGES=4, route_ok=lambda: False,
-                           go=went.append, finish=lambda: went.append("finish"))
+                           _proc=object(), PAGES=4, base=0, route_ok=lambda: False,
+                           go=went.append, finish=lambda: went.append("finish"),
+                           _locked=lambda: False, _mic_action=lambda: False,
+                           btn_skip=QPushButton())
+    fake._busy = lambda: setupwizard.SetupWizard._busy(fake)
     setupwizard.SetupWizard._update_next(fake)
     assert fake.btn_next.isEnabled() and busy.is_busy(fake.btn_next)
     assert busy.is_busy(fake.btn_back)
@@ -210,16 +213,23 @@ def test_flat_preset_and_curve_reset_turn_the_eq_off(qapp):
     other = next(n for n in EQ_PRESETS if n != "Flat (off)")
     seen = []
     eq.changed.connect(lambda *a: seen.append(a[1]))
-    eq.cb_preset.setCurrentText(other)
+    eq.cb_preset.setCurrentIndex(eq.cb_preset.findData(other))   # shown without the dash
     assert eq.chk_on.isChecked() and not eq.sliders[0].property("dim")
     eq.cb_preset.setCurrentText("Flat (off)")
     assert not eq.chk_on.isChecked() and seen[-1] is False
     assert eq.sliders[0].property("dim") and eq.cb_target.property("dim")
     eq.chk_on.setChecked(True)                   # on, still flat: double-click resets
     eq.curve.reset.emit()
-    assert not eq.chk_on.isChecked() and eq.cb_preset.currentText() == "Flat (off)"
+    assert not eq.chk_on.isChecked() and eq.cb_preset.currentData() == "Flat (off)"
     eq.deleteLater()
 
 
 def test_dim_has_a_style_rule(qapp):
     assert 'QSlider[dim="true"]' in theme.stylesheet()
+
+
+def test_sounds_search_padding_rule(qapp):
+    sheet = theme.stylesheet()
+    assert "QLineEdit#soundssearch" in sheet
+    assert "padding:0 10px 0 4px;" in sheet
+

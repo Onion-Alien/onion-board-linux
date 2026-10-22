@@ -9,13 +9,14 @@ import html
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QPushButton, QSlider, QVBoxLayout, QWidget)
 
 from soundboard import destination, profiles, voicesdk
 from soundboard.destination import CEILINGS, LOWCUTS, Dest
-from soundboard.ui import fit
-from soundboard.ui.panel import Flow, UndoBar, hint_label
+from soundboard.ui import fit, icons
+from soundboard.ui.panel import (EmptyList, Flow, UndoBar, hint_label, icon_button,
+                                 info_button)
 from soundboard.wheelguard import no_wheel
 from soundboard.i18n import _
 
@@ -44,8 +45,10 @@ DUCK_LABELS = ((_("Off"), 0.0), (_("A little (-6 dB)"), -6.0), (_("Half (-12 dB)
 
 
 def apply_send(cfg, engine):
-    """Push the config's send options (mono, ducking, the mic gate) onto the engine."""
+    """Push the config's send options (mono, ducking, the mic gate, levelling your
+    voice) onto the engine."""
     engine.send_mono = bool(cfg.send_mono)
+    engine.voice_level = bool(cfg.voice_level)
     engine.duck_db = min(0.0, float(cfg.duck_db))
     engine.mic_gate = bool(cfg.mic_gate)
 
@@ -94,22 +97,29 @@ def set_exact(mw, mode_key: str):
 
 
 def _refresh_views(mw):
-    for name in ("mode_combo", "dest_panel"):
+    for name in ("mode_btn", "dest_panel"):
         w = getattr(mw, name, None)
         if w is not None and hasattr(w, "refresh"):
             w.refresh()
 
 
 class ModesHelp(QDialog):
-    """What do these do?: every simple mode in plain words, and what it's doing now."""
+    """What do these do?: every simple mode in plain words, and what it's doing now.
+    A pop-up over the board: a click outside, Escape or Close shuts it."""
 
     def __init__(self, mw, parent=None):
-        super().__init__(parent or mw)
+        super().__init__(parent or mw, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         fit.watch(self)
         self.setWindowTitle(_("Sound modes: what each one does"))
+        self.setProperty("popover", True)   # its edge (theme.py)
         self.setMinimumWidth(520)
         v = QVBoxLayout(self)
+        v.setContentsMargins(18, 16, 18, 14)
         v.setSpacing(10)
+        title = QLabel(_("Sound modes: what each one does"))
+        title.setObjectName("helptitle")
+        title.setWordWrap(True)
+        v.addWidget(title)
         now = QLabel(_("<b>Right now:</b> {explain}", explain=html.escape(
             profiles.explain(_dest_cfg(mw), getattr(mw, "mode_why", "")))))
         now.setWordWrap(True)
@@ -118,66 +128,93 @@ class ModesHelp(QDialog):
             lbl = QLabel(f"<b>{p.name}</b> &nbsp;<i>{html.escape(p.blurb)}</i><br>"
                          f"{html.escape(p.about)}")
             lbl.setWordWrap(True)
-            lbl.setTextFormat(Qt.RichText)
+            lbl.setTextFormat(Qt.TextFormat.RichText)
             v.addWidget(lbl)
         v.addWidget(hint_label(profiles.shared()))
-        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         bb.rejected.connect(self.accept)
         v.addWidget(bb)
 
 
-class ModeCombo(QComboBox):
-    """Who's listening as one small dropdown (the Sounds tab's top bar): the simple
-    modes, the same setting as DestPanel's buttons. Each one's tooltip says what it
-    does."""
+MODE_ICONS = {"game": "gamepad", "voice": "headphones", "clean": "wave",
+              "advanced": "sliders"}
+
+
+class ModeButton(QPushButton):
+    """Who's listening as one icon on the tab rail, beside Live (it was a dropdown on
+    the Sounds tab's top bar, though it shapes what's sent from every tab): the mode
+    in use as its icon; a click lists the simple modes, each one's tip saying what it
+    does, and What do these do?. The same setting as DestPanel's buttons."""
 
     def __init__(self, mw):
         super().__init__()
         self.mw = mw
-        self.setAccessibleName(_("Who's listening"))
-        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.setMinimumContentsLength(10)
-        no_wheel(self)
-        self.currentIndexChanged.connect(self._picked)
+        self.setObjectName("modebtn")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.menu_ = QMenu(self)
+        self.menu_.setToolTipsVisible(True)
+        self.menu_.aboutToShow.connect(self.refresh)   # changed elsewhere meanwhile
+        self.clicked.connect(self._pop)
         sig = getattr(mw, "voice_engine", None)
         if sig is not None:
-            sig.connect(self._on_voice_engine)   # a simple mode picked new shaping
+            sig.connect(lambda _key: self.refresh())   # a simple mode picked new shaping
         self.refresh()
 
+    def currentData(self) -> str:
+        return profiles.current(_dest_cfg(self.mw)).key
+
     def refresh(self):
+        from soundboard.ui import icons, sidebar
         d = _dest_cfg(self.mw)
         p = profiles.current(d)
-        self.blockSignals(True)
-        self.clear()
+        self.menu_.clear()
         for q in profiles.PROFILES:
             label = q.name
             if q is profiles.ADVANCED:
                 label = (_("Advanced: {label}", label=destination.resolve(d).name)
-                         if p is q else _("Advanced…"))
-            self.addItem(label, q.key)
-            self.setItemData(self.count() - 1, mode_tip(q), Qt.ToolTipRole)
-        self.setCurrentIndex(max(0, self.findData(p.key)))
-        self.view().setMinimumWidth(self.view().sizeHintForColumn(0) + 32)   # long names whole
-        self.blockSignals(False)
-        self.setToolTip(
-            _("Who's listening: {explain}<br><br>Hover a mode in the list to see what it does. "
-              "More in Settings → Audio → Who's listening.",
-              explain=html.escape(profiles.explain(d, getattr(self.mw, 'mode_why', '')))))
+                         if p is q else _("Advanced"))
+            # the one in use: its icon in the highlight colour and its name in bold (a
+            # tick doesn't show beside an icon)
+            a = self.menu_.addAction(
+                icons.icon(MODE_ICONS[q.key], "live_text" if q is p else None), label)
+            a.setCheckable(True)
+            a.setChecked(q is p)
+            if q is p:
+                f = a.font()
+                f.setBold(True)
+                a.setFont(f)
+            a.setToolTip(mode_tip(q))
+            a.triggered.connect(lambda _c=False, k=q.key: self.pick(k))
+        self.menu_.addSeparator()
+        self.menu_.addAction(icons.icon("info"), _("What do these do?"),
+                             lambda: ModesHelp(self.mw).exec())
+        icons.set_icon(self, MODE_ICONS[p.key], size=sidebar.ICON, gap=False)
+        name = (_("Advanced: {label}", label=destination.resolve(d).name)
+                if p is profiles.ADVANCED else p.name)
+        who = _("Who's listening")
+        sidebar.put(self, name, f"{who}: {name}", _(
+            "Who's listening: {explain}<br><br>Hover a mode in the list to see what it does. "
+            "More in Settings → Audio → Who's listening.",
+            explain=html.escape(profiles.explain(d, getattr(self.mw, 'mode_why', '')))))
 
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.refresh()   # changed on the Setup tab or in Settings meanwhile
+    def _pop(self):
+        """Beside the button, on the rail's outer side (as + More tabs opens)."""
+        from PySide6.QtCore import QPoint
+        self.menu_.adjustSize()
+        at = self.mapToGlobal(QPoint(0, 0))
+        x = (at.x() - 8 - self.menu_.width() if self.isRightToLeft()
+             else at.x() + self.width() + 8)
+        room = self.screen().availableGeometry()
+        self.menu_.popup(QPoint(max(room.left(), min(x, room.right() + 1 - self.menu_.width())),
+                                max(room.top(), min(at.y() + self.height() - self.menu_.height(),
+                                                    room.bottom() + 1 - self.menu_.height()))))
 
-    def _on_voice_engine(self, _key):
-        self.refresh()
-
-    def _picked(self, i: int):
-        key = self.itemData(i)
+    def pick(self, key: str):
         if key not in profiles.BY_KEY:
             return
         set_simple(self.mw, key)
         if key == profiles.ADVANCED.key:   # its knobs live in Settings
-            QTimer.singleShot(0, lambda: self.mw.open_settings("audio"))
+            QTimer.singleShot(0, lambda: self.mw.setctl.open_settings("audio"))
 
 
 class DestPanel(QWidget):
@@ -198,20 +235,27 @@ class DestPanel(QWidget):
         for p in profiles.PROFILES:
             b = QPushButton(p.name)
             b.setCheckable(True)
+            # each mode's picture (the sidebar's mode button uses the same); white on
+            # the picked one, like its words
+            icons.set_icon(b, MODE_ICONS[p.key], "text", "on_accent", size=16)
             b.setToolTip(mode_tip(p))
             b.setAccessibleName(_("{label} mode", label=p.name))
             b.setAccessibleDescription(p.blurb)
             self.group.addButton(b)
             self.buttons[p.key] = b
             row.addWidget(b)
+        # the explanation behind an ⓘ beside the card's heading (it was a four-word
+        # button on its own line under the modes): the card puts `help_btn` there
+        self.help_btn = info_button(_("What do these do?"))
+        self.help_btn.setAccessibleDescription(
+            _("Every mode in plain words, and what it's doing right now"))
+        self.help_btn.clicked.connect(self.show_help)
         v.addLayout(row)
+        # the card's own gap (12) under the modes: at the rows' 6 the mode's line sat
+        # flush against the buttons
+        v.addSpacing(6)
         self.now = hint_label("")
         v.addWidget(self.now)
-        help_btn = QPushButton(_("What do these do?"))
-        help_btn.setObjectName("small")
-        help_btn.setToolTip(_("Every mode in plain words, and what it's doing right now"))
-        help_btn.clicked.connect(self.show_help)
-        v.addWidget(help_btn, 0, Qt.AlignLeft)
         # a hint that something else is in use: Discord listening while in Game, say,
         # or (Advanced) the game in front ships a voice engine we know
         self.suggest = QWidget()
@@ -224,7 +268,7 @@ class DestPanel(QWidget):
         self.suggest_btn.setToolTip(_("Switch to the mode that suits what's listening"))
         self.suggest_btn.setObjectName("small")
         self.suggest_btn.clicked.connect(self._use_suggestion)
-        sr.addWidget(self.suggest_btn, 0, Qt.AlignLeft)
+        sr.addWidget(self.suggest_btn, 0, Qt.AlignmentFlag.AlignLeft)
         self.suggest.hide()
         v.addWidget(self.suggest)
 
@@ -236,11 +280,12 @@ class DestPanel(QWidget):
         arow = QHBoxLayout()
         self.combo = QComboBox()
         no_wheel(self.combo)
-        arow.addWidget(self.combo, 1)
-        custom = QPushButton(_("Custom modes…"))
+        arow.addWidget(self.combo)
+        custom = QPushButton(_("Custom modes"))
         custom.setToolTip(_("Describe another codec or service by what it does to the sound"))
         custom.clicked.connect(self.edit_custom)
         arow.addWidget(custom)
+        arow.addStretch(1)
         av.addLayout(arow)
         self.desc = hint_label("")
         av.addWidget(self.desc)
@@ -260,27 +305,46 @@ class DestPanel(QWidget):
             _("Every voice chat sends one channel. Onion Board makes it, smarter than Discord or "
               "a game would: wide stereo sounds and phasey bass don't cancel out"))
         v.addWidget(self.chk_mono)
-        duck = QHBoxLayout()
-        duck.addWidget(QLabel(_("While I talk, lower my sounds:")))
+        self.chk_level = QCheckBox(_("Keep my voice at one volume"))
+        self.chk_level.setToolTip(
+            _("Evens out your voice, loud or quiet, so friends don't have to keep turning you "
+              "up and down. Your voice chat's own automatic volume can then stay off: it "
+              "cuts up your sounds."))
+        v.addWidget(self.chk_level)
+        # the label on one line (Settings wraps its labels: it went onto two with room
+        # to spare); in a narrow window the choice goes under it instead
+        duck_row = QWidget()
+        duck = Flow(duck_row, gap=8)
+        duck_lbl = QLabel(_("While I talk, lower my sounds:"))
+        duck_lbl.setProperty("keepline", True)
+        duck.addWidget(duck_lbl)
         self.cb_duck = QComboBox()
         no_wheel(self.cb_duck)
         for label, db in DUCK_LABELS:
             self.cb_duck.addItem(label, db)
         self.cb_duck.setToolTip(_("Turns your sounds down while the mic hears you, so your voice "
                                   "isn't buried under a song"))
-        duck.addWidget(self.cb_duck, 1)
-        v.addLayout(duck)
+        duck.addWidget(self.cb_duck)
+        v.addWidget(duck_row)
         self.chk_gate = QCheckBox(_("Mute my mic while a sound plays"))
         self.chk_gate.setToolTip(_("Others hear only the sound, clean, and your mic comes back "
                                    "the moment it ends. Handy with a noisy room or keyboard."))
         v.addWidget(self.chk_gate)
+        self.chk_discord = QCheckBox(_("Put Discord back for talking on close"))
+        self.chk_discord.setToolTip(
+            _("Discord's noise suppression, echo cancellation and automatic volume go back "
+              "on the way you had them, so your plain voice sounds right without Onion "
+              "Board. If Discord is still open, it's done the moment you close it."))
+        v.addWidget(self.chk_discord)
         self.refresh()
         self.group.buttonClicked.connect(self._simple_clicked)
         self.combo.currentIndexChanged.connect(self._picked)
         self.chk_auto.toggled.connect(self._auto_changed)
         self.chk_mono.toggled.connect(self._send_changed)
+        self.chk_level.toggled.connect(self._send_changed)
         self.cb_duck.currentIndexChanged.connect(self._send_changed)
         self.chk_gate.toggled.connect(self._send_changed)
+        self.chk_discord.toggled.connect(self._send_changed)
 
     def _cfg(self) -> dict:
         return _dest_cfg(self.mw)
@@ -297,14 +361,18 @@ class DestPanel(QWidget):
         self.combo.setCurrentIndex(max(0, self.combo.findData(current)))
         self.combo.blockSignals(False)
         c = self.mw.cfg
-        for w in (self.chk_mono, self.cb_duck, self.chk_gate, self.chk_auto):
+        for w in (self.chk_mono, self.chk_level, self.cb_duck, self.chk_gate, self.chk_discord,
+                  self.chk_auto):
             w.blockSignals(True)
         self.chk_auto.setChecked(bool(cfg.get("auto")))
         self.chk_gate.setChecked(bool(c.mic_gate))
         self.chk_mono.setChecked(bool(c.send_mono))
+        self.chk_level.setChecked(bool(c.voice_level))
+        self.chk_discord.setChecked(bool(c.discord_restore))
         i = min(range(len(DUCK_LABELS)), key=lambda k: abs(DUCK_LABELS[k][1] - c.duck_db))
         self.cb_duck.setCurrentIndex(i)
-        for w in (self.chk_mono, self.cb_duck, self.chk_gate, self.chk_auto):
+        for w in (self.chk_mono, self.chk_level, self.cb_duck, self.chk_gate, self.chk_discord,
+                  self.chk_auto):
             w.blockSignals(False)
         self._show()
 
@@ -319,9 +387,9 @@ class DestPanel(QWidget):
         self.advanced.setVisible(p is profiles.ADVANCED)
         self.desc.setText(describe(destination.resolve(cfg)))
         self._show_suggestion()
-        combo = getattr(self.mw, "mode_combo", None)   # the Sounds tab's dropdown
-        if combo is not None:
-            combo.refresh()
+        btn = getattr(self.mw, "mode_btn", None)   # the tab rail's
+        if btn is not None:
+            btn.refresh()
 
     def show_help(self):
         dlg = ModesHelp(self.mw, self)
@@ -357,7 +425,7 @@ class DestPanel(QWidget):
         self._cfg()["simple"] = profiles.ADVANCED.key   # it's Advanced's switch
         self.mw._save_later()
         if on:
-            self.mw._auto_dest()
+            self.mw.appsetctl._auto_dest()
             self.refresh()
 
     def _show_suggestion(self):
@@ -370,7 +438,7 @@ class DestPanel(QWidget):
             self.suggest_text.setText(
                 _("{why}: <b>{label}</b> suits it.",
                   why=why, label=destination.BUILTIN_BY_KEY[key].name))
-        elif simple:
+        elif simple and hint is not None:   # (given together)
             self.suggest_text.setText(
                 _("{why}: <b>{label}</b> mode suits it.",
                   why=html.escape(hint.why), label=profiles.BY_KEY[simple].name))
@@ -402,6 +470,8 @@ class DestPanel(QWidget):
         c.send_mono = self.chk_mono.isChecked()
         c.duck_db = float(self.cb_duck.currentData())
         c.mic_gate = self.chk_gate.isChecked()
+        c.voice_level = self.chk_level.isChecked()
+        c.discord_restore = self.chk_discord.isChecked()
         apply_send(c, self.mw.engine)
         self.mw._save_later()
 
@@ -431,39 +501,57 @@ class CustomDestDialog(QDialog):
         self._loading = False
 
         lay = QVBoxLayout(self)
-        lay.addWidget(hint_label(
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.setSpacing(12)
+        about = info_button(
             _("A mode describes what the listener's voice codec does to your sounds, so the app "
               "can pre-shape them: which frequencies it cuts, how much sub-bass to turn into "
               "harmonics that survive, how much to even out the level, and whether it's mono. "
               "The built-in modes were measured; to measure another service, run "
-              "scripts/codec_bench.py from the source tree.")))
+              "scripts/codec_bench.py from the source tree."))
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        title = QLabel(_("Custom destination modes"))
+        title.setObjectName("helptitle")   # the dialog Title role (DESIGN.md)
+        head.addWidget(title)
+        head.addWidget(about, 0, Qt.AlignmentFlag.AlignVCenter)
+        head.addStretch(1)
+        lay.addLayout(head)
+        lay.addWidget(hint_label(_("Your own sound modes, for a voice chat the built-in ones "
+                                   "don't cover.")))
         body = QHBoxLayout()
+        body.setSpacing(14)
         left = QVBoxLayout()
-        self.list = QListWidget()
+        left.setSpacing(8)
+        self.list = EmptyList(_("No custom modes yet. Fill in the form to make one."), "sliders")
+        self.list.setMinimumWidth(200)
         self.list.currentRowChanged.connect(self._select)
         left.addWidget(self.list, 1)
-        self.empty = hint_label(_("No custom modes yet. Fill in the form to make one, or click "
-                                  "Add / Copy built-in…."))
-        left.addWidget(self.empty)
         btns = QHBoxLayout()
+        btns.setSpacing(8)
         self.b_add = QPushButton(_("Add"))
+        icons.set_icon(self.b_add, "plus")
         self.b_add.clicked.connect(self.add)
-        self.b_copy = QPushButton(_("Copy built-in…"))
+        self.b_copy = QPushButton(_("Copy built-in"))
+        icons.set_icon(self.b_copy, "copy")
         self.b_copy.setToolTip(_("Start from one of the measured modes"))
         self.b_copy.clicked.connect(self.copy_builtin)
-        self.b_del = QPushButton(_("Remove"))
+        self.b_del = icon_button("trash", _("Remove"))
         self.b_del.clicked.connect(self.remove)
         for b in (self.b_add, self.b_copy, self.b_del):
-            b.setObjectName("small")
             btns.addWidget(b)
+        btns.addStretch(1)
         left.addLayout(btns)
         self.undo_bar = UndoBar(_("Put the mode back, as it was"))
         left.addWidget(self.undo_bar)
         body.addLayout(left, 1)
 
-        self.form_box = QWidget()
+        self.form_box = QFrame()
+        self.form_box.setObjectName("card")
         form = QFormLayout(self.form_box)
-        form.setLabelAlignment(Qt.AlignRight)
+        form.setContentsMargins(14, 12, 14, 14)
+        form.setVerticalSpacing(10)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         self.name = QLineEdit()
         self.name.setMaxLength(40)
         self.name.textEdited.connect(self._edited)
@@ -491,14 +579,14 @@ class CustomDestDialog(QDialog):
         form.addRow("", self.mono)
         self.note = QLineEdit()
         self.note.setMaxLength(200)
-        self.note.setPlaceholderText(_("e.g. Mumble at 72 kbps, TeamSpeak…"))
+        self.note.setPlaceholderText(_("e.g. Mumble at 72 kbps, TeamSpeak"))
         self.note.textEdited.connect(self._edited)
         form.addRow(_("Notes"), self.note)
         no_wheel(self.ceiling, self.lowcut, self.bass, self.comp)
         body.addWidget(self.form_box, 2)
         lay.addLayout(body, 1)
 
-        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         bb.rejected.connect(self.accept)
         bb.accepted.connect(self.accept)
         lay.addWidget(bb)
@@ -509,12 +597,12 @@ class CustomDestDialog(QDialog):
         w = QWidget()
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
-        s = QSlider(Qt.Horizontal)
+        s = QSlider(Qt.Orientation.Horizontal)
         s.setRange(0, 100)
         s.setToolTip(tip)
         lbl = QLabel("0%")
         lbl.setFixedWidth(40)
-        lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         s.valueChanged.connect(lambda v: lbl.setText(f"{v}%"))
         s.valueChanged.connect(self._edited)
         h.addWidget(s, 1)
@@ -537,7 +625,6 @@ class CustomDestDialog(QDialog):
         # (a disabled form looked the same and just ignored clicks and typing).
         ok = 0 <= row < len(self.items)
         self.b_del.setEnabled(ok)
-        self.empty.setVisible(not self.items)
         d = Dest.from_dict(self.items[row]) if ok else Dest("", "", 0, 0.5, 0.4, True)
         self._loading = True
         self.name.setText(d.label)
@@ -595,7 +682,7 @@ class CustomDestDialog(QDialog):
         self._commit()
         name = gone.get("label") or _("mode")
         self.undo_bar.show_for(
-            _("Removed “{name}” — Who's listening is Off now", name=name) if was_on
+            _("Removed “{name}”: Who's listening is Off now", name=name) if was_on
             else _("Removed “{name}”", name=name),
             lambda: self._put_back(row, gone, was_on))
 
@@ -622,7 +709,6 @@ class CustomDestDialog(QDialog):
             self.list.setCurrentRow(row)
             self.list.blockSignals(False)
             self.b_del.setEnabled(True)
-            self.empty.setVisible(False)
         raw = self.items[row]
         raw.update(label=self.name.text().strip() or _("My mode {n}", n=row + 1),
                    ceiling=int(self.ceiling.currentData() or 0),

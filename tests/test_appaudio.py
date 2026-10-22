@@ -17,6 +17,7 @@ WIN = sys.platform == "win32"
 SR = appaudio.SR
 
 
+@pytest.mark.windows   # Windows' struct layouts
 def test_guid_bytes_keep_zero_bytes():
     # IUnknown's last 8 bytes start with C0 00 ...: a c_char array would stop at the 0
     assert bytes(appaudio.IID_IUnknown).hex() == "0000000000000000c000000000000046"
@@ -25,6 +26,7 @@ def test_guid_bytes_keep_zero_bytes():
     assert not (appaudio.IID_IUnknown == appaudio.IID_IAudioClient)
 
 
+@pytest.mark.windows   # Windows' struct layouts
 def test_struct_sizes_match_the_windows_layouts():
     from ctypes import sizeof
     assert sizeof(GUID) == 16
@@ -55,6 +57,19 @@ def test_to_stereo_f32_handles_widths_and_channel_counts():
 def test_app_display_name():
     assert App(1, "spotify.exe").name == "Spotify"
     assert App(7, "").name == "pid 7"
+    assert App(2, "vlc.exe", description="VLC media player").name == "VLC media player"
+
+
+@pytest.mark.windows   # version info is read from the .exe itself
+def test_file_description_is_the_programs_own_name_and_is_cached(monkeypatch):
+    assert appaudio.file_description(sys.executable) == "Python"
+    notepad = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "notepad.exe")
+    assert appaudio.file_description(notepad) == "Notepad"   # never 'Notepad.exe'
+    assert appaudio.file_description(r"C:\no\such.exe") == ""
+    assert appaudio.file_description("") == ""
+    monkeypatch.setattr(appaudio, "_version", None)
+    monkeypatch.setattr(appaudio.ctypes, "WinDLL", lambda *a, **k: 1 / 0)   # no file read
+    assert appaudio.file_description(sys.executable) == "Python"
 
 
 def test_supported_reports_windows_and_build():
@@ -300,6 +315,34 @@ def test_a_quiet_program_is_handed_over_as_silence():
     assert not any(x.any() for x in got)
 
 
+@pytest.mark.skipif(not WIN, reason="Windows events")
+def test_silence_after_a_long_stall_is_capped(monkeypatch):
+    """After a PC sleep or a long stall, the silence for the whole gap went over in one
+    block: minutes of audio in one allocation (~23 MB a minute), enough to fail."""
+    class NoPackets:
+        def call(self, i, types, *args, what=""):
+            if i == 5:                                 # GetNextPacketSize: nothing
+                args[0]._obj.value = 0
+
+    class Clock:   # the loop starts at 0 (two reads), then wakes up 10 minutes later
+        reads = iter([0.0, 0.0])
+
+        @classmethod
+        def monotonic(cls):
+            return next(cls.reads, 600.0)
+    monkeypatch.setattr(appaudio, "time", Clock)
+    monkeypatch.setattr(appaudio, "is_running", lambda pid, started=None: True)
+    got = []
+    cap = appaudio.AppCapture(os.getpid(), lambda x: (got.append(x), cap._stop.set()),
+                              name="asleep")
+    evt = appaudio._k32.CreateEventW(None, False, False, None)
+    try:
+        cap._loop(NoPackets(), appaudio._format("f32"), True, evt)
+    finally:
+        appaudio._k32.CloseHandle(evt)
+    assert len(got) == 1 and 0 < len(got[0]) <= 0.2 * SR   # the cushion, not 10 minutes
+
+
 def test_stop_without_waiting_returns_at_once_and_feeds_nothing_more(monkeypatch):
     """Windows can take seconds to open a capture, deaf to the stop flag meanwhile:
     stop(wait=False) mustn't wait for that (it froze the window), and the old thread
@@ -328,6 +371,7 @@ def test_stop_without_waiting_returns_at_once_and_feeds_nothing_more(monkeypatch
     assert not cap._thread.is_alive() and got == [] and cap.frames == 0
 
 
+@pytest.mark.windows   # Windows processes
 def test_capture_of_a_missing_process_fails_politely():
     got = []
     cap = appaudio.AppCapture(4_000_000_000 - 1, got.append, name="nobody")

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QPush
                                QVBoxLayout)
 
 from soundboard import chatcheck, directmic, discordcfg, theme
+from soundboard.pollthread import PollThread
 from soundboard.ui import busy, fit, icons
 from soundboard.ui.bunnywidget import BunnyWidget
 from soundboard.ui.crashdialog import free_dialog
@@ -27,6 +28,9 @@ from soundboard import errors
 from soundboard.i18n import _
 
 log = logging.getLogger(__name__)
+# Discord's settings, re-read every 2 s while the guide shows: one kept thread for every
+# guide (a new thread each time made the window wait in Thread.start, pollthread.py)
+_READ_POLL = PollThread("discord-guide-read")
 
 DISCORD_EXES = ("discord.exe", "discordptb.exe", "discordcanary.exe", "discorddevelopment.exe")
 DISCORD_VOICE_URL = "discord://-/settings/voice"
@@ -46,7 +50,7 @@ def _warn() -> str:
 def _label(text: str, css: str = "font-size:11pt;") -> QLabel:
     lbl = QLabel(text)
     lbl.setWordWrap(True)
-    lbl.setTextFormat(Qt.RichText)
+    lbl.setTextFormat(Qt.TextFormat.RichText)
     lbl.setStyleSheet(css)
     return lbl
 
@@ -60,6 +64,13 @@ def _steps(*items: str) -> str:
 def _header(title: str, body: QLabel, bun: BunnyWidget) -> QHBoxLayout:
     from soundboard.ui.setupwizard import _header as header
     return header(title, body, bun)
+
+
+def _bun(prop: str) -> BunnyWidget:
+    """Bun beside a guide's intro, the setup guide's size: no taller than the words,
+    so the steps start right under them."""
+    from soundboard.ui.setupwizard import BUN_H, BUN_PAD
+    return BunnyWidget(prop, height=BUN_H, pad=BUN_PAD)
 
 
 # --------------------------------------------------------------------------- the check
@@ -82,6 +93,12 @@ def on_mic(mw) -> bool:
     """Straight into my mic, and it's on the mic: voice apps keep the mic they have."""
     cfg = mw.cfg
     return cfg.route == "mic" and directmic.works(directmic.status(cfg.mic_device))
+
+
+def raw_skips(mw) -> bool:
+    """On the mic, and an app opening it raw (Discord's Studio or Bypass) skips Onion
+    Board: an older copy in the stream effect. In the endpoint effect raw gets it too."""
+    return on_mic(mw) and not directmic.endpoint_wide()
 
 
 # each discordcfg problem: what it does and what to switch, in one sentence. Straight
@@ -128,7 +145,7 @@ def settings_html(found: list, kept: bool) -> str:
     ok, warn = _ok(), _warn()
     s = found[0]   # the client changed most recently
     name = html.escape(s.client)
-    probs = s.problems(kept)
+    probs = s.problems(kept and not directmic.endpoint_wide())
     if not probs:
         return _("<b style='color:{colour}'>✓ {name}'s settings are right for your "
                  "sounds.</b>", colour=ok, name=name)
@@ -249,10 +266,7 @@ class ChatCheck(QObject):
         self._emit(self._found, app, chatcheck.test_signal() if app is not None else None, run)
 
     def _emit(self, signal, *args):
-        try:
-            signal.emit(*args)
-        except RuntimeError:   # the dialog closed meanwhile
-            pass
+        busy.emit(signal, *args)   # (on the UI thread: the dialog may close meanwhile)
 
     def _on_found(self, app, sig, run: int):
         if run != self._run or not self.running:
@@ -359,7 +373,7 @@ class DiscordGuide(QDialog):
         super().__init__(parent)
         fit.watch(self)
         self.mw, self.vm, self.kept = mw, vm, kept
-        self.setWindowTitle(_("Discord — make your sounds come through clean"))
+        self.setWindowTitle(_("Discord: make your sounds come through clean"))
         self.setMinimumWidth(640)
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 20, 24, 18)
@@ -368,7 +382,7 @@ class DiscordGuide(QDialog):
             "Discord cleans up your mic for <b>talking</b>. Left on, that cleanup treats "
             "music and sound effects as background noise and chops them up, so your "
             "sounds reach your friends muffled and cut off. Two minutes, once:")),
-            BunnyWidget("headphones")))
+            _bun("headphones")))
         mic = f"<b style='color:{_ok()}'>{html.escape(vm)}</b>"
         v.addWidget(_label(_steps(
             _("In Discord, click the ⚙ gear next to your name (<b>User Settings</b>) → "
@@ -408,12 +422,12 @@ class DiscordGuide(QDialog):
         self._watch.timeout.connect(self._read_settings)
         self._watch.start()
         self._read_settings()
-        self.result = _label("", "font-size:10.5pt;")
-        self.result.setObjectName("resultbox")
-        self.result.hide()
-        v.addWidget(self.result)
+        self.result_box = _label("", "font-size:10.5pt;")
+        self.result_box.setObjectName("resultbox")
+        self.result_box.hide()
+        v.addWidget(self.result_box)
         row = QHBoxLayout()
-        copy = QPushButton(_("Copy the mic name"))
+        copy = QPushButton(_("Copy the mic name"), self)   # parent: see test_no_flash_windows
         icons.set_icon(copy, "copy")
         copy.clicked.connect(lambda: (QApplication.clipboard().setText(vm),
                                       busy.flash(copy, _("✓  Copied"))))
@@ -423,11 +437,11 @@ class DiscordGuide(QDialog):
         opn.setToolTip(_("Opens Discord's Voice & Video settings"))
         opn.clicked.connect(lambda: busy.open_url(
             DISCORD_VOICE_URL, opn, self, opened=_("✓ Opened Discord"),
-            failed=_("Couldn't open Discord — is it installed? Open it yourself: ⚙ User "
+            failed=_("Couldn't open Discord: is it installed? Open it yourself: ⚙ User "
                      "Settings → Voice & Video. The link was")))
         row.addWidget(opn)
-        ptt = QPushButton(_("Auto push-to-talk…"))
-        ptt.clicked.connect(lambda: mw.open_settings("hotkeys"))
+        ptt = QPushButton(_("Auto push-to-talk"))
+        ptt.clicked.connect(lambda: mw.setctl.open_settings("hotkeys"))
         row.addWidget(ptt)
         row.addStretch(1)
         self.btn_check = QPushButton(_("Check Discord"))
@@ -448,8 +462,8 @@ class DiscordGuide(QDialog):
         if self._reading:
             return
         self._reading = True
-        threading.Thread(target=self._read_worker, args=(self._sig,), daemon=True,
-                         name="discord-guide-read").start()
+        last = self._sig
+        _READ_POLL.run(lambda: self._read_worker(last))
 
     def _read_worker(self, last):
         try:
@@ -458,10 +472,7 @@ class DiscordGuide(QDialog):
         except Exception:  # noqa: BLE001 - never leave _reading stuck
             log.debug("reading Discord's settings failed", exc_info=True)
             sig, found = last, None
-        try:
-            self._settings_read.emit(sig, found)
-        except RuntimeError:   # the guide closed meanwhile
-            pass
+        busy.emit(self._settings_read, sig, found)
 
     def _settings_in(self, sig, found):
         self._reading = False
@@ -481,8 +492,8 @@ class DiscordGuide(QDialog):
             return
         busy.set_busy(self.btn_check, True)   # not setEnabled: that moves the focus away
         self.btn_check.setText(_("Checking…"))
-        self.result.setText(_("Starting…"))
-        self.result.show()
+        self.result_box.setText(_("Starting…"))
+        self.result_box.show()
         QTimer.singleShot(0, self, self._start_check)   # paint "Starting…" first
 
     def _start_check(self):
@@ -494,14 +505,14 @@ class DiscordGuide(QDialog):
                                                      error=errors.plain(e))})
 
     def _progress(self, text: str):
-        self.result.setText(_("{text} (about {n} seconds; stay quiet for a moment)",
+        self.result_box.setText(_("{text} (about {n} seconds; stay quiet for a moment)",
                               text=text, n=round(chatcheck.LENGTH_S + TAIL_S)))
 
     def _checked(self, res: dict):
         busy.set_busy(self.btn_check, False)
         self.btn_check.setText(_("Check again"))
-        self.result.setText(result_html(res, self.vm, self.kept))
-        self.result.show()
+        self.result_box.setText(result_html(res, self.vm, self.kept))
+        self.result_box.show()
 
     def done(self, r):   # noqa: A003 - QDialog.done
         self._check.cancel()
@@ -515,7 +526,7 @@ class GameGuide(QDialog):
     def __init__(self, parent, mw, vm: str, kept: bool = False):
         super().__init__(parent)
         fit.watch(self)
-        self.setWindowTitle(_("Game voice chat — make your sounds come through clean"))
+        self.setWindowTitle(_("Game voice chat: make your sounds come through clean"))
         self.setMinimumWidth(600)
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 20, 24, 18)
@@ -523,7 +534,7 @@ class GameGuide(QDialog):
         v.addLayout(_header(_("Game voice chat"), _label(_(
             "Games squeeze voice chat harder than Discord, and many clean up the mic the "
             "same way. In the game's <b>Audio</b> or <b>Voice chat</b> settings:")),
-            BunnyWidget("headphones")))
+            _bun("headphones")))
         mic = f"<b style='color:{_ok()}'>{html.escape(vm)}</b>"
         v.addWidget(_label(_steps(
             _("<b>Microphone / Input device</b>: keep your normal mic ({mic}). Your sounds "
@@ -545,14 +556,14 @@ class GameGuide(QDialog):
               "(Fortnite) or <b>Low bandwidth</b> (older and console titles), choose "
               "<b>Advanced</b> and pick it."))))
         row = QHBoxLayout()
-        copy = QPushButton(_("Copy the mic name"))
+        copy = QPushButton(_("Copy the mic name"), self)   # parent: see test_no_flash_windows
         icons.set_icon(copy, "copy")
         copy.clicked.connect(lambda: (QApplication.clipboard().setText(vm),
                                       busy.flash(copy, _("✓  Copied"))))
         copy.setVisible(not kept)   # straight into the mic: nothing to pick
         row.addWidget(copy)
-        ptt = QPushButton(_("Auto push-to-talk…"))
-        ptt.clicked.connect(lambda: mw.open_settings("hotkeys"))
+        ptt = QPushButton(_("Auto push-to-talk"))
+        ptt.clicked.connect(lambda: mw.setctl.open_settings("hotkeys"))
         row.addWidget(ptt)
         row.addStretch(1)
         done = QPushButton(_("Done"))
@@ -569,7 +580,7 @@ class MeetingGuide(QDialog):
     def __init__(self, parent, mw, vm: str, kept: bool = False):
         super().__init__(parent)
         fit.watch(self)
-        self.setWindowTitle(_("Zoom, Teams and browser calls — make your sounds come through "
+        self.setWindowTitle(_("Zoom, Teams and browser calls: make your sounds come through "
                               "clean"))
         self.setMinimumWidth(600)
         v = QVBoxLayout(self)
@@ -581,7 +592,7 @@ class MeetingGuide(QDialog):
               "down:") if kept else
             _("Meeting apps clean up the mic for speech and treat music as background "
               "noise. Pick the mic below and turn that cleanup down:")),
-            BunnyWidget("headphones")))
+            _bun("headphones")))
         mic = f"<b style='color:{_ok()}'>{html.escape(vm)}</b>"
         v.addWidget(_label(_steps(
             _("<b>Zoom</b>: Settings → Audio → Microphone: {mic}. Untick <b>Automatically "
@@ -597,7 +608,7 @@ class MeetingGuide(QDialog):
             _("On the Setup tab, set <b>Who's listening</b> to <b>Voice chat</b>. It picks "
               "the browser shaping by itself once the call is listening."))))
         row = QHBoxLayout()
-        copy = QPushButton(_("Copy the mic name"))
+        copy = QPushButton(_("Copy the mic name"), self)   # parent: see test_no_flash_windows
         icons.set_icon(copy, "copy")
         copy.clicked.connect(lambda: (QApplication.clipboard().setText(vm),
                                       busy.flash(copy, _("✓  Copied"))))

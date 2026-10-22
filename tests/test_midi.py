@@ -238,3 +238,20 @@ def test_a_slow_device_list_doesnt_block_the_ui(qapp):
     gate.set()
     assert process_events(qapp, lambda: w.opened, 5)
     m.capture(False)
+
+
+def test_the_hotkey_dialog_takes_bare_f12(qapp):
+    """F12 alone is a usual soundboard key: Windows won't register it, so winkeys
+    watches it instead, and the picker takes it like any other key."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+    hk = winkeys.Hotkeys(midi.MidiIn(FakeWinMM([])))
+    try:
+        d = HotkeyDialog(hk, pads=False)
+        d.show()
+        QApplication.sendEvent(d, QKeyEvent(QEvent.KeyPress, Qt.Key_F12, Qt.NoModifier,
+                                            0, 0x7B, 0))
+        assert d.result_combo == "f12"
+    finally:
+        hk.stop()

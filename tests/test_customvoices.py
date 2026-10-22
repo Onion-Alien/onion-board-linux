@@ -136,6 +136,7 @@ def test_a_program_voice_writes_its_wav(tmp_path):
         CustomVoice("P", command=[sys.executable, "-c", "raise SystemExit(3)"]).synth("x")
 
 
+@pytest.mark.windows   # Windows sorts file names whatever their case
 def test_voice_set_lists_and_routes_custom_voices(vdir, server, monkeypatch):
     url, seen = server
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: ["Microsoft Zira Desktop"])
@@ -170,7 +171,7 @@ def test_voice_tab_lists_custom_voices_and_bad_files(vdir, qapp, monkeypatch):
                    {"voice": "custom:Kokoro"})
     try:
         s = p.speech
-        assert process_events(qapp, lambda: not s._loading())
+        assert process_events(qapp, lambda: not s.installs._loading())
         items = [s.cb_voice.itemText(i) for i in range(s.cb_voice.count())]
         assert items == ["Windows default", "Zira", "Kokoro (custom)"]
         assert s.cb_voice.currentData() == "custom:Kokoro"
@@ -182,21 +183,37 @@ def test_voice_tab_lists_custom_voices_and_bad_files(vdir, qapp, monkeypatch):
 
 
 def test_custom_voices_are_found_from_the_voice_list_and_from_settings(window):  # noqa: F811
-    """Add voices… beside the Voice list, and Settings → Audio's card, both lead to
-    the Custom voices box (hidden until asked for, so More options stays short)."""
+    """Custom voices are in the Voice tab's Add-ons tab (no Custom tab of their own).
+    Add voices beside the Voice list, and Settings → Audio's card, both open it (from
+    any other tab)."""
     from PySide6.QtWidgets import QPushButton
     from soundboard.settings import SettingsDialog
     w = window
     s = w.voice.speech
-    assert s.custom_box.isHidden()
+    vp = w.voice
+    assert "custom" not in vp._tabs and vp.addons.isAncestorOf(s.custom_box)
+    assert vp.current_tab() != "addons" and not s.custom_box.isVisibleTo(vp)
+    assert not s.isAncestorOf(s.custom_box)          # in Add-ons, not inside Speak
     s.b_add_voices.click()
-    assert not s.custom_box.isHidden() and not s.btn_opts.isChecked()
-    s.custom_box.hide()
+    assert vp.current_tab() == "addons" and s.custom_box.isVisibleTo(vp)
+    assert not s.btn_opts.isChecked()
+    vp.show_tab("fx")
     dlg = SettingsDialog(w, "audio")
     try:
         buttons = {b.text(): b for b in dlg.findChildren(QPushButton)}
-        assert {"Add a voice server…", "Open voices folder"} <= set(buttons)
+        assert {"Add a voice server", "Open voices folder"} <= set(buttons)
         buttons["Show on the Voice tab"].click()
-        assert w.tabs.currentWidget() is w.voice and not s.custom_box.isHidden()
+        assert w.tabs.currentWidget() is w.voice and s.custom_box.isVisibleTo(vp)
     finally:
         dlg.deleteLater()
+
+
+def test_a_saved_custom_tab_opens_add_ons(qapp):
+    """Someone who last had the old Custom tab open lands on Add-ons, where it went."""
+    from soundboard.ui.voicepanel import VoicePanel
+    from tests.test_voicepanel import FakeEngine
+    vp = VoicePanel(FakeEngine(), None, {"tab": "custom"})
+    try:
+        assert vp.current_tab() == "addons"
+    finally:
+        vp.deleteLater()

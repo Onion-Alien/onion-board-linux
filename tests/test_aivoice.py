@@ -338,7 +338,7 @@ def test_card_offers_the_download_when_the_addon_isnt_there(qapp):
         p.deleteLater()
 
 
-def test_card_lists_the_voices_once_installed(qapp, tmp_path):
+def test_card_lists_the_voices_once_installed(qapp, tmp_path, monkeypatch):
     from soundboard.ui.aivoicepanel import AiVoicePanel
     folder = tmp_path / "ai-voices"
     folder.mkdir()
@@ -350,15 +350,73 @@ def test_card_lists_the_voices_once_installed(qapp, tmp_path):
     for f in ("stream.onnx", "speaker.onnx", "voices.npz"):
         (folder / "model" / f).write_bytes(b"x")
     (info,) = modules.discover([tmp_path])
-    saved = []
-    p = AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {"voice": "pixie"}, [info])
+    saved, starts, switches = [], [], []
+    ctl = AiVoiceController(VoiceChain(), lambda e: None)
+
+    def fake_start(module, voice, auto_pitch=True, pitch=0.0, args=()):
+        starts.append(voice)
+        ctl.host = object()          # running
+    monkeypatch.setattr(ctl, "start", fake_start)
+    monkeypatch.setattr(ctl, "stop", lambda: setattr(ctl, "host", None))
+    monkeypatch.setattr(ctl, "set_voice", lambda vid, pitch: switches.append(vid))
+    p = AiVoicePanel(ctl, {"voice": "pixie"}, [info])
     p.changed.connect(saved.append)
     try:
         assert not p.ready_box.isHidden() and p.b_get.isHidden()
-        assert p.cb_voice.count() >= 3 and p.cb_voice.currentData() == "pixie"
-        p.cb_voice.setCurrentIndex(0)
+        # off: no card lit up, even the saved one
+        assert len(p._tile) >= 3 and not any(b.isChecked() for b in p._tile.values())
+        assert not p.is_on()
+        first, second = p.voices[0]["id"], p.voices[1]["id"]
+        # clicking a card turns the AI voice on with that voice, like the voice changer
+        p._tile[first].click()
         process_events(qapp, lambda: bool(saved))
-        assert saved[-1]["voice"] == p.cb_voice.itemData(0)
+        assert saved[-1]["voice"] == first
+        assert p.is_on() and starts == [first] and p.b_start.text() == "Stop AI voice"
+        # while it's on, another card switches voice without starting it again
+        p._tile[second].click()
+        assert starts == [first] and switches == [second] and p.is_on()
+        # and a card clicked after Stop starts it again
+        p.b_start.setChecked(False)
+        p._tile[first].click()
+        assert starts == [first, first] and p.is_on()
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_card_tries_once_more_when_the_helper_never_calls_back(qapp, tmp_path, monkeypatch):
+    """A helper that sat silent (no hello) gets one silent retry; a second silence,
+    or one that connected and then failed, is shown."""
+    from soundboard.ui.aivoicepanel import AiVoicePanel
+    folder = tmp_path / "ai-voices"
+    folder.mkdir()
+    for f in ("module.json", "voices.json"):
+        (folder / f).write_bytes((ADDON / f).read_bytes())
+    (folder / ".venv" / "Scripts").mkdir(parents=True)
+    (folder / ".venv" / "Scripts" / "python.exe").write_bytes(b"")
+    (info,) = modules.discover([tmp_path])
+    ctl = AiVoiceController(VoiceChain(), lambda e: None)
+    starts = []
+
+    def fake_start(module, voice, auto_pitch=True, pitch=0.0, args=()):
+        starts.append(voice)
+        ctl.host = object()          # running
+    monkeypatch.setattr(ctl, "start", fake_start)
+    monkeypatch.setattr(ctl, "stop", lambda: setattr(ctl, "host", None))
+    p = AiVoicePanel(ctl, {"voice": "pixie"}, [info])
+    try:
+        p.b_start.setChecked(True)
+        assert len(starts) == 1
+        p._on_event({"type": "stopped", "text": "ai-voices didn't connect"})
+        assert len(starts) == 2 and "again" in p.lbl_state.text() and p.is_on()
+        p._on_event({"type": "stopped", "text": "ai-voices didn't connect"})
+        assert len(starts) == 2 and "didn't connect" in p.lbl_state.text()
+        # a fresh Start gets its own retry; one that said hello first doesn't
+        p.b_start.setChecked(False)
+        p.b_start.setChecked(True)
+        p._on_event({"type": "hello"})
+        p._on_event({"type": "stopped", "text": "broke"})
+        assert len(starts) == 3 and "broke" in p.lbl_state.text()
     finally:
         p.shutdown()
         p.deleteLater()
@@ -412,3 +470,102 @@ def test_voice_settings_are_queued_with_the_audio_not_sent_from_the_ui_thread():
         c.host = None
         h.stop()
         b.close()
+
+
+def test_card_shows_robot_bunny_and_setup_stages_not_pip_output(qapp):
+    from soundboard.ui.aivoicepanel import AiVoicePanel, install_step
+    pip_msg = ("Successfully installed flatbuffers-25.12.19 numpy-2.5.3 "
+               "onnxruntime-1.30.0 packaging-26.3 protobuf-7.36.2")
+    assert install_step(pip_msg) is None            # pip's chatter: the stage stays up
+    assert install_step("> -m venv C:/x/.venv") == "Getting Python ready…"
+    assert "voice engine" in install_step("> -m pip install -r requirements.txt")
+    assert install_step("> C:/x/helper.py --download") == "Downloading the voices…"
+    assert install_step("Downloading the voice model: 42 %") == "Downloading the voices: 42%"
+
+    p = AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {}, [])
+    try:
+        assert p.bun_robot.robot and not p.bun_robot.isHidden()
+        assert p.loading_bar.isHidden()
+
+        p._on_install_line("> -m pip install -r requirements.txt")
+        p._on_install_line(pip_msg)
+        assert "voice engine" in p.lbl_install.text()
+        assert "flatbuffers" not in p.lbl_install.text()
+
+        p.bun_robot.build()
+        p.loading_bar.start()
+        p._on_install_done(True)                     # done: he celebrates, the bar goes
+        assert not p.bun_robot.building and p.bun_robot.celebrate
+        assert not p.loading_bar.running()
+
+        p.bun_robot.build()                          # failed: the real error shows
+        p._on_install_line("failed (exit code 1)")
+        p._on_install_done(False)
+        assert not p.bun_robot.building and p.bun_robot.sad > 0.5
+        from soundboard.ui import toast
+        assert "exit code 1" in toast.shown(p)[-1].text() and p.lbl_install.isHidden()
+        p._on_install_done(False, "network unreachable")
+        assert "network unreachable" in toast.shown(p)[-1].text()
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_ai_voice_download_keeps_its_button_visible_and_focused(qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from soundboard import net
+    from soundboard.ui import aivoicepanel, busy
+    monkeypatch.setattr(net, "offline", lambda: False)
+    p = aivoicepanel.AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {}, [])
+    workers = []
+    class Thread:
+        def __init__(self, target, **kw): self.target = target
+        def start(self): workers.append(self.target)
+    monkeypatch.setattr(aivoicepanel, "threading", type("Threads", (), {"Thread": Thread}))
+    try:
+        p.show()
+        qapp.processEvents()
+        p.b_get.setFocus()
+        QTest.mouseClick(p.b_get, Qt.LeftButton)
+        assert p.b_get.isVisible() and busy.is_busy(p.b_get) and p.focusWidget() is p.b_get
+        QTest.mouseClick(p.b_get, Qt.LeftButton)
+        assert len(workers) == 1
+        p._on_install_done(False, "offline")
+        assert not busy.is_busy(p.b_get) and p.focusWidget() is p.b_get
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_ai_voice_install_keeps_focus(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from soundboard import net
+    from soundboard.ui import aivoicepanel, busy
+    monkeypatch.setattr(net, "offline", lambda: False)
+    folder = tmp_path / "ai-voices"
+    folder.mkdir()
+    for name in ("module.json", "voices.json"):
+        (folder / name).write_bytes((ADDON / name).read_bytes())
+    (info,) = modules.discover([tmp_path])
+    p = aivoicepanel.AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {}, [info])
+    workers = []
+    class Thread:
+        def __init__(self, target, **kw): self.target = target
+        def start(self): workers.append(self.target)
+    monkeypatch.setattr(aivoicepanel, "threading", type("Threads", (), {"Thread": Thread}))
+    try:
+        p.show()
+        qapp.processEvents()
+        p.b_install.setFocus()
+        QTest.mouseClick(p.b_install, Qt.LeftButton)
+        assert p.b_install.isVisible() and busy.is_busy(p.b_install)
+        assert p.focusWidget() is p.b_install
+        QTest.mouseClick(p.b_install, Qt.LeftButton)
+        assert len(workers) == 1
+        p._on_install_done(False, "offline")
+        assert not busy.is_busy(p.b_install) and p.focusWidget() is p.b_install
+    finally:
+        p.shutdown()
+        p.deleteLater()

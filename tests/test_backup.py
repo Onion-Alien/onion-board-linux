@@ -80,7 +80,7 @@ def test_board_round_trips_into_a_fresh_library(board, tmp_path, app_dir, monkey
     assert a.hotkey == "f1" and a.volume == 1.5 and a.fx["speed"] == 1.5
     assert a.tags == ["Memes"] and b.tags == ["Memes", "Game"] and b.color == "#13ce66"
     for m in res.sounds:
-        assert library.Path(m.file).parent == library.SOUNDS_DIR
+        assert library.Path(m.file).parent == library.SOUNDS_DIR / library.MY_SOUNDS
         assert library.Path(m.file).is_file()
     assert b.image and library.Path(b.image).parent == library.THUMBS_DIR
     # the audio is the same, and plays
@@ -141,7 +141,7 @@ def test_crafted_archive_is_contained(app_dir, tmp_path):
     assert [s.folder for s in pkg.sounds] == ["a"]    # only the well-formed one
     assert pkg.sounds[0].picture == ""
     (m,) = backup.install(pkg, set()).sounds
-    assert library.Path(m.file).parent == library.SOUNDS_DIR
+    assert library.Path(m.file).parent == library.SOUNDS_DIR / library.MY_SOUNDS
     assert m.volume == 2.0 and m.mode == "restart" and m.color.startswith("#")
     assert m.hotkey == ""                                   # wrong type: default
     assert not (tmp_path.parent / "escape.wav").exists()
@@ -217,6 +217,18 @@ def test_an_unexpected_error_fails_one_sound_and_leaves_no_file(app_dir, tmp_pat
     assert not list(library.SOUNDS_DIR.glob("*"))
 
 
+def test_a_newer_versions_unknown_settings_stay_out_of_an_export(app_dir):
+    """config.json keeps the settings of a newer version this one doesn't know (for
+    when it's updated again), but a backup, which may be shared, takes only the
+    settings this version knows: one of those could be private to this PC."""
+    library.CONFIG_PATH.write_text(json.dumps(
+        {"sound_vol": 0.5, "future_pc_secret": "abc", "sounds": []}), encoding="utf-8")
+    cfg = Config.load()
+    assert cfg.to_raw()["future_pc_secret"] == "abc"     # kept for the newer version
+    out = backup.settings_of(cfg)
+    assert "future_pc_secret" not in out and out["sound_vol"] == 0.5
+
+
 def test_apply_settings_checks_types_and_skips_local_ones():
     cfg = Config()
     changed = backup.apply_settings(cfg, {"theme": 5, "sound_vol": 2, "mic_enabled": "yes",
@@ -227,6 +239,16 @@ def test_apply_settings_checks_types_and_skips_local_ones():
     assert cfg.sound_vol == 2.0 and cfg.pad_width == 180 and cfg.cue_sounds is False
     assert cfg.mic_device is None and cfg.update_check is True
     assert sorted(changed) == ["cue_sounds", "pad_width", "sound_vol"]
+
+
+def test_apply_settings_never_takes_the_windows_own_state():
+    # read_only / load_note are what load() tells the window, not settings: a backup
+    # naming read_only stopped every save for the session (imported pads lost on restart)
+    cfg = Config()
+    changed = backup.apply_settings(cfg, {"read_only": True, "load_note": "hi",
+                                          "mon_vol": 0.5})
+    assert changed == ["mon_vol"]
+    assert cfg.read_only is False and cfg.load_note == ""
 
 
 def _sound_zip(p, entry, sizes=(("s", 1000),)):
@@ -290,8 +312,8 @@ def test_writing_more_than_the_archive_declared_stops(app_dir, tmp_path, monkeyp
     monkeypatch.setattr(backup, "_check_room", lambda src, pkg: 1500)   # as if it lied
     res = backup.install(backup.read(zp), set())
     assert len(res.sounds) == 1 and "holds more than it says" in res.failed[0]
-    assert sorted(p.name for p in library.SOUNDS_DIR.glob("*")) == \
-        [library.Path(res.sounds[0].file).name]            # no partial file left
+    assert [p for p in library.SOUNDS_DIR.rglob("*") if p.is_file()] == \
+        [library.Path(res.sounds[0].file)]                 # no partial file left
 
 
 def test_apply_settings_drops_unknown_speech_models_and_languages():
@@ -305,11 +327,15 @@ def test_apply_settings_drops_unknown_speech_models_and_languages():
     assert cfg.speech == {"model": "tiny.en", "language": "de"}
     backup.apply_settings(cfg, {"speech": {"model": 5, "language": "EN"}})
     assert cfg.speech == {}
+    backup.apply_settings(cfg, {"speech": {"spoken": ""}})       # the app's language
+    assert cfg.speech == {"spoken": ""}
+    backup.apply_settings(cfg, {"speech": {"spoken": "../x"}})
+    assert cfg.speech == {}
 
 
 def test_speech_model_allowlist_matches_the_voice_panel():
-    from soundboard.ui import voicepanel
-    assert set(backup.SPEECH_MODELS) == {key for _, key in voicepanel.MODELS}
+    from soundboard.ui import speechpanel
+    assert set(backup.SPEECH_MODELS) == {key for _, key in speechpanel.MODELS}
 
 
 def test_apply_settings_type_checks_radio_fields():
@@ -364,3 +390,65 @@ def test_a_zip_of_sounds_too_big_to_import_is_refused(app_dir, tmp_path, monkeyp
     with pytest.raises(backup.BackupError, match="Import it in parts"):
         backup.extract_loose(p, backup.loose_audio(p), tmp_path / "out")
     assert not (tmp_path / "out").exists()   # refused before anything is written
+
+
+@pytest.fixture
+def locked(monkeypatch):
+    """locked(path): from now on opening `path` fails the way a file another program
+    holds open (or that was moved away mid-export) does."""
+    import builtins
+    real_open, paths = builtins.open, set()
+
+    def fake_open(file, *a, **kw):
+        if isinstance(file, (str, library.Path)) and str(file) in paths:
+            raise PermissionError(13, "The process cannot access the file", str(file))
+        return real_open(file, *a, **kw)
+    monkeypatch.setattr(builtins, "open", fake_open)
+    return lambda path: paths.add(str(path))
+
+
+def test_one_unreadable_sound_is_left_out_not_the_whole_export(board, tmp_path, locked):
+    locked(board.sounds[0].file)
+    out, skipped = tmp_path / "b.zip", []
+    assert backup.export(out, board.sounds, board, board.categories, skipped) == 1
+    assert skipped == ["Air horn"]
+    pkg = backup.read(out)
+    assert [s.entry["name"] for s in pkg.sounds] == ["Boom"]
+    assert not (tmp_path / "b.zip.part").exists()
+
+
+def test_a_sound_that_cant_be_converted_is_left_out_the_same_way(board, tmp_path):
+    odd = library.SOUNDS_DIR / "0123456789_odd.caf"
+    odd.write_bytes(b"not audio at all")
+    board.sounds.insert(0, SoundMeta(id="s9", name="Odd", file=str(odd)))
+    skipped = []
+    assert backup.export(tmp_path / "b.zip", board.sounds, None, None, skipped) == 2
+    assert skipped == ["Odd"]
+
+
+def test_an_unreadable_picture_is_left_off_and_the_sound_kept(board, tmp_path, locked):
+    locked(board.sounds[1].image)
+    out, skipped = tmp_path / "b.zip", []
+    assert backup.export(out, board.sounds, None, None, skipped) == 2
+    assert skipped == []
+    with zipfile.ZipFile(out) as z:
+        boom = json.loads(z.read("sounds/002 Boom/sound.json"))
+        assert boom["picture"] == "" and "sounds/002 Boom/picture.jpg" not in z.namelist()
+
+
+def test_a_zip_write_error_still_fails_the_export(board, tmp_path, monkeypatch):
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(zipfile.ZipFile, "writestr", full)
+    with pytest.raises(OSError):
+        backup.export(tmp_path / "b.zip", board.sounds)
+    assert not (tmp_path / "b.zip.part").exists()
+
+
+def test_a_pack_folder_with_an_unreadable_file_just_isnt_kept(app_dir, tmp_path, locked):
+    folder = tmp_path / "pack"
+    for name in ("a", "b"):
+        (folder / name).mkdir(parents=True)
+        _tone(folder / name / f"{name}.wav")
+    locked(folder / "b" / "b.wav")
+    assert backup.keep_pack(backup.Package(path=folder)) == ""

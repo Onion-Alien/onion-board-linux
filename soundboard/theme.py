@@ -6,406 +6,28 @@ the hand-painted widgets (pads, meters, EQ curve, logo) read the same tokens thr
 """
 from __future__ import annotations
 
+import datetime
 import re
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from string import Template
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
-                           QPen, QPixmap, QTransform)
+from PySide6.QtGui import (QColor, QIcon, QImage, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient,
+                           QTransform)
 from shiboken6 import isValid as qt_valid
 
 from soundboard.i18n import _
-
-# Status colours (inline ok / warn / error messages, danger buttons) most themes share:
-# the bright ones read on dark backgrounds, the deep ones on light.
-_DARK_STATUS = dict(
-    danger_bg="#3a2230", danger_border="#5a2a3e", danger_text="#ff8fa3", danger_hover="#4a2a3c",
-    warn_bg="#3a2e14", warn_text="#ffb020",
-    ok_text="#13ce66", ok_border="#1c6b45", error_text="#ff4d4f",
-)
-_LIGHT_STATUS = dict(
-    danger_bg="#ffe8ec", danger_border="#f3b3c0", danger_text="#c4213f", danger_hover="#ffd9e0",
-    warn_bg="#fff1d6", warn_text="#855000",
-    ok_text="#0a6634", ok_border="#7cc39a", error_text="#b01e36",
-)
-
-THEMES: dict[str, dict[str, str]] = {
-    "Dark": dict(
-        bg="#15171f", panel="#1c1f2a", card="#232633", card_hi="#2b2f3f",
-        btn="#2a2e3d", btn_hover="#333849", btn_press="#3c4257",
-        border="#363b4e", border_hi="#5a6080", groove="#343849", inset="#1b1d26",
-        text="#e6e8f0", text_hi="#f1f3f9", muted="#8a90a6", faint="#6b7189", section="#8f96b3",
-        accent="#7c5cff", accent_hi="#8d71ff", accent2="#ff4d8d", on_accent="#ffffff",
-        off="#4a5068", badge="#343849", badge_text="#d6d9e6",
-        danger_bg="#3a2230", danger_border="#5a2a3e", danger_text="#ff8fa3", danger_hover="#4a2a3c",
-        warn_bg="#3a2e14", warn_text="#ffb020",
-        ok_text="#13ce66", ok_border="#1c6b45", error_text="#ff4d4f",
-    ),
-    "Light": dict(
-        bg="#eef0f6", panel="#ffffff", card="#ffffff", card_hi="#f4f5fa",
-        btn="#e7eaf2", btn_hover="#dde1ec", btn_press="#d0d6e4",
-        border="#cfd5e2", border_hi="#8f98b3", groove="#d5dae6", inset="#e3e7f0",
-        text="#1d2130", text_hi="#11141f", muted="#5c637c", faint="#8a90a6", section="#6a7190",
-        accent="#6a4cff", accent_hi="#7d62ff", accent2="#ff3d7f", on_accent="#ffffff",
-        off="#b3b9cc", badge="#e3e7f0", badge_text="#2a2f40",
-        danger_bg="#ffe8ec", danger_border="#f3b3c0", danger_text="#c4213f", danger_hover="#ffd9e0",
-        warn_bg="#fff1d6", warn_text="#855000",
-        ok_text="#0a6634", ok_border="#7cc39a", error_text="#b01e36",
-    ),
-    "Toxic": dict(   # green on near-black
-        bg="#0b120e", panel="#111b15", card="#16241c", card_hi="#1c2e23",
-        btn="#182a1f", btn_hover="#1f3627", btn_press="#274230",
-        border="#27402f", border_hi="#3f6a50", groove="#223829", inset="#0e1711",
-        text="#e0f5e8", text_hi="#f0fff5", muted="#7fa08c", faint="#5b7b67", section="#86b597",
-        accent="#1ee07f", accent_hi="#45ef98", accent2="#c6ff3d", on_accent="#04140b",
-        off="#3a5646", badge="#223829", badge_text="#cfeedd",
-        danger_bg="#361d22", danger_border="#5a2a33", danger_text="#ff8f9e", danger_hover="#45242a",
-        warn_bg="#33301a", warn_text="#ffc53d",
-        ok_text="#13ce66", ok_border="#1c6b45", error_text="#ff4d4f",
-    ),
-    "Ocean": dict(   # cyan on deep navy
-        bg="#0c131d", panel="#111a27", card="#162234", card_hi="#1c2b41",
-        btn="#182638", btn_hover="#1f3048", btn_press="#273b57",
-        border="#263a54", border_hi="#3d5f86", groove="#22354d", inset="#0e1622",
-        text="#e1ecf8", text_hi="#f2f8ff", muted="#7f96b2", faint="#5c738f", section="#87a4c6",
-        accent="#1fb6ff", accent_hi="#4cc6ff", accent2="#7c5cff", on_accent="#031320",
-        off="#3a4f69", badge="#22354d", badge_text="#d3e3f5",
-        danger_bg="#361f2b", danger_border="#5a2a40", danger_text="#ff8fb0", danger_hover="#45243a",
-        warn_bg="#33301f", warn_text="#ffb020",
-        ok_text="#13ce66", ok_border="#1c6b45", error_text="#ff4d4f",
-    ),
-    "Cherry Blossom": dict(   # sakura pink on petal white
-        bg="#fbecf1", panel="#fff7f9", card="#ffffff", card_hi="#fdf0f4",
-        btn="#f8e1e8", btn_hover="#f4d3de", btn_press="#eec3d1",
-        border="#efc9d5", border_hi="#d98aa5", groove="#f0cdd8", inset="#f6e3e9",
-        text="#3a1f2b", text_hi="#2a1520", muted="#8a5d6e", faint="#b48898", section="#a9607c",
-        accent="#d23f6a", accent_hi="#e0527e", accent2="#ffb7c5", on_accent="#ffffff",
-        off="#dcb0c0", badge="#f6dde5", badge_text="#5a2f40",
-        danger_bg="#ffe3e3", danger_border="#f2a9a9", danger_text="#c0282d", danger_hover="#ffd3d3",
-        warn_bg="#fff1d6", warn_text="#855000",
-        ok_text="#0a6634", ok_border="#7cc39a", error_text="#b01e36",
-    ),
-    "Carbon": dict(   # graphite grey, carbon-fibre weave on the panels
-        bg="#111113", panel="#1c1c1f", card="#242428", card_hi="#2c2c31",
-        btn="#2a2a2f", btn_hover="#333339", btn_press="#3d3d44",
-        border="#38383f", border_hi="#5e5e68", groove="#36363c", inset="#161618",
-        text="#e4e4e7", text_hi="#f4f4f5", muted="#8e8e97", faint="#6a6a73", section="#9c9ca6",
-        accent="#aeb3bf", accent_hi="#c9ccd5", accent2="#6e7380", on_accent="#111113",
-        off="#4a4a52", badge="#34343a", badge_text="#d8d8dd",
-        danger_bg="#3a2226", danger_border="#5a2a32", danger_text="#ff8f9a", danger_hover="#4a2a30",
-        warn_bg="#33301a", warn_text="#ffb020",
-        ok_text="#13ce66", ok_border="#1c6b45", error_text="#ff4d4f",
-        texture="carbon",
-    ),
-    # ---- more classics
-    "Midnight": dict(   # true black, for OLED screens
-        bg="#000000", panel="#0c0c0f", card="#131318", card_hi="#1a1a21",
-        btn="#16161c", btn_hover="#1f1f27", btn_press="#292932",
-        border="#25252e", border_hi="#45455a", groove="#22222b", inset="#070709",
-        text="#e8e8ee", text_hi="#ffffff", muted="#85859a", faint="#5e5e70", section="#9090a8",
-        accent="#336bed", accent_hi="#5a8aff", accent2="#b36bff", on_accent="#ffffff",
-        off="#3a3a48", badge="#1f1f27", badge_text="#d8d8e4", **_DARK_STATUS,
-    ),
-    "Slate": dict(   # blue-grey with teal and brass
-        bg="#1a2129", panel="#212a34", card="#28323e", card_hi="#2f3b49",
-        btn="#2c3744", btn_hover="#354251", btn_press="#3f4e5f",
-        border="#3a4757", border_hi="#5b6e84", groove="#37434f", inset="#161c23",
-        text="#e2e8ef", text_hi="#f3f6f9", muted="#8d9bab", faint="#687686", section="#9fb0c2",
-        accent="#4fa3a5", accent_hi="#63b9bb", accent2="#e0a458", on_accent="#0e1a1b",
-        off="#4a5868", badge="#354251", badge_text="#d6dee7",
-        **_DARK_STATUS | dict(error_text="#ff7a7c"),
-    ),
-    "Arctic": dict(   # frosty blue-grey
-        bg="#2e3440", panel="#353c4a", card="#3b4252", card_hi="#434c5e",
-        btn="#3f4758", btn_hover="#4a5367", btn_press="#545e74",
-        border="#4c566a", border_hi="#6b7891", groove="#4c566a", inset="#2a2f3a",
-        text="#e5e9f0", text_hi="#eceff4", muted="#a3adc0", faint="#7b869c", section="#93b3d3",
-        accent="#88c0d0", accent_hi="#9fd0de", accent2="#b48ead", on_accent="#1d232e",
-        off="#5a6479", badge="#434c5e", badge_text="#e5e9f0",
-        **_DARK_STATUS | dict(ok_text="#a3e635", error_text="#ff8a8a", warn_text="#ffc857"),
-    ),
-    "Paper": dict(   # warm sepia, like an old notebook
-        bg="#f3ecdf", panel="#fbf7ef", card="#fffdf8", card_hi="#f6efe2",
-        btn="#ece3d2", btn_hover="#e4d8c3", btn_press="#d9cab1",
-        border="#d8cbb4", border_hi="#a8977a", groove="#dccfb9", inset="#ebe2d1",
-        text="#3b3226", text_hi="#2a2319", muted="#6e604a", faint="#a08f74", section="#8a6f47",
-        accent="#b5562c", accent_hi="#c9663a", accent2="#2f6f73", on_accent="#ffffff",
-        off="#c9b99c", badge="#ece3d2", badge_text="#4a3f30", **_LIGHT_STATUS,
-    ),
-    "High Contrast": dict(   # black, white and yellow: easiest to read
-        bg="#000000", panel="#000000", card="#0a0a0a", card_hi="#141414",
-        btn="#000000", btn_hover="#1a1a1a", btn_press="#2a2a2a",
-        border="#ffffff", border_hi="#ffff00", groove="#808080", inset="#000000",
-        text="#ffffff", text_hi="#ffffff", muted="#e0e0e0", faint="#bdbdbd", section="#ffff00",
-        accent="#ffff00", accent_hi="#ffff66", accent2="#00ffff", on_accent="#000000",
-        off="#9e9e9e", badge="#1a1a1a", badge_text="#ffffff",
-        danger_bg="#3a0000", danger_border="#ff6b6b", danger_text="#ff9e9e", danger_hover="#520000",
-        warn_bg="#332b00", warn_text="#ffd000",
-        ok_text="#3dff7a", ok_border="#3dff7a", error_text="#ff7070",
-    ),
-    # ---- colourful
-    "Vampire": dict(   # purple and pink on dusk grey
-        bg="#1e1f29", panel="#282a36", card="#2f3242", card_hi="#373a4d",
-        btn="#343746", btn_hover="#3e4154", btn_press="#494d63",
-        border="#44475a", border_hi="#6272a4", groove="#44475a", inset="#191a22",
-        text="#f8f8f2", text_hi="#ffffff", muted="#a0a4c0", faint="#6f7494", section="#bd93f9",
-        accent="#bd93f9", accent_hi="#caa8fb", accent2="#ff79c6", on_accent="#1e1f29",
-        off="#565a70", badge="#3e4154", badge_text="#f0f0ea",
-        **_DARK_STATUS | dict(ok_text="#50fa7b", error_text="#ff6e6e"),
-    ),
-    "Forest": dict(   # moss and bark
-        bg="#141a14", panel="#1b231b", card="#222c21", card_hi="#2a3628",
-        btn="#263025", btn_hover="#2f3b2d", btn_press="#394837",
-        border="#354433", border_hi="#587055", groove="#324030", inset="#101510",
-        text="#e6eedf", text_hi="#f4f9ef", muted="#93a58a", faint="#6c7d64", section="#b5c98f",
-        accent="#8bbf4d", accent_hi="#9fd060", accent2="#d9a441", on_accent="#122008",
-        off="#4a5a45", badge="#2f3b2d", badge_text="#dbe6d1", **_DARK_STATUS,
-    ),
-    "Mocha": dict(   # coffee browns and caramel
-        bg="#1c1714", panel="#251e1a", card="#2d2520", card_hi="#362c26",
-        btn="#312822", btn_hover="#3b302a", btn_press="#473a32",
-        border="#45382f", border_hi="#6e5a4b", groove="#413429", inset="#171210",
-        text="#efe4da", text_hi="#fbf3ec", muted="#a8927f", faint="#7d6a5b", section="#d0a77f",
-        accent="#d4915a", accent_hi="#e0a36e", accent2="#a86a4a", on_accent="#1c120a",
-        off="#5a4a3f", badge="#3b302a", badge_text="#e8dccf", **_DARK_STATUS,
-    ),
-    "Sunset": dict(   # orange and pink on plum
-        bg="#1f1420", panel="#2a1a2b", card="#332034", card_hi="#3d273e",
-        btn="#38233a", btn_hover="#442b46", btn_press="#523452",
-        border="#4d2f4f", border_hi="#7a4d7a", groove="#4a2d4b", inset="#1a1019",
-        text="#fbe9f0", text_hi="#fff5f8", muted="#c095a8", faint="#8e6a7c", section="#ff9e7a",
-        accent="#ff7849", accent_hi="#ff8f66", accent2="#ff3d7f", on_accent="#1f0e0a",
-        off="#614160", badge="#442b46", badge_text="#f5dbe5",
-        **_DARK_STATUS | dict(error_text="#ff6b6b"),
-    ),
-    "Royal": dict(   # gold on deep violet
-        bg="#140f24", panel="#1c1530", card="#241b3c", card_hi="#2c2248",
-        btn="#271e40", btn_hover="#31264f", btn_press="#3c2f5f",
-        border="#3a2d5c", border_hi="#5f4c91", groove="#372a58", inset="#100b1d",
-        text="#ece6ff", text_hi="#f7f3ff", muted="#a497c7", faint="#766a99", section="#e0bf5c",
-        accent="#e6b93d", accent_hi="#f0c95a", accent2="#9d6bff", on_accent="#1c1405",
-        off="#4c406e", badge="#31264f", badge_text="#e2daf7", **_DARK_STATUS,
-    ),
-    "Onion": dict(   # red-onion purple with a green sprout, like the logo
-        bg="#1d1224", panel="#27182f", card="#301d3a", card_hi="#3a2446",
-        btn="#352040", btn_hover="#40274d", btn_press="#4c2f5b",
-        border="#4a2f57", border_hi="#7a4f8e", groove="#472c54", inset="#170e1d",
-        text="#f3e6f7", text_hi="#fbf5fd", muted="#b596c2", faint="#846a90", section="#9ad36a",
-        accent="#ae45d7", accent_hi="#c064e4", accent2="#8fd14f", on_accent="#ffffff",
-        off="#5e416b", badge="#40274d", badge_text="#ecdcf2",
-        **_DARK_STATUS | dict(error_text="#ff6b6b"),
-    ),
-    "Mint": dict(   # fresh mint and white
-        bg="#e8f5ef", panel="#f7fcfa", card="#ffffff", card_hi="#eef8f3",
-        btn="#dcefe6", btn_hover="#cfe7db", btn_press="#bfdecf",
-        border="#c3ddd1", border_hi="#7fb39b", groove="#c9e2d6", inset="#e0f0e8",
-        text="#16322a", text_hi="#0c231c", muted="#4d6e62", faint="#85a498", section="#3f7f68",
-        accent="#0e8669", accent_hi="#10a07c", accent2="#3f8cff", on_accent="#ffffff",
-        off="#a9cbbd", badge="#dcefe6", badge_text="#1e3d33", **_LIGHT_STATUS,
-    ),
-    # ---- wild
-    "Synthwave": dict(   # neon pink and cyan on an 80s grid
-        bg="#1a0b2e", panel="#240f3d", card="#2d1450", card_hi="#37195f",
-        btn="#2f1553", btn_hover="#3b1b66", btn_press="#472179",
-        border="#4a2280", border_hi="#7a3bd1", groove="#45206f", inset="#140824",
-        text="#fbe6ff", text_hi="#ffffff", muted="#c49be0", faint="#8a64a8", section="#36f9f6",
-        accent="#e5155a", accent_hi="#ff3d7c", accent2="#36f9f6", on_accent="#ffffff",
-        off="#5a3585", badge="#3b1b66", badge_text="#f5d7ff",
-        **_DARK_STATUS | dict(ok_text="#36f9a0", error_text="#ff6b8b"),
-        texture="grid",
-    ),
-    "Vaporwave": dict(   # A E S T H E T I C pastel pink and mint
-        bg="#fce4f4", panel="#fff1fa", card="#ffffff", card_hi="#fdeaf6",
-        btn="#f5d5ec", btn_hover="#efc4e4", btn_press="#e6b1d9",
-        border="#e9bfdc", border_hi="#c47fb5", groove="#eac6e0", inset="#f6dcee",
-        text="#3b1d4a", text_hi="#2a1236", muted="#74508a", faint="#a888b8", section="#1f8a83",
-        accent="#9f3dff", accent_hi="#b060ff", accent2="#05e0a1", on_accent="#ffffff",
-        off="#d9b3d6", badge="#f5d5ec", badge_text="#4a2860", **_LIGHT_STATUS,
-    ),
-    "Blood Moon": dict(   # crimson on black
-        bg="#120a0b", panel="#1b0f11", card="#241417", card_hi="#2d191d",
-        btn="#29161a", btn_hover="#341c21", btn_press="#40232a",
-        border="#3e2228", border_hi="#6b3440", groove="#3a1f25", inset="#0d0708",
-        text="#f3e3e5", text_hi="#fff4f5", muted="#b08a90", faint="#7f5f65", section="#e0606f",
-        accent="#d91f35", accent_hi="#ec3448", accent2="#ff8a3d", on_accent="#ffffff",
-        off="#56313a", badge="#341c21", badge_text="#f0d6da",
-        **_DARK_STATUS | dict(error_text="#ff7a7c"),
-    ),
-    "Lava": dict(   # molten orange and yellow
-        bg="#150805", panel="#1f0c07", card="#2a1109", card_hi="#35160b",
-        btn="#2e130a", btn_hover="#3b180c", btn_press="#4a1e0f",
-        border="#4d2010", border_hi="#8a3a14", groove="#45200e", inset="#100604",
-        text="#ffe4d1", text_hi="#fff3ea", muted="#d08a63", faint="#9a6043", section="#ffae3d",
-        accent="#ff5a1f", accent_hi="#ff7640", accent2="#ffd23d", on_accent="#1a0600",
-        off="#5f2b16", badge="#3b180c", badge_text="#ffd9c2",
-        **_DARK_STATUS | dict(error_text="#ff7a7c"),
-    ),
-    "Amber Terminal": dict(   # an old amber CRT, scanlines and all
-        bg="#0d0a05", panel="#15100a", card="#1c160d", card_hi="#241c10",
-        btn="#1f180e", btn_hover="#2a2012", btn_press="#352816",
-        border="#3a2c15", border_hi="#6b5020", groove="#33270f", inset="#0a0804",
-        text="#ffc766", text_hi="#ffd98f", muted="#c29445", faint="#7f612c", section="#ffb000",
-        accent="#ffb000", accent_hi="#ffc233", accent2="#ff7a00", on_accent="#1a1000",
-        off="#54401c", badge="#2a2012", badge_text="#ffd07a",
-        **_DARK_STATUS | dict(warn_text="#ffd24d"),
-        texture="scanlines", font="Consolas",
-    ),
-    "Hacker": dict(   # green phosphor. I'm in.
-        bg="#020a04", panel="#051208", card="#08190c", card_hi="#0b2110",
-        btn="#0a1c0e", btn_hover="#0e2814", btn_press="#13341a",
-        border="#11361a", border_hi="#1f6b33", groove="#0f2e17", inset="#010702",
-        text="#33ff66", text_hi="#99ffb3", muted="#22b04b", faint="#177a33", section="#33ff66",
-        accent="#00ff41", accent_hi="#4dff7a", accent2="#00c8ff", on_accent="#001a07",
-        off="#1a4a26", badge="#0e2814", badge_text="#66ff8c",
-        **_DARK_STATUS | dict(ok_text="#00ff41"),
-        texture="scanlines", font="Consolas",
-    ),
-    # ---- memes
-    "Flashbang": dict(   # light mode, but worse. Your eyes will thank you (they won't)
-        bg="#ffffff", panel="#ffffff", card="#ffffff", card_hi="#fafafa",
-        btn="#ffffff", btn_hover="#fff9c4", btn_press="#fff176",
-        border="#eeeeee", border_hi="#d4b000", groove="#e0e0e0", inset="#fafafa",
-        text="#222222", text_hi="#000000", muted="#666666", faint="#9e9e9e", section="#8a6500",
-        accent="#ffd600", accent_hi="#a38600", accent2="#ff9100", on_accent="#000000",
-        off="#bdbdbd", badge="#fffde7", badge_text="#333333", **_LIGHT_STATUS,
-    ),
-    "Barbie": dict(   # everything is pink. Everything.
-        bg="#ffb3d9", panel="#ffc9e4", card="#ffdcee", card_hi="#ffd0e8",
-        btn="#ff9ccf", btn_hover="#ff85c4", btn_press="#ff6eb8",
-        border="#ff5fb0", border_hi="#e0218a", groove="#ff8cc6", inset="#ffc0e0",
-        text="#4a0027", text_hi="#330019", muted="#7a1650", faint="#a8407c", section="#a3005a",
-        accent="#d6157f", accent_hi="#d91a84", accent2="#ff00a0", on_accent="#ffffff",
-        off="#e889bd", badge="#ff9ccf", badge_text="#4a0027",
-        **_LIGHT_STATUS | dict(ok_text="#044a22", warn_text="#5e3700", error_text="#7a0017",
-                               danger_bg="#ffe0e8", danger_text="#9a0f25"),
-    ),
-    "Swamp": dict(   # what are you doing in my swamp
-        bg="#2a3312", panel="#34401a", card="#3e4c1f", card_hi="#485824",
-        btn="#425220", btn_hover="#4d5f26", btn_press="#596d2c",
-        border="#56692a", border_hi="#86a03e", groove="#50622a", inset="#232b0f",
-        text="#eef5d0", text_hi="#fbffe8", muted="#b9c78c", faint="#899960", section="#c9e05a",
-        accent="#a4c639", accent_hi="#b6d64c", accent2="#8b5a2b", on_accent="#1a2205",
-        off="#647535", badge="#4d5f26", badge_text="#e6efc4",
-        **_DARK_STATUS | dict(ok_text="#7dffa8", error_text="#ffa0a0", warn_text="#ffd466"),
-        texture="dots",
-    ),
-    "Deep Fried": dict(   # saturation turned up until the meme cooks
-        bg="#3d0a00", panel="#5c1000", card="#7a1a00", card_hi="#8f2200",
-        btn="#8a1f00", btn_hover="#a82a00", btn_press="#c43500",
-        border="#ff4400", border_hi="#ffcc00", groove="#b32d00", inset="#2e0700",
-        text="#ffff00", text_hi="#ffffff", muted="#ffc266", faint="#ff9c3d", section="#00ffff",
-        accent="#00ff00", accent_hi="#66ff66", accent2="#ffff00", on_accent="#000000",
-        off="#b35900", badge="#a82a00", badge_text="#ffff66",
-        danger_bg="#000000", danger_border="#ffff00", danger_text="#ffff00", danger_hover="#222200",
-        warn_bg="#000000", warn_text="#ffe066",
-        ok_text="#7dff7d", ok_border="#7dff7d", error_text="#ffffff",
-        texture="dots",
-    ),
-    "Retro 98": dict(   # it's 1998 and you just got a new PC
-        bg="#c0c0c0", panel="#d4d0c8", card="#ffffff", card_hi="#eeeeee",
-        btn="#d4d0c8", btn_hover="#e0ddd6", btn_press="#b8b4ac",
-        border="#808080", border_hi="#404040", groove="#a0a0a0", inset="#ffffff",
-        text="#000000", text_hi="#000000", muted="#3a3a3a", faint="#6d6d6d", section="#000080",
-        accent="#000080", accent_hi="#0e6fae", accent2="#008080", on_accent="#ffffff",
-        off="#a0a0a0", badge="#ffffff", badge_text="#000000",
-        **_LIGHT_STATUS | dict(ok_text="#005a1e", warn_text="#6b3f00", error_text="#9a0000"),
-        font="Tahoma",
-    ),
-    "Comic Sans": dict(   # the most serious theme
-        bg="#fff8b8", panel="#fffbd6", card="#ffffff", card_hi="#fffce6",
-        btn="#ffe97a", btn_hover="#ffe14d", btn_press="#ffd41a",
-        border="#f2c200", border_hi="#d99a00", groove="#f5dc70", inset="#fff3a0",
-        text="#2b1d00", text_hi="#1a1100", muted="#63500f", faint="#a08530", section="#c2006b",
-        accent="#e01686", accent_hi="#f7349c", accent2="#1aa7ec", on_accent="#ffffff",
-        off="#e0c860", badge="#ffe97a", badge_text="#3a2a00",
-        **_LIGHT_STATUS | dict(ok_text="#085a2d", warn_text="#6b3f00", error_text="#a0142e"),
-        font="Comic Sans MS",
-    ),
-    "Brainrot": dict(   # lime and magenta, fighting
-        bg="#0d001a", panel="#1a0033", card="#240046", card_hi="#2e0059",
-        btn="#29004f", btn_hover="#3a0070", btn_press="#4b0091",
-        border="#7a00ff", border_hi="#c6ff00", groove="#3d0073", inset="#08000f",
-        text="#c6ff00", text_hi="#eaff80", muted="#ff70ff", faint="#b347d9", section="#00ffea",
-        accent="#ff00d4", accent_hi="#ff40df", accent2="#c6ff00", on_accent="#000000",
-        off="#52307a", badge="#3a0070", badge_text="#eaff80",
-        **_DARK_STATUS | dict(ok_text="#00ffea", error_text="#ff8080"),
-        texture="grid",
-    ),
-}
-
-
-def _contrast(a: str, b: str) -> float:
-    """WCAG contrast ratio of two colours (1 = same, 21 = black on white)."""
-    def lum(hex_: str) -> float:
-        c = QColor(hex_)
-        ch = [v / 255 for v in (c.red(), c.green(), c.blue())]
-        ch = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in ch]
-        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
-    hi, lo = sorted((lum(a), lum(b)), reverse=True)
-    return (hi + 0.05) / (lo + 0.05)
-
-
-def _mix(a: str, b: str, t: float) -> str:
-    """`a` moved fraction `t` of the way to `b`."""
-    ca, cb = QColor(a), QColor(b)
-    return QColor(*(round(x + (y - x) * t) for x, y in (
-        (ca.red(), cb.red()), (ca.green(), cb.green()), (ca.blue(), cb.blue())))).name()
-
-
-def _add_live_tokens(t: dict[str, str], colour: str = "") -> None:
-    """The "it's on" highlight (voice changer on, live on air, the mic pill when it's
-    connected, a live tab's tint): the theme's own accent, not one green for every
-    theme. `live` / `live_hi` / `on_live` fill a switched-on button; `live_text` is
-    the same colour where it's drawn on the background (text, icons, a tab's wash),
-    moved towards the theme's text colour until it reads there (Flashbang's yellow
-    on white, Onion's purple on purple). A theme can set any of these itself.
-    `colour`: one the user picked instead (Settings → Appearance), whatever the theme."""
-    if colour:
-        t["live"], t["live_hi"] = colour, _mix(colour, "#ffffff", 0.18)
-        t["on_live"] = max(("#ffffff", "#111111"), key=lambda c: _contrast(c, colour))
-        t.pop("live_text", None)
-        t.pop("live_border", None)
-    t.setdefault("live", t["accent"])
-    t.setdefault("live_hi", t["accent_hi"])
-    t.setdefault("on_live", t["on_accent"])
-    if "live_text" not in t:
-        t["live_text"] = next(c for c in (_mix(t["live"], t["text_hi"], i / 10) for i in range(11))
-                              if _contrast(c, t["bg"]) >= 4.5 or c == t["text_hi"])
-    t.setdefault("live_border", _mix(t["live_text"], t["bg"], 0.45))
-
-
-def _add_hover_token(t: dict[str, str]) -> None:
-    """accent_hover: a filled accent button's hover colour, its accent_hi made just dark
-    (or light) enough for its on_accent text to read (4.5:1). White on a lightened
-    accent was 3.2-4.2:1 in ten themes, the default Dark among them. accent_hi itself
-    stays as it is: it's also text and borders on the panels."""
-    if "accent_hover" in t:
-        return
-    # light text: darker; dark text: lighter
-    on = t["on_accent"]
-    away = "#000000" if _contrast(on, "#000000") > _contrast(on, "#ffffff") else "#ffffff"
-    t["accent_hover"] = next(
-        (c for c in (_mix(t["accent_hi"], away, i / 20) for i in range(13))
-         if _contrast(c, t["on_accent"]) >= 4.5), t["accent_hi"])
-
-
-for _t in THEMES.values():
-    _add_live_tokens(_t)
-    _add_hover_token(_t)
-
-DEFAULT = "Dark"
-# How the Settings window groups the theme cards. Every theme is in exactly one group.
-GROUPS: list[tuple[str, list[str]]] = [
-    ("Classic", ["Dark", "Light", "Midnight", "Carbon", "Slate", "Arctic", "Paper",
-                 "High Contrast"]),
-    ("Colourful", ["Ocean", "Toxic", "Vampire", "Forest", "Mocha", "Sunset", "Royal", "Onion",
-                   "Mint", "Cherry Blossom"]),
-    ("Wild", ["Synthwave", "Vaporwave", "Blood Moon", "Lava", "Amber Terminal", "Hacker"]),
-    ("Meme", ["Flashbang", "Barbie", "Swamp", "Deep Fried", "Retro 98", "Comic Sans",
-              "Brainrot"]),
-]
+from soundboard.style import hooks, palettes, textures
+# the colours and textures are in the style kit, shared with Onion Watch
+from soundboard.style.palettes import (DEFAULT, FONT, GROUPS, LIMITED,  # noqa: F401
+                                       LIVE_NAMES, LIVE_STYLE, TEXT_ON,
+                                       THEMES, _add_live_tokens, _contrast, _mix,
+                                       font_families, is_light_colour, mix, valid_colour)
+from soundboard.style.textures import (AURORA, TEXTURE_TILE, TEXTURES,  # noqa: F401
+                                       texture_image)
 
 
 def group_name(group: str) -> str:
@@ -415,24 +37,45 @@ def group_name(group: str) -> str:
             "Meme": _("Meme")}.get(group, group)
 
 
-FONT = "Segoe UI"   # a theme can swap it with a `font` token
+kept: set[str] = set()   # limited-edition themes this user picked in time (Config.kept_themes)
 
 
-def font_families() -> list[str]:
-    """Every font a theme uses."""
-    return sorted({FONT, *(t["font"] for t in THEMES.values() if t.get("font"))})
+def _today() -> datetime.date:
+    return datetime.date.today()   # (the tests pin it inside every offer)
+
+
+def on_offer(name: str, today: datetime.date | None = None) -> bool:
+    """Whether limited-edition theme `name` can still be picked by anyone (False for an
+    everyday theme: it has no offer to end)."""
+    return name in LIMITED and (today or _today()) <= LIMITED[name]
+
+
+def offered(name: str, today: datetime.date | None = None) -> bool:
+    """Whether theme `name` is in this user's list: every everyday theme, and a limited
+    one while it's on offer or once they've kept it."""
+    return name in THEMES and (name not in LIMITED or name in kept or on_offer(name, today))
+
+
+def keep(name: str, today: datetime.date | None = None) -> bool:
+    """Theme `name` was used: a limited one still on offer is the user's for good.
+    True when that's new (the caller saves `kept`)."""
+    if name in kept or not on_offer(name, today):
+        return False
+    kept.add(name)
+    return True
+
+
+def groups(today: datetime.date | None = None) -> list[tuple[str, list[str]]]:
+    """GROUPS as this user's Settings shows them: limited themes gone once missed."""
+    return [(g, [n for n in names if offered(n, today)]) for g, names in GROUPS]
 
 
 T: dict[str, str] = dict(THEMES[DEFAULT])   # current theme (read at paint time)
 current_name = DEFAULT
 live_override = ""   # the user's own highlight colour ("" = each theme's own)
-
-
-def valid_colour(colour: str) -> str:
-    """`colour` as "#rrggbb", or "" when it isn't one (a hand-edited or damaged setting)."""
-    if not isinstance(colour, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", colour.strip()):
-        return ""
-    return colour.strip().lower()
+textures_on = True  # Settings > Appearance: Textured (each theme's pattern, the default) or Plain
+# what the style kit (Bun's outfit, Hoot, the textures) paints in
+hooks.connect(palette=lambda: T, theme_name=lambda: current_name, tr=_)
 
 
 def tokens(name: str | None = None) -> dict[str, str]:
@@ -469,11 +112,26 @@ def set_tone(label, kind: str = "") -> None:
 
 def set_current(name: str) -> str:
     global current_name
-    name = name if name in THEMES else DEFAULT
+    name = name if offered(name) else DEFAULT
     current_name = name
     T.clear()
     T.update(tokens(name))
     return name
+
+
+@contextmanager
+def previewing(name: str):
+    """Theme `name` in `T` for the block, then the current one back: paints something
+    (Bun on the theme-change cover) in a theme before apply() has switched to it."""
+    global current_name
+    was, colours = current_name, dict(T)
+    set_current(name)
+    try:
+        yield
+    finally:
+        current_name = was
+        T.clear()
+        T.update(colours)
 
 
 STYLE = Template("""
@@ -485,21 +143,46 @@ QFrame#card[interactive="true"] { border:1px solid transparent; }
 QFrame#card[interactive="true"][hovered="true"] { background:$card_hi; border-color:$border_hi; }
 QFrame#card[interactive="true"]:focus { background:$card_hi; border-color:$accent; }
 QFrame#card[interactive="true"][playing="true"] { background:$card_hi; border:2px solid $accent; }
-QLabel#section { color:$section; font-size:8pt; font-weight:700; letter-spacing:1px; padding-top:8px;
+QLabel#section { color:$heading; font-size:10pt; font-weight:600; padding-top:8px;
                  qproperty-indent:0; }  /* padding alone makes Qt indent the text 3 px */
 QLabel#section[head="true"] { padding-top:0; }
+QLabel#pagetitle { color:$text_hi; font-size:12pt; font-weight:700; qproperty-indent:0; }
 QLabel#hint, QLabel#muted { color:$muted; }
+/* the tab help card (dialogs.TabHelpPopup): a raised surface with an edge (it floats
+   over the board), the title role (1.3x base, bold) and body text */
+QFrame#helpcard { background:$panel; border:1px solid $border; border-radius:16px; }
+QFrame#helpcard QLabel { background:transparent; border:none; padding:0; }
+QLabel#helptitle { font-size:13pt; font-weight:700; color:$text_hi; }
+QLabel#helpbody { font-size:10.5pt; color:$text; }
 QLabel#hint { font-size:8.5pt; }
 QLabel[tone="ok"], QLabel#hint[tone="ok"] { color:$ok_text; }
 QLabel[tone="warn"], QLabel#hint[tone="warn"] { color:$warn_text; }
 QLabel[tone="error"], QLabel#hint[tone="error"] { color:$error_text; }
+QFrame#oops { background:$panel; border:1px solid $border; border-radius:12px; }
+QFrame#oops[tone="error"] { border:2px solid $error_text; }
+QFrame#oops QLabel { background:transparent; border:none; padding:0; }
+QLabel#oopstitle { font-size:11pt; font-weight:700; color:$text_hi; }
+QLabel#oopstitle[tone="error"] { color:$error_text; }
+QLabel#oopsline { color:$text; }
 QLabel#eqlabel { color:$muted; font-size:8pt; }
 QLabel#empty { color:$muted; font-size:15px; padding:8px 40px 40px 40px; }
 QFrame#card QLabel#stepbox { background:$bg; border-radius:8px; padding:8px; margin-top:6px; }
+QFrame#card QFrame#micflow { background:$bg; border:1px solid $border; border-radius:10px; }
+QFrame#card QFrame#micoutput { background:$panel; border:1px solid $border; border-radius:8px; }
+QFrame#card QFrame#micstatus { background:$card_hi; border:none; border-radius:10px; }
+QFrame#card QFrame#micstatus QLabel { background:transparent; }
+QLabel#micline { font-weight:600; }
+QFrame#card QLabel#micguide { padding:2px 0; }
+QFrame#card QFrame#micupdatebar { background:$warn_bg; border:1px solid $warn_text; border-radius:10px; }
+QFrame#card QFrame#micupdatebar QLabel { background:transparent; }
 QFrame#card QLabel#resultbox { background:$bg; border-radius:8px; padding:8px; }
-QLabel#wordmark { font-size:13pt; font-weight:800; letter-spacing:2px; color:$text_hi; background:transparent; }
+QFrame#card QFrame#alttile { background:$bg; border-radius:8px; }
+QLabel#wordmark { font-size:13pt; font-weight:700; color:$text_hi; background:transparent; }
 QLabel#tagline { color:$muted; font-size:8.5pt; background:transparent; }
-QPushButton { background:$btn; border:1px solid $border; border-radius:8px; padding:7px 12px; }
+QPushButton { background:$btn; border:1px solid transparent; border-radius:8px; padding:7px 12px; }
+QPushButton[quiet="true"] { background:transparent; }
+QPushButton[quiet="true"]:hover { background:$btn_hover; }
+QPushButton[quiet="true"]:pressed { background:$btn_press; }
 QPushButton:hover { background:$btn_hover; }
 QPushButton:focus { border-color:$accent; }
 QPushButton#iconbutton { padding:7px 10px; min-width:18px; }
@@ -508,54 +191,158 @@ QPushButton:checked { background:$accent; border-color:$accent; color:$on_accent
 QPushButton:disabled { color:$muted; }
 QPushButton[busy="true"], QPushButton#primary[busy="true"] { color:$muted; }
 QPushButton#primary { background:$accent; border:none; color:$on_accent; font-weight:600; }
+QPushButton[guide="true"] { font-size:11pt; padding:9px 20px; border-radius:10px; }
 QPushButton#primary:hover { background:$accent_hover; }
 QPushButton#primary:focus { border:1px solid $text_hi; }
-QPushButton#danger { background:$danger_bg; border:1px solid $danger_border; color:$danger_text; font-weight:600; }
+QWidget#storebar QPushButton#primary:disabled { background:$btn; color:$muted; }   /* the store's down */
+QFrame#soundstoolbar { background:$panel; background-image:none; border:none;
+    border-radius:12px; }
+QFrame#soundstoolbar QLabel, QFrame#soundstoolbar QSlider { background:transparent; }
+QFrame#soundstoolbar QPushButton { background:transparent; border:1px solid transparent;
+    border-radius:9px; padding:0 10px; }
+QFrame#soundstoolbar QPushButton:hover { background:$btn_hover; }
+QFrame#soundstoolbar QPushButton:pressed { background:$btn_press; }
+QFrame#soundstoolbar QPushButton:focus { border-color:$accent; }
+QFrame#soundstoolbar QPushButton#soundadd { color:$accent_link; font-weight:600; }
+QFrame#soundstoolbar QPushButton[toolbarMenu="true"] { padding-right:22px; }
+QFrame#viewtoggle { background:$field; border:1px solid $border; border-radius:10px; }
+QFrame#viewtoggle QPushButton#viewbtn, QFrame#soundstoolbar QFrame#viewtoggle QPushButton#viewbtn {
+    background:transparent; border:1px solid transparent; border-radius:7px; padding:0;
+    min-height:0; }
+QFrame#viewtoggle QPushButton#viewbtn:hover:!checked,
+QFrame#soundstoolbar QFrame#viewtoggle QPushButton#viewbtn:hover:!checked { background:$btn_hover; }
+QFrame#viewtoggle QPushButton#viewbtn:checked,
+QFrame#soundstoolbar QFrame#viewtoggle QPushButton#viewbtn:checked { background:$accent; }
+QFrame#viewtoggle QPushButton#viewbtn:focus,
+QFrame#soundstoolbar QFrame#viewtoggle QPushButton#viewbtn:focus { border:1px solid $text_hi; }
+QLineEdit#soundssearch { background:$field; border:1px solid $border; border-radius:10px;
+    padding:0 10px 0 4px; }
+QLineEdit#soundssearch:hover { border-color:$border_hi; }
+QLineEdit#soundssearch:focus { border-color:$accent; }
+QPushButton#danger { background:$danger_bg; border:1px solid transparent; color:$danger_text; font-weight:600; }
 QPushButton#danger:hover { background:$danger_hover; }
-QPushButton#small { padding:2px 8px; font-size:8pt; }
-QPushButton#backhome { background:$danger_bg; border:1px solid $danger_border; color:$danger_text;
-    font-weight:700; font-size:10pt; padding:6px 14px; border-radius:8px; }
-QPushButton#backhome:hover { background:$danger_hover; border-color:$danger_text; }
+QPushButton#danger[quiet="true"] { background:transparent; }
+QPushButton#danger[quiet="true"]:hover { background:$danger_bg; }
+QPushButton#danger:focus { border-color:$accent; }
+QPushButton#danger[mini="true"] { padding:0 6px; }   /* the mini player's "■ All": fits its narrowest row */
+QPushButton#small, QPushButton#danger[small="true"] { padding:2px 8px; font-size:8pt; }
+QPushButton#backhome { background:$btn; border:1px solid $border; color:$text_hi;
+    font-weight:600; font-size:10pt; padding:6px 14px 6px 10px; border-radius:8px; }
+QPushButton#backhome:hover { background:$btn_hover; border-color:$border_hi; }
 QPushButton#tabinfo { padding:0; border-radius:8px; background:transparent; border:1px solid transparent; }
 QPushButton#tabinfo:hover { background:$btn_hover; border-color:$border_hi; }
-QPushButton#tabinfo:pressed { background:$btn_press; border-color:$accent; }
+QPushButton#tabinfo:pressed { background:$btn_press; border-color:$border_hi; }
 QPushButton#tabinfo:focus { border-color:$accent; }
-QPushButton#moretabs { padding:3px 10px; border-radius:8px; background:transparent; border:1px dashed $border_hi; }
-QPushButton#moretabs:hover { background:$btn_hover; border-color:$accent; }
-QPushButton#moretabs:pressed, QPushButton#moretabs:focus { border-color:$accent; }
+QPushButton#moretabs { padding:4px 10px; border-radius:8px; background:transparent; border:1px solid transparent; color:$muted; }
+QPushButton#moretabs:hover { background:$btn_hover; border-color:$border_hi; color:$text_hi; }
+QPushButton#moretabs:pressed { background:$btn_press; }
+QPushButton#moretabs:focus { border-color:$accent; }
 QPushButton#moretabs::menu-indicator { image:none; width:0; }
+QFrame#sidebar { background:$rail_bg; border:none; border-right:1px solid $rail_border; }
+QFrame#sidebar[rtl="true"] { border-right:none; border-left:1px solid $rail_border; }   /* mirrored */
+QToolButton#railtab { background:transparent; color:$muted; border:1px solid transparent;
+    border-radius:8px; padding:7px 6px; font-weight:600; text-align:left; }
+QToolButton#railtab:hover { background:$btn_hover; color:$text; }
+QToolButton#railtab:checked { background:transparent; color:$text_hi; }   /* + the rail's fill */
+QFrame#sidebar QPushButton#moretabs, QFrame#sidebar QPushButton#tabinfo,
+QFrame#sidebar QPushButton#settings, QFrame#sidebar QPushButton#modebtn,
+QFrame#sidebar QPushButton#railtoggle { padding:7px 6px; text-align:left; color:$muted;
+    background:transparent; border:1px solid transparent; border-radius:8px; }
+QFrame#sidebar QPushButton#moretabs:hover, QFrame#sidebar QPushButton#tabinfo:hover,
+QFrame#sidebar QPushButton#settings:hover, QFrame#sidebar QPushButton#modebtn:hover,
+QFrame#sidebar QPushButton#railtoggle:hover { background:$btn_hover; color:$text_hi; }
+QFrame#sidebar QPushButton#moretabs:focus, QFrame#sidebar QPushButton#tabinfo:focus,
+QFrame#sidebar QPushButton#settings:focus, QFrame#sidebar QPushButton#modebtn:focus,
+QFrame#sidebar QPushButton#railtoggle:focus { border-color:$accent; }
+QFrame#sidebar QPushButton#settings:checked { background:transparent; color:$text_hi; }
+QFrame#sidebar QPushButton#settings:hover, QFrame#sidebar QPushButton#settings:focus {
+    background:transparent; border-color:transparent; }   /* a square, painted: sidebar.py */
+QFrame#sidebar QLabel#tagline { font-size:8pt; }
+QFrame#sidebar QPushButton#pill, QFrame#sidebar QPushButton#onair,
+QFrame#sidebar QPushButton#danger { padding:7px 6px; border-radius:8px; text-align:left; }
+QFrame#sidebar QPushButton#moretabs[railopen="false"],
+QFrame#sidebar QPushButton#tabinfo[railopen="false"],
+QFrame#sidebar QPushButton#settings[railopen="false"],
+QFrame#sidebar QPushButton#modebtn[railopen="false"],
+QFrame#sidebar QPushButton#railtoggle[railopen="false"],
+QFrame#sidebar QPushButton#pill[railopen="false"],
+QFrame#sidebar QPushButton#onair[railopen="false"],
+QFrame#sidebar QPushButton#danger[railopen="false"] { text-align:center; }
+QFrame#sidebar QLabel#wordmark { font-size:12pt; }
+QFrame#sidebar[twolinebrand="true"] QLabel#wordmark { font-size:10pt; }
+QFrame#sidebar QFrame#raildiv { background:$border_hi; border:none; }
+QFrame#sidebar QWidget#railslot { background:transparent; }
+QFrame#railoutput { background:$panel; border:none; border-radius:12px; }
+QFrame#railoutput[expanded="false"] { background:transparent; }
+QFrame#railoutput QLabel#railoutputtitle { font-weight:700; color:$text_hi; }
+QFrame#railoutput QWidget#railpairrow { background:transparent; }
+QFrame#railoutput QPushButton#railpair { background:$btn; border:1px solid transparent;
+    border-radius:8px; padding:0; color:$text; }   /* checked (Live) too: no accent fill under it */
+QFrame#railoutput QPushButton#railpair:hover { background:$btn_hover; }
+QFrame#railoutput QPushButton#railpair[muted="true"] { background:$danger_bg; }
+QFrame#railoutput QPushButton#railpair:focus { border-color:$accent; }
+QFrame#railoutput QPushButton#railoutputsetup { background:transparent;
+    border:1px solid transparent; border-radius:6px; padding:0; }
+QFrame#railoutput QPushButton#railoutputsetup[action="true"]:hover { background:$btn_hover; }
+QFrame#railoutput QPushButton#railoutputsetup:focus { border-color:$accent; }
+QFrame#railoutput QFrame#railoutputstrip { background:$warn_bg; border:none;
+    border-radius:8px; }
+QFrame#railoutputstrip QPushButton#railoutputsetup { border-radius:8px; }
+QPushButton#railupdate { background:transparent; border:none; padding:0; }   /* painted: sidebar.UpdateCard */
+QPushButton#railupdatecopy { background:transparent; border:1px solid transparent;
+    border-radius:6px; padding:2px 6px; color:$accent_link; font-size:8.5pt; font-weight:600; }
+QPushButton#railupdatecopy:hover { background:$panel; }
+QPushButton#railupdatecopy:focus { border-color:$accent; }
+QFrame#sidebar[compact="true"] QToolButton#railtab,
+QFrame#sidebar[compact="true"] QPushButton { padding-top:2px; padding-bottom:2px; }
 QPushButton#settings { padding:6px 14px; font-weight:600; }
+QPushButton#langbutton { padding-left:7px; }   /* ui/langpick.py: the round coin sits near its edge */
 QFrame#transport, QFrame#deck { background:$panel; border-radius:12px; }
+QDialog#transport { background:$panel; }
+QDialog[popover="true"] { background:$panel; border:1px solid $border; }
+QWidget#effectsbody, QWidget#effectchips { background:transparent; }
+QWidget#effectchips QPushButton[listen="true"] { padding-right:30px; }
+QPushButton#chipplay { border-radius:10px; background:$accent_tint; border:none; padding:0; }
+QPushButton#chipplay:hover { background:$accent_tint_hi; }
+QPushButton#chipplay[playing="true"] { background:$accent; }
+QDialog#settingspage { background:transparent; }
 QFrame#mixer { background:transparent; }
 QFrame#card QPushButton#primary { background:$accent; color:$on_accent; border:none; padding:9px; }
 QFrame#card QPushButton#primary:hover { background:$accent_hover; }
 QFrame#vsep { background:$border; border:none; }
-QLabel#toast { background:$panel; border:1px solid $border_hi;
-               border-radius:12px; padding:8px 14px; }
-QFrame#chip { background:$panel; border:1px solid $border; border-radius:14px; }
+QFrame#toast { background:$panel; border:1px solid $border_hi; border-radius:12px; }
+QFrame#toast QLabel { background:transparent; }
+QFrame#toast QPushButton#toastaction { background:transparent; border:none; color:$accent_link;
+    font-weight:600; padding:2px 8px 6px; border-radius:6px; }
+QFrame#toast QPushButton#toastaction:hover { background:$btn_hover; }
+QFrame#toast QPushButton#toastclose { background:transparent; border:none; border-radius:12px;
+    padding:0; }
+QFrame#toast QPushButton#toastclose:hover { background:$btn_hover; }
+QFrame#chip { background:$panel; border:1px solid transparent; border-radius:14px; }
 QFrame#chip[sel="true"] { border-color:$accent; }
 QFrame#chip QPushButton { background:transparent; border:none; padding:2px 6px; }
 QFrame#chip QPushButton#chipname { font-weight:600; }
 QFrame#chip QPushButton#chipstop { border-radius:12px; padding:0; }
 QFrame#chip QPushButton#chipstop:hover { background:$danger_bg; }
 QLabel#iconlabel { background:transparent; }
+QFrame#card QLabel#sourcepic { background:$inset; border-radius:8px; }   /* ui/sourcedialog.py: no thumbnail */
 QPushButton#pill { border-radius:15px; padding:5px 14px; font-weight:600; }
-QPushButton#pill[state="ok"] { color:$live_text; border:1px solid $live_border; }
+QPushButton#pill[state="ok"] { color:$live_text; background:transparent; }
 QPushButton#onair { border-radius:15px; padding:5px 14px; font-weight:700;
-    background:$danger_bg; border:1px solid $danger_border; color:$danger_text; }
-QPushButton#onair:checked { background:$live; border:1px solid $live_hi; color:$on_live; }
-QPushButton#onair:checked:hover { background:$live_hi; }
+    background:$danger_bg; border:1px solid transparent; color:$danger_text; }
+QPushButton#onair:checked { background:$live; border:1px solid transparent; color:$on_live; }
+QPushButton#onair:checked:hover { background:$live_hover; }
 QWidget#decktop { background:transparent; }
-QLabel#decktitle { color:$section; font-size:8pt; font-weight:700; letter-spacing:1px; }
-QPushButton#pill[state="warn"] { background:$warn_bg; color:$warn_text; border:1px solid $warn_text; }
-QAbstractSpinBox { background:$bg; border:1px solid $border; border-radius:6px; padding:3px 6px; }
+QLabel#decktitle { color:$text; font-size:9pt; font-weight:600; }
+QPushButton#pill[state="warn"] { background:$warn_bg; color:$warn_text; }
+QAbstractSpinBox { background:$field; border:1px solid transparent; border-radius:6px; padding:3px 6px; }
 QAbstractSpinBox:hover { border-color:$border_hi; }
-QAbstractSpinBox:focus { border-color:$accent; }
+QAbstractSpinBox:focus { border-color:$border_hi; }
 QSpinBox::up-button, QSpinBox::down-button { width:0; }
 QSpinBox#pct, QFrame#card QSpinBox#pct { background:transparent; border-color:transparent;
     padding:3px 2px; }
-QSpinBox#pct:hover, QFrame#card QSpinBox#pct:hover { background:$bg; border-color:$border_hi; }
-QSpinBox#pct:focus, QFrame#card QSpinBox#pct:focus { background:$bg; border-color:$accent; }
+QSpinBox#pct:hover, QFrame#card QSpinBox#pct:hover { background:$field; border-color:$border_hi; }
+QSpinBox#pct:focus, QFrame#card QSpinBox#pct:focus { background:$field; border-color:$border_hi; }
 QDoubleSpinBox, QSpinBox#stepper { padding-right:2px; }
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button,
 QSpinBox#stepper::up-button, QSpinBox#stepper::down-button {
@@ -573,13 +360,19 @@ QSpinBox#stepper::up-arrow:disabled, QSpinBox#stepper::up-arrow:off { image:url(
 QDoubleSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:off,
 QSpinBox#stepper::down-arrow:disabled, QSpinBox#stepper::down-arrow:off { image:url("$down_small_off"); }
 QSlider::groove:vertical { width:4px; background:$groove; border-radius:2px; }
-QSlider::add-page:vertical { background:$accent; border-radius:2px; }
-QSlider::handle:vertical { background:white; border:1px solid $border_hi; width:14px; height:14px; margin:0 -5px; border-radius:7px; }
+QSlider::add-page:vertical { background:$muted; border-radius:2px; }
+QSlider::handle:vertical { background:$text_hi; border:1px solid transparent; width:14px; height:14px; margin:0 -5px; border-radius:7px; }
 QPushButton#micbanner { background:#d32f2f; color:white; font-weight:700; font-size:11pt;
     border:none; border-radius:10px; padding:10px; }
 QFrame#urgentbar { background:$warn_bg; border:1px solid $warn_text; border-radius:10px; }
 QFrame#tipbar { background:$panel; border:1px solid $border_hi; border-radius:10px; }
 QFrame#tipbar QLabel { background:transparent; color:$text; }
+QFrame#tipbar QPushButton#primary { padding:2px 8px; font-size:8pt; }   /* as small as Not now */
+QFrame#tipbar QLabel#hint { color:$muted; }
+QFrame#tipbar QPlainTextEdit#enjoysaid { background:$field; color:$text; border:1px solid $border;
+    border-radius:8px; padding:4px 6px 1px 6px; }   /* the words centred on their cap height */
+QFrame#tipbar QPlainTextEdit#enjoysaid:focus { border-color:$accent; }
+QFrame#tipbar QPushButton#primary[roomy="true"] { padding:0 14px; font-size:9pt; }   /* beside a text box, as tall as it */
 QFrame#tipbar QPushButton#urgenthide { background:transparent; color:$muted; border:none;
                                        border-radius:6px; font-weight:700; font-size:12pt; }
 QFrame#tipbar QPushButton#urgenthide:hover { background:$btn_hover; }
@@ -588,15 +381,28 @@ QFrame#urgentbar QPushButton#urgenthide { background:transparent; color:$warn_te
     border-radius:14px; padding:0; font-size:12pt; }
 QFrame#urgentbar QPushButton#urgenthide:hover { background:$danger_bg; }
 QPushButton#miccheck:checked { background:#d32f2f; border:1px solid #ff6b6b; color:white; }
+QDialog#transport QLabel, QDialog#transport QCheckBox, QDialog#transport QSlider,
 QFrame#transport QLabel, QFrame#transport QCheckBox, QFrame#transport QSlider,
 QFrame#deck QLabel, QFrame#deck QCheckBox, QFrame#deck QSlider { background:transparent; }
 QPushButton#round { padding:0; font-size:14pt; border-radius:10px; }
+QPushButton#transport_play { background:$accent; border:1px solid transparent; border-radius:18px; padding:0; }
+QPushButton#transport_play[mini="true"] { border-radius:14px; }
+QPushButton#transport_play:hover { background:$accent_hi; }
+QPushButton#transport_play:pressed { background:$accent; }
+QPushButton#transport_play:disabled { background:$btn; border:1px solid $border; }
+QPushButton#transport_stop { background:$btn; border:1px solid $border; border-radius:10px; padding:0; }
+QPushButton#transport_stop:hover { background:$btn_hover; border-color:$danger_text; }
+QPushButton#transport_stop:pressed { background:$btn_press; }
+QPushButton#transport_stop:disabled { background:$btn; border:1px solid $border; }
+/* no side margin on the groove: the fill starts at the widget's edge, so a margin left a
+   purple stub sticking out past the handle at 0:00 (it looked a few seconds in) */
 QSlider#seek::groove:horizontal { height:6px; border-radius:3px; }
 QSlider#seek::sub-page:horizontal { border-radius:3px; }
-QLineEdit, QComboBox { background:$card; border:1px solid $border; border-radius:8px; padding:6px 8px; }
-QLineEdit:hover, QComboBox:hover { border-color:$border_hi; }
-QLineEdit:focus, QComboBox:focus, QComboBox:on { border-color:$accent; }
-QLineEdit { selection-background-color:$accent; selection-color:$on_accent; }
+QLineEdit, QComboBox { background:$card_ctl; border:1px solid transparent; border-radius:8px; padding:6px 8px; }
+QLineEdit:hover, QComboBox:hover { background:$card_hi; }
+QLineEdit:focus, QComboBox:focus, QComboBox:on { border-color:$border_hi; }
+QLineEdit { selection-background-color:$btn_press; selection-color:$text_hi; }
+QLineEdit, QPlainTextEdit, QTextEdit, QComboBox { placeholder-text-color:$muted; }
 QComboBox { padding:6px 10px; padding-right:6px; combobox-popup:0; }
 QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:center right;
     width:26px; border:none; background:transparent; }
@@ -604,31 +410,36 @@ QComboBox::down-arrow { image:url("$down"); width:10px; height:10px; }
 QComboBox::down-arrow:on { image:url("$up"); }
 QComboBox::down-arrow:disabled { image:url("$down_off"); }
 QComboBox:disabled, QLineEdit:disabled { color:$muted; background:$inset; }
-QFrame#card QComboBox, QFrame#card QPushButton, QFrame#card QLineEdit { background:$card; }
-QFrame#card QPushButton:hover:!checked { background:$btn_hover; border-color:$border_hi; }
+QFrame#card QComboBox, QFrame#card QPushButton, QFrame#card QLineEdit { background:$card_ctl; }
+QFrame#card QPushButton:hover:!checked { background:$btn_hover; }
 QFrame#card QPushButton#primary:hover { background:$accent_hover; }
 QFrame#card QPushButton:focus { border-color:$accent; }
 QFrame#card QComboBox:disabled, QFrame#card QLineEdit:disabled { background:$inset; }
-QFrame#card QAbstractSpinBox { background:$bg; }
+QFrame#card QAbstractSpinBox { background:$field; }
 QFrame#card QPushButton:checked { background:$accent; }
 QFrame#card QPushButton#miccheck:checked { background:#d32f2f; }
 QComboBox QAbstractItemView { background:$card; color:$text; border:1px solid $border_hi;
-    padding:4px; outline:0; selection-background-color:$accent; selection-color:$on_accent; }
+    padding:4px; outline:0; selection-background-color:$btn_press; selection-color:$text_hi; }
 QComboBox QAbstractItemView::item { min-height:28px; padding:0 10px; border-radius:6px; }
-QComboBox QAbstractItemView::item:hover { background:$btn_hover; color:$text_hi; }
-QComboBox QAbstractItemView::item:selected { background:$accent; color:$on_accent; }
+QComboBox QAbstractItemView::item:hover { background:$item_hover; color:$text_hi; }
+QComboBox QAbstractItemView::item:selected { background:$item_hover; color:$text_hi; }
 QComboBox QAbstractItemView::item:disabled { color:$faint; }
 QPushButton::menu-indicator { image:url("$down"); width:9px; height:9px;
     subcontrol-origin:padding; subcontrol-position:center right; right:2px; }
 QPushButton::menu-indicator:open { image:url("$up"); }
 QSlider::groove:horizontal { height:4px; background:$groove; border-radius:2px; }
-QSlider::sub-page:horizontal { background:$accent; border-radius:2px; }
-QSlider::handle:horizontal { background:white; border:1px solid $border_hi; width:14px; height:14px; margin:-5px 0; border-radius:7px; }
+QSlider::sub-page:horizontal { background:$muted; border-radius:2px; }
+QSlider#seek::sub-page:horizontal { background:$accent; }
+QSlider#seek::sub-page:horizontal:disabled { background:$groove; }
+QSlider#seek[atstart="true"]::sub-page:horizontal { background:$groove; }
+QSlider#seek::handle:horizontal { background:$text_hi; border:1px solid transparent; width:14px; height:14px; margin:-4px 0; border-radius:7px; }
+QSlider#seek::handle:horizontal:disabled { background:$off; }
+QSlider::handle:horizontal { background:$text_hi; border:1px solid transparent; width:14px; height:14px; margin:-5px 0; border-radius:7px; }
 /* room for the whole handle: Qt sizes a slider to its groove, which cut the circle's top
    and bottom off flat */
 QSlider:horizontal { min-height:20px; }
 QSlider:vertical { min-width:20px; }
-QSlider::handle:hover, QSlider::handle:pressed { border-color:$accent; }
+QSlider::handle:hover, QSlider::handle:pressed { border-color:$border_hi; }
 QSlider::handle:disabled { background:$inset; }
 QSlider::sub-page:horizontal:disabled, QSlider::add-page:vertical:disabled { background:$off; }
 /* dim="true": a control that's live but does nothing right now (the EQ while it's off) */
@@ -648,10 +459,16 @@ QRadioButton::indicator:checked { image:url("$radio_on"); }
 QRadioButton::indicator:checked:hover { image:url("$radio_on_hover"); }
 QRadioButton::indicator:disabled { image:url("$radio_off"); }
 QRadioButton::indicator:checked:disabled { image:url("$radio_on_off"); }
-QListWidget#settingscategories { background:$panel; border:1px solid $border; outline:0; }
-QListWidget#settingscategories::item { padding:4px; }
-QListWidget#settingscategories::item:selected { background:$accent; color:$on_accent; }
+QListWidget#settingscategories { background:transparent; border:none; outline:0; }
+QListWidget#settingscategories::item { padding:4px; border-radius:8px; }
+QListWidget#settingscategories::item:selected { background:$nav_sel; color:$text_hi; }
 QListWidget#settingscategories::item:hover:!selected { background:$inset; }
+QListWidget#pointlist { background:$inset; border:1px solid $border; border-radius:12px; padding:6px; outline:0; }
+QListWidget#pointlist::item { background:transparent; border:none; border-radius:8px; margin:2px 0; color:$muted; }
+QListWidget#pointlist::item:selected { background:$btn_press; }
+QListWidget#pointlist::item:hover:!selected { background:$btn_hover; }
+QWidget#pointrow, QWidget#pointrow QLabel { background:transparent; }
+QLabel#pointtitle { color:$text_hi; font-weight:600; background:transparent; }
 QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }
 QScrollBar:vertical { background:transparent; width:10px; }
 QScrollBar::handle:vertical { background:$groove; border-radius:5px; min-height:30px; }
@@ -661,18 +478,27 @@ QScrollBar::handle:horizontal { background:$groove; border-radius:5px; min-width
 QScrollBar::handle:horizontal:hover { background:$border_hi; }
 QScrollBar::add-line, QScrollBar::sub-line { height:0; width:0; }
 QScrollBar::add-page, QScrollBar::sub-page { background:transparent; }
+QAbstractScrollArea::corner { background:transparent; border:none; }
 QMenu { background:$card; border:1px solid $border_hi; padding:5px; }
 QMenu::item { padding:7px 22px 7px 12px; border-radius:6px; margin:1px 0; }
-QMenu::item:selected { background:$accent; color:$on_accent; }
+QMenu::item:selected { background:$item_hover; color:$text_hi; }
+QMenu::item:checked { color:$accent_link; }
 QMenu::item:disabled { color:$faint; }
 QMenu::icon { padding-left:10px; }
 QMenu::separator { height:1px; background:$border; margin:5px 8px; }
+QFrame#tabcard { background:$card_hi; border:1px solid transparent; border-radius:10px; margin:3px 4px; }
+QFrame#tabcard:hover { border-color:$border_hi; background:$btn_hover; }
+QLabel#tabcardpic { background:$inset; border-radius:12px; }
+QLabel#tabcardtitle { font-size:11pt; font-weight:700; color:$text_hi; background:transparent; }
+QLabel#tabcardblurb { color:$muted; background:transparent; }
+QLabel#tabcardhead { font-size:12pt; font-weight:700; color:$text_hi; background:transparent; }
+QWidget#tabcardtop { background:transparent; }
 QToolTip { background:$card; color:$text; border:1px solid $border_hi; border-radius:6px; padding:5px 8px; }
 QTabWidget::pane { border:none; }
 QTabBar { qproperty-drawBase: 0; }
 QTabBar::tab { background:transparent; color:$muted; padding:8px 16px; margin-right:4px;
     border:none; border-bottom:2px solid transparent; font-weight:600; }
-QTabBar::tab:selected { color:$text; border-bottom:2px solid $accent; }
+QTabBar::tab:selected { color:$text_hi; border-bottom:2px solid $text_hi; }
 QTabBar::tab:hover { color:$text; }
 QTabBar::scroller { width:48px; }
 QTabBar QToolButton { background:$btn; border:none; border-radius:8px; margin:5px 0 5px 2px; }
@@ -684,13 +510,53 @@ QTabBar QToolButton::left-arrow:disabled { image:url("$left_off"); }
 QTabBar QToolButton::right-arrow:disabled { image:url("$right_off"); }
 QTabBar::tear { width:0; border:none; }
 QPushButton#live { font-weight:700; }
+QPushButton[nudge="true"] { background:$accent_tint; border-color:$accent; color:$accent_text; }
+QPushButton[nudge="true"]:hover { background:$accent_tint_hi; }
 QPushButton#voicetile { text-align:left; padding:9px 10px; border-radius:10px; }
 QPushButton#voicetile:checked { background:$accent; color:$on_accent; border:1px solid $accent_hi; font-weight:700; }
 QPushButton#voicetile[art="true"] { padding:5px 10px 5px 6px; }
 QPushButton#voicetile:hover:!checked { border-color:$border_hi; }
+/* the Voice tab: its row of tabs, the voice changer's picture cards, the picked voice */
+QPushButton#voicetab { border-radius:10px; padding:9px 16px; background:$btn; border:1px solid $border; font-weight:600; font-size:10pt; }
+QFrame#voicetabrule { background:$border; border:none; }
+QWidget#setupsbar { background:transparent; }
+QFrame#setupsstrip { border:1px solid $border; border-radius:10px; background:$bg; }
+QLabel#setupstitle { color:$muted; font-size:8.5pt; font-weight:600; background:transparent; }
+QWidget#setupsbar QPushButton#voicecat { border-radius:12px; padding:3px 10px; min-height:16px; font-size:8.5pt; background:$btn; border:1px solid transparent; color:$text; }
+QWidget#setupsbar QPushButton#voicecat:hover:!checked { background:$btn_hover; }
+QWidget#setupsbar QPushButton#voicecat:checked { background:$accent; border-color:$accent_hi; color:$on_accent; font-weight:600; }
+QPushButton#voicetab:hover:!checked { background:$btn_hover; border-color:$border_hi; }
+QPushButton#voicetab:checked { background:$accent; color:$on_accent; border-color:$accent_hi; }
+QPushButton#voicetab[live="true"]:!checked { color:$live_text; border-color:$live_border; }
+QFrame#card QToolButton#voicetile { background:$card; color:$text; border:1px solid transparent; border-radius:12px; padding:8px 4px 6px 4px; font-size:8.5pt; }
+QFrame#card QToolButton#voicetile:hover:!checked { background:$btn_hover; border-color:$border_hi; }
+QFrame#card QToolButton#voicetile:checked { background:$accent; color:$on_accent; border:1px solid $accent_hi; font-weight:700; }
+QFrame#card QToolButton#voicetile:focus { border-color:$accent; }
+QFrame#card QToolButton#voicetile:checked:focus { border-color:$text_hi; }
+QFrame#card QFrame#picked { background:$inset; border-radius:10px; }
+QFrame#card QPushButton#voicecat { border-radius:12px; padding:4px 12px; min-height:16px; font-size:8.5pt; background:$btn; border:1px solid transparent; color:$text; }
+QFrame#card QPushButton#voicecat:hover:!checked { background:$btn_hover; }
+QFrame#card QPushButton#voicecat:checked { background:$accent; border-color:$accent_hi; color:$on_accent; font-weight:600; }
+QFrame#card QToolButton#voicestar { background:transparent; border:none; border-radius:11px; padding:0; }
+QFrame#card QToolButton#voicestar:hover { background:$card; border:1px solid $border_hi; }
+QFrame#card QToolButton#voicestar[picked="true"]:hover { background:$btn_hover; border:none; }
+QFrame#card QFrame#voicebox { background:$inset; border:1px solid $border; border-radius:8px; }
+QFrame#picked[pinned="true"] { background:$panel; border-radius:12px; }
+QFrame#picked QLabel#pickedname { color:$text_hi; font-size:11pt; font-weight:700; }
 /* Spacious controls only in Voice and Setup cards. */
 QFrame#card[roomy="true"] QPushButton { padding:9px 14px; min-height:18px; }
-QFrame#card[roomy="true"] QPushButton#primary { padding:10px 16px; }
+/* the reset family (panel.reset_button): a slim muted link with the reset arrow, the
+   same beside an effect, the live controls and a sound's effects */
+QPushButton#reset, QFrame#card QPushButton#reset, QFrame#card[roomy="true"] QPushButton#reset { background:transparent; border:none; color:$muted; padding:2px 6px; min-height:0; font-size:8pt; }
+QPushButton#reset:hover, QFrame#card QPushButton#reset:hover, QFrame#card[roomy="true"] QPushButton#reset:hover { color:$text; background:transparent; }
+QPushButton#infobutton, QFrame#card QPushButton#infobutton, QFrame#card[roomy="true"] QPushButton#infobutton { background:transparent; padding:0; min-width:24px; max-width:24px; min-height:24px; max-height:24px; border-radius:6px; }
+QPushButton#infobutton:hover, QFrame#card QPushButton#infobutton:hover, QFrame#card[roomy="true"] QPushButton#infobutton:hover { background:$btn_hover; }
+/* a quiet icon button stays quiet inside a card too (the ⓘ after the sound modes) */
+QFrame#card QPushButton#iconbutton[quiet="true"], QFrame#card[roomy="true"] QPushButton#iconbutton[quiet="true"] { background:transparent; padding:7px 10px; min-height:0; }
+QFrame#card QPushButton#iconbutton[quiet="true"]:hover, QFrame#card[roomy="true"] QPushButton#iconbutton[quiet="true"]:hover { background:$btn_hover; }
+/* sides 14: a filled button's icon lines up with the plain ones' below it (measured on Setup's
+   ways: 16 put the mic 2 px further in than Step-by-step guide's check) */
+QFrame#card[roomy="true"] QPushButton#primary { padding:9px 14px; }
 QFrame#card[roomy="true"] QPushButton#voicetile { padding:7px 12px; text-align:left; }
 QFrame#card[roomy="true"] QPushButton#fold { padding:8px 10px; text-align:left; }
 QFrame#card[roomy="true"] QComboBox { padding:9px 12px; }
@@ -701,9 +567,9 @@ QSlider#hue::groove:horizontal { height:12px; border-radius:6px; border:1px soli
 QSlider#hue::sub-page:horizontal, QSlider#hue::sub-page:horizontal:disabled { background:transparent; }
 QSlider#hue::handle:horizontal { width:16px; height:16px; margin:-3px 0; border-radius:8px;
     border:2px solid $text_hi; }
-QPlainTextEdit#speechlog { background:$bg; border:1px solid $border; border-radius:8px; padding:8px; }
+QPlainTextEdit#speechlog { background:$bg; border:1px solid transparent; border-radius:8px; padding:8px; }
 
-QFrame#fxcard { background:$card; border:1px solid $border; border-radius:12px; }
+QFrame#fxcard { background:$card; border:1px solid transparent; border-radius:12px; }
 QFrame#fxcard:hover { border-color:$border_hi; }
 QFrame#fxcard[on="true"] { border-color:$accent; }
 QFrame#fxcard[hero="true"] { background:$card; }
@@ -712,54 +578,109 @@ QFrame#fxcard QLabel, QFrame#fxcard QCheckBox { background:transparent; }
 QLabel#fxname { font-weight:700; font-size:10pt; color:$text_hi; }
 QLabel#fxdesc { color:$muted; font-size:8.5pt; }
 QLabel#fxparam { color:$text; font-size:9pt; }
-QLabel#fxvalue { color:$accent_hi; font-size:9pt; font-weight:700; }
+QLabel#fxvalue { color:$accent_link; font-size:9pt; font-weight:700; }
 QLabel#fxend { color:$muted; font-size:7.5pt; }   /* faint was 2.6:1 on some */
-QLabel#fxgroup { color:$section; font-size:8pt; font-weight:700; letter-spacing:1px; padding-top:6px; }
-QPushButton#fxreset, QFrame#card QPushButton#fxreset, QFrame#card[roomy="true"] QPushButton#fxreset { background:transparent; border:none; color:$muted; padding:2px 6px; min-height:0; font-size:8pt; }
-QPushButton#fxreset:hover, QFrame#card QPushButton#fxreset:hover, QFrame#card[roomy="true"] QPushButton#fxreset:hover { color:$text; background:transparent; }
-QLabel#pill { background:$inset; border:1px solid $border; border-radius:10px; padding:3px 10px; color:$muted; font-size:8.5pt; font-weight:600; }
+QLabel#fxgroup { color:$text; font-size:9pt; font-weight:600; padding-top:6px; }
+QFrame#voicebar { background:$panel; border-radius:12px; }
+QWidget#voicebarpart, QFrame#voicebar QLabel { background:transparent; }
+QLabel#voicebarlabel { color:$muted; font-size:9pt; font-weight:600; }
+QFrame#voicebar QPushButton#iconbutton { padding:0; min-width:0; }
+QPushButton#vchip { background:$inset; border:1px solid transparent; border-radius:13px; padding:4px 24px 4px 11px; color:$muted; font-size:9pt; font-weight:600; min-height:0; }
+QToolButton#vchipx { background:transparent; border:none; border-radius:9px; padding:0; }
+QToolButton#vchipx:hover { background:$btn_hover; }
+QPushButton#vchip:hover { color:$text; }
+QPushButton#vchip[state="on"] { color:$live_text; border-color:$live_border; }
+QPushButton#vchip[state="warn"] { color:$warn_text; border-color:$warn_text; background:$warn_bg; }
+QLabel#pill { background:$inset; border:1px solid transparent; border-radius:10px; padding:3px 10px; color:$muted; font-size:8.5pt; font-weight:600; }
 QLabel#pill[slow="true"] { color:$warn_text; border-color:$warn_text; }
 QLabel#pill[on="true"] { color:$live_text; border-color:$live_border; }
+QLabel#pill[tone="muted"] { border-color:$muted; }
+QLabel#pill[tone="ok"] { color:$live_text; border-color:$live_border; }
+QLabel#pill[tone="warn"] { color:$warn_text; border-color:$warn_text; }
+QLabel#pill[tone="error"] { color:$error_text; border-color:$error_text; }
+QLabel#pill[tone="beta"] { color:$bg; background:$ok_text; border-color:$ok_text; border-radius:7px; padding:1px 8px; font-weight:700; }   /* ui/storetab.py: the green Beta tag */
+QPushButton#subchip { border-radius:11px; padding:2px 11px; min-height:18px; font-size:8.5pt;
+    background:transparent; border:1px solid $border; color:$muted; }
+QPushButton#subchip:hover { color:$text; background:$btn_hover; }
+QPushButton#subchip:checked { background:$accent; border-color:$accent; color:$on_accent; }
 QPushButton#fold { background:transparent; border:none; color:$muted; padding:3px 6px; font-size:8.5pt; font-weight:600; }
 QPushButton#fold:hover, QPushButton#fold:checked { color:$text; background:transparent; }
 QFrame#card QPushButton#fold, QFrame#card QPushButton#fold:checked { background:transparent; }
 QPushButton#power { font-weight:700; }
 QPushButton#power:checked, QFrame#card QPushButton#power:checked { background:$live; border:1px solid $live_hi; color:$on_live; }
-QPushButton#power:checked:hover, QFrame#card QPushButton#power:checked:hover { background:$live_hi; }
-QPushButton#live:checked { background:#d32f2f; border:1px solid #ff6b6b; color:white; }
+QPushButton#power:checked:hover, QFrame#card QPushButton#power:checked:hover { background:$live_hover; }
+QPushButton#live:checked, QFrame#card QPushButton#live:checked { background:$live; border:1px solid $live_hi; color:$on_live; }
+QPushButton#live:checked:hover, QFrame#card QPushButton#live:checked:hover { background:$live_hover; }
+QPushButton#rec { min-height:18px; }   /* its 14px dot: as tall as Send beside it */
 QPushButton#rec:checked { background:#d32f2f; border:1px solid #ff6b6b; color:white; font-weight:700; }
+/* in a card too (an app row's Record): the card's accent fill had its white icon on Hacker's green */
+QFrame#card QPushButton#rec:checked { background:#d32f2f; border:1px solid #ff6b6b; color:white; }
+QDialog#recorddialog QLabel#recordtitle { font-size:19pt; font-weight:700; color:$text_hi; }
+QDialog#recorddialog QPushButton#recordmark { background:$panel; border:1px solid $border; border-radius:14px; padding:0; }
+QDialog#recorddialog QRadioButton#recordsource { background:$panel; border:1px solid $border; border-radius:12px; padding:12px 14px; spacing:8px; font-weight:600; }
+QDialog#recorddialog QRadioButton#recordsource:hover { background:$card_hi; border-color:$border_hi; }
+QDialog#recorddialog QRadioButton#recordsource:checked { background:$card_hi; border-color:$accent; color:$text_hi; }
+QDialog#recorddialog QRadioButton#recordsource:focus { border-color:$text_hi; }
+QDialog#recorddialog QRadioButton#recordsource:disabled { color:$muted; }
+QFrame#recordstudio, QFrame#recordreview { background:$panel; border:1px solid $border; border-radius:16px; }
+QFrame#recordstudio QLabel, QFrame#recordreview QLabel { background:transparent; }
+QDialog#recorddialog QLabel#recordtime { font-size:28pt; font-weight:600; color:$text_hi; }
+QDialog#recorddialog QLabel#recordphase { color:$muted; font-size:9pt; }
+QDialog#recorddialog QLabel#recordphase[recording="true"] { color:$danger_text; }
+QDialog#recorddialog QPushButton#rec { background:$danger_bg; border:1px solid $danger_border; color:$danger_text; border-radius:14px; font-weight:700; }
+QDialog#recorddialog QPushButton#rec:hover { background:$danger_hover; border-color:$danger_text; }
+QDialog#recorddialog QPushButton#rec:checked { background:#d32f2f; border-color:#ff6b6b; color:white; }
+QDialog#recorddialog QPushButton#rec:checked:hover { background:#b92424; }
+QDialog#recorddialog QPushButton#rec:focus { border-color:$text_hi; }
+QDialog#recorddialog QPushButton#rec:disabled { background:$inset; border-color:$border; color:$muted; }
 QFrame#setcard { background:$panel; border-radius:12px; }
 QFrame#setcard QWidget { background:transparent; }
 QFrame#setcard QPushButton { background:$btn; }
-QFrame#setcard QPushButton:hover { background:$btn_hover; border-color:$border_hi; }
+QFrame#setcard QPushButton:hover { background:$btn_hover; }
+QFrame#setcard QPushButton[quiet="true"] { background:transparent; }
+QFrame#setcard QPushButton[quiet="true"]:hover { background:$btn_hover; }
 QFrame#setcard QPushButton:checked { background:$accent; color:$on_accent; }
 QFrame#setcard QPushButton#primary { background:$accent; color:$on_accent; border:none; }
 QFrame#setcard QPushButton#power:checked { background:$live; border:1px solid $live_hi; color:$on_live; }
 QFrame#setcard QPushButton#primary:hover { background:$accent_hover; }
+QFrame#setcard QLineEdit, QFrame#setcard QComboBox { background:$field; }
+/* setcard's QWidget rule made number boxes see-through: Remote's Port had no box */
+QFrame#setcard QAbstractSpinBox { background:$field; }
+QFrame#setcard QSpinBox#pct { background:transparent; }
+QFrame#setcard QSpinBox#pct:hover, QFrame#setcard QSpinBox#pct:focus { background:$field; }
+QFrame#setcard QLineEdit:hover, QFrame#setcard QComboBox:hover { background:$card; }
 QTableView, QFrame#setcard QTableView { background:$card; alternate-background-color:$card_hi;
-    color:$text; border:1px solid $border; border-radius:6px;
-    selection-background-color:$accent; selection-color:$on_accent; }
+    color:$text; border:1px solid transparent; border-radius:6px;
+    selection-background-color:$btn_press; selection-color:$text_hi; }
 QTableView::item { padding:5px 8px; border:none; }
 QTableView::item:hover { background:$btn_hover; }
-QTableView::item:selected { background:$accent; color:$on_accent; }
+QTableView::item:selected { background:$btn_press; color:$text_hi; }
 QHeaderView, QFrame#setcard QHeaderView { background:$btn; color:$text; }
 QHeaderView::section, QFrame#setcard QHeaderView::section { background:$btn; color:$text;
     padding:8px; border:none; border-bottom:1px solid $border; font-weight:600; }
 QTableCornerButton::section { background:$btn; border:none; }
 QFrame#setcard QPlainTextEdit { background:$card; color:$text;
-    border:1px solid $border; border-radius:6px; padding:8px;
-    selection-background-color:$accent; selection-color:$on_accent; }
-QProgressBar#downloadprogress, QFrame#card QProgressBar#downloadprogress {
+    border:1px solid transparent; border-radius:6px; padding:8px;
+    selection-background-color:$btn_press; selection-color:$text_hi; }
+QProgressBar#downloadprogress, QFrame#card QProgressBar#downloadprogress, QProgressBar#updatebar {
     background:$groove; border:none; border-radius:2px; }
-QProgressBar#downloadprogress::chunk { background:$accent; border-radius:2px; }
+QProgressBar#downloadprogress::chunk, QProgressBar#updatebar::chunk { background:$accent; border-radius:2px; }
 QPushButton#hkbtn { min-width:150px; font-weight:600; }
-QPushButton#themecard { background:$panel; border:2px solid $border; border-radius:12px; padding:0; }
-QPushButton#themecard:hover { border-color:$border_hi; }
-QPushButton#themecard:checked { background:$panel; border:2px solid $accent; }
-QFrame#card QFrame#chip { background:$btn; border:1px solid $border; border-radius:11px; }
-QFrame#card QFrame#chip:hover { border-color:$border_hi; }
+/* also inside a card: there `QFrame#setcard QPushButton:checked` (an accent fill) would
+   win, and the card paints its name in $text: grey on grey in Carbon */
+QPushButton#themecard, QFrame#setcard QPushButton#themecard, QFrame#card QPushButton#themecard {
+    background:$tile; border:2px solid $border; border-radius:12px; padding:0; }
+QPushButton#themecard:hover, QFrame#setcard QPushButton#themecard:hover,
+QFrame#card QPushButton#themecard:hover { background:$tile; border-color:$border_hi; }
+QPushButton#themecard:checked, QFrame#setcard QPushButton#themecard:checked,
+QFrame#card QPushButton#themecard:checked { background:$tile; border:2px solid $accent; }
+QFrame#card QFrame#chip { background:$btn; border:1px solid transparent; border-radius:11px; }
+QFrame#card QFrame#chip:hover { background:$btn_hover; }
 QFrame#card QFrame#chip[sel="true"] { border-color:$accent; }
 QFrame#card QFrame#chip QPushButton { background:transparent; border:none; }
+/* a card that pops up over the board (Up next's list): an edge, and its names from the left */
+QFrame#card[popup="true"] { border:1px solid $border_hi; }
+QFrame#card[popup="true"] QPushButton#chipname { text-align:left; }
 QFrame#card QFrame#chip QPushButton#chipname:hover { color:$text_hi; }
 QFrame#card QFrame#chip QPushButton#chipstop { border-radius:11px; color:$muted; }
 QFrame#card QFrame#chip QPushButton#chipstop:hover { background:$danger_bg; color:$danger_text; }
@@ -774,6 +695,12 @@ QFrame#card QMenu, QFrame#setcard QMenu { background:$card; }
 QFrame#card QPushButton#primary:focus, QFrame#setcard QPushButton#primary:focus,
 QPushButton:checked:focus, QFrame#card QPushButton:checked:focus,
 QFrame#setcard QPushButton:checked:focus { border:1px solid $text_hi; }
+/* a card's fold arrow: just the arrow, centred in its square (the roomy cards' text
+   padding pushed it off to one side), and a plain accent box for keyboard focus */
+QPushButton#fold[icononly="true"], QFrame#card[roomy="true"] QPushButton#fold[icononly="true"] {
+    padding:0; min-height:0; text-align:center; border:1px solid transparent; border-radius:6px; }
+QPushButton#fold[icononly="true"]:focus, QFrame#card QPushButton#fold[icononly="true"]:focus,
+QFrame#card QPushButton#fold[icononly="true"]:checked:focus { border:1px solid $accent; }
 QCheckBox::indicator:focus { border-color:$accent; }
 QCheckBox::indicator:checked:focus { border-color:$text_hi; }
 QSlider::handle:horizontal:focus, QSlider::handle:vertical:focus { border:2px solid $accent; }
@@ -785,32 +712,154 @@ QFrame#setcard QPushButton#primary[busy="true"]:hover { background:$inset; color
 """)
 
 
-# The widgets drawn in the live colour (by objectName): a colour change restyles just
-# these (apply_live), not the whole app, which takes seconds on a full board.
-LIVE_NAMES = ("power", "onair", "pill")
-LIVE_STYLE = Template("""
-QPushButton#power:checked, QPushButton#onair:checked {
-    background:$live; border:1px solid $live_hi; color:$on_live; }
-QPushButton#power:checked:hover, QPushButton#onair:checked:hover { background:$live_hi; }
-QPushButton#pill[state="ok"] { color:$live_text; border:1px solid $live_border; }
+def live_sheet() -> str:
+    """The live rules in the current colours, as a widget's own stylesheet (the style
+    kit's palettes.live_sheet)."""
+    return palettes.live_sheet(T)
+
+
+# Flat window and cards with quiet hairline borders. Textured adds each theme's tile on
+# the cards and a soft glow of its two accent colours behind them (paint_window_bg: the
+# root widget and opaque widgets paint it, a style sheet can't hold two gradients).
+# The colours follow each theme; High Contrast keeps its solid fills and outlines.
+POLISH_STYLE = Template("""
+QWidget#root { background:$bg; }
+QWidget#root QTabWidget, QWidget#root QTabBar, QWidget#root QStackedWidget,
+QWidget#root QStackedWidget > QWidget, QWidget#root .QWidget { background:transparent; }
+QLabel { background:transparent; }   /* over the gradient: no flat box behind text */
+QToolTip { background:$card; }
+QFrame#card, QFrame#setcard, QFrame#fxcard {
+    background:$panel; border:1px solid $surface_border; }
+QFrame#card[interactive="true"] { border-left:1px solid transparent; border-right:1px solid transparent; }
+QFrame#card[interactive="true"][hovered="true"] { background:$card_hi; border-color:$border_hi; }
+QFrame#transport, QFrame#deck { background:$glass; border-top:1px solid $edge; }
+QPushButton#primary, QFrame#card QPushButton#primary, QFrame#setcard QPushButton#primary {
+    background:qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $accent_top, stop:0.3 $accent,
+        stop:1 $accent_end);
+    border:1px solid $accent_rim_side; border-top-color:$accent_rim; }
+QPushButton#primary:hover, QFrame#card QPushButton#primary:hover,
+QFrame#setcard QPushButton#primary:hover {
+    background:qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $accent_top_hi,
+        stop:0.3 $accent_hover, stop:1 $accent_end_hi); }
+QPushButton#primary:pressed, QFrame#card QPushButton#primary:pressed,
+QFrame#setcard QPushButton#primary:pressed {
+    background:$accent_press; border-top-color:$accent_rim_side; }
+QPushButton#primary:focus, QFrame#card QPushButton#primary:focus,
+QFrame#setcard QPushButton#primary:focus { border:1px solid $text_hi; }
+QPushButton#transport_play {
+    background:qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $accent_top, stop:0.3 $accent,
+        stop:1 $accent_end);
+    border:1px solid $accent_rim_side; border-top-color:$accent_rim; }
+QPushButton#transport_play:hover:!disabled {
+    background:qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $accent_top_hi,
+        stop:0.3 $accent_hover, stop:1 $accent_end_hi); }
+QPushButton#transport_play:pressed:!disabled { background:$accent_press; }
+QPushButton#onair:checked, QPushButton#power:checked, QFrame#card QPushButton#power:checked,
+QFrame#setcard QPushButton#power:checked, QPushButton#live:checked,
+QFrame#card QPushButton#live:checked {
+    background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 $live_top, stop:1 $live); }
 """)
 
 
-def live_sheet() -> str:
-    """The live rules in the current colours, as a widget's own stylesheet (it wins
-    over the app's, so it also beats the cards' generic `:checked` rules)."""
-    return LIVE_STYLE.substitute(T)
+def _rgba(colour: str, alpha: float) -> str:
+    c = QColor(colour)
+    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {round(alpha * 255)})"
+
+
+def polish_tokens(tk: dict[str, str], light: bool) -> dict[str, str]:
+    """The extra shades POLISH_STYLE paints with, from theme tokens `tk`."""
+    panel = tk["panel"]
+    return dict(
+        tk,
+        surface_border=_mix(panel, tk["border"], 0.55),
+        edge=_mix(panel, tk["border"], 0.55),
+        glass=_rgba(panel, 0.86),
+        **_accent_shades(tk),
+    )
+
+
+def _accent_shades(tk: dict[str, str]) -> dict[str, str]:
+    """A filled accent button's gradient: lit top-left corner, the accent, then a blend
+    into the theme's second colour (accent2) at the bottom-right, with a light rim on
+    top. Every shade keeps the button's text as readable as on the plain accent (4.5:1,
+    or the accent's own ratio when that's lower): the lit corner lightens less, and the
+    blend's end is deepened (away from the text colour) until the text reads."""
+    on = tk["on_accent"]
+    white, black = "#ffffff", "#000000"
+    away = black if _contrast(on, black) > _contrast(on, white) else white
+
+    def lit(base: str) -> str:
+        need = min(4.5, _contrast(on, base))
+        return next((c for c in (_mix(base, white, 0.2 * (10 - i) / 10) for i in range(11))
+                     if _contrast(on, c) >= need), base)
+
+    def blend(base: str) -> str:
+        need = min(4.5, _contrast(on, base))
+        mixed = _mix(base, tk["accent2"], 0.35)
+        return next((c for c in (_mix(mixed, away, i / 20) for i in range(15))
+                     if _contrast(on, c) >= need), _mix(mixed, away, 0.7))
+
+    return dict(
+        accent_top=lit(tk["accent"]),
+        accent_top_hi=lit(tk["accent_hover"]),
+        accent_end=blend(tk["accent"]),
+        accent_end_hi=blend(tk["accent_hover"]),
+        accent_press=_mix(tk["accent"], black, 0.15),
+        accent_rim=_rgba(white, 0.30),
+        accent_rim_side=_rgba(_mix(tk["accent"], black, 0.25), 0.55),
+    )
+
+
+def accent_fill(hover: bool = False) -> str:
+    """A filled accent button's background as a stylesheet value, for widgets that style
+    themselves: the same gradient as `#primary`, or the flat accent in outlined themes."""
+    if not polished():
+        return T["accent_hover" if hover else "accent"]
+    s = _accent_shades(T)
+    top, mid, end = ((s["accent_top_hi"], T["accent_hover"], s["accent_end_hi"]) if hover
+                     else (s["accent_top"], T["accent"], s["accent_end"]))
+    return (f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {top}, stop:0.3 {mid}, "
+            f"stop:1 {end})")
+
+
+def accent_edge() -> str:
+    """The border that goes with accent_fill(): a light rim on top (stylesheet text)."""
+    if not polished():
+        return f"border:1px solid {T['accent']};"
+    s = _accent_shades(T)
+    return f"border:1px solid {s['accent_rim_side']}; border-top-color:{s['accent_rim']};"
+
+
+def polished(name: str | None = None) -> bool:
+    """Whether theme `name` (default: the current one) gets POLISH_STYLE's depth."""
+    return (name or current_name) not in OUTLINED
+
+
+
+
+def paint_window_bg(p: QPainter, rect, origin: QPointF, width: float, height: float,
+                    tk: dict[str, str] | None = None, textured: bool | None = None) -> None:
+    """Paint the window background, aligned to its origin, without disk access: the flat
+    page colour, or with Textured on, the theme's soft accent glow over it (the style
+    kit's textures.paint_glow). `tk`: a theme other than the current one (a preview).
+    Opaque widgets use this same background so scrolling leaves no seams."""
+    tk = T if tk is None else tk
+    textured = textures_on if textured is None else textured
+    p.fillRect(rect, QColor(tk["bg"]))
+    if not textured or (tk is T and not polished()):
+        return
+    textures.paint_glow(p, rect, origin, width, height, tk)
 
 
 def _check_image(colour: str, size: int) -> QImage:
     """A rounded tick, drawn in code so it follows the theme's on-accent colour."""
-    img = QImage(size, size, QImage.Format_ARGB32)
-    img.fill(Qt.transparent)
+    img = QImage(size, size, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
-    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
     pen = QPen(QColor(colour), size * 0.16)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     path = QPainterPath(QPointF(size * 0.22, size * 0.52))
     path.lineTo(QPointF(size * 0.42, size * 0.72))
@@ -838,17 +887,17 @@ def _check_url(colour: str) -> str:
 def _radio_image(ring: str, fill: str, dot: str, size: int) -> QImage:
     """A whole radio circle: a 1px ring (scaled with `size`) around `fill`, plus a centre
     dot when `dot` is set. Kept half a pixel inside the edge so no side gets clipped."""
-    img = QImage(size, size, QImage.Format_ARGB32)
-    img.fill(Qt.transparent)
+    img = QImage(size, size, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
-    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
     pen_w = size / 16
     p.setPen(QPen(QColor(ring), pen_w))
     p.setBrush(QColor(fill))
     r = size / 2 - pen_w / 2 - size / 64
     p.drawEllipse(QPointF(size / 2, size / 2), r, r)
     if dot:
-        p.setPen(Qt.NoPen)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(dot))
         p.drawEllipse(QPointF(size / 2, size / 2), size * 0.22, size * 0.22)
     p.end()
@@ -872,13 +921,13 @@ def _radio_url(ring: str, fill: str, dot: str = "") -> str:
 
 def _chevron_image(colour: str, size: int, up: bool) -> QImage:
     """A rounded chevron (dropdown / stepper arrow), drawn in code like the tick."""
-    img = QImage(size, size, QImage.Format_ARGB32)
-    img.fill(Qt.transparent)
+    img = QImage(size, size, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
-    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
     pen = QPen(QColor(colour), size * 0.17)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     tip, ends = (0.34, 0.64) if up else (0.66, 0.36)
     path = QPainterPath(QPointF(size * 0.18, size * ends))
@@ -907,73 +956,22 @@ def _chevron_url(colour: str, size: int, up: bool, side: str = "") -> str:
     return base.as_posix()
 
 
-def _carbon_image(base: str, size: int) -> QImage:
-    """One tile of 2x2 twill weave: each cell is a tow of fibres shaded across its
-    width, the neighbouring cells turned 90 degrees, so it tiles into carbon fibre."""
-    img = QImage(size, size, QImage.Format_ARGB32)
-    img.fill(QColor(base))
-    p = QPainter(img)
-    c = size / 2
-    dark, light = QColor(base).darker(150), QColor(base).lighter(135)
-    for i in range(2):
-        for j in range(2):
-            x, y = i * c, j * c
-            if (i + j) % 2:
-                g = QLinearGradient(QPointF(x, y), QPointF(x + c, y))
-            else:
-                g = QLinearGradient(QPointF(x, y), QPointF(x, y + c))
-            g.setColorAt(0.0, dark)
-            g.setColorAt(0.5, light)
-            g.setColorAt(1.0, dark)
-            p.fillRect(QRectF(x, y, c, c), g)
-    p.end()
-    return img
+def texture_style(selector: str, tk: dict[str, str] | None = None) -> str:
+    """Apply the active tiling texture to a surface, including locally styled panels
+    ("" with Textured off)."""
+    return textures.texture_style(selector, T if tk is None else tk) if textures_on else ""
 
 
-def _pattern_image(kind: str, base: str, size: int) -> QImage:
-    """The simpler tiling patterns: CRT scanlines, a neon grid, polka dots. Each is the
-    panel colour a shade lighter or darker, so text on it stays readable."""
-    img = QImage(size, size, QImage.Format_ARGB32)
-    img.fill(QColor(base))
-    p = QPainter(img)
-    if kind == "scanlines":   # a darker row every third pixel
-        for y in range(0, size, 3):
-            p.fillRect(QRectF(0, y, size, 1), QColor(base).darker(135))
-    elif kind == "grid":      # one lit line along the top and left of each tile
-        line = QColor(base).lighter(150)
-        p.fillRect(QRectF(0, 0, size, 1), line)
-        p.fillRect(QRectF(0, 0, 1, size), line)
-    elif kind == "dots":
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(base).lighter(125))
-        r = size * 0.14
-        for c in (0.25, 0.75):
-            p.drawEllipse(QPointF(size * c, size * c), r, r)
-    p.end()
-    return img
-
-
-TEXTURE_TILE = {"carbon": 14, "scanlines": 3, "grid": 24, "dots": 12}
-
-
-def texture_image(kind: str, base: str, size: int | None = None) -> QImage:
-    """One tile of theme texture `kind` ("carbon", "scanlines", "grid", "dots") on `base`."""
-    size = size or TEXTURE_TILE.get(kind, 14)
-    return _carbon_image(base, size) if kind == "carbon" else _pattern_image(kind, base, size)
-
-
-def _texture_url(kind: str, base: str) -> str:
-    folder = Path(tempfile.gettempdir()) / "onionboard-ui"
-    size = TEXTURE_TILE.get(kind, 14)
-    path = folder / f"{kind}{size}-{base.lstrip('#')}.png"
-    try:
-        folder.mkdir(exist_ok=True)
-        if not path.exists():
-            texture_image(kind, base, size).save(str(path))
-    except OSError:
-        return ""
-    return path.as_posix()
+# Themes whose controls and cards keep an outline at rest: the others draw buttons,
+# boxes and cards as flat fills, which in High Contrast (black on black) vanish.
+OUTLINED = {"High Contrast"}
+OUTLINE_STYLE = Template("""
+QPushButton, QPushButton#danger, QLineEdit, QComboBox, QAbstractSpinBox,
+QFrame#chip, QFrame#card QFrame#chip, QFrame#fxcard, QLabel#pill, QPushButton#vchip,
+QFrame#card QToolButton#voicetile, QFrame#card QPushButton#voicecat,
+QWidget#setupsbar QPushButton#voicecat { border:1px solid $border; }
+QFrame#card, QFrame#setcard, QFrame#voicebar, QFrame#picked { border:1px solid $border; }
+""")
 
 
 def is_light(name: str | None = None) -> bool:
@@ -982,9 +980,51 @@ def is_light(name: str | None = None) -> bool:
     return 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue() > 140
 
 
+def stand_out(base: str, towards: tuple[str, ...], need: float,
+              tk: dict[str, str]) -> str:
+    """`base` moved towards the first of `towards` that gets there until it stands out
+    from `base` by `need`:1 while text_hi still reads on it (4.5:1)."""
+    return next((c for c in (_mix(base, to, i / 50) for to in towards for i in range(2, 30))
+                 if _contrast(c, base) >= need and _contrast(c, tk["text_hi"]) >= 4.5),
+                _mix(base, tk["text"], 0.25))
+
+
+def rail_bg(tk: dict[str, str], outlined: bool) -> str:
+    """The side rail's colour: the window's with a little of the panel's in it."""
+    return tk["panel"] if outlined else _mix(tk["bg"], tk["panel"], 0.18)
+
+
+def rail_tint() -> tuple[str, float]:
+    """The rail's current tab's fill: the accent at a soft 16% where that shows, more
+    where it would vanish, and the darker accent_text where even that can't (Flashbang's
+    yellow on white was 1.07:1). (colour, alpha)"""
+    base = rail_bg(T, current_name in OUTLINED)
+    for key in ("accent", "accent_text"):
+        for a in range(16, 52, 2):
+            if _contrast(_mix(base, T[key], a / 100), base) >= 1.3:
+                return T[key], a / 100
+    return T["accent_text"], 0.5
+
+
 def stylesheet(name: str | None = None) -> str:
     tk = tokens(name)
     tk.setdefault("font", FONT)
+    outlined = (name or current_name) in OUTLINED
+    # Navigation belongs to the window background, with a quiet inner edge.
+    # Outlined themes keep their deliberate surface and strong divider.
+    tk["rail_bg"] = rail_bg(tk, outlined)
+    tk["rail_border"] = tk["border"] if outlined else _mix(tk["bg"], tk["border"], 0.35)
+    # card titles in the text colour; High Contrast keeps its yellow to scan by
+    tk["heading"] = tk["section"] if outlined else tk["text_hi"]
+    # a nudged button (DESIGN *Buttons*): a soft wash of the accent behind its edge
+    # the Settings list's page you're on, on the window: card_hi was 1.03:1 there in
+    # the light themes (Paper, Light: no visible mark). A theme whose own colour stood
+    # out more already keeps it (Swamp, Deep Fried, Retro 98). 1.6 on the token, as the
+    # window's finish shades both a little: 1.5 measured 1.42:1 as drawn in Paper.
+    tk["nav_sel"] = max((stand_out(tk["bg"], (tk["accent"], tk["text"]), 1.6, tk),
+                         tk["card_hi"]), key=lambda c: _contrast(c, tk["bg"]))
+    tk["accent_tint"] = _rgba(tk["accent"], 0.30)
+    tk["accent_tint_hi"] = _rgba(tk["accent"], 0.42)
     tk["check"] = _check_url(tk["on_accent"])
     tk["check_off"] = _check_url(tk["muted"])   # ticked but greyed out: on $inset
     tk["radio"] = _radio_url(tk["off"], tk["card"])
@@ -1001,16 +1041,43 @@ def stylesheet(name: str | None = None) -> str:
         tk["left" + key] = _chevron_url(colour, 10, False, side="left")
         tk["right" + key] = _chevron_url(colour, 10, False, side="right")
     css = STYLE.substitute(tk)
-    if tk.get("texture") and (url := _texture_url(tk["texture"], tk["panel"])):
-        css += ("QFrame#card, QFrame#transport, QFrame#deck, QFrame#setcard "
-                f'{{ background-image:url("{url}"); }}\n')
-    return css
+    if outlined:
+        css += OUTLINE_STYLE.substitute(tk)
+    else:
+        css += POLISH_STYLE.substitute(polish_tokens(tk, is_light(name)))
+    css += texture_style("QFrame#card, QFrame#setcard, QFrame#fxcard, QFrame#transport, "
+                         "QDialog#transport, QFrame#deck", tk)
+    return css + held_rings(css)
+
+
+_FOCUS_RULE = re.compile(r"([^{}]*:focus[^{}]*)\{([^{}]*)\}")
+_HELD = (("QPushButton", ":pressed"), ("QToolButton", ":pressed"), ("QComboBox", ":on"),
+         ("QSlider", ":pressed"), ("QCheckBox", ":pressed"), ("QRadioButton", ":pressed"))
+
+
+def held_rings(css: str) -> str:
+    """Click controls take the focus from the Tab key only (widgets.ClickFocusFilter),
+    so their :focus ring is the keyboard's. A mouse gets the same ring while it holds
+    the control down (a drop-down or a button's menu: while it's open), gone as it
+    lets go: every :focus rule again as :pressed (:on for a drop-down)."""
+    out = []
+    for m in _FOCUS_RULE.finditer(css):
+        sels = []
+        for sel in m.group(1).split(","):
+            sel = sel.strip()
+            kind = next((h for k, h in _HELD if k in sel), None)
+            if kind and ":focus" in sel:
+                sels.append(sel.replace(":focus", kind))
+        if sels:
+            out.append(", ".join(sels) + " {" + m.group(2) + "}")
+    return "\n" + "\n".join(out) + "\n" if out else ""
 
 
 # Text colours code writes straight into a label's rich text or a widget's own stylesheet
 # (status(), T["faint"]...): a live theme switch swaps the old theme's for the new one's.
 _INLINE_KEYS = ("ok_text", "warn_text", "error_text", "danger_text", "text", "text_hi",
-                "muted", "faint", "section", "accent", "accent_hi", "live_text")
+                "muted", "faint", "section", "accent", "accent_hi", "live_text", "accent_text",
+                "accent_link")
 _TEXT_COLOUR = re.compile(r"(?<![-\w])(color:\s*)(#[0-9a-fA-F]{6})(?![0-9a-fA-F])")
 
 
@@ -1028,7 +1095,7 @@ def _recolour_inline(widgets, old: dict[str, str]) -> None:
             new = votes.setdefault(old[k].lower(), {})
             new[T[k]] = new.get(T[k], 0) + 1
     # max() keeps the first of equal counts, and dicts keep _INLINE_KEYS order
-    swap = {a: max(c, key=c.get) for a, c in votes.items()}
+    swap = {a: max(c, key=lambda k, c=c: c[k]) for a, c in votes.items()}
     swap = {a: b for a, b in swap.items() if a != b.lower()}
     if not swap:
         return
@@ -1053,20 +1120,66 @@ def _recolour_inline(widgets, old: dict[str, str]) -> None:
 # for every event of every widget, and restyling sends each widget ~10 (font, palette
 # and style changes: 20,000+ with Settings open) that none of them wants: a third of a
 # theme switch went on them. Installed with app_filter(), they sit out each restyle.
+# They also share one filter on the app (_Router) that hands an event only to those
+# that asked for its type: Qt calling into Python once an event instead of once a
+# filter. Resizing the window sends ~300 events a step: 1-2 ms of each on three filters.
 _app_filters: list[QObject] = []
 
 
+class _Router(QObject):
+    """The one app-wide filter: each event goes to the filters that want its type,
+    newest first, as Qt asks its own filters."""
+
+    def __init__(self, parent: QObject):
+        super().__init__(parent)
+        self._wants: dict[int, frozenset | None] = {}   # id(filter) -> its types (None: all)
+        self._by_type: dict = {}                        # event type -> filters, newest first
+        self._every: list[QObject] = []                 # what other types go to
+
+    def add(self, f: QObject, kinds) -> None:
+        self._wants[id(f)] = None if kinds is None else frozenset(kinds)
+        key = id(f)
+        # gone with its owner (a closed window): out of the table, as Qt does with its own
+        f.destroyed.connect(lambda *_a: self._drop(key))
+        self._build()
+
+    def _drop(self, key: int) -> None:
+        if self._wants.pop(key, False) is not False:
+            self._build()
+
+    def _build(self) -> None:
+        live = [f for f in reversed(_app_filters)
+                if id(f) in self._wants and qt_valid(f)]
+        self._every = [f for f in live if self._wants[id(f)] is None]
+        kinds = set().union(*(k for k in self._wants.values() if k is not None))
+        self._by_type = {k: [f for f in live if self._wants[id(f)] is None
+                             or k in self._wants[id(f)]] for k in kinds}
+
+    def eventFilter(self, obj, ev):   # noqa: N802 - Qt API
+        for f in self._by_type.get(ev.type(), self._every):
+            if f.eventFilter(obj, ev):
+                return True
+        return False
+
+
+_router: _Router | None = None
+
+
 def app_filter(app, f: QObject) -> None:
-    """app.installEventFilter(f), but `f` is left out while apply() restyles."""
-    app.installEventFilter(f)
-    _app_filters.append(f)
+    """app.installEventFilter(f), but `f` is left out while apply() restyles, and it's
+    only asked about the event types in its EVENTS (all of them without one)."""
+    global _router
+    if _router is None or not qt_valid(_router):
+        _router = _Router(app)
+        app.installEventFilter(_router)
+    _app_filters[:] = [g for g in _app_filters if qt_valid(g)] + [f]
+    _router.add(f, getattr(f, "EVENTS", None))
 
 
 def _restyle(app, css: str) -> None:
-    live = [f for f in _app_filters if qt_valid(f)]
-    _app_filters[:] = live
-    for f in live:
-        app.removeEventFilter(f)
+    live = _router if _router is not None and qt_valid(_router) else None
+    if live is not None:
+        app.removeEventFilter(live)
     try:
         # cleared first: Qt swapping one app-wide sheet straight for another re-styles
         # every widget the slow way (3 s against 0.6 s with ~2000 widgets); empty and
@@ -1074,8 +1187,30 @@ def _restyle(app, css: str) -> None:
         app.setStyleSheet("")
         app.setStyleSheet(css)
     finally:
-        for f in live:   # oldest first: Qt asks the newest first, as before
-            app.installEventFilter(f)
+        if live is not None:
+            app.installEventFilter(live)
+
+
+@contextmanager
+def styled_after(app):
+    """Build a lot of widgets with the app sheet off, then style them all at once: Qt
+    re-applies an app-wide sheet to every widget added to a layout or tab, about half
+    of a window's build. Widgets that measure text re-measure on StyleChange
+    (ui/restyled.py)."""
+    css = app.styleSheet() if app is not None else ""
+    if app is None or not css:
+        yield
+        return
+    _restyle(app, "")
+    try:
+        yield
+    finally:
+        if not app.styleSheet():   # (apply() inside put a sheet up itself)
+            _restyle(app, css)
+            # a layout keeps the spacing it worked out in the plain style until told
+            for w in app.allWidgets():
+                if (lay := w.layout()) is not None:
+                    lay.invalidate()
 
 
 def apply(app, name: str, live: str | None = None) -> str:
@@ -1085,7 +1220,9 @@ def apply(app, name: str, live: str | None = None) -> str:
     if live is not None:
         set_live(live)
     name = set_current(name)
-    _restyle(app, stylesheet(name))
+    css = stylesheet(name)
+    if app.styleSheet() != css:   # the same sheet again (a new window): nothing changes
+        _restyle(app, css)
     widgets = app.allWidgets()
     _recolour_inline(widgets, old)
     sheet = live_sheet()
@@ -1118,19 +1255,96 @@ def apply_live(app, colour: str) -> str:
 
 # --------------------------------------------------------------------------- logo
 
-def paint_logo(p: QPainter, rect: QRectF, c1: str, c2: str):
+# a theme with logo="lantern" (Halloween) carves the onion into a jack-o'-lantern. Picked
+# by its accent pair, so every cache of the mark (keyed by its two colours) stays right.
+_LANTERN = {(t["accent"].lower(), t["accent2"].lower()) for t in THEMES.values()
+            if t.get("logo") == "lantern"}
+
+
+def _paint_lantern(p: QPainter, x0: float, y0: float, s: float, inset: float) -> None:
+    """The mark as a jack-o'-lantern: the onion's shape on a night-sky tile, pumpkin
+    orange with darker ribs where its layers are, a carved face glowing inside."""
+    body = QPainterPath()
+    body.addRoundedRect(QRectF(x0 + s * inset, y0 + s * inset, s * (1 - 2 * inset),
+                               s * (1 - 2 * inset)), s * 0.26, s * 0.26)
+    sky = QLinearGradient(QPointF(x0, y0), QPointF(x0 + s, y0 + s))
+    sky.setColorAt(0.0, QColor("#3b2152"))
+    sky.setColorAt(1.0, QColor("#120a18"))
+    p.fillPath(body, sky)
+    cx = x0 + s * 0.5
+
+    def pt(dx, dy):
+        return QPointF(cx + dx * s, y0 + dy * s)
+
+    def bulb(w):
+        path = QPainterPath(pt(0, 0.27))
+        path.cubicTo(pt(w * 0.25, 0.36), pt(w, 0.42), pt(w, 0.59))
+        path.cubicTo(pt(w, 0.74), pt(w * 0.55, 0.81), pt(0, 0.81))
+        path.cubicTo(pt(-w * 0.55, 0.81), pt(-w, 0.74), pt(-w, 0.59))
+        path.cubicTo(pt(-w, 0.42), pt(-w * 0.25, 0.36), pt(0, 0.27))
+        return path
+
+    halo = QRadialGradient(pt(0, 0.6), s * 0.45)   # the candle's light on the night
+    halo.setColorAt(0.0, QColor(255, 140, 40, 110))
+    halo.setColorAt(1.0, QColor(255, 140, 40, 0))
+    p.fillPath(body, halo)
+    stem = QPen(QColor("#6cc04a"), max(1.2, s * 0.055))
+    stem.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(stem)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    leaf = QPainterPath(pt(0, 0.29))
+    leaf.cubicTo(pt(0, 0.20), pt(-0.04, 0.15), pt(-0.12, 0.12))
+    leaf.moveTo(pt(0, 0.27))
+    leaf.cubicTo(pt(0.01, 0.19), pt(0.05, 0.14), pt(0.10, 0.10))
+    p.drawPath(leaf)
+    skin = QRadialGradient(pt(-0.06, 0.52), s * 0.36)
+    skin.setColorAt(0.0, QColor("#ffb347"))
+    skin.setColorAt(0.6, QColor("#ff7518"))
+    skin.setColorAt(1.0, QColor("#c2440a"))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.fillPath(bulb(0.31), skin)
+    if s >= 20:   # ribs: the onion's layers (one at every size, like paint_logo's)
+        rib = QPen(QColor(150, 50, 0, 150), max(1.0, s * 0.026))
+        p.setPen(rib)
+        p.drawPath(bulb(0.15))
+    glow = QLinearGradient(pt(0, 0.48), pt(0, 0.76))   # candlelight through the face
+    glow.setColorAt(0.0, QColor("#fff6a8"))
+    glow.setColorAt(1.0, QColor("#ffb020"))
+    face = QPainterPath()
+    for sx in (-1, 1):   # two triangle eyes
+        face.addPolygon(QPolygonF([pt(sx * 0.17, 0.585), pt(sx * 0.05, 0.585),
+                                   pt(sx * 0.10, 0.48)]))
+        face.closeSubpath()
+    mouth = [(-0.20, 0.635), (-0.12, 0.665), (-0.08, 0.635), (-0.04, 0.665), (0.04, 0.665),
+             (0.08, 0.635), (0.12, 0.665), (0.20, 0.635), (0.14, 0.725), (0.06, 0.755),
+             (0.03, 0.725), (-0.03, 0.725), (-0.06, 0.755), (-0.14, 0.725)]
+    face.addPolygon(QPolygonF([pt(dx, dy) for dx, dy in mouth]))
+    face.closeSubpath()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.fillPath(face, glow)
+
+
+def paint_logo(p: QPainter, rect: QRectF, c1: str, c2: str, inset: float = 0.04):
     """The Onion Board mark: a gradient squircle holding an onion whose layers
-    are drawn as sound-wave arcs — onion + soundboard in one shape."""
+    are drawn as sound-wave arcs — onion + soundboard in one shape. (Halloween's
+    colours carve it into a jack-o'-lantern: _LANTERN.)"""
     s = rect.width()
+    if (c1.lower(), c2.lower()) in _LANTERN:
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        _paint_lantern(p, rect.left(), rect.top(), s, inset)
+        p.restore()
+        return
     x0, y0 = rect.left(), rect.top()
     p.save()
-    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
     # body
     g = QLinearGradient(QPointF(x0, y0), QPointF(x0 + s, y0 + s))
     g.setColorAt(0.0, QColor(c1))
     g.setColorAt(1.0, QColor(c2))
     body = QPainterPath()
-    body.addRoundedRect(QRectF(x0 + s * 0.04, y0 + s * 0.04, s * 0.92, s * 0.92), s * 0.26, s * 0.26)
+    body.addRoundedRect(QRectF(x0 + s * inset, y0 + s * inset, s * (1 - 2 * inset), s * (1 - 2 * inset)),
+                        s * 0.26, s * 0.26)
     p.fillPath(body, g)
     # soft top highlight
     hi = QLinearGradient(QPointF(x0, y0), QPointF(x0, y0 + s * 0.6))
@@ -1156,28 +1370,28 @@ def paint_logo(p: QPainter, rect: QRectF, c1: str, c2: str):
 
     # sprout: two leaves curling out of the neck
     pen = QPen(fg, max(1.2, s * 0.05))
-    pen.setCapStyle(Qt.RoundCap)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
+    p.setBrush(Qt.BrushStyle.NoBrush)
     leaf = QPainterPath(pt(0, 0.29))
     leaf.cubicTo(pt(0, 0.20), pt(-0.04, 0.15), pt(-0.12, 0.12))
     leaf.moveTo(pt(0, 0.27))
     leaf.cubicTo(pt(0.01, 0.19), pt(0.05, 0.14), pt(0.10, 0.10))
     p.drawPath(leaf)
     # bulb
-    p.setPen(Qt.NoPen)
+    p.setPen(Qt.PenStyle.NoPen)
     p.fillPath(bulb(0.29), fg)
-    # layers: inner outlines in the brand gradient, reading like sound waves
+    # layers: an inner outline in the brand gradient, reading like a sound wave. One at
+    # every size, so the taskbar's bigger icon is the same mark as the header's
     if s >= 20:
         lp = QPen(g, max(1.0, s * 0.032))
-        lp.setCapStyle(Qt.RoundCap)
+        lp.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(lp)
-        for w in ((0.17, 0.07) if s >= 40 else (0.13,)):
-            p.drawPath(bulb(w))
+        p.drawPath(bulb(0.13))
     # roots
     if s >= 32:
         rp = QPen(fg, max(1.0, s * 0.03))
-        rp.setCapStyle(Qt.RoundCap)
+        rp.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(rp)
         for dx in (-0.06, 0.0, 0.06):
             p.drawLine(pt(dx * 0.6, 0.81), pt(dx, 0.87))
@@ -1187,11 +1401,17 @@ def paint_logo(p: QPainter, rect: QRectF, c1: str, c2: str):
 BRAND = ("#7c5cff", "#ff4d8d")   # the app icon keeps its own colours in every theme
 
 
-def logo_pixmap(size: int, c1: str | None = None, c2: str | None = None) -> QPixmap:
+# Icons Windows draws (taskbar, exe, shortcuts) fill their square edge to edge, like other apps'
+# do; with the in-app 4% margin the tile looked smaller and a touch low beside them.
+ICON_INSET = 0.01
+
+
+def logo_pixmap(size: int, c1: str | None = None, c2: str | None = None,
+                inset: float = 0.04) -> QPixmap:
     pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
+    pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
-    paint_logo(p, QRectF(0, 0, size, size), c1 or BRAND[0], c2 or BRAND[1])
+    paint_logo(p, QRectF(0, 0, size, size), c1 or BRAND[0], c2 or BRAND[1], inset)
     p.end()
     return pm
 
@@ -1199,14 +1419,14 @@ def logo_pixmap(size: int, c1: str | None = None, c2: str | None = None) -> QPix
 def app_icon(c1: str | None = None, c2: str | None = None) -> QIcon:
     icon = QIcon()
     for sz in (16, 24, 32, 48, 64, 128, 256):
-        icon.addPixmap(logo_pixmap(sz, c1, c2))
+        icon.addPixmap(logo_pixmap(sz, c1, c2, ICON_INSET))
     return icon
 
 
 def logo_image(size: int) -> QImage:
-    img = QImage(size, size, QImage.Format_ARGB32)
-    img.fill(Qt.transparent)
+    img = QImage(size, size, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
-    paint_logo(p, QRectF(0, 0, size, size), *BRAND)
+    paint_logo(p, QRectF(0, 0, size, size), *BRAND, inset=ICON_INSET)
     p.end()
     return img

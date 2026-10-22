@@ -90,8 +90,11 @@ def test_check_on_by_default_and_every_6_hours(monkeypatch):
     cfg.update_checked, cfg.update_skip = 0, "99.0.0"
     assert updates.check(cfg) is None                            # skipped version
     cfg.update_checked -= updates.EVERY_S - 60
-    assert updates.check(cfg) is None and len(calls) == 3        # not 6 hours yet
-    assert updates.EVERY_S == 6 * 3600
+    assert updates.check(cfg) is None and len(calls) == 3        # not an hour yet
+    assert updates.EVERY_S == 3600
+    cfg.update_skip = ""
+    assert updates.check(cfg, launch=True).version == "99.0.0"   # as the app starts: always
+    assert len(calls) == 4
 
 
 def test_an_urgent_fix_shows_even_when_skipped(monkeypatch):
@@ -108,22 +111,54 @@ def _gh(tag, age_h, **extra):
                                           time.gmtime(time.time() - age_h * 3600)), **extra}
 
 
-def test_a_fresh_release_settles_a_day_before_it_is_offered(monkeypatch):
-    answers = {updates.API: _gh("v99.0.2", 3),
-               updates.RECENT: [_gh("v99.0.2", 3), _gh("v99.1.0-beta", 30, prerelease=True),
-                                _gh("v99.0.1", 30), _gh("v99.0.0", 50)]}
+def test_a_fresh_release_waits_30_minutes(monkeypatch):
+    answers = {updates.API: _gh("v99.0.2", 0.25),
+               updates.RECENT: [_gh("v99.0.2", 0.25), _gh("v99.0.1", 30)]}
+    monkeypatch.setattr(updates, "_get", lambda url, *_f: answers[url])
+    assert updates.check(Config()) is None                   # not an older one either
+    assert updates.check(Config(), force=True).version == "99.0.2"   # "Check now": newest
+    answers[updates.API] = _gh("v99.0.2", 0.6)
+    assert updates.check(Config()).version == "99.0.2"       # out 30 minutes: offered
+    assert updates.SETTLE_S == 30 * 60
+
+
+def test_a_settling_release_is_asked_for_again_once_it_has_settled(monkeypatch):
+    answers = {updates.API: _gh("v99.0.2", 0.25), updates.RECENT: [_gh("v99.0.2", 0.25)]}
+    monkeypatch.setattr(updates, "_get", lambda url, *_f: answers[url])
+    cfg = Config()
+    assert updates.check(cfg) is None and cfg.update_checked == 0   # not counted as asked
+    # out 15 of its 30 minutes: asked again in ~15 (and a minute), not in an hour
+    assert 15 * 60 < updates.recheck_s < 17 * 60
+    answers[updates.API] = _gh("v99.0.2", 0.6)
+    assert updates.check(cfg).version == "99.0.2" and updates.recheck_s == 0
+
+
+def test_a_skipped_urgent_fix_is_not_held_back_by_a_settling_release(monkeypatch):
+    monkeypatch.setattr(updates, "__version__", "99.0.0")
+    answers = {updates.API: _gh("v99.2.0", 0.1),
+               updates.RECENT: [_gh("v99.2.0", 0.1), _gh("v99.1.0", 3, body="Urgent: fix")]}
     monkeypatch.setattr(updates, "_get", lambda url, *_f: answers[url])
     rel = updates.check(Config())
-    assert rel.version == "99.0.1"                           # the newest settled one
-    assert updates.check(Config(), force=True).version == "99.0.2"   # "Check now": newest
-    answers[updates.RECENT] = [_gh("v99.0.2", 3), _gh("v1.0.0", 30)]
-    assert updates.check(Config()) is None                   # nothing settled is newer
+    assert rel.version == "99.2.0" and rel.urgent == "fix" and updates.recheck_s == 0
 
 
 def test_an_urgent_fix_does_not_wait_to_settle(monkeypatch):
     monkeypatch.setattr(updates, "_get", lambda url, *_f: _gh(
         "v99.0.2", 1, body="Urgent: sounds cut out"))
     assert updates.check(Config()).version == "99.0.2"
+
+
+def test_a_skipped_urgent_fix_still_gets_the_banner(monkeypatch):
+    monkeypatch.setattr(updates, "__version__", "99.0.0")
+    recent = [_gh("v99.3.0", 30), _gh("v99.2.0", 40),
+              _gh("v99.1.0", 50, body="Urgent: sounds cut out"), _gh("v98.0.0", 90,
+                                                                     body="Urgent: old")]
+    answers = {updates.API: _gh("v99.3.0", 30), updates.RECENT: recent}
+    monkeypatch.setattr(updates, "_get", lambda url, *_f: answers[url])
+    rel = updates.check(Config(update_skip="99.3.0"))
+    assert rel.version == "99.3.0" and rel.urgent == "sounds cut out"   # installs 2.3
+    monkeypatch.setattr(updates, "__version__", "99.1.0")    # already has the fix
+    assert updates.check(Config()).urgent == ""
 
 
 def test_settled():
@@ -404,7 +439,11 @@ def test_release_notes_become_plain_whole_paragraphs():
     assert updates.summary(page) == "Drum pads.\n\n- MIDI pads."   # the page's download line
 
 
-def test_installer_starts_without_the_frozen_apps_variables():
+@pytest.mark.windows   # Windows' PATH (; between folders)
+def test_installer_starts_without_the_frozen_apps_variables(monkeypatch):
+    # net.own_env adds no_proxy while the app's relay runs: another test in the same
+    # worker may have left one, which isn't what this test is about
+    monkeypatch.setattr(updates.net, "own_env", lambda env: env)
     bundle = r"C:\Apps\OnionBoard\_internal"
     env = updates.installer_env({
         "PATH": bundle + r";C:\Windows;C:\Apps\OnionBoard\_internal\sub",

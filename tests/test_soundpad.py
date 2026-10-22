@@ -1,4 +1,6 @@
 """Import from Soundpad: reading its sound list, and bringing the sounds into the board."""
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -7,7 +9,8 @@ import soundfile as sf
 from PySide6.QtWidgets import QMessageBox
 
 from conftest import process_events
-from soundboard import library, otherboards, soundpad
+from soundboard import library, otherboards
+from soundboard.otherboards import soundpad
 from soundboard.library import SR
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 
@@ -49,6 +52,7 @@ def _board(tmp_path) -> Path:
     return spl
 
 
+@pytest.mark.windows   # Windows paths
 def test_reads_names_paths_categories_and_hotkeys(tmp_path):
     entries = soundpad.read(_board(tmp_path))
     assert [e.name for e in entries] == ["Bruh", "Vine - Boom", "airhorn", "Gone"]
@@ -89,44 +93,90 @@ def test_finds_soundpads_list_only_when_its_there(tmp_path, monkeypatch):
     assert soundpad.default_list() == spl
 
 
+@pytest.mark.windows   # Windows paths
 def test_import_brings_the_board_over(main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
     w = main_window
     monkeypatch.setenv("APPDATA", str(tmp_path))
     _board(tmp_path)
     w.cfg.sounds[0].hotkey = "alt+shift+f1"    # already used here: left off the import
+    w.cfg.copy_local_sounds = False   # "Copy into library" off: linked to its files
     asked = []
     monkeypatch.setattr(QMessageBox, "question",
                         lambda _p, _t, text, *a: asked.append(text) or QMessageBox.Yes)
-    w.import_other(soundpad.SOURCE)
-    assert "<b>3</b> sounds" in asked[0] and "2 categories" in asked[0]
+    w.impctl.import_other(soundpad.SOURCE)
+    assert process_events(qapp, lambda: asked)               # read on a thread
+    assert "<b>3</b> sounds" in asked[0] and "3 categories" in asked[0]   # + "Soundpad"
     assert "2 hotkeys" in asked[0] and "Gone" in asked[0]
-    assert process_events(qapp, lambda: not w._pending_imports and len(w.cfg.sounds) == 5)
+    assert process_events(qapp, lambda: not w.impctl._pending_imports and len(w.cfg.sounds) == 5)
     new = {m.name: m for m in w.cfg.sounds[2:]}
     assert set(new) == {"Bruh", "Vine - Boom", "airhorn"}
     assert new["Bruh"].hotkey == "ctrl+1" and new["Vine - Boom"].hotkey == ""
-    assert new["Vine - Boom"].tags == ["Memes", "Loud"]
-    assert {"Memes", "Loud"} <= set(w.cfg.categories)
-    assert all(Path(m.file).parent == library.SOUNDS_DIR and Path(m.file).is_file()
-               for m in new.values())   # copies of their own
+    # each in a "Soundpad" category too, so they're easy to find, as well as its own
+    assert new["Vine - Boom"].tags == ["Soundpad", "Memes", "Loud"]
+    assert all(m.tags[0] == "Soundpad" for m in new.values())
+    assert {"Soundpad", "Memes", "Loud"} <= set(w.cfg.categories)
+    assert {n: Path(m.file) for n, m in new.items()} == {   # linked to Soundpad's files
+        "Bruh": tmp_path / "My sounds" / "bruh.wav",
+        "Vine - Boom": tmp_path / "My sounds" / "sub" / "vine boom.wav",
+        "airhorn": tmp_path / "elsewhere" / "airhorn.wav"}
+    assert not any(library.SOUNDS_DIR in Path(m.file).parents for m in new.values())
     assert (tmp_path / "My sounds" / "bruh.wav").is_file()   # Soundpad's own stay put
-    assert not w._import_errors
+    assert not w.impctl._import_errors
 
-    w.import_other(soundpad.SOURCE)                          # again: nothing doubled, no error list
-    assert process_events(qapp, lambda: not w._pending_imports)
-    assert len(w.cfg.sounds) == 5 and not w._import_errors
+    w.impctl.import_other(soundpad.SOURCE)                   # again: nothing doubled, no error list
+    assert process_events(qapp, lambda: not w.impctl._pending_imports)
+    assert len(w.cfg.sounds) == 5 and not w.impctl._import_errors
+
+
+def test_reading_the_board_doesnt_block_the_window(
+        main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
+    """The board file can be tens of MB and its sounds on a network drive that's gone
+    (seconds a file): import_other returns at once, the entries come back through a
+    signal, and only the question and the import run on the UI thread."""
+    w = main_window
+    wav = _wav(tmp_path / "far" / "bruh.wav", 300)
+    release, threads = threading.Event(), []
+
+    def slow_read(_path):
+        threads.append(threading.current_thread())
+        release.wait(3)
+        return [otherboards.Entry(name="Bruh", path=str(wav), exists=True)]
+    src = otherboards.Source("slow", "Slowpad", (".slow",), lambda: None, slow_read)
+    got, asked = [], []
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda _p, _t, text, *a: asked.append(text) or QMessageBox.Yes)
+    start = time.monotonic()
+    w.impctl.import_other(src, str(tmp_path / "board.slow"))
+    assert time.monotonic() - start < 1 and not asked   # didn't wait for the read
+    w.board_read.connect(lambda *a: got.append(a))   # it comes back through this
+    release.set()
+    assert process_events(qapp, lambda: not w.impctl._pending_imports and len(w.cfg.sounds) == 3)
+    assert threads and threads[0] is not threading.main_thread()
+    assert len(got) == 1 and "<b>1</b> sound in Slowpad" in asked[0]
+    assert w.cfg.sounds[-1].name == "Bruh"
+
+
+def test_a_board_read_after_the_window_closed_is_dropped(main_window, monkeypatch):  # noqa: F811
+    w = main_window
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("asked"))
+    monkeypatch.setattr(w, "_shut_down", True)
+    entry = otherboards.Entry(name="x", path="C:/x.wav", exists=True)
+    w.impctl._board_read(soundpad.SOURCE, "C:/b.spl", True, ([entry], [], [entry]))
+    assert len(w.cfg.sounds) == 2
 
 
 def test_a_dropped_spl_goes_to_the_soundpad_import(main_window, monkeypatch):  # noqa: F811
     got = []
-    monkeypatch.setattr(main_window, "import_other", lambda src, f: got.append((src.key, f)))
-    main_window.import_files(["C:/x/list.SPL"])
+    monkeypatch.setattr(main_window.impctl, "import_other", lambda src, f: got.append((src.key, f)))
+    main_window.impctl.import_files(["C:/x/list.SPL"])
     assert got == [("soundpad", "C:/x/list.SPL")]
 
 
-def test_the_installers_box_imports_on_first_start_without_asking(
+@pytest.mark.windows   # Windows paths
+def test_the_installers_box_imports_on_first_start_with_no_questions(
         main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
     """Ticked in the installer, it leaves a note; the first start does the import with
-    no question (the tick was the yes), and only once."""
+    no question before or after (the tick was the yes), and only once."""
     w = main_window
     monkeypatch.setenv("APPDATA", str(tmp_path))
     _board(tmp_path)
@@ -134,11 +184,123 @@ def test_the_installers_box_imports_on_first_start_without_asking(
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text("soundpad", encoding="utf-8")
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: pytest.fail("asked"))
-    w.import_queued()
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: pytest.fail("asked to keep"))
+    w.impctl.import_queued()
     assert not note.exists()
-    assert process_events(qapp, lambda: not w._pending_imports and len(w.cfg.sounds) == 5)
-    w.import_queued()                            # no note: nothing happens
-    assert not w._pending_imports and len(w.cfg.sounds) == 5
+    assert process_events(qapp, lambda: not w.impctl._pending_imports and len(w.cfg.sounds) == 5)
+    w.impctl.import_queued()                            # no note: nothing happens
+    assert not w.impctl._pending_imports and len(w.cfg.sounds) == 5
+
+
+@pytest.mark.windows   # Windows paths
+def test_a_board_gets_its_own_category_shown_from_the_start(
+        main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
+    """The board's category is made and shown before the first sound is in, so each
+    one lands there; the category showing before isn't put on them."""
+    w = main_window
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    _board(tmp_path)
+    w.cfg.categories.append("Old stuff")
+    w.catctl.set_category("Old stuff")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    at_first = []
+    real = w.impctl.on_imported
+
+    def first(meta, data, err):
+        if not at_first:
+            at_first.append((w.cfg.category, w.catctl.cat_tabs.tabText(
+                w.catctl.cat_tabs.currentIndex())))
+        real(meta, data, err)
+    w.bridge.imported.disconnect()
+    w.bridge.imported.connect(first)
+    w.impctl.import_other(soundpad.SOURCE)
+    assert process_events(qapp, lambda: not w.impctl._pending_imports and len(w.cfg.sounds) == 5)
+    assert at_first == [("Soundpad", "Soundpad")]
+    new = w.cfg.sounds[2:]
+    assert all("Soundpad" in m.tags and "Old stuff" not in m.tags for m in new)
+    assert w.cfg.category == "Soundpad" and not w.impctl._boards
+
+
+@pytest.mark.windows   # Windows paths
+def test_a_board_with_nothing_new_leaves_no_empty_category(
+        main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
+    w = main_window
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    _board(tmp_path)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    w.impctl.import_other(soundpad.SOURCE)
+    assert process_events(qapp, lambda: not w.impctl._pending_imports and len(w.cfg.sounds) == 5)
+    w.catctl.delete_category("Soundpad")   # the sounds stay, the tab goes
+    assert "Soundpad" not in w.cfg.categories
+    w.impctl.import_other(soundpad.SOURCE)   # all already here: nothing to add
+    assert process_events(qapp, lambda: not w.impctl._pending_imports
+                          and "Soundpad" not in w.cfg.categories)
+    assert w.cfg.category == ""
+
+
+@pytest.mark.windows   # Windows paths
+def test_an_import_from_the_menu_is_not_asked_again(
+        main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
+    w = main_window
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    _board(tmp_path)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: pytest.fail("asked to keep"))
+    w.impctl.import_other(soundpad.SOURCE)
+    assert process_events(qapp, lambda: not w.impctl._pending_imports and len(w.cfg.sounds) == 5)
+
+
+@pytest.mark.windows   # Windows paths
+@pytest.mark.parametrize("first", ["installer", "menu"])
+def test_no_keep_box_when_they_imported_it_themselves(
+        main_window, qapp, tmp_path, monkeypatch, first):  # noqa: F811
+    """The installer's import is running (or still waiting) and they import the same
+    board from the menu too: no "keep them?" box, and no sound twice."""
+    w = main_window
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    _board(tmp_path)
+    note = library.APP_DIR / otherboards.QUEUED_NAME
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("soundpad", encoding="utf-8")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: pytest.fail("asked to keep"))
+    if first == "menu":
+        w.impctl.import_other(soundpad.SOURCE)
+        assert process_events(qapp, lambda: not w.impctl._pending_imports
+                              and len(w.cfg.sounds) == 5)
+        w.impctl.import_queued()
+    else:
+        w.impctl.import_queued()
+        w.impctl.import_other(soundpad.SOURCE)
+    assert process_events(qapp, lambda: not note.exists() and not w.impctl._pending_imports
+                          and not w.impctl._boards and len(w.cfg.sounds) == 5)
+
+
+@pytest.mark.windows   # Windows paths
+def test_the_installers_box_waits_for_the_setup_guide_and_says_where_from(
+        main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
+    """The first start opens the setup guide: the import only starts once it's closed
+    (its card was stuck over the guide), and the card names the other soundboard."""
+    from soundboard.ui import setupwizard
+    w = main_window
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    _board(tmp_path)
+    note = library.APP_DIR / otherboards.QUEUED_NAME
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("soundpad", encoding="utf-8")
+    during = []
+    monkeypatch.setattr(setupwizard.SetupWizard, "exec",
+                        lambda self: during.append(note.exists() and not w.impctl._pending_imports))
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: 0)
+    texts = []
+    real_toast = w.toast
+    monkeypatch.setattr(w, "toast", lambda text, *a, **k: (texts.append(text),
+                                                         real_toast(text, *a, **k))[1])
+    w.run_setup()
+    assert during == [True] and note.exists()     # nothing started while it was up
+    assert process_events(qapp, lambda: not note.exists() and not w.impctl._pending_imports
+                          and len(w.cfg.sounds) == 5)
+    assert any("Bringing your sounds over from Soundpad" in t for t in texts)
 
 
 def test_a_queued_import_with_soundpad_gone_does_nothing(
@@ -149,7 +311,7 @@ def test_a_queued_import_with_soundpad_gone_does_nothing(
     note.write_text("soundpad", encoding="utf-8")
     monkeypatch.setattr("PySide6.QtWidgets.QFileDialog.getOpenFileName",
                         lambda *a, **k: pytest.fail("opened a file picker"))
-    main_window.import_queued()
+    main_window.impctl.import_queued()
     assert not note.exists() and len(main_window.cfg.sounds) == 2
 
 

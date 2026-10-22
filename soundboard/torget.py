@@ -16,11 +16,11 @@ To move to a newer Tor release: take the new tarball's line from that release's
 sha256sums-signed-build.txt, verify that file's signature once
 (gpg --verify sha256sums-signed-build.txt.asc, signed by the Tor Browser developers'
 key EF6E 286D DA85 EA2A 4BA7 DE68 4E2C 6E87 9329 8290), then update VERSION and
-SHA256. A copy with an older stamp is offered as "Update Tor" in Settings.
+SHA256 (.github/workflows/pin-bumps.yml does this weekly and opens a PR). A copy
+with an older stamp is offered as "Update Tor" in Settings.
 """
 from __future__ import annotations
 
-import hashlib
 import io
 import logging
 import shutil
@@ -37,14 +37,14 @@ from soundboard.i18n import _
 
 log = logging.getLogger(__name__)
 
-VERSION = "15.0.24"
+VERSION = "15.0.25"
 TARBALL = f"tor-expert-bundle-windows-x86_64-{VERSION}.tar.gz"
 URL = f"https://dist.torproject.org/torbrowser/{VERSION}/{TARBALL}"
 # dist.torproject.org keeps only the latest few versions; once this one is gone from it
 # (404), the Tor Project's archive still has it. The same SHA256 is checked either way.
 ARCHIVE_URL = f"https://archive.torproject.org/tor-package-archive/torbrowser/{VERSION}/{TARBALL}"
 GONE = (404, 410)
-SHA256 = "e9dc6ccc93cd6afa507193f4de284d6424233ff5102155cd2c94b259e8a22b65"
+SHA256 = "c1988c701de2f24f7d098d1d6d7f507b58f27740d097f29c246e0524d639b252"
 MAX_BYTES = 100_000_000       # the tarball is about 22 MB; anything far bigger isn't it
 CHUNK = 256 * 1024
 TIMEOUT_S = 60.0
@@ -93,6 +93,11 @@ def installed(dest: Path | None = None) -> bool:
     return ok and all((dest / rel).is_file() for rel in KEEP.values())
 
 
+def outdated() -> bool:
+    """A Tor downloaded by an older version of the app is here (not this release's)."""
+    return (bin_dir() / STAMP).is_file() and not installed()
+
+
 def download(progress: Callable[[int, int], None] | None = None) -> bytes:
     """The tarball, checked against SHA256: from dist.torproject.org, or from the
     archive once dist no longer has this version. `progress(done, total)` is called as
@@ -116,22 +121,16 @@ class _Gone(Exception):
 def _download(url: str, progress) -> bytes:
     host = urllib.parse.urlsplit(url).hostname
     req = urllib.request.Request(url, headers={"User-Agent": "OnionBoard"})
-    h = hashlib.sha256()
     buf = io.BytesIO()
     try:
         with net.urlopen(req, timeout=TIMEOUT_S, feature=FEATURE) as r:
-            total = _length(r.headers.get("Content-Length"))
-            if total > MAX_BYTES:
-                raise GetError(_("The download is {mb} MB, far bigger than Tor: not "
-                                 "taking it.", mb=f"{total / 1e6:.0f}"))
-            while chunk := r.read(CHUNK):
-                h.update(chunk)
-                buf.write(chunk)
-                if buf.tell() > MAX_BYTES:
-                    raise GetError(_("The download kept going far past Tor's size: "
-                                     "not taking it."))
-                if progress:
-                    progress(buf.tell(), total)
+            got = net.read_capped(r, buf, MAX_BYTES, chunk=CHUNK, progress=progress)
+    except net.TooBig as e:
+        if e.listed:
+            raise GetError(_("The download is {mb} MB, far bigger than Tor: not "
+                             "taking it.", mb=f"{e.listed / 1e6:.0f}")) from None
+        raise GetError(_("The download kept going far past Tor's size: "
+                         "not taking it.")) from None
     except net.ProxyError as e:   # FeatureOff included: switched off, nothing sent
         raise GetError(errors.plain(e)) from None
     except urllib.error.HTTPError as e:
@@ -143,21 +142,12 @@ def _download(url: str, progress) -> bytes:
         why = getattr(e, "reason", None) or e
         raise GetError(_("Couldn't reach {host} ({error}).", host=host, error=why)
                        + " " + blocked_hint()) from None
-    got = h.hexdigest()
     if got != SHA256:
         log.warning("tor download: SHA-256 %s, expected %s", got, SHA256)
         raise GetError(_("The download isn't the Tor it should be (its checksum doesn't "
                          "match), so it wasn't used. Something between you and the Tor "
                          "Project changed it, or it was cut short: try again later."))
     return buf.getvalue()
-
-
-def _length(header) -> int:
-    """Content-Length as a number; 0 (unknown) when it's missing or isn't one."""
-    try:
-        return max(int(str(header or 0).strip()), 0)
-    except ValueError:
-        return 0
 
 
 def unpack(data: bytes, dest: Path | None = None) -> Path:
