@@ -391,3 +391,12 @@ def test_a_built_copy_brings_its_own_pactl_where_the_system_has_none(tmp_path, m
     monkeypatch.delattr(sys, "_MEIPASS")
     own.unlink()
     assert linux.pactl() is None
+
+
+def test_the_bundled_quickjs_is_the_linux_build(tmp_path, monkeypatch):
+    from soundboard.online import jsengine
+    assert jsengine.QJS_EXE == "qjs"
+    monkeypatch.setattr(jsengine, "QJS_DIR", tmp_path)
+    assert jsengine.bundled_qjs() is None
+    (tmp_path / "qjs").write_bytes(b"\x7fELF")
+    assert jsengine.bundled_qjs() == tmp_path / "qjs"

@@ -27,6 +27,8 @@ done
 
 # our own PortAudio (ALSA only): the distribution's brings JACK and Berkeley DB along
 scripts/build_portaudio.sh
+# QuickJS for YouTube's player challenge (most desktops have no Deno or Node)
+"$py" scripts/fetch_qjs_linux.py build/qjs
 
 # the same as build.ps1, with ":" between source and destination; no VB-Cable
 # installer (the app makes its own cable on Linux)
@@ -38,6 +40,7 @@ mkdir -p build
     --add-data "assets/radio:radio" \
     --add-data "assets/backgrounds:backgrounds" \
     --add-data "assets/lang:lang" \
+    --add-binary "build/qjs/qjs:qjs" --add-data "build/qjs/LICENSE.txt:qjs" \
     --copy-metadata yt-dlp --collect-all yt_dlp_ejs \
     --collect-all curl_cffi --hidden-import yt_dlp.networking._curlcffi \
     --hidden-import scipy.fft \

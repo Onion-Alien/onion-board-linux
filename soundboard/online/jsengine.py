@@ -129,3 +129,7 @@ def runtimes() -> dict:
     if qjs and best.name in ("deno", "node"):
         out[QUICKJS] = {"path": qjs.path}
     return out
+
+
+if sys.platform != "win32":   # Linux: QuickJS-ng's Linux build
+    from soundboard.linux.jsengine import *  # noqa: E402,F403
