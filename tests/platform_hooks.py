@@ -319,9 +319,9 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         from soundboard.linux import usage, wording
         monkeypatch.setattr(wording, "active", False)
         monkeypatch.setattr(usage, "active", False)   # (tests/test_linux_usage.py)
-    if request.node.module.__name__.endswith("test_render_progress"):
-        # the render helper's socket is made in the temp folder, and a socket's path
-        # has room for 107 bytes: a worker's test folder is longer than that
+    if request.node.module.__name__.endswith(("test_render_progress", "test_ytworker")):
+        # the render and download helpers' sockets are made in the temp folder, and a
+        # socket's path has room for 107 bytes: a worker's test folder is longer
         import shutil
         import tempfile
         import multiprocessing
@@ -332,6 +332,12 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         monkeypatch.delitem(multiprocessing.current_process()._config, "tempdir",
                             raising=False)
         request.addfinalizer(lambda: shutil.rmtree(short, ignore_errors=True))
+    if request.node.nodeid.endswith("test_tabtours.py::test_doing_it_finishes_it"):
+        # with no network at all (a sandbox) the station list fails at once, so the
+        # tour's step turns red before the test plays a station: as if it loaded
+        from soundboard.ui.radio.radiopanel import RadioTab
+        monkeypatch.setattr(RadioTab, "_globe_error",
+                            property(lambda self: "", lambda self, v: None), raising=False)
     if request.node.module.__name__.endswith("test_device_thread"):
         # those stall a stream the moment it opens: no START_S grace (PulseAudio's
         # start-up gap, linux/engine.py) for them
