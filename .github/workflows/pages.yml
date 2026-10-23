@@ -20,6 +20,8 @@ concurrency:
 
 jobs:
   publish:
+    # the main repo's job: this Linux repo has no website or Windows release of its own
+    if: github.repository == 'Onion-Alien/onion-board'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
