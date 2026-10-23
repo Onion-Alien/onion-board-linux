@@ -12,7 +12,14 @@ permissions:
 
 jobs:
   test:
+    # the suite in four parts, each on its own runner (as upstream's CI splits it): in one
+    # job it grew to half an hour, and the tests' own local servers started dropping
+    # connections under the load
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -29,7 +36,7 @@ jobs:
             xvfb xkb-data x11-xkb-utils dbus  # Xvfb's keymap: hotkey tests; dbus: portal tests
       - run: pip install -r requirements-linux.txt -r requirements-dev.txt
       - run: ruff check .
-      - run: python -m pytest
+      - run: python -m pytest $(ls tests/test_*.py | awk 'NR % 4 == ${{ matrix.part }}')
         env:
           QT_QPA_PLATFORM: offscreen
           # Ubuntu 24.04's AppArmor stops Chromium's sandbox in CI; the tests' pages are local
