@@ -1,220 +1,185 @@
-<div align="center">
+<p align="right"><img src="https://visitor-badge.laobi.icu/badge?page_id=Onion-Alien.onion-board" alt="visitors"></p>
 
-<img src="site/favicon.png" width="96" alt="Onion Board">
+# Onion Board for Linux
 
-# Onion Board
+A free soundboard for Linux. Press a pad or a hotkey, even in-game, and **your
+friends in Discord or your game hear the sound**, with your voice or without it.
+Or send it to your stream, or keep it to your own headphones.
 
-### The free soundboard that plays sounds through your mic.
+This is the Linux version of [Onion Board](https://github.com/Onion-Alien/onion-board)
+(on Windows? get it there).
 
-Press a pad or a hotkey, even in-game, and your friends in Discord or your game hear it.<br>
-No virtual cable, no fiddly setup: Bun the bunny sets it up for you.
+## 🐧 Download
 
-[![Latest release](https://img.shields.io/github/v/release/Onion-Alien/onion-board?label=version&color=6b8e23)](../../releases/latest)
-![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4)
-![Linux](https://img.shields.io/badge/Linux-AppImage-e95420)
-[![Free forever](https://img.shields.io/badge/price-free%20forever-6b8e23)](#free-and-it-stays-free)
-[![Discord](https://img.shields.io/badge/Discord-join%20us-5865f2?logo=discord&logoColor=white)](https://discord.gg/FhKGaWCWHM)
-<img src="https://hits.sh/github.com/Onion-Alien/onion-board.svg?view=total&label=total%20visits&color=6b8e23" alt="total visits">
-
-## [⬇️ Download for Windows](../../releases/latest/download/OnionBoardSetup.exe)
-
-🐧 **Linux**: [download the AppImage](../../releases/latest/download/OnionBoard-x86_64.AppImage)
-(64-bit PC, any distribution from Ubuntu 22.04 on; see *On Linux* under [Questions](#questions))
+**[Download the AppImage](../../releases/latest/download/OnionBoard-x86_64.AppImage)**
+(`OnionBoard-x86_64.AppImage`, 64-bit PC, any distribution from Ubuntu 22.04 on). It's a
+preview: tell us what breaks. Make it runnable (`chmod +x OnionBoard-x86_64.AppImage`,
+or *Properties → Allow executing as program*) and double-click it. Or
+[run it from source](#run-it-from-source).
 
 <!-- release -->
-Version **2.7.1** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
-[VirusTotal: 67 of 67 clean](https://www.virustotal.com/gui/file/115cf941bde6815ce626c7fb7acae3eefefb07bf4c49a2c2f2e8b8684e15c662) ·
-[what's new](CHANGELOG.md)
+Preview 0.10 · 64-bit Linux (Ubuntu 22.04 or newer, Fedora, …) · free, no account, no
+ads, anonymous usage count you can switch off · [what's new](CHANGELOG.md)
 <!-- /release -->
 
-**[Website](https://onion-alien.github.io/onion-board/)** · **[Discord](https://discord.gg/FhKGaWCWHM)** · **[Report a problem](../../issues/new/choose)**
-
-<br>
-
-![Onion Board's sound pads](site/screenshots/sounds.png?v=52563ccb)
-
-<sub>Works with **Discord** · **your games** · **Zoom** · **Google Meet** · **OBS** · **Voicemeeter** · **Stream Deck** · **MIDI pads**</sub>
-
-</div>
-
-## Everything a soundboard should do, and then some
+![Onion Board's sound pads](docs/screenshots/sounds.png?v=5ee6a92c)
 
 | | |
 |---|---|
-| 🎤 **No virtual cable**<br>Sounds go straight into the mic you already use in Discord and games, with your voice or without it. | 🔎 **One-click sounds**<br>Search YouTube, SoundCloud and Myinstants in the app and add a sound in one click. Or drag in files. |
-| ⌨️ **Hotkeys that work in-game**<br>Plus an in-game overlay, MIDI pads and a [Stream Deck plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin). Open your game and the board switches to its sounds. | 📦 **Bring your board over**<br>Coming from Soundpad, Resanance, Soundux or EXP Soundboard? Sounds, names and hotkeys come with you in one click. |
-| 🎛️ **Effects on any sound**<br>Trim, speed, pitch, bass boost, reverse. One-click *Deep fried*, *Nightcore*, *Slowed + reverb*. | 🤖 **Voice changer and text-to-speech**<br>Change your voice live, or type and a computer voice says it, in 33 languages. Optional AI voices: 12 characters, or blend your own. |
-| ✅ **Checks Discord for you**<br>Spots the Discord settings that would cut your sounds out and shows how to fix them. | ⏪ **Instant replay**<br>One key turns the last 30 seconds you heard into a pad. Or record with your mic. |
-| 📱 **Your pads on your phone**<br>With the free [Onion Pocket](https://github.com/Onion-Alien/onion-pocket) add-on: scan a QR code, tap a pad, it plays on your PC. | 📻 **And more**<br>Screen triggers, world radio, sharing a program's sound, a clean OBS output, 32 themes, 32 languages. |
+| ![Voice changer and text-to-speech](docs/screenshots/voice.png?v=cfedced0) | ![Send a program's sound](docs/screenshots/apps.png?v=65ad7857) |
+| **Voice**: change your voice live, or type and a computer voice says it | **Apps**: send one program's sound (music, a video) to your friends |
+| ![Setup at a glance](docs/screenshots/setup.png?v=97216a35) | |
+| **Setup**: one look tells you whether others can hear you | |
 
-<div align="center">
+## What it does
 
-**32** languages &nbsp;·&nbsp; **31** themes &nbsp;·&nbsp; **12** AI voices &nbsp;·&nbsp; **0** ads, accounts or cables &nbsp;·&nbsp; **$0** forever
+- **Sounds into Discord and games.** By default they go straight into your mic: one
+  click and Onion Board makes **`Onion Board Mic`** your default microphone, so Discord
+  and games set to *Default* hear your voice and your sounds. Nothing to install, no
+  root. Or use a virtual cable the app makes for you, any other output you pick (a
+  mixer, a capture card, OBS), or nowhere, so only you hear them. Your voice goes
+  along, or tick it off and send only sounds.
+- **Hotkeys that work in-game** (X11, games under XWayland, and KDE Plasma / GNOME 48+
+  on Wayland), MIDI pads, an in-game overlay, Stream Deck support, and your pads on
+  your phone with the optional Onion Pocket add-on.
+- **Add sounds from anywhere**: drag in files, or search YouTube and SoundCloud
+  inside the app. Coming from **Soundux**? Your sounds and hotkeys come along.
+- **Effects on any sound**: trim, speed, pitch, bass boost, reverse. One-click
+  *Ear rape*, *Nightcore*, *Slowed + reverb*.
+- **Voice changer, text-to-speech** and live voice-to-speech.
+- **Instant replay**: one key turns the last 30 seconds you heard into a pad.
+- **World radio**, a **clean stream output for OBS**, and 31 themes.
 
-<sub>The full list is in [docs/FEATURES.md](docs/FEATURES.md).</sub>
+Not on Linux yet: screen triggers (the Onion Watch add-on is Windows-only for now).
+The full list is in [docs/FEATURES.md](docs/FEATURES.md).
 
-</div>
+## 📱 Your pads on your phone
 
-## A closer look
+<img align="right" width="220" src="https://raw.githubusercontent.com/Onion-Alien/onion-pocket/main/docs/screenshots/phone.png" alt="Onion Pocket on a phone: colourful pads by category, two playing, Stop all and the volume, and the Pads, Radio and Sound tabs at the bottom">
 
-| | |
-|:---:|:---:|
-| ![Voice changer and text-to-speech](site/screenshots/voice.png?v=29e78344) | ![Screen triggers](site/screenshots/triggers.png?v=3389b572) |
-| **Voice** · change your voice live, or type and a computer voice says it | **Triggers** · a sound the moment "YOU DIED" shows up in your game |
-| ![Send a program's sound](site/screenshots/apps.png?v=2229b7e5) | ![Setup at a glance](site/screenshots/setup.png?v=a01ddaa5) |
-| **Apps** · send one program's sound (music, a video) to your friends | **Setup** · one look tells you whether others can hear you |
+With the free **[Onion Pocket](https://github.com/Onion-Alien/onion-pocket)** add-on,
+your phone becomes a remote for your board. Scan a QR code on your PC with your
+phone's camera, tap a pad, and it plays on the PC, into Discord or your game like
+any other pad. Its **Radio** tab runs the radio (your favourites, popular stations,
+search, live or just for you) and its **Sound** tab changes the speed, pitch, bass
+and effects of what's playing, and who's listening.
 
-## Get started in about a minute
+- **Nothing to download on your phone.** It opens in the phone's browser, on iPhone
+  or Android. No app, no account.
+- **One click to get it:** Settings → Remote → **Get Onion Pocket**. It comes
+  straight from its GitHub release and is checked before it's installed.
+- **Safe by default.** It's off until you switch it on, and only phones on your own
+  Wi-Fi can reach it, with their own key from the QR code. *Forget phones* locks
+  them all out again.
+- **It can't touch your mic.** A phone can play your pads, run the radio, change the
+  live speed, pitch and effects, and mute you. Never your mic, the voice changer or
+  your files.
+- If your firewall (ufw, firewalld) blocks phones, let port 7475 through on your home
+  network only. Use it at home rather than on public Wi-Fi.
 
-1. **[Download `OnionBoardSetup.exe`](../../releases/latest/download/OnionBoardSetup.exe)** and run it.
-2. **Meet Bun.** Bun the bunny asks which mic and headphones you use and sets the rest up.
-3. **Into your mic.** Click **Put my sounds straight into my mic** (Windows asks once). Discord and games
-   keep your normal mic, so there's nothing to pick there.
+Optional: if you never get it, nothing changes.
 
-Then drag sounds onto the window, and right-click a pad to give it a hotkey.
+<br clear="right">
 
-> [!TIP]
-> **In Discord** (*User Settings → Voice & Video*): set *Input Profile* to **Custom**, *Noise Suppression*
-> to **None** and turn *Echo Cancellation* off. Onion Board reads these and warns you if one is in the way.
+## Get started
 
-<details>
-<summary><b>Install with winget instead</b></summary>
+1. **Download `OnionBoard-x86_64.AppImage`** (see [Download](#-download)),
+   make it runnable (`chmod +x OnionBoard-x86_64.AppImage`, or *Properties → Allow
+   executing* in your file manager) and start it.
+2. **Follow Bun the bunny's four steps**: your mic, your headphones, where your
+   sounds go, and what to set in Discord or your game.
+3. **Pick where your sounds go** (step 3 of Bun's guide, or later on the *Setup* tab →
+   Devices → *Send to others through*):
+   - **Straight into my mic** (the default): one click makes **`Onion Board Mic`** your
+     default microphone. Discord and games set to *Default* hear your voice and your
+     sounds; an app set to one particular mic: pick *Default* or `Onion Board Mic`
+     there. Your own mic is the default again whenever Onion Board closes. In Discord,
+     set *User Settings → Voice & Video → Input Profile* to **Studio** so it doesn't
+     filter your sounds out.
+   - **The virtual cable** (the other way): *Use the virtual cable instead* makes one
+     (nothing to download); in Discord or your game, set your microphone to
+     **`Onion Board Cable Output`**.
+   - **Another device**: any output but your headphones, such as a mixer, a capture
+     card or a second sound card. In OBS add it as an audio output capture.
+   - **Nowhere**: only you hear your sounds (and the *Stream output* if you set one).
+     Nothing to change in Discord or your game.
+4. **Drag sounds onto the window** and double-click a pad to play it. Right-click a
+   pad for a hotkey or **Effects…**.
 
+**Hotkeys:** they work on X11 and in games under XWayland. On a Wayland desktop, KDE
+Plasma and GNOME 48+ ask you once to allow them; on other Wayland desktops (Sway…) they
+only work while an X11 window is in front.
+
+### Something's not right?
+
+- **Friends hear nothing:** the pill at the top should be green. Straight into your
+  mic, Discord or the game must be on *Default* (or `Onion Board Mic`). With the cable,
+  their microphone must be `Onion Board Cable Output`. With another device, it reads
+  *Sending to:* and whatever sits on the other end must be picking that device up.
+  With *Nowhere*, only you hear sounds, on purpose.
+- **They hear sounds but not you:** tick **Others hear it** under *My mic*.
+- **Check it yourself:** *Setup → Record 6s → play back* records what others get (it
+  works any way but *Nowhere*).
+- **Switch how sounds go out any time:** *Setup → Devices → Send to others through*.
+- **Still stuck?** [Open an issue](../../issues/new/choose) and attach
+  `~/.local/share/OnionBoard/onionboard.log` (skim it first: it has your device names).
+
+Your sounds and settings live in `~/.local/share/OnionBoard/`.
+
+## Run it from source
+
+Needs Python 3.12 or newer, git, and a few system libraries (most desktops have them
+already). On Ubuntu / Debian:
+
+```bash
+sudo apt install python3-venv libportaudio2 pulseaudio-utils ffmpeg libxcb-cursor0
 ```
-winget install OnionAlien.OnionBoard
+
+On Fedora: `sudo dnf install portaudio pulseaudio-utils ffmpeg-free xcb-util-cursor`.
+Then:
+
+```bash
+git clone https://github.com/Onion-Alien/onion-board-linux.git
+cd onion-board-linux
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-linux.txt
+.venv/bin/python main.py
 ```
 
-Update later with `winget upgrade OnionAlien.OnionBoard` (new versions reach winget a day or two after
-the release).
-</details>
-
-<details>
-<summary><b>Other ways to send your sounds</b> (virtual cable, Voicemeeter, OBS, nobody)</summary>
-
-Pick it in Bun's step 3, or later under *Setup → Devices → Send my sounds to*:
-
-- **A virtual cable**, the backup if your mic won't take it: installs the free VB-Cable. In Discord or
-  your game, set your microphone to `CABLE Output` (and Discord's *Input Profile* to **Studio**).
-- **Any other device** by name: Voicemeeter, a mixer, a capture card or a second sound card. Nothing is
-  installed. In OBS add it as an *Audio Output Capture*.
-- **Nobody**: only you hear your sounds. Nothing to change in Discord or your game.
-
-Streamers: *Also play on → + Add a device* sends a copy to more than one place.
-</details>
-
-## Questions
-
-<details>
-<summary><b>Why does Windows or my browser warn me?</b></summary>
-
-The app isn't code-signed yet (a certificate costs hundreds a year), so Windows doesn't know it.
-Edge / Chrome: **⋯ → Keep**. Blue *"Windows protected your PC"* box: **More info → Run anyway**.
-Every release is scanned on VirusTotal (the link is at the top).
-</details>
-
-<details>
-<summary><b>On Linux</b></summary>
-
-Make the AppImage runnable (`chmod +x OnionBoard-x86_64.AppImage`, or *Properties →
-Allow executing* in your file manager) and start it; it updates itself from then on.
-Bun's guide sends your sounds straight into your mic in one click (nothing to
-install): it makes **`Onion Board Mic`** your default microphone, so Discord and games
-set to *Default* hear your voice and your sounds. An app set to one particular mic:
-pick *Default* or `Onion Board Mic` there. Your own mic is the default again whenever
-Onion Board closes. Prefer a virtual cable? *Use the virtual cable instead* in the
-guide makes one; then the microphone is **`Onion Board Cable Output`**. Hotkeys work
-on X11 and in games under XWayland; on a Wayland desktop with no X, KDE Plasma and GNOME 48+
-ask you once to allow them. Screen triggers (the Onion Watch add-on) aren't on Linux
-yet. Your sounds and settings live in `~/.local/share/OnionBoard/`.
-</details>
-
-<details>
-<summary><b>My friends hear nothing</b></summary>
-
-- The pill at the top should have a tick (✓), not a warning sign. Straight into your mic, it reads
-  *In your mic — Discord / games hear your sounds*, and Discord or the game must use that same mic.
-  With the cable, their microphone must be `CABLE Output`.
-- They hear sounds but not you? Tick **Others hear it** under *My mic*.
-- *Hear what they hear* at the bottom plays what others get.
-- Still stuck? Ask in the [Discord](https://discord.gg/FhKGaWCWHM), or [open an issue](../../issues/new/choose)
-  and attach `%APPDATA%\OnionBoard\onionboard.log` (skim it first: it has your device names).
-</details>
-
-<details>
-<summary><b>What needs admin, and why?</b></summary>
-
-Only the one-click *straight into my mic* step. It adds a small audio effect to your mic in Windows'
-audio engine, backs up that mic's settings first, and puts them back when you switch it off or
-uninstall. Windows asks once; a small helper then does repairs and changes of mic without asking again.
-The details are in [SECURITY.md](SECURITY.md#what-straight-into-my-mic-changes-on-your-pc).
-</details>
-
-<details>
-<summary><b>What goes online?</b></summary>
-
-Only what you ask for (searches, downloads, the radio), an update check, and an anonymous daily count
-you can switch off. Every request is listed in [SECURITY.md](SECURITY.md#what-the-app-does-on-the-network),
-and the app shows each one live under *Settings → Connection → Network activity*.
-</details>
-
-<details>
-<summary><b>How do I get rid of it?</b></summary>
-
-Uninstall it like any app. Your mic goes back the way it was; your own sounds stay in
-`%APPDATA%\OnionBoard\` until you delete them. If the uninstall didn't finish, run
-[OnionBoardCleanup.exe](https://github.com/Onion-Alien/onion-board/releases/download/cleanup-tool/OnionBoardCleanup.exe):
-it lists what's left and takes it all off when you say so.
-</details>
-
-<details>
-<summary><b>How does Onion Pocket (the phone remote) stay safe?</b></summary>
-
-It's off until you switch it on (*Settings → Remote → Get Onion Pocket*), only phones on your own Wi-Fi
-can reach it, each with its own key from the QR code, and *Forget phones* locks them all out again.
-A phone can play pads, run the radio and mute you, never touch your mic, the voice changer or your
-files. Nothing to install on the phone: it opens in its browser.
-</details>
-
-## Meet Onion Watch
-
-Our other free app: **[Onion Watch](https://github.com/Onion-Alien/onion-watch)** plays a sound when
-something shows up in your game (a rare spawn, a queue pop, *YOU DIED*), even while you're alt-tabbed.
-It's also Onion Board's *Triggers* tab.
-
-<a id="license"></a>
+`git pull` and the same `pip install` get you the latest.
 
 ## Free, and it stays free
 
-[MIT with the Commons Clause](LICENSE): use it anywhere, monetized streams included, change it and share
-your version for free. Nobody may sell it; if you paid for Onion Board, you were ripped off. The name
-and logo aren't covered, so your own version needs its own name. Forking it?
-[docs/FORKING.md](docs/FORKING.md) lists what to swap for your own (usage counts, the sound store,
-update checks, links, name and logo).
+[MIT with the Commons Clause](LICENSE): use it anywhere, monetized streams included,
+change it and share your version for free. Nobody may sell it; if you paid for
+Onion Board, you were ripped off. The name and logo aren't covered, so your own
+version needs its own name.
 
-Onion Board comes with no sounds: only play what you have the right to use. It isn't affiliated with
-YouTube, SoundCloud, Myinstants, Discord, VB-Audio or any other service it mentions.
+Onion Board comes with no sounds. Only play what you have the right to use. It isn't
+affiliated with YouTube, SoundCloud, Myinstants, Discord, Soundux or any other
+service it mentions.
 
-**Copyright and takedowns:** if a sound in the Community tab (or anything else here) is yours and shouldn't
-be, email **onionboard.contact@proton.me** with the sound's name and why, and it comes down. Anyone
-can also press *Report* on a sound in the Community tab.
+### Support Onion Board
 
-**Like it?** A ⭐ or telling a friend helps a lot.
-
-<details>
-<summary><b>Chip in</b> (crypto only for now)</summary>
-
-Trust only the addresses on `github.com/Onion-Alien/onion-board`.
+**Chip in** (crypto only for now; trust only the addresses on
+`github.com/Onion-Alien/onion-board`):
 
 | Coin | Address |
 |---|---|
 | **Bitcoin** (BTC) | `bc1qrr382vd6xsfavyuqvwxjy5watfd4fqr0tufyk7` |
 | **Ethereum** (ETH, USDC…), also Base, Arbitrum, Polygon, Optimism | `0x11C66De40F99628aA52234Ae3aCa550Da5491A32` |
-</details>
+
+A star or telling a friend helps just as much.
 
 ## For developers
 
-Run from source: double-click `scripts\install.bat` (finds Python 3.12+, makes `.venv`, adds shortcuts),
-then `scripts\run.bat`. Start with [docs/DEVELOPING.md](docs/DEVELOPING.md) (setup, checks, build,
-release) and [docs/CODE.md](docs/CODE.md) (code layout, installer, audio). Also:
-[CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [docs/BACKUP-FORMAT.md](docs/BACKUP-FORMAT.md) · [docs/CONTROL-API.md](docs/CONTROL-API.md).
-`scripts\docs.py` rebuilds the screenshots and this page's version line.
+Set up as in [Run it from source](#run-it-from-source), then add
+`.venv/bin/pip install -r requirements-dev.txt`. Checks: `.venv/bin/ruff check .` and
+`.venv/bin/python -m pytest`. `./build-linux.sh` builds the AppImage.
+
+- [docs/LINUX-PORT.md](docs/LINUX-PORT.md): how the port works, and merging upstream
+- [docs/LINUX-PROGRESS.md](docs/LINUX-PROGRESS.md): how far it is from launch
+- [docs/DEVELOPING.md](docs/DEVELOPING.md) · [docs/CODE.md](docs/CODE.md): the shared
+  app (written for Windows)
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) ·
+  [docs/BACKUP-FORMAT.md](docs/BACKUP-FORMAT.md)
