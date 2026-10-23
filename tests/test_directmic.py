@@ -6,10 +6,10 @@ does; they're skipped when it isn't built. Nothing touches the PC's audio device
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
-import json
 import time
 from pathlib import Path
 
@@ -22,6 +22,9 @@ from soundboard.mic import directmic as dm
 from test_mainwindow import window  # noqa: F401  (fixture)
 
 _REAL_ELEVATED = dm._elevated   # (before the conftest guard replaces it)
+# (before the conftest guard replaces them)
+_REAL_UNMARK, _REAL_MARKED = dm._unmark, dm._marked
+_REAL_EFFECT_RUNS, _REAL_MICS_OPEN = dm._effect_runs, dm._mics_open
 
 BUILD = Path(__file__).resolve().parent.parent / "build" / "directmic"
 HOST = BUILD / "testhost.exe"
@@ -33,6 +36,79 @@ def _no_windows_mics(monkeypatch):
     """mic_lookup's last try asks Windows for its mics: none here (the tests' made-up
     mics would otherwise meet this PC's real ones)."""
     monkeypatch.setattr(dm, "_windows_mics", lambda: [])
+    monkeypatch.setattr(dm, "_processes", lambda exe: [])   # no mic apps (MIC_APPS) running
+    monkeypatch.setattr(dm, "_sonar_saved", None)
+    monkeypatch.setattr(dm, "_sonar_fixed", None)
+    monkeypatch.setattr(dm, "_sonar_ended", False)
+
+
+SONAR = dm.MIC_APPS[0]
+SONAR_MIC = "{sonar-mic}"
+
+
+def _mic_app_kit(monkeypatch, runs, heard, parent=SONAR[1]):
+    """_mic_apps_back with Windows faked: `runs` is the pids of the mic app each look at
+    the processes finds, in turn (the last one repeats); `heard` what each listen to its
+    mic says (True: exact zeros). -> the taskkill commands and the listens."""
+    calls = []
+    looks = list(runs)
+    monkeypatch.setattr(dm, "_processes", lambda exe: [
+        (pid, parent.lower()) for pid in (looks.pop(0) if len(looks) > 1 else looks[0])])
+    monkeypatch.setattr(dm, "capture_endpoints", lambda: [
+        {"guid": SONAR_MIC, "name": SONAR[2] + " (SteelSeries Sonar Virtual Audio Device)",
+         "active": True},
+        {"guid": GUID, "name": "Microphone (Realtek(R) Audio)", "active": True}])
+    monkeypatch.setattr(dm, "_silent", lambda g: calls.append(("listen", g)) or heard.pop(0))
+    monkeypatch.setattr(dm.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    monkeypatch.setattr(dm.time, "sleep", lambda s: None)
+    return calls
+
+
+def test_a_mic_app_left_silent_by_the_audio_restart_is_restarted(monkeypatch):
+    """SteelSeries Sonar's mic (what the voice chat records) sends only silence after
+    Windows' audio restarts, until Sonar starts again: so it's ended, for SteelSeries' own
+    app to start it again, and its mic is listened to once more."""
+    calls = _mic_app_kit(monkeypatch, [[100], [100], [200]], [True, False])
+    dm._mic_apps_back()
+    assert calls == [("listen", SONAR_MIC), ["taskkill", "/F", "/PID", "100"],
+                     ("listen", SONAR_MIC)]
+
+
+def test_a_mic_app_with_sound_is_left_alone(monkeypatch):
+    calls = _mic_app_kit(monkeypatch, [[100]], [False])
+    dm._mic_apps_back()
+    assert calls == [("listen", SONAR_MIC)]
+
+
+def test_a_mic_app_nothing_would_start_again_is_never_ended(monkeypatch, caplog):
+    """Started by hand (not by its own app): ended, it would stay gone, so it's left."""
+    calls = _mic_app_kit(monkeypatch, [[100]], [True], parent="explorer.exe")
+    dm._mic_apps_back()
+    assert not [c for c in calls if isinstance(c, list)]
+    assert "nothing would start it again" in caplog.text
+
+
+def test_a_mic_app_that_doesnt_come_back_is_reported(monkeypatch, caplog):
+    calls = _mic_app_kit(monkeypatch, [[100]], [True])
+    ticks = iter(range(0, 1000, 5))
+    monkeypatch.setattr(dm.time, "monotonic", lambda: next(ticks))
+    dm._mic_apps_back()
+    assert ["taskkill", "/F", "/PID", "100"] in calls
+    assert "didn't start again" in caplog.text
+
+
+def test_no_mic_app_running_listens_to_nothing(monkeypatch):
+    calls = _mic_app_kit(monkeypatch, [[]], [])
+    dm._mic_apps_back()
+    assert calls == []
+
+
+def test_a_failing_mic_app_check_never_fails_the_step(monkeypatch, caplog):
+    def boom(exe):
+        raise RuntimeError("no WMI")
+    monkeypatch.setattr(dm, "_processes", boom)
+    dm._mic_apps_back()
+    assert "couldn't check the mic apps" in caplog.text
 
 
 @pytest.fixture
@@ -504,6 +580,33 @@ def test_a_mic_left_silent_by_the_restart_gets_one_more(fake_reg, monkeypatch, t
                      ("listen", GUID), (False, ()), (True, ["midisrv"]), ("listen", GUID)]
 
 
+def test_mic_apps_are_checked_after_the_audio_is_back(fake_reg, monkeypatch, tmp_path):
+    """The mic apps' check comes last: after the audio is started again and after any
+    extra restart for a silent mic (each restart would cut them off again)."""
+    calls = _restart_kit(fake_reg, monkeypatch, tmp_path, [False, True, True, False])
+    monkeypatch.setattr(dm, "_mic_apps_back", lambda quiet=(): calls.append("apps"))
+    assert dm.admin_install(GUID) == 0
+    assert calls[-1] == "apps" and calls.count("apps") == 1
+
+
+def test_a_mic_app_silent_before_the_step_is_never_ended(monkeypatch, caplog):
+    """Its mic sent only silence before the step too (the app switched off, or set up to
+    send nothing): not the restart's doing. Ending it lost it for good when its own app
+    didn't start it again."""
+    calls = _mic_app_kit(monkeypatch, [[100]], [True])
+    dm._mic_apps_back({SONAR_MIC})
+    assert calls == []   # not even listened to
+
+
+def test_mic_apps_quiet_before_lists_only_running_apps_silent_mics(monkeypatch):
+    calls = _mic_app_kit(monkeypatch, [[100]], [])
+    monkeypatch.setattr(dm, "_mic_is_silent", lambda g: calls.append(("listen", g)) or True)
+    assert dm._mic_apps_quiet() == {SONAR_MIC}
+    monkeypatch.setattr(dm, "_processes", lambda exe: [])   # not running: not listened to
+    calls.clear()
+    assert dm._mic_apps_quiet() == set() and calls == []
+
+
 def test_a_mic_still_waking_up_is_listened_to_again(fake_reg, monkeypatch, tmp_path):
     """Silent at first, then sound a moment later: just slow to start, no restart."""
     calls = _restart_kit(fake_reg, monkeypatch, tmp_path, [False, True, False])
@@ -544,6 +647,392 @@ def test_a_working_or_unknown_mic_is_left_alone(fake_reg, monkeypatch, tmp_path,
     calls = _restart_kit(fake_reg, monkeypatch, tmp_path, [False, heard])
     assert dm.admin_install(GUID) == 0
     assert calls == [("listen", GUID), (False, ()), (True, ["midisrv"]), ("listen", GUID)]
+
+
+def test_a_mic_that_cant_be_listened_to_before_gets_no_extra_restarts(
+        fake_reg, monkeypatch, tmp_path, caplog):
+    """Windows refused to open the mic before the step, and again a moment later (a mic
+    app's own mic, such as SteelSeries Sonar's, right after the board was ended): its
+    silence after the step can't be shown to be the step's. Sonar's mic sends only zeros
+    in a quiet room, and blaming the step restarted all the PC's sound three more times,
+    ended Sonar and called the set-up failed."""
+    caplog.set_level("INFO", logger=dm.log.name)
+    calls = _restart_kit(fake_reg, monkeypatch, tmp_path, [None, None] + [True] * 40)
+    assert dm.admin_install(GUID) == 0
+    assert calls[:2] == [("listen", GUID), ("listen", GUID)]   # asked once more
+    assert len([c for c in calls if c[0] is False]) == 1   # the step's own restart only
+    assert "can't tell if mic" in caplog.text
+
+
+def test_a_mic_heard_on_the_second_listen_before_is_still_checked_after(
+        fake_reg, monkeypatch, tmp_path):
+    """Can't tell at first, real sound a moment later: a working mic, so silence after
+    the step is the step's and gets the extra restarts."""
+    calls = _restart_kit(fake_reg, monkeypatch, tmp_path, [None, False] + [True] * 40)
+    assert dm.admin_install(GUID) == dm.MIC_SILENT
+    assert len([c for c in calls if c[0] is False]) == 1 + dm.EXTRA_RESTARTS
+
+
+def test_a_mic_slow_to_say_it_cant_tell_isnt_waited_for_again(monkeypatch):
+    """Can't tell after a long wait (the mic isn't there, or not back yet): asking again
+    would only wait as long once more."""
+    now = [0.0]
+    calls = []
+
+    def listen(guid):
+        calls.append(guid)
+        now[0] += 9
+        return None
+    monkeypatch.setattr(dm.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(dm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(dm, "_mic_is_silent", listen)
+    assert dm._heard_before(GUID) is None and calls == [GUID]
+
+
+def test_mic_apps_quiet_before_counts_a_mic_that_cant_be_listened_to(monkeypatch):
+    """Not listened to before the step: never ended for its silence after it."""
+    _mic_app_kit(monkeypatch, [[100]], [])
+    monkeypatch.setattr(dm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(dm, "_mic_is_silent", lambda g: None)
+    assert dm._mic_apps_quiet() == {SONAR_MIC}
+    monkeypatch.setattr(dm, "_mic_is_silent", lambda g: False)
+    assert dm._mic_apps_quiet() == set()
+
+
+SONAR_DEV = "{0.0.1.00000000}.{11111111-2222-3333-4444-555555555555}"
+HEADPHONES = "{0.0.0.00000000}.{66666666-7777-8888-9999-000000000000}"
+SPEAKERS = "{0.0.0.00000000}.{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"
+
+
+class _FakeSonar:
+    """Sonar's web server: `states` is what each look at its channels finds, in turn
+    (the last one repeats): {channel: (device, running)}. A PUT sets the channel (unless
+    `refuse` says no, as while its device isn't back yet)."""
+
+    def __init__(self, states, refuse=0, same_starts=True, refuse_nowhere=()):
+        self.states, self.refuse, self.puts = [dict(s) for s in states], refuse, []
+        self.same_starts = same_starts   # False: as in streamer mode, only a new device starts it
+        self.refuse_nowhere = refuse_nowhere   # channels that refuse no device (HTTP 400)
+
+    def http(self, method, address, path, tls=False):
+        if tls:
+            assert address == "127.0.0.1:6327" and path == "/subApps"
+            return json.dumps({"subApps": {"sonar": {"isRunning": True, "metadata": {
+                "webServerAddress": "http://127.0.0.1:5000"}}}}).encode()
+        assert address == "http://127.0.0.1:5000"
+        if path == "/mode":
+            return b'"classic"'
+        if method == "PUT":
+            self.puts.append(path)
+            if path.split("/")[2] in self.refuse_nowhere and path.endswith(dm._NO_DEVICE):
+                raise OSError("HTTP 400")
+            if self.refuse:
+                self.refuse -= 1
+                raise OSError("HTTP 400")
+            _, kind, rid, _, dev = path.split("/")
+            old, ran = self.states[-1].get(rid, ("", False))
+            self.states[-1][rid] = (dev, ran if old == dev and not self.same_starts
+                                    else not dev.endswith(dm._NO_DEVICE))
+            return b""
+        if path == "/classicRedirections":
+            now = self.states[0] if len(self.states) == 1 else self.states.pop(0)
+            return json.dumps([{"id": k, "deviceId": d, "isRunning": r}
+                               for k, (d, r) in now.items()]).encode()
+        return json.dumps([{"streamRedirectionId": "streaming", "deviceId": "",
+                            "isRunning": False}]).encode()
+
+
+def _sonar_kit(monkeypatch, tmp_path, sonar):
+    props = tmp_path / "coreProps.json"
+    props.write_text(json.dumps({"ggEncryptedAddress": "127.0.0.1:6327"}), encoding="utf-8")
+    monkeypatch.setattr(dm, "GG_PROPS", props)
+    monkeypatch.setattr(dm, "_processes", lambda exe: [(100, "steelseriesggez.exe")])
+    monkeypatch.setattr(dm, "_local_http", sonar.http)
+    now = [0.0]
+
+    def sleep(s):
+        now[0] += s
+    monkeypatch.setattr(dm.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(dm.time, "sleep", sleep)
+
+
+BEFORE = {"mic": (SONAR_DEV, True), "game": (HEADPHONES, True), "chat": (HEADPHONES, True)}
+
+
+def test_sonars_devices_are_set_back_after_the_audio_restart(monkeypatch, tmp_path):
+    """A restart of Windows' audio drops Sonar's mic device (its mic sends only zeros)
+    and moves its channels onto other devices. Set back through its own server, it
+    works again at once, without ending Sonar (SteelSeries GG starts it again only 3
+    times a session)."""
+    after = {"mic": ("", False), "game": (SPEAKERS, True), "chat": (SPEAKERS, True)}
+    sonar = _FakeSonar([BEFORE, after])
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    assert dm._sonar_saved == {("classicRedirections", k): v for k, v in BEFORE.items()}
+    dm._sonar_back()
+    assert sorted(sonar.puts) == sorted(f"/classicRedirections/{k}/deviceId/{d}"
+                                        for k, (d, _r) in BEFORE.items())
+    assert dm._sonar_fixed is True
+
+
+def test_a_stopped_sonar_channel_on_its_device_is_set_again(monkeypatch, tmp_path):
+    """After a restart Sonar can keep its mic's device but say it stopped: setting the
+    same device again starts it."""
+    sonar = _FakeSonar([BEFORE, {**BEFORE, "mic": (SONAR_DEV, False)}])
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    dm._sonar_back()
+    assert f"/classicRedirections/mic/deviceId/{SONAR_DEV}" in sonar.puts
+    assert dm._sonar_fixed is True
+
+
+def test_a_stopped_channel_the_same_device_doesnt_start_is_moved_and_back(monkeypatch,
+                                                                          tmp_path):
+    """In streamer mode Sonar keeps its mic's device after a restart but stops it, and
+    setting the same device again doesn't start it (Sonar was ended for it, using up
+    SteelSeries GG's restarts): set to no device and back, it runs."""
+    sonar = _FakeSonar([BEFORE, {**BEFORE, "mic": (SONAR_DEV, False)}], same_starts=False)
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    dm._sonar_back()
+    nowhere = "{0.0.1.00000000}." + dm._NO_DEVICE
+    mic = [p for p in sonar.puts if p.startswith("/classicRedirections/mic/")]
+    assert mic == [f"/classicRedirections/mic/deviceId/{SONAR_DEV}",
+                   f"/classicRedirections/mic/deviceId/{nowhere}",
+                   f"/classicRedirections/mic/deviceId/{SONAR_DEV}"]
+    assert dm._DEVICE_ID.fullmatch(nowhere)
+    assert dm._sonar_fixed is True
+
+
+def test_sonar_channels_it_wont_start_dont_get_sonar_ended_when_its_mic_is_back(monkeypatch,
+                                                                              tmp_path):
+    """Found on a real PC: after a restart Sonar's Game / Chat channels sat on their
+    devices but said stopped, and it refused them no device (HTTP 400, tried every
+    second). The put-back gave up and Sonar was ended, 3 times in 12 steps: GG's 3
+    restarts, then Sonar stays off. With its mic set back, Sonar is left running, and a
+    channel that refused no device isn't tried again."""
+    stuck = {**BEFORE, "game": (HEADPHONES, False), "chat": (HEADPHONES, False)}
+    sonar = _FakeSonar([BEFORE, stuck], same_starts=False, refuse_nowhere=("game", "chat"))
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    dm._sonar_back()
+    assert dm._sonar_fixed is True
+    nowhere = "{0.0.0.00000000}." + dm._NO_DEVICE
+    assert sonar.puts.count(f"/classicRedirections/game/deviceId/{nowhere}") == 1
+
+
+def test_a_sonar_mic_that_wont_go_back_still_gets_sonar_ended(monkeypatch, tmp_path):
+    """Its mic stopped and refusing no device too: Sonar still needs the restart."""
+    stuck = {**BEFORE, "mic": (SONAR_DEV, False)}
+    sonar = _FakeSonar([BEFORE, stuck], same_starts=False, refuse_nowhere=("mic",))
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    dm._sonar_back()
+    assert dm._sonar_fixed is False
+
+
+def test_sonar_picking_a_device_of_its_own_later_is_set_back_again(monkeypatch, tmp_path):
+    """Sonar picks devices of its own for a few seconds after a restart: what it moves
+    after being set back is set back again."""
+    moved = {**BEFORE, "mic": (SPEAKERS.replace("0.0.0", "0.0.1"), True)}
+    sonar = _FakeSonar([BEFORE, BEFORE, BEFORE, moved, moved])
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    sonar.states = [dict(BEFORE), dict(moved), dict(moved)]
+    dm._sonar_back()
+    assert sonar.puts.count(f"/classicRedirections/mic/deviceId/{SONAR_DEV}") == 2
+    assert dm._sonar_fixed is True
+
+
+def test_a_device_not_back_yet_is_tried_again(monkeypatch, tmp_path):
+    sonar = _FakeSonar([BEFORE, {**BEFORE, "mic": ("", False)}], refuse=2)
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    dm._sonar_back()
+    assert sonar.puts.count(f"/classicRedirections/mic/deviceId/{SONAR_DEV}") == 2
+    assert sonar.puts.count(f"/classicRedirections/game/deviceId/{HEADPHONES}") == 2
+    assert dm._sonar_fixed is True
+
+
+def test_sonars_devices_that_wont_go_back_say_so(monkeypatch, tmp_path):
+    sonar = _FakeSonar([BEFORE, {**BEFORE, "mic": ("", False)}], refuse=10 ** 6)
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    dm._sonar_back()
+    assert dm._sonar_fixed is False
+
+
+def test_no_sonar_asks_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(dm, "_processes", lambda exe: [])
+    monkeypatch.setattr(dm, "_local_http", lambda *a, **k: pytest.fail("asked"))
+    dm._sonar_keep()
+    dm._sonar_back()
+    assert dm._sonar_saved is None and dm._sonar_fixed is None
+
+
+def test_a_sonar_that_doesnt_answer_never_fails_the_step(monkeypatch, tmp_path):
+    """Its server not answering before the step: nothing to set back (the old way,
+    ending it when its mic is silent, is what's left)."""
+    def down(*a, **k):
+        raise OSError("refused")
+    _sonar_kit(monkeypatch, tmp_path, _FakeSonar([BEFORE]))
+    monkeypatch.setattr(dm, "_local_http", down)
+    dm._sonar_keep()
+    dm._sonar_back()
+    assert not dm._sonar_saved and dm._sonar_fixed is None
+
+
+@pytest.mark.parametrize("address", ["203.0.113.5:80", "example.com:80", "127.0.0.1:x",
+                                     "127.0.0.1:0", "http://127.0.0.2:80", "[::1]:80"])
+def test_sonars_server_is_only_ever_reached_on_this_pc(address):
+    """Its address comes from a file any user can write (SteelSeries GG's coreProps.json):
+    nothing but 127.0.0.1 is ever connected to."""
+    with pytest.raises(OSError, match="not a local address"):
+        dm._local_http("GET", address, "/subApps")
+
+
+def test_only_sonars_own_device_ids_are_kept(monkeypatch, tmp_path):
+    """A channel whose device isn't a Windows device id (or whose name isn't a plain
+    word) is never sent back in a URL."""
+    sonar = _FakeSonar([{"mic": (SONAR_DEV, True), "game": ("../../x", True),
+                         "a/b": (HEADPHONES, True)}])
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    assert dm._sonar_saved == {("classicRedirections", "mic"): (SONAR_DEV, True)}
+
+
+def test_a_sonar_mic_dropped_before_the_step_gets_sonar_restarted(monkeypatch, tmp_path):
+    """Coming from a version that restarted Windows' audio and left Sonar alone, Sonar's
+    mic has no device before the step already: nothing to set back. Restarting Sonar
+    picks the device it's set up with, so it's asked for."""
+    dropped = {"game": (HEADPHONES, True), "mic": ("", False)}
+    sonar = _FakeSonar([dropped])
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    dm._sonar_keep()
+    assert dm._sonar_saved == {("classicRedirections", "game"): (HEADPHONES, True)}
+    dm._sonar_back()
+    assert dm._sonar_fixed is False
+
+
+def test_in_streamer_mode_sonars_streamer_mic_counts(monkeypatch, tmp_path):
+    sonar = _FakeSonar([BEFORE])
+    _sonar_kit(monkeypatch, tmp_path, sonar)
+    real = sonar.http
+
+    def http(method, address, path, tls=False):
+        if path == "/mode":
+            return b'"stream"'
+        return real(method, address, path, tls)
+    monkeypatch.setattr(dm, "_local_http", http)
+    dm._sonar_keep()
+    dm._sonar_back()
+    assert dm._sonar_fixed is False   # its streamer mode's mic has no device
+
+
+def test_sonar_is_restarted_once_a_step_and_its_new_devices_noted(monkeypatch):
+    """Ended for GG to start it again: the devices it picks are noted for the step's
+    later audio restarts, and it isn't ended again in that step (GG starts it again only
+    3 times a session)."""
+    calls = _mic_app_kit(monkeypatch, [[100], [200]], [False, False])
+    monkeypatch.setattr(dm, "_sonar_fixed", False)
+    monkeypatch.setattr(dm, "_sonar_keep_again", lambda: calls.append("noted"))
+    dm._mic_apps_back()
+    assert ["taskkill", "/F", "/PID", "100"] in calls and "noted" in calls
+    calls.clear()
+    monkeypatch.setattr(dm, "_sonar_fixed", False)
+    dm._mic_apps_back()
+    assert calls == []
+    dm._sonar_keep()   # the next step: once again at most
+    assert dm._sonar_ended is False
+
+
+def test_a_sonar_whose_devices_wont_go_back_is_restarted_before_its_mic_is_listened_to(
+        fake_reg, monkeypatch, tmp_path):
+    """Its mic sends only zeros until Sonar restarts: listening to it first cost three
+    more restarts of all the PC's sound for nothing."""
+    calls = _restart_kit(fake_reg, monkeypatch, tmp_path, [False] * 10)
+    monkeypatch.setattr(dm, "_sonar_back", lambda: setattr(dm, "_sonar_fixed", False))
+    monkeypatch.setattr(dm, "_mic_apps_back", lambda quiet=(): calls.append("apps"))
+    assert dm.admin_install(GUID) == 0
+    i = calls.index("apps")
+    assert calls[i - 1] == (True, ["midisrv"]) and ("listen", GUID) in calls[i:]
+
+def test_a_restart_of_the_audio_sets_sonars_devices_back(monkeypatch):
+    calls = []
+    monkeypatch.setattr(dm, "_running_dependents", lambda: [])
+    monkeypatch.setattr(dm, "_audio_comes_back", lambda deps: None)
+    monkeypatch.setattr(dm, "_audio_service", lambda start, deps=(): calls.append(start) or True)
+    monkeypatch.setattr(dm, "_sonar_back", lambda: calls.append("sonar"))
+    assert dm._restart_audio() is True
+    assert calls == [False, True, "sonar"]
+
+
+@pytest.mark.parametrize("fixed, killed", [(True, False), (False, True)])
+def test_sonar_is_only_ended_when_its_devices_wont_go_back(monkeypatch, fixed, killed):
+    """Set back: left running. Its server answered but its devices wouldn't go back:
+    ended for GG to start it again, even with its mic silent before (it sends only zeros
+    in a quiet room)."""
+    calls = _mic_app_kit(monkeypatch, [[100], [200]], [False])
+    monkeypatch.setattr(dm, "_sonar_fixed", fixed)
+    dm._mic_apps_back({SONAR_MIC})
+    assert (["taskkill", "/F", "/PID", "100"] in calls) is killed
+
+
+def test_cleanup_restarts_the_audio_and_sets_sonar_back(monkeypatch):
+    """A leftover of ours on a mic it isn't (by our notes) on: taken out with the audio
+    stopped, then Sonar's devices and the mic apps seen to."""
+    calls = []
+    monkeypatch.setattr(dm, "_enable_privileges", lambda *a: None)
+    monkeypatch.setattr(dm, "installed_on", lambda: [])
+    monkeypatch.setattr(dm, "anything_installed", lambda: False)
+    monkeypatch.setattr(dm, "_fx_values", lambda guid: {dm.FX % 5: dm.CLSID})
+    monkeypatch.setattr(dm, "_mic_apps_quiet", lambda: {GUID.lower()})
+    monkeypatch.setattr(dm, "_sonar_keep", lambda: calls.append("keep"))
+    monkeypatch.setattr(dm, "_sonar_back", lambda: calls.append("sonar"))
+    monkeypatch.setattr(dm, "_running_dependents", lambda: [])
+    monkeypatch.setattr(dm, "_audio_comes_back", lambda deps: None)
+    monkeypatch.setattr(dm, "_strip_endpoint", lambda guid: calls.append(("strip", guid)))
+    monkeypatch.setattr(dm, "_audio_service", lambda start, deps=(): calls.append(start) or True)
+    monkeypatch.setattr(dm, "_mic_apps_back", lambda quiet=(): calls.append(("apps", quiet)))
+    assert dm.admin_cleanup(GUID) == 0
+    assert calls == ["keep", False, ("strip", GUID), True, "sonar", ("apps", {GUID.lower()})]
+
+
+def test_mics_open_lists_only_the_ones_that_open(monkeypatch):
+    from soundboard.audio import appaudio
+    said = {"{a}": True, "{b}": False, "{c}": None}
+
+    def opens(g):
+        if g == "{d}":
+            raise RuntimeError("no COM")
+        return said[g]
+    monkeypatch.setattr(appaudio, "mic_opens", opens)
+    assert _REAL_MICS_OPEN(["{A}", "{b}", "{c}", "{d}"]) == {"{a}"}
+
+
+def test_a_mic_windows_refuses_doesnt_open(monkeypatch):
+    """appaudio.mic_opens: Windows refusing (the 0x887C003A every app got from a mic
+    left broken) is a No, not a "can't tell"."""
+    from soundboard.audio import appaudio
+
+    class Dev:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+    monkeypatch.setattr(appaudio, "_win", True)
+    monkeypatch.setattr(appaudio, "_co_init", lambda: False)
+    monkeypatch.setattr(appaudio, "_active_capture", lambda guid, wait, muted_too=False: Dev())
+
+    def refuse(dev):
+        raise appaudio.ComError(0x887C003A, "Initialize")
+    monkeypatch.setattr(appaudio, "_open_briefly", refuse)
+    assert appaudio.mic_opens("{a}") is False
+    monkeypatch.setattr(appaudio, "_open_briefly", lambda dev: None)
+    assert appaudio.mic_opens("{a}") is True
+    monkeypatch.setattr(appaudio, "_active_capture", lambda guid, wait, muted_too=False: None)
+    assert appaudio.mic_opens("{a}") is None   # not back: can't tell
 
 
 @pytest.mark.parametrize("op", ["install", "reinstall"])
@@ -664,6 +1153,177 @@ def test_no_listen_when_the_audio_never_stopped(fake_reg, monkeypatch, tmp_path)
     monkeypatch.setattr(dm, "_audio_service", lambda start, deps=(): start)   # stop fails
     assert dm.admin_install(GUID) == 6
     assert calls == [("listen", GUID)]   # only the one before the step
+
+
+def _after_kit(fake_reg, monkeypatch, tmp_path, runs, opens):
+    """_restart_kit with the checks after the restart faked: `runs` is what each look
+    for the effect in its log says, `opens` the mics that open at each look (the first:
+    before the step), in turn."""
+    calls = _restart_kit(fake_reg, monkeypatch, tmp_path, [False] * 10)
+    monkeypatch.setattr(dm, "_effect_runs",
+                        lambda guids, mark: calls.append(("effect?", sorted(guids))) or
+                        runs.pop(0))
+    monkeypatch.setattr(dm, "_mics_open", lambda guids: calls.append("opens?") or
+                        {g.lower() for g in guids} & opens.pop(0))
+    return calls
+
+
+def test_an_effect_that_doesnt_start_after_the_restart_gets_one_more(fake_reg, monkeypatch,
+                                                                    tmp_path):
+    """Windows' audio restarted, but the effect didn't start on its mic (nothing in its
+    log): all of the audio restarts once more, which started it."""
+    calls = _after_kit(fake_reg, monkeypatch, tmp_path, [False, True], [{GUID}] * 3)
+    assert dm.admin_install(GUID) == 0
+    i = calls.index(("effect?", [GUID.lower()]))
+    assert calls[i + 2:i + 4] == [(False, ()), (True, ["midisrv"])]
+    assert calls.count((False, ())) == 2
+
+
+def test_an_effect_that_never_starts_is_reported(fake_reg, monkeypatch, tmp_path):
+    """Still not after one more restart: the step says so (EFFECT_NOT_STARTED) rather
+    than done, while the sounds never reach the mic. Its work stays done."""
+    calls = _after_kit(fake_reg, monkeypatch, tmp_path, [False, False], [{GUID}] * 3)
+    assert dm.admin_install(GUID) == dm.EFFECT_NOT_STARTED
+    assert fake_reg.installed_on() == [GUID.lower()]
+    assert calls.count((False, ())) == 2
+    assert dm.EFFECT_NOT_STARTED in dm.DONE_CODES and dm.EFFECT_NOT_STARTED in dm.FAIL_CODES
+
+
+@pytest.mark.parametrize("op", ["install", "uninstall"])
+def test_a_mic_that_stops_opening_gets_one_more_restart(fake_reg, monkeypatch, tmp_path, op):
+    """A mic the effect came off (or went on) refused every app until all of Windows'
+    audio restarted again: so each mic apps could open before the step is opened after
+    it, and one that won't gets one more restart."""
+    calls = _after_kit(fake_reg, monkeypatch, tmp_path, [True] * 4,
+                       [{GUID}, {GUID}, {GUID}, set(), {GUID}])
+    if op == "uninstall":
+        assert dm.admin_install(GUID) == 0
+        calls.clear()
+        assert dm.admin_uninstall() == 0
+    else:
+        monkeypatch.setattr(dm, "_mics_open", lambda guids, o=[{GUID}, set(), {GUID}]: (
+            calls.append("opens?") or {g.lower() for g in guids} & o.pop(0)))
+        assert dm.admin_install(GUID) == 0
+    assert calls.count((False, ())) == 2
+
+
+def test_a_mic_that_never_opens_again_is_reported(fake_reg, monkeypatch, tmp_path):
+    calls = _after_kit(fake_reg, monkeypatch, tmp_path, [True] * 4, [{GUID}, set(), set()])
+    assert dm.admin_install(GUID) == dm.MIC_SHUT
+    assert calls.count((False, ())) == 2
+    assert dm.MIC_SHUT in dm.DONE_CODES
+
+
+def test_a_mic_that_didnt_open_before_isnt_the_steps_doing(fake_reg, monkeypatch, tmp_path):
+    """Held by an app on its own (exclusive mode), or not working before: not blamed."""
+    calls = _after_kit(fake_reg, monkeypatch, tmp_path, [True], [set(), set()])
+    assert dm.admin_install(GUID) == 0
+    assert calls.count((False, ())) == 1
+
+
+class _PendingKey:
+    """Windows' list of what goes at the next restart, as winreg sees it."""
+
+    def __init__(self, ops):
+        self.ops, self.written = ops, None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+
+def test_files_in_use_come_off_the_restart_list(monkeypatch, tmp_path):
+    """The ring and the effect copy in use, marked to go at the next restart by an
+    earlier step (the board held the ring), come off Windows' list: everything else on
+    it, renames and other programs' files, stays exactly as it was."""
+    pf = tmp_path / "Onion Board Mic"
+    dll, old, ring = pf / "obmic-new.dll", pf / "obmic-old.dll", tmp_path / "data" / "ring2.bin"
+    nt, star = "\\??\\", "*1\\??\\"
+    key = _PendingKey([
+        nt + r"C:\Other\a.dll", "", star + str(ring), "", star + str(ring.parent), "",
+        nt + str(old), "", star + str(dll), "", nt + str(pf), "",
+        nt + r"C:\x\new.sys", nt + r"C:\x\old.sys"])
+    monkeypatch.setattr(dm.winreg, "OpenKey", lambda *a: key)
+    monkeypatch.setattr(dm.winreg, "QueryValueEx", lambda k, n: (k.ops, dm.winreg.REG_MULTI_SZ))
+    monkeypatch.setattr(dm.winreg, "SetValueEx",
+                        lambda k, n, r, kind, v: setattr(k, "written", v))
+    _REAL_UNMARK([dll, ring])
+    assert key.written == [nt + r"C:\Other\a.dll", "", nt + str(old), "",
+                           nt + r"C:\x\new.sys", nt + r"C:\x\old.sys"]
+
+
+def test_nothing_on_the_restart_list_writes_nothing(monkeypatch, tmp_path):
+    key = _PendingKey(["\\??\\" + r"C:\Other\a.dll", ""])
+    monkeypatch.setattr(dm.winreg, "OpenKey", lambda *a: key)
+    monkeypatch.setattr(dm.winreg, "QueryValueEx", lambda k, n: (k.ops, dm.winreg.REG_MULTI_SZ))
+    monkeypatch.setattr(dm.winreg, "SetValueEx", lambda *a: pytest.fail("written"))
+    _REAL_UNMARK([tmp_path / "x.dll"])
+
+    def missing(*a):
+        raise FileNotFoundError("no list")
+    monkeypatch.setattr(dm.winreg, "OpenKey", missing)
+    _REAL_UNMARK([tmp_path / "x.dll"])   # no list at all: nothing to do
+
+
+def test_a_file_on_the_restart_list_is_put_on_it_once(monkeypatch, tmp_path):
+    """An old effect copy Windows' audio still holds is marked once, not again on
+    every step."""
+    f = tmp_path / "obmic-old.dll"
+    key = _PendingKey(["*1\\??\\" + str(f), ""])
+    monkeypatch.setattr(dm.winreg, "OpenKey", lambda *a: key)
+    monkeypatch.setattr(dm.winreg, "QueryValueEx", lambda k, n: (k.ops, dm.winreg.REG_MULTI_SZ))
+    assert _REAL_MARKED(f) and not _REAL_MARKED(tmp_path / "other.dll")
+
+
+def test_the_effect_in_use_is_taken_off_the_restart_list(fake_reg, monkeypatch, tmp_path):
+    calls = _restart_kit(fake_reg, monkeypatch, tmp_path, [False, False])
+    monkeypatch.setattr(dm, "_unmark", lambda paths: calls.append(("unmark", paths)))
+    assert dm.admin_install(GUID) == 0
+    unmark = [c for c in calls if c[0] == "unmark"]
+    assert len(unmark) == 1 and dm.ring_path() in unmark[0][1]
+    assert unmark[0][1][0].parent == tmp_path / "pf"
+
+
+def test_the_effect_starting_is_read_from_its_log(monkeypatch, tmp_path):
+    """Windows starting the effect on a mic shows as "initialize: endpoint <GUID>" in its
+    log; a mic that isn't open yet is opened once to make it."""
+    log_ = tmp_path / dm.APO_LOG
+    log_.write_text("old: initialize: endpoint {GUID-OLD}\n", encoding="utf-8")
+    monkeypatch.setattr(dm, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(dm, "capture_endpoints", lambda: [
+        {"guid": "{aaaa}", "name": "Mic", "active": True},
+        {"guid": "{bbbb}", "name": "Unplugged", "active": False}])
+    monkeypatch.setattr(dm.time, "sleep", lambda s: None)
+    mark = dm._apo_log_size()
+    opened = []
+
+    def listen(guids):
+        opened.extend(guids)
+        with open(log_, "a", encoding="utf-8") as f:
+            f.write("pid 1: initialize: endpoint {AAAA}, 56 bytes, discovery 0, child no\n")
+        return set()
+    monkeypatch.setattr(dm, "_mics_open", listen)
+    assert _REAL_EFFECT_RUNS(["{AAAA}", "{bbbb}"], mark)   # the unplugged one isn't waited for
+    assert opened == ["{aaaa}"]
+    opened.clear()
+    assert _REAL_EFFECT_RUNS(["{aaaa}"], mark) and opened == []   # in the log already
+
+
+def test_an_effect_that_never_logs_doesnt_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(dm, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(dm, "capture_endpoints",
+                        lambda: [{"guid": "{aaaa}", "name": "Mic", "active": True}])
+    now = [0.0]
+
+    def listen(guids):
+        now[0] += 3
+        return set()
+    monkeypatch.setattr(dm.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(dm, "_mics_open", listen)
+    assert not _REAL_EFFECT_RUNS(["{aaaa}"], 0)
+    assert _REAL_EFFECT_RUNS([], 0)   # nothing to check
 
 
 def test_a_failing_listen_never_fails_the_install(fake_reg, monkeypatch, tmp_path):
@@ -2290,6 +2950,27 @@ def test_uninstall_keeps_going_when_one_mic_wont_go_back(monkeypatch):
     assert com == []                # the effect wasn't unregistered while it's on a mic
 
 
+def test_an_uninstall_with_nothing_installed_leaves_the_audio_alone(monkeypatch, tmp_path):
+    """The app's uninstall after the effect came off (the helper still there, so the
+    uninstaller runs remove-all): no mic, no registration, no files. Windows' audio
+    isn't stopped for it: a restart cut everyone's sound and moved Sonar's devices
+    (found on a real PC: Sonar's channels stayed stopped and it was ended)."""
+    calls = []
+    d = tmp_path / "MicPlugin"
+    d.mkdir()
+    monkeypatch.setattr(dm, "anything_installed", lambda: False)
+    monkeypatch.setattr(dm, "installed_on", lambda: [])
+    monkeypatch.setattr(dm, "_audio_service", lambda start, deps=(): calls.append(start) or True)
+    monkeypatch.setattr(dm, "_sonar_keep", lambda: calls.append("keep"))
+    monkeypatch.setattr(dm, "_unregister_com", lambda: None)
+    monkeypatch.setattr(dm, "install_dir", lambda: tmp_path / "pf")
+    monkeypatch.setattr(dm, "_old_install_dirs", lambda: [])
+    monkeypatch.setattr(dm, "data_dir", lambda: d)
+    monkeypatch.setattr(dm.winreg, "DeleteKey", lambda *a: None)
+    assert dm.admin_uninstall() == 0
+    assert calls == [] and not d.exists()   # the folder still goes, the audio untouched
+
+
 def test_uninstall_removes_the_ring_folder(monkeypatch, tmp_path):
     """A clean uninstall takes the ring file with it, not just the mic and the keys."""
     d = tmp_path / "MicPlugin"
@@ -3813,6 +4494,37 @@ def test_the_fix_never_asks_windows_by_itself(monkeypatch):
     assert dm.install("My mic", ask_windows=False) == dm.no_helper()
 
 
+@pytest.mark.parametrize("prompt, want", [(0, 0), (None, 1), (7, 7)])
+def test_a_helper_step_that_raised_asks_windows_once(monkeypatch, tmp_path, prompt, want):
+    """The helper's run raising (1): a click's step runs once more through Windows'
+    prompt (as the user's admin, not SYSTEM), and helper_fallback says where the
+    helper's raised. Turned down, it stays the helper's 1."""
+    monkeypatch.setattr(dm, "data_dir", lambda: tmp_path / "MicPlugin")
+    (tmp_path / "michelper.log").write_text(
+        "x\nTraceback (most recent call last):\n"
+        '  File "directmic.py", line 1, in _install_endpoint\n'
+        "PermissionError: [WinError 5] Access is denied\n", encoding="utf-8")
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 1)
+    asked = []
+    monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: asked.append(a) or prompt)
+    monkeypatch.setattr(dm, "_helper_check", lambda via="check": True)
+    monkeypatch.setattr(dm, "_elevated", _REAL_ELEVATED)
+    assert dm._elevated(["install", "{G}"]) == want
+    assert len(asked) == 1
+    assert dm.helper_fallback() == ("mic-settings", "denied", "err-5")
+    assert dm.helper_fallback() is None   # (once)
+
+
+def test_the_fix_by_itself_never_asks_windows_after_the_helper_raised(monkeypatch):
+    """The app's own fix (no prompt allowed): the helper's 1 stands, nothing asked."""
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 1)
+    monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: pytest.fail("asked Windows"))
+    monkeypatch.setattr(dm, "_helper_check", lambda via="check": True)
+    monkeypatch.setattr(dm, "_elevated", _REAL_ELEVATED)
+    assert dm._elevated(["install", "{G}"], ask_windows=False) == 1
+    assert dm.helper_fallback() is None
+
+
 @pytest.mark.parametrize("ready", [False, None])
 def test_without_the_helper_the_card_asks_for_the_click(window, monkeypatch, ready):  # noqa: F811
     """No usable helper (missing, too old, or not checked yet): no fix by itself (it
@@ -3855,6 +4567,7 @@ def test_a_helper_removed_meanwhile_is_noticed_when_the_window_comes_back(window
     w.statusctl._update_flow()
     assert "Windows asks" not in w.mic_reason.text()
     gone = []   # (the same build as this app's, but its task is gone)
+    monkeypatch.setattr(michelper, "MIN_HELPER_VERSION", 2)   # (an old one, no manifest)
     monkeypatch.setattr(michelper, "_read_stamp", lambda folder: "8 aaaa")
     monkeypatch.setattr(michelper, "_build_files", lambda folder: {})
     monkeypatch.setattr(michelper, "installed", lambda: gone.append(1) or False)

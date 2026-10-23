@@ -80,6 +80,7 @@ from soundboard.ui.setup import tabtours
 from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
 from soundboard.ui.bun.logowidget import glow_icon
 from soundboard.ui.window import sidebar
+from soundboard.ui.window import konami
 from soundboard.ui.window.spacekey import SpaceKey
 from soundboard.ui.window import winwatch
 from soundboard.ui.sounds.overlay import Overlay
@@ -394,6 +395,7 @@ class MainWindow(QMainWindow):
     update_done = Signal(object, str)   # an update check finished: Release|None, error
     update_state = Signal()             # the update card changed (Settings > Updates follows)
     mic_attached = Signal(str, str)     # attach_mic finished: the mic, error ("" = done)
+    mic_probed = Signal(object)         # probe_mic finished: micprobe.Result | None
     helper_checked = Signal()           # michelper.ready() asked again (on a thread)
     cable_removed = Signal(str)         # remove_cable finished: error ("" = done)
     remote_changed = Signal()           # a remote control server started or stopped
@@ -606,6 +608,7 @@ class MainWindow(QMainWindow):
         app.applicationStateChanged.connect(self.micctl._app_state)
         # Space plays / pauses on the Sounds and Radio tabs, wherever the focus is
         self._space = SpaceKey(self, self.playctl._space_action)
+        self._konami = konami.KonamiCode(self, lambda: konami.react(self))
         # which voice chat the game you're playing uses: a hint by Who's listening
         self.voice_suggestion: str | None = None
         self.voice_why = ""   # why it's suggested, for the hint ("Discord is listening…")
@@ -1469,7 +1472,8 @@ class MainWindow(QMainWindow):
         cfg = self.cfg
         if achievements.tick(tor=net.mode() == net.TOR, offline=net.offline(),
                              hotkeys=sum(1 for m in cfg.sounds if m.hotkey),
-                             sounds=len(cfg.sounds)):
+                             sounds=len(cfg.sounds),
+                             longest=max((m.duration for m in cfg.sounds), default=0)):
             self._save_later()
 
     def _mark_stopped(self):
@@ -1651,6 +1655,7 @@ class MainWindow(QMainWindow):
         for step in (self.rmctl._finish_removals, self.rmctl._wait_bin, self.timer.stop,
                      self._voice_timer.stop, self.devctl._default_poll.stop,
                      self.alertctl._discord_poll.stop, self.alertctl._raw_poll.stop,
+                     self.micctl.sonar_poll.stop,
                      self.hkctl._release_ptt,
                      self.alertctl.discord_quit,
                      self._remember_usage, self._count_at_quit, self.cfg.save,

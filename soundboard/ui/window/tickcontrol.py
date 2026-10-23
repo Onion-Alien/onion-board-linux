@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from shiboken6 import isValid
 
-from soundboard.core import memtrim
+from soundboard.core import achievements, memtrim
 from soundboard.sounds import thumbs
 from soundboard.control import winkeys
 from soundboard.audio.groove import Groove
@@ -122,6 +122,7 @@ class TickControl(Controller):
         if self._tick_n % max(1, 1000 // mw.timer.interval()) == 0:   # about once a second
             if mw.cfg.route == "mic":
                 mw.micctl._follow_mic_effect()
+            mw.micctl.keep_sonar()
             if e.check_streams() or sum(e.xruns.values()) != mw.statusctl._xruns_shown:
                 mw.statusctl._update_status()
             elif mw.cfg.route == "mic" and mw.micctl._direct_health() != mw._direct_shown:
@@ -161,6 +162,9 @@ class TickControl(Controller):
         if mw._ui_live:
             self._tick_visuals(playing, now)
         mw.overlay.tick(playing)
+        achievements.heard({sid: prog for sid, (prog, _p) in playing.items()
+                            if prog is not None and (m := mw._meta.get(sid)) is not None
+                            and not m.loop and m.duration >= achievements.HOUR})
         self._dance(playing, now)
         if mw.bunctl.bun_mode is not None and mw.bunctl.bun_mode.isVisible():
             bar = mw.download_bar

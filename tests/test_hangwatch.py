@@ -184,6 +184,19 @@ def test_time_the_pc_slept_is_no_freeze(qapp, tmp_path, monkeypatch):
         hw.stop()
 
 
+def test_stuck_uses_the_watchs_own_clock(qapp):
+    """The exit black box read time.monotonic() - beat: on the awake clock that was the
+    PC's whole sleep time since boot, so every unclean exit after a sleep came in as
+    unclean-exit/…/frozen with no freeze report behind it."""
+    settle(qapp)
+    hw = HangWatch(hang_s=HANG_S, clock=lambda: time.monotonic() - 3600)   # slept 1 h
+    try:
+        beat_for(qapp, 0.3)
+        assert hw.stuck() < HANG_S
+    finally:
+        hw.stop()
+
+
 def test_the_awake_clock_moves_with_time():
     from soundboard.core.hangwatch import awake_clock
     clock = awake_clock()
@@ -234,8 +247,52 @@ def test_a_freeze_report_says_how_full_the_pcs_memory_was(qapp, tmp_path, monkey
         hw.stop()
 
 
+def test_a_freeze_report_names_a_deep_garbage_sweep(monkeypatch):
+    """A deep sweep that ended while the window was stuck held it (the stack names only
+    app.exec() by the time the watch looks): the report says so, with how long it took;
+    an older one doesn't count."""
+    from soundboard.core import hangwatch, uigc
+    monkeypatch.setattr(uigc, "last_deep", (time.monotonic() - 3, 11.8))
+    assert hangwatch.deep_sweep_within(12) == 11.8
+    assert "11.8 s" in hangwatch.GC_SWEEP_NOTE.format(took=11.8)
+    monkeypatch.setattr(uigc, "last_deep", (time.monotonic() - 60, 11.8))
+    assert hangwatch.deep_sweep_within(12) is None
+    monkeypatch.setattr(uigc, "last_deep", (0.0, 0.0))   # none yet
+    assert hangwatch.deep_sweep_within(12) is None
+
+
+def test_the_saved_report_has_the_deep_sweep_note(qapp, tmp_path, monkeypatch):
+    from soundboard.core import applog, uigc
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    settle(qapp)
+    hw = HangWatch(hang_s=HANG_S)
+    try:
+        monkeypatch.setattr(uigc, "last_deep", (time.monotonic(), 9.0))   # held it
+        frozen_in_a_long_wait(hw, HANG_S * 2)
+        assert "garbage sweep over the whole app ran meanwhile: 9.0 s" in \
+            hw.saved.read_text(encoding="utf-8")
+    finally:
+        hw.stop()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' own figures")
 def test_the_memory_figures_read_on_windows():
     from soundboard.core import hangwatch
     load, faults = hangwatch.memory_load(), hangwatch.page_faults()
     assert 0 <= load <= 100 and faults > 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own figures")
+def test_the_memory_figure_looks_the_dll_up_once(monkeypatch):
+    """The UI thread asks for it; the frozen app's WinDLL checks the disk for the file,
+    and a stalled drive froze the window there for 30 s."""
+    import ctypes
+
+    from soundboard.core import hangwatch
+    hangwatch.memory_load()
+    calls = []
+    real = ctypes.WinDLL
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: calls.append(a) or real(*a, **k))
+    for _ in range(3):
+        assert 0 <= hangwatch.memory_load() <= 100
+    assert calls == []

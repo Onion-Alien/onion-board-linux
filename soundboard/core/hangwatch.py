@@ -38,6 +38,10 @@ IN_DIALOG_NOTE = ("(it was inside a window's own event loop; the stall was in Qt
 # The watch's own thread was held up as long: not the window alone but the whole app
 # (one thread kept Python's lock while it waited, or Windows paused the app).
 ALL_HELD_NOTE = "(every thread was held up, this watch too)"
+# A deep garbage sweep (uigc) ended while the window was stuck: by the time the watch
+# could look, the window was often back in the event loop, so its stack named only
+# app.exec(). This says what held it.
+GC_SWEEP_NOTE = "(a full garbage sweep over the whole app ran meanwhile: {took:.1f} s)"
 
 
 class HangWatch(QObject):
@@ -58,6 +62,12 @@ class HangWatch(QObject):
 
     def _tick(self):
         self.beat = self._clock()
+
+    def stuck(self) -> float:
+        """Seconds since the window last beat, on this watch's own (awake) clock. Read
+        `beat` only through this: time.monotonic() - beat was the PC's whole sleep time
+        since it booted, and every unclean exit after a sleep looked frozen."""
+        return max(0.0, self._clock() - self.beat)
 
     def stop(self):
         self._stop.set()
@@ -85,6 +95,9 @@ class HangWatch(QObject):
                 stack += f"\n{IN_DIALOG_NOTE}\n"
             if held:
                 stack += f"\n{ALL_HELD_NOTE}\n"
+            took = deep_sweep_within(stuck)
+            if took is not None:
+                stack += "\n" + GC_SWEEP_NOTE.format(took=took) + "\n"
             log.warning("the window hasn't responded for %.0f s; it's doing:\n%s",
                         stuck, stack)
             faults = page_faults()
@@ -146,6 +159,16 @@ class HangWatch(QObject):
         return "\n".join(parts)
 
 
+def deep_sweep_within(seconds: float) -> float | None:
+    """How long uigc's last deep sweep took, when it ended in the last `seconds` (the
+    time the window has been stuck); else None."""
+    from soundboard.core import uigc
+    end, took = uigc.last_deep
+    if end and time.monotonic() - end <= seconds + 1.0:
+        return took
+    return None
+
+
 def awake_clock() -> Callable[[], float]:
     """Seconds the PC has been awake (Windows' unbiased interrupt time: sleep and
     hibernation left out), else time.monotonic."""
@@ -172,22 +195,32 @@ def awake_clock() -> Callable[[], float]:
     return time.monotonic
 
 
+_memory_status = None   # (GlobalMemoryStatusEx, its struct), looked up once
+
+
 def memory_load() -> int | None:
-    """Percent of the PC's memory in use (Windows' own figure); None where unknown."""
+    """Percent of the PC's memory in use (Windows' own figure); None where unknown.
+    The UI thread asks (uigc.warm), so the DLL is looked up once: the frozen app's
+    ctypes.WinDLL checks the disk for the file, and with the drive stalled that held
+    the window for 30 s."""
+    global _memory_status
     if sys.platform != "win32":
         return None
     try:
         import ctypes
-        from ctypes import wintypes
+        if _memory_status is None:
+            from ctypes import wintypes
 
-        class Status(ctypes.Structure):
-            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
-                        *((n, ctypes.c_ulonglong) for n in (
-                            "total", "avail", "total_pf", "avail_pf", "total_v", "avail_v",
-                            "avail_ext"))]
+            class Status(ctypes.Structure):
+                _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                            *((n, ctypes.c_ulonglong) for n in (
+                                "total", "avail", "total_pf", "avail_pf", "total_v",
+                                "avail_v", "avail_ext"))]
+            _memory_status = (ctypes.WinDLL("kernel32").GlobalMemoryStatusEx, Status)
+        status, Status = _memory_status
         s = Status()
         s.dwLength = ctypes.sizeof(Status)
-        if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(s)):
+        if not status(ctypes.byref(s)):
             return None
         return int(s.dwMemoryLoad)
     except (OSError, AttributeError, ValueError):

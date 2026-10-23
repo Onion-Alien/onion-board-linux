@@ -59,7 +59,8 @@ class _Inline:
 
 
 ABOUT = ("age/", "route/", "sounds/", "played/", "open/", "lang/", "used/", "os/",
-         "launches/", "downloads/", "theme/", "achievements/")
+         "launches/", "downloads/", "theme/", "achievements/",
+         "ach-score/")
 
 
 def _hits(req, about=False) -> list[dict]:
@@ -461,6 +462,10 @@ def test_a_freeze_says_its_caller_what_it_waited_in_how_long_and_who_was_busy(tm
     # the whole app was held up, not the window alone (hangwatch.ALL_HELD_NOTE)
     _freeze(f, "12 s", 0, "", inner="\n(every thread was held up, this watch too)\n")
     assert usage._report_event(f).endswith("/all-held/lasted-10-30s/idle")
+    # ...by a deep garbage sweep (hangwatch.GC_SWEEP_NOTE)
+    _freeze(f, "12 s", 0, "", inner="\n(every thread was held up, this watch too)\n"
+            "\n(a full garbage sweep over the whole app ran meanwhile: 11.8 s)\n")
+    assert usage._report_event(f).endswith("/all-held/gc-sweep/lasted-10-30s/idle")
     # an older report (no Lasted / CPU lines): only what it has
     _freeze(f, "", None, hog)
     assert usage._report_event(f) == ("freeze/1.9.28@soundboard/mic/voicesdk.py:80"
@@ -1380,6 +1385,16 @@ def test_the_daily_count_says_roughly_how_many_achievements(sent):
         "1-2", "1-2", "6-10", "11-20", "21-plus", "21-plus"]
 
 
+def test_the_daily_count_says_roughly_the_achievement_score(sent):
+    cfg = Config()
+    assert "ach-score/0" in usage.about(cfg, 1e9)
+    # common 10 + common 10 + uncommon 25, and an id from a newer version adds nothing
+    cfg.achievements = {"got": {"first_blood": 1, "critic": 2, "regular": 3, "new_one": 4}}
+    assert "ach-score/1-50" in usage.about(cfg, 1e9)
+    assert [usage.score_bucket(n) for n in (51, 150, 151, 401, 1001, 2001, 3010)] == [
+        "51-150", "51-150", "151-400", "401-1000", "1001-2000", "2001-plus", "2001-plus"]
+
+
 def test_lite_twitch_and_achievement_pop_ups_count_every_day():
     cfg = Config(lite_mode=True, light_voice="off", twitch_token="t",
                  achievement_popups=True, achievement_sound=True)
@@ -1388,6 +1403,24 @@ def test_lite_twitch_and_achievement_pop_ups_count_every_day():
             "achievement-chime"} <= now <= set(usage.FEATURES)
     assert not {"lite-mode", "light-voice-on", "light-voice-off", "twitch-connected",
                 "achievement-popups", "achievement-chime"} & set(usage.features_now(Config()))
+
+
+def test_the_twitch_channel_only_when_ticked_and_connected(sent):
+    cfg = Config(twitch_token="t", twitch_login="some_streamer")
+    usage.maybe_send(cfg)   # connected, box not ticked: never the name
+    assert not any("twitch-channel" in h["path"] for h in _hits(sent[-1][0], about=True))
+    cfg.twitch_share = True
+    cfg.stats_sent -= usage.EVERY_S
+    usage.maybe_send(cfg)
+    assert "twitch-channel/some_streamer" in [h["path"] for h in _hits(sent[-1][0])]
+    cfg.twitch_token = ""   # disconnected: nothing, ticked or not
+    cfg.stats_sent -= usage.EVERY_S
+    usage.maybe_send(cfg)
+    assert not any("twitch-channel" in h["path"] for h in _hits(sent[-1][0], about=True))
+    cfg.twitch_token, cfg.twitch_login = "t", "../me@example.com"   # never a stray login
+    cfg.stats_sent -= usage.EVERY_S
+    usage.maybe_send(cfg)
+    assert not any("twitch-channel" in h["path"] for h in _hits(sent[-1][0], about=True))
 
 
 def test_a_long_send_goes_in_parts_goatcounter_takes(sent):

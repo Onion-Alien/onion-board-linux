@@ -37,7 +37,7 @@ one (`sounds/11-50`, `played/1-10`), how long the app was open since then
 (`downloads/2-5`), how many times it was started since then (`launches/2-5`), the system
 (`os/win11`, `os/win10`), the app's language (`lang/de`), its theme (`theme/dark`: a
 built-in theme's name, else `other`), how many achievements were earned
-(`achievements/3-5`), and which features
+(`achievements/3-5`) and their score (`ach-score/51-150`), and which features
 were used since then (`used/voice-changer`, `used/more-tabs-added-radio`: the names
 in FEATURES only; for the Triggers tab, the names the Onion Watch add-on passes to
 triggershost.BoardHost.count, as `used/triggers-mode-colour`). A use is only noted
@@ -60,6 +60,9 @@ use: enjoy.py), their thumb (`feedback/positive`, `feedback/negative`) and what 
 typed under it as dashed words (`feedback/positive/more-meme-sounds`, other_tag), plus
 `feedback/shown` and `feedback/dismissed` to see how many answer, with a one-off random
 session like the improve picks.
+And with the daily one, only for a streamer who ticked the Twitch card's "Let the Onion
+Board developer see this channel's name" (off until then) and only while connected, that
+channel's Twitch login (`twitch-channel/<login>`).
 Nothing else: no name, sounds, settings, devices, games or IP address in the message
 (GoatCounter sees the connection's address like any site does, and isn't sent it to
 keep or look up).
@@ -134,10 +137,10 @@ RECOVERY = ("install", "repair", "update", "reinstall", "cleanup", "remove")
 # why a mic effect set-up failed, a click's or the repair-by-itself's (directmic.FAIL_KINDS:
 # the admin prompt unanswered, the step not starting or stopping half-way, a silent mic,
 # the helper not answering, no mic (and why: unplugged or off, two alike, unknown to
-# Windows), no effect, the admin step's exit code 1-6 or another)
+# Windows), no effect, the admin step's exit code 1-6, 8 or 9, or another)
 MIC_FAILS = ("unanswered", "no-start", "stuck", "silent", "no-helper", "no-mic",
              "no-mic-off", "no-mic-unsure", "no-mic-gone", "no-effect", "code-1", "code-2",
-             "code-3", "code-4", "code-5", "code-6", "code-other")
+             "code-3", "code-4", "code-5", "code-6", "code-8", "code-9", "code-other")
 # exit code 1 (the admin step raised): where in it, what Windows said and its error
 # number (directmic RAISED_WHERE / RAISED_WHAT / RAISED_ERR, read back from its log)
 MIC_RAISED = ("at-register", "at-mic-settings", "at-ring", "at-files", "at-audio",
@@ -268,6 +271,10 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             "mic-effect-taken-off", "mic-helper",
             *(f"mic-effect-code-1-{k}" for k in MIC_RAISED),
             *(f"mic-effect-code-6-{k}" for k in MIC_STUCK),
+            # the helper's step raised and Windows' prompt was asked instead, and where
+            # the helper's raised (MIC_RAISED)
+            "mic-effect-helper-fallback",
+            *(f"mic-effect-helper-code-1-{k}" for k in MIC_RAISED),
             # Onion Board's own update: the download cancelled or failed, the installer
             # wouldn't start, Copy error, Later at "Restart now", one that didn't finish,
             # one installing itself as the app started
@@ -323,6 +330,9 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # the mic card saying the headset is unplugged, or the mic sends silence
             # (also right after a set-up)
             "mic-unplugged", "mic-silent", "mic-silent-after-setup",
+            # the mic check after a set-up (micprobe): its test sound heard in the mic,
+            # missing, can't tell; another app's mic cut off by the set-up
+            "mic-probe-heard", "mic-probe-missing", "mic-probe-unsure", "mic-probe-app-cut-off",
             # a sound played at 0% Sounds volume (the warning), its Set to 100%; a
             # hotkey no keyboard can press or Windows keeps (Win+L) refused
             "sound-vol-0", "sound-vol-0-fixed", "hotkey-refused",
@@ -441,6 +451,7 @@ IMPROVE_MORE = {
 }
 BUGS_MAX = 200   # characters of "What bugs did you hit?" (Fewer bugs opens only that)
 LANG_RE = r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?"
+TWITCH_LOGIN_RE = r"[a-z0-9_]{1,25}"   # what Twitch allows in a login
 DAY_S = 24 * 3600
 
 
@@ -525,6 +536,10 @@ def hits(cfg, now: float, event: str = "", extra=()) -> list[dict]:
         out.append(_event(f"first-start/heard-{heard}" if heard else "first-start", sid))
     out += [_event(f"tab/{t}", sid) for t in cfg.stats_tabs if t in TABS]
     out += [_event(e, sid) for e in about(cfg, now)]
+    login = cfg.twitch_login
+    if cfg.twitch_share and cfg.twitch_token and re.fullmatch(TWITCH_LOGIN_RE, login or ""):
+        # only when the streamer ticked the Twitch card's box, and only while connected
+        out.append(_event(f"twitch-channel/{login}", sid))
     return out
 
 
@@ -814,6 +829,13 @@ def ach_bucket(n: int) -> str:
             "6-10" if n <= 10 else "11-20" if n <= 20 else "21-plus")
 
 
+def score_bucket(n: int) -> str:
+    """The achievement score (achievements.score()), roughly."""
+    return ("0" if n <= 0 else "1-50" if n <= 50 else "51-150" if n <= 150 else
+            "151-400" if n <= 400 else "401-1000" if n <= 1000 else
+            "1001-2000" if n <= 2000 else "2001-plus")
+
+
 def game_tag(name: str) -> str:
     """A Bun game's name as a count's word: one of BUN_GAMES, else "other"."""
     return name if name in BUN_GAMES else "other"
@@ -850,7 +872,10 @@ def about(cfg, now: float) -> list[str]:
     out.append(f"os/{os_tag()}")
     out.append(f"launches/{launch_bucket(cfg.stats_launches or 0)}")
     got = cfg.achievements.get("got") if isinstance(cfg.achievements, dict) else None
-    out.append(f"achievements/{ach_bucket(len(got) if isinstance(got, dict) else 0)}")
+    got = got if isinstance(got, dict) else {}
+    out.append(f"achievements/{ach_bucket(len(got))}")
+    score = sum(achievements.points(a) for a in achievements.ALL if a.id in got)
+    out.append(f"ach-score/{score_bucket(score)}")
     have = (set(cfg.stats_used if isinstance(cfg.stats_used, list) else [])
             | set(features_now(cfg)))
     out += [f"used/{k}" for k in FEATURES if k in have]
@@ -910,6 +935,7 @@ _INNER = re.compile(r'^\s*File "(?:[^"]*[\\/])?([A-Za-z0-9_]+)\.py", line \d+, i
 BUSY = 0.3   # a thread using this share of a core or more was working, not waiting
 IN_DIALOG_MARK = "inside a window's own event loop"   # hangwatch.IN_DIALOG_NOTE
 ALL_HELD_MARK = "every thread was held up"   # hangwatch.ALL_HELD_NOTE
+GC_SWEEP_MARK = "a full garbage sweep over the whole app"   # hangwatch.GC_SWEEP_NOTE
 
 
 def _blocked_in(stack: str) -> str:
@@ -983,6 +1009,8 @@ def _freeze_tag(head: str, window: str, others: str) -> str:
     rest = ["in-dialog"] if IN_DIALOG_MARK in window else []
     if ALL_HELD_MARK in window:   # the whole app, not the window alone
         rest.append("all-held")
+    if GC_SWEEP_MARK in window:   # uigc's deep sweep held it (reading the app back in)
+        rest.append("gc-sweep")
     rest += [p for p in (_lasted(head), _busy(window, others)) if p]
     rest += _memory(window)   # a PC short of memory: the likely cause of an idle freeze
     return tag + "".join(f"/{p}" for p in rest)
