@@ -58,7 +58,7 @@ the number move: new work found means the number can go down, and that's fine.
 | ci-appimage-fedora | Newest CI AppImage tested on Fedora (cable test, hotkeys) | 1 | done |
 | certs | HTTPS in a built copy on every distro (Fedora's certificates) | 1 | done |
 | self-update | Self-update from an AppImage | 2 | done |
-| real-release | A real release: AppImage attached, link works, update from it | 2 | open |
+| real-release | A real release: AppImage attached, link works, update from it (v0.10 published 2026-10-23: the AppImage attached, `releases/latest/download/...` works; updating from it isn't possible yet: the self-update reads the Windows repo's releases until launch) | 2 | half |
 | tests | Upstream suite + Linux tests green on Linux, 4 workers | 4 | done |
 | ci | CI: Linux and Windows workflows green | 2 | done |
 | ci-win-abort | Windows CI native abort in test_radio (cause found) | 1 | open |
@@ -86,6 +86,7 @@ the number move: new work found means the number can go down, and that's fine.
 | suite-after-folders | The whole suite green on Linux after the folder merge (4 workers) | 2 | done |
 | appimage-after-folders | An AppImage built from the merge (build-linux.sh caught up: translations, voice backgrounds, curl_cffi, QuickJS for YouTube) and run on a real desktop: mic route, cable, hotkeys, an add-on install. Built in an Ubuntu 22.04 build box; on Ubuntu 26.04 (WSL, offscreen) its self-test passes and a fresh start runs clean; a real desktop still to check | 2 | half |
 | build-distro | The Ubuntu 22.04 build distro made again: an Ubuntu 22.04 box (as root), the CI appimage job's packages, Python 3.13 from uv, appimagetool | 1 | done |
+| upstream-271 | 2.7.1 merged (upstream main after the folders: Sonar, the mic probe, achievements' score); two Windows uninstall tests skipped, the download helper's socket test folder and the radio tour's test with no network; whole suite green in parts | 1 | done |
 
 ## After launch (not counted)
 
@@ -149,3 +150,4 @@ launch, so they aren't in the estimate; move one up into *Items* when it's picke
 | 2026-10-08 | 90% | KDE Plasma re-checked (new app id, dialog on top, F9 hold); a real USB headset (G733) unplugged and plugged back mid-sound in the VM; repo public, both CIs green on free minutes |
 | 2026-10-22 | 87% | caught up with upstream main (2.6.3, then the feature folders) on a local branch: Linux hooks moved onto the controllers; found + fixed the mic route's one click crashing, outputs past the sound server, the usage count, add-ons wanting a Windows Python, the hotkey dialog, Lite mode's mic cushion, 13 stale rewordings, the AppImage missing translations; whole suite green in parts (4 timing tests pass alone) |
 | 2026-10-22 | 89% | build distro made again (Ubuntu 22.04); AppImage built from merge-main: found + fixed the build refusing uv's Python (libutil) and the self-test wanting QuickJS (the AppImage ships it now); runs on Ubuntu 26.04 offscreen |
+| 2026-10-24 | 90% | merged upstream 2.7.1; first release v0.10 published (preview: the AppImage attached, download link works; not yet run on a real desktop, no self-update until launch) |
