@@ -338,6 +338,12 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         from soundboard.ui.radio.radiopanel import RadioTab
         monkeypatch.setattr(RadioTab, "_globe_error",
                             property(lambda self: "", lambda self, v: None), raising=False)
+    if request.node.module.__name__.endswith("test_enjoy"):
+        # usage.open_tick keeps the last tick (time.monotonic) for the process: one
+        # left by an earlier test is minutes old on a runner booted minutes ago (on
+        # Windows the uptime is days, past OPEN_GAP_S), and its gap got counted
+        from soundboard.core import usage as core_usage
+        monkeypatch.setattr(core_usage, "_open_mark", None)
     if request.node.module.__name__.endswith("test_device_thread"):
         # those stall a stream the moment it opens: no START_S grace (PulseAudio's
         # start-up gap, linux/engine.py) for them

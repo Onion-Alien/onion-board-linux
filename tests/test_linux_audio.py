@@ -246,6 +246,7 @@ def test_a_new_stream_gets_time_to_start(server, monkeypatch):
         assert e.main_stream is first and e.stalls == 0
         clock[0] += engine.STALL_S + 0.5       # then really stopped: reopened
         e.check_streams()
+        assert e.devices.wait(5)                # (on the device thread)
         assert e.stalls == 1 and e.main_stream is not first
         again = e.main_stream                  # and the reopened one gets its time too
         clock[0] += linux_engine.START_S - 0.5
