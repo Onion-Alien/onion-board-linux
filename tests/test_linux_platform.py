@@ -113,7 +113,8 @@ def test_lock_is_exclusive_and_freed(tmp_path, monkeypatch, qapp):
     assert singleinstance.claim_single_instance() is False
     os.close(fd)   # they quit (or crashed): the lock is free again
     assert singleinstance.claim_single_instance() is True
-    os.close(lsi.claim_single_instance.fd)
+    os.close(lsi.take_lock.fd)
+    lsi.take_lock.fd = None
 
 
 def test_a_runtime_folder_thats_gone_still_gets_a_lock(tmp_path, monkeypatch):
@@ -475,3 +476,41 @@ def test_a_voice_for_a_language_among_some(monkeypatch):
     assert t.voice_for("de", "piper:de") == "piper:de"
     assert t.voice_for("de", "piper:de", among=["eSpeak A", "eSpeak B"]) == "eSpeak B"
     assert t.voice_for("de", among=["eSpeak A"]) == ""
+
+
+def test_take_lock_is_the_lock_and_running_sees_it(tmp_path, monkeypatch):
+    """core/earlystart.py takes the lock before the loading screen, with no Qt: upstream's
+    is Windows' mutex, so the early loading screen never came up here."""
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    from soundboard.core import singleinstance
+    from soundboard.linux import singleinstance as lsi
+    monkeypatch.setattr(lsi, "_si", lambda: singleinstance)
+    monkeypatch.setattr(lsi.take_lock, "fd", None, raising=False)
+    assert singleinstance.take_lock is lsi.take_lock
+    assert singleinstance.running is lsi.running
+    assert singleinstance.running() is False
+    assert singleinstance.take_lock() is True
+    try:
+        assert singleinstance.take_lock() is True   # already this copy's
+        assert singleinstance.running() is True
+    finally:
+        os.close(lsi.take_lock.fd)
+
+
+def test_a_restart_waits_for_the_old_copy(monkeypatch):
+    """Else it finds the old copy's lock, asks it to come to the front, and quits."""
+    import subprocess
+    import time
+
+    from soundboard.core import app
+    from soundboard.linux import appstart
+    assert app.wait_for_exit is appstart.wait_for_exit
+    old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.4)"])
+    reaper = __import__("threading").Thread(target=old.wait)   # (a zombie still has its pid)
+    reaper.start()
+    start = time.monotonic()
+    app.wait_for_exit([str(old.pid)], seconds=10)
+    assert 0.2 < time.monotonic() - start < 5
+    reaper.join()
+    app.wait_for_exit(["not a number"])
+    app.wait_for_exit([])

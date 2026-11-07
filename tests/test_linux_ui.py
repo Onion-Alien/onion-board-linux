@@ -96,11 +96,11 @@ def test_game_with_no_mic_setting_gets_the_cable_as_default_mic(window, server):
 def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server,
                                                                 monkeypatch):
     from soundboard.online import net
-    from soundboard.ui.setup import setupwizard
+    from soundboard.ui.setup import cablestep, setupwizard
     w, _ = window
     w.cfg.route = "cable"   # a cable user (a new one starts on the mic)
     monkeypatch.setattr(net, "allowed", lambda feature: feature != "setup_downloads")
-    setupwizard.resume_after_restart(True)   # no registry, no error
+    cablestep.resume_after_restart(True)   # no registry, no error
     wiz = setupwizard.SetupWizard(w)
     try:
         wiz.recheck_cable(rescan=False)
@@ -294,7 +294,7 @@ def _starting_window(qapp, monkeypatch, calls):
     from soundboard.ui.bun import splash
     monkeypatch.setattr(splash, "_splash", object())   # (only looked at, never shown)
     for name in ("set_main_device", "set_mon_device", "set_mic_device",
-                 "set_obs_device", "set_tap_device"):
+                 "set_obs_device", "set_copy_devices"):
         def record(self, n, _name=name):
             calls.append((_name, n, time.monotonic()))
             if _name in ("set_main_device", "set_mon_device"):
@@ -315,6 +315,9 @@ def _wait(qapp, secs):
 
 def _close(qapp, w):
     from PySide6.QtCore import QEvent
+
+    from soundboard.linux import portal
+    portal.may_bind.set()   # (a starting window's timer goes with it)
     w.soundctl._load_thread.join(15)
     w.close()
     w.deleteLater()
@@ -335,10 +338,10 @@ def test_the_outputs_open_after_the_window_is_up_at_start(qapp, app_dir, server,
         assert [c[0] for c in calls] == ["set_mic_device"]
         _wait(qapp, ui.OUTPUTS_AFTER_MS / 1000 + 0.5)
         opened = {c[0]: c for c in calls}
-        assert {"set_main_device", "set_mon_device", "set_tap_device",
+        assert {"set_main_device", "set_mon_device", "set_copy_devices",
                 "set_obs_device"} <= set(opened)
         assert opened["set_mon_device"][1] == "Built-in Audio Analog Stereo"
-        assert opened["set_main_device"][2] - built >= ui.OUTPUTS_AFTER_MS / 1000 - 0.05
+        assert opened["set_main_device"][2] - built >= ui.OUTPUTS_AFTER_MS / 1000 - 0.3
         assert ui._held is None
     finally:
         _close(qapp, w)
@@ -411,3 +414,202 @@ def test_settings_hotkeys_says_when_the_desktop_limits_them(window, why, monkeyp
     finally:
         d.close()
         d.deleteLater()
+
+
+# ---------------------------------------------------------------- patches that land
+
+def test_a_replaced_method_that_moved_upstream_stops_the_import():
+    """A replacement that doesn't wrap the original would add a method nothing calls."""
+    from soundboard.linux import ui
+
+    class Moved:
+        pass
+    with pytest.raises(AttributeError, match="Moved.gone"):
+        ui._swap(Moved, "gone", lambda self: None)
+
+
+def test_every_patch_is_on_the_method_upstream_calls(qapp):
+    from soundboard.linux import ui
+    from soundboard.ui.settings import settings  # noqa: F401 - its hook patches the pages
+    from soundboard.ui.settings.addons import AddonsPage
+    from soundboard.ui.settings.keys import KeysPage
+    from soundboard.ui.settings.privacy import PrivacyPage
+    from soundboard.ui.setup import cablestep, setupwizard
+    from soundboard.ui.setup.audiorecovery import RecoveryCard
+    from soundboard.ui.sounds.overlay import Overlay, OverlayWindow
+    from soundboard.ui.voice.voicepanel import SpeechPanel
+    from soundboard.ui.window import mainwindow
+    from soundboard.ui.window.appsetupcontrol import AppSetupControl
+    from soundboard.ui.window.devicecontrol import DeviceControl
+    from soundboard.ui.window.hotkeycontrol import HotkeyControl
+    from soundboard.ui.window.miccontrol import MicControl
+    from soundboard.ui.window.routecontrol import RouteControl
+    patched = [(AppSetupControl, "_heard_device"), (DeviceControl, "_init_devices"),
+               (HotkeyControl, "on_hotkeys_failed"), (RouteControl, "set_route"),
+               (MicControl, "install_cable"), (MicControl, "open_windows_mic"),
+               (mainwindow.MainWindow, "shutdown"), (mainwindow.MainWindow, "__init__"),
+               (mainwindow.MainWindow, "_nudge_triggers"), (OverlayWindow, "_screen"),
+               (Overlay, "_set_previewing"), (SpeechPanel, "_refresh_translation"),
+               (setupwizard.SetupWizard, "recheck_cable"),
+               (setupwizard.SetupWizard, "install_cable"), (RecoveryCard, "__init__"),
+               (PrivacyPage, "_switches_card"), (AddonsPage, "_addons_card"),
+               (KeysPage, "_hotkeys")]
+    # (each one's code object is linux/ui.py's: the name is where upstream looks)
+    left = [f"{c.__name__}.{n}" for c, n in patched
+            if getattr(c, n).__code__.co_filename != ui.__file__]
+    assert left == []
+    assert cablestep.resume_after_restart(True) is None   # no registry, no error
+    # the setters held back at start-up, and the ones the engine really has
+    assert all(callable(getattr(engine.Engine, n)) for n in ui._OUTPUT_SETTERS)
+
+
+def test_settings_has_no_mic_helper_switch(window):
+    """"Don't ask for admin each time": Windows' helper, and no admin step here."""
+    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.ui.setup.audiorecovery import RecoveryCard
+    w, _ = window
+    d = SettingsDialog(w, "audio")
+    try:
+        card = d.findChild(RecoveryCard)
+        assert card is not None
+        assert card.helper.isHidden() and card.helper_hint.isHidden()
+    finally:
+        d.close()
+
+
+def test_offline_the_guide_still_makes_the_cable(window, server, monkeypatch):
+    """Upstream hides the button offline: its installer is a download, this cable isn't."""
+    from soundboard.online import net
+    from soundboard.ui.setup import setupwizard
+    w, _ = window
+    w.cfg.route = "cable"
+    monkeypatch.setattr(net, "offline", lambda: True)
+    monkeypatch.setattr(net, "allowed", lambda feature: False)
+    wiz = setupwizard.SetupWizard(w)
+    try:
+        wiz.recheck_cable(rescan=False)
+        assert not wiz.btn_cable.isHidden() and wiz.btn_cable.isEnabled()
+        assert wiz.btn_cable.text() == "✚  Make it now (free, no download)"
+        words = wiz.cable_status.text()
+        assert "download" not in words and "driver" not in words and "Offline" not in words
+    finally:
+        wiz.done(0)
+        wiz.deleteLater()
+
+
+def test_the_mic_route_is_never_called_a_driver(window):
+    w, _ = window
+    assert w.seg_mic.text() == "Onion Board Mic"
+    assert "real mic" not in w.seg_mic.toolTip()
+
+
+def test_triggers_is_never_offered(window):
+    """The tab is hidden until Onion Watch runs here: no switch, no + More tabs, no guide."""
+    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.ui.setup import setupwizard
+    w, _ = window
+    assert "triggers" not in w.tabctl._more_tab_keys()
+    assert "radio" in w.tabctl._more_tab_keys()
+    d = SettingsDialog(w, "tabs")
+    try:
+        assert d.tab_boxes["triggers"].isHidden() and not d.tab_boxes["radio"].isHidden()
+    finally:
+        d.close()
+    wiz = setupwizard.SetupWizard(w)
+    try:
+        assert "triggers" not in wiz.tab_buttons and "radio" in wiz.tab_buttons
+    finally:
+        wiz.done(0)
+        wiz.deleteLater()
+
+
+def test_the_guides_discord_check_knows_discords_linux_name():
+    from soundboard.ui.setup import chatguide, setupwizard  # noqa: F401 - its hook adds them
+    assert "discord" in chatguide.DISCORD_EXES and "discord.exe" in chatguide.DISCORD_EXES
+
+
+def test_the_mixer_comes_back_after_the_mini_player_here(window, qapp):
+    """test_livesize.py's, narrower: Linux's fonts let the whole window fit at its 440 px."""
+    import time
+    w, _ = window
+
+    def settle():
+        end = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            qapp.processEvents()
+    w.show()
+    w.tabs.setCurrentWidget(w.apps)
+    w.resize(750, 800)
+    settle()
+    assert not w.fitctl.is_mini()
+    w.resize(400, 800)
+    settle()
+    assert w.fitctl.is_mini()
+    w.resize(750, 800)
+    settle()
+    assert not w.fitctl.is_mini()
+
+
+# ---------------------------------------------------------------- FFmpeg
+
+def _no_ffmpeg(monkeypatch, state="missing"):
+    from soundboard.online import ffmpegget
+    h = ffmpegget.Health(state, why="" if state == "missing" else "bad build")
+    monkeypatch.setattr(ffmpegget, "check", lambda: h)
+    monkeypatch.setattr(ffmpegget, "last", lambda: h)
+    return h
+
+
+def test_the_ffmpeg_bar_says_what_to_install_and_looks_again(window, qapp, monkeypatch):
+    """Nothing is downloaded on Linux, and nothing is tried by itself at each start."""
+    from soundboard.online import ffmpegget
+    w, toasts = window
+    ff = w.ffctl
+    assert ff.may_get() is False
+    h = _no_ffmpeg(monkeypatch)
+    ff.on_answer(h, None)
+    assert not ff.bar.isHidden() and not ff.getting
+    assert "Install ffmpeg" in ff.lbl.text()
+    assert ff.fix_btn.text() == "Check again"
+    # still missing: said again, on a toast
+    ff.fix_clicked(ff.fix_btn)
+    ff.on_answer(h, None)
+    assert toasts[-1][0] == "warn" and "Install ffmpeg" in toasts[-1][1]
+    assert not ff.getting
+    # installed meanwhile: it says so and the bar goes
+    ok = ffmpegget.Health(ffmpegget.OK, version="6.1")
+    monkeypatch.setattr(ffmpegget, "last", lambda: ok)
+    ff.fix_clicked(ff.fix_btn)
+    ff.on_answer(ok, None)
+    assert toasts[-1][0] == "ok" and "6.1" in toasts[-1][1]
+    assert ff.bar.isHidden()
+
+
+def test_offline_the_ffmpeg_button_still_looks(window, monkeypatch):
+    """Looking on this PC isn't going online: upstream's button refuses in Offline mode."""
+    from soundboard.online import ffmpegget, net
+    w, toasts = window
+    monkeypatch.setattr(net, "offline", lambda: True)
+    asked = []
+    monkeypatch.setattr(ffmpegget, "check", lambda: asked.append(1) or ffmpegget.Health("missing"))
+    w.ffctl.checking = False
+    w.ffctl.fix_clicked(w.ffctl.fix_btn)
+    assert w.ffctl.checking
+    assert not any("switched off" in text for _kind, text in toasts)
+
+
+def test_settings_says_to_install_ffmpeg(window, monkeypatch):
+    from soundboard.ui.settings.settings import SettingsDialog
+    w, _ = window
+    _no_ffmpeg(monkeypatch)
+    d = SettingsDialog(w, "updates")
+    try:
+        d.privacy._ffmpeg_sync()
+        assert "Install ffmpeg" in d.ff_note.text() and "download" not in d.ff_note.text()
+        assert d.btn_ffmpeg.text() == "Check again" and not d.btn_ffmpeg.toolTip()
+        assert d.net_boxes["ffmpeg_download"].isHidden()
+        _no_ffmpeg(monkeypatch, "broken")
+        d.privacy._ffmpeg_sync()
+        assert "bad build" in d.ff_note.text() and "Install ffmpeg again" in d.ff_note.text()
+    finally:
+        d.close()

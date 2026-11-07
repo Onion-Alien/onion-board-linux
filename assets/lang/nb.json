@@ -4989,5 +4989,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Ny mikrofon eller headset senere? Gjør det igjen for den: driveren virker på én mikrofon om gangen.",
   "Effects reset": "Effekter tilbakestilt",
   "On top of your voice, until you pick another voice.": "Oppå stemmen din, til du velger en annen stemme.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Installer ffmpeg-pakken fra distribusjonen din, og trykk her igjen."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Installer ffmpeg fra programvare-appen eller pakkebehandleren i distribusjonen din, og trykk på Sjekk igjen.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Det er installert, men starter ikke ({error}), så M4A-, AAC- og videofiler spilles ikke. Installer ffmpeg på nytt fra programvare-appen eller pakkebehandleren i distribusjonen din, og trykk på Sjekk igjen.",
+  "M4A, AAC and video files need FFmpeg.": "M4A-, AAC- og videofiler trenger FFmpeg.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A-, AAC- og videofiler spilles, og videoer kan lagres. Distribusjonen din holder FFmpeg oppdatert."
 }

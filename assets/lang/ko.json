@@ -4895,5 +4895,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "나중에 새 마이크나 헤드셋을 씁니까? 그 마이크에도 다시 해 주세요. 드라이버는 한 번에 마이크 하나에서만 작동합니다.",
   "Effects reset": "효과 초기화됨",
   "On top of your voice, until you pick another voice.": "다른 음성을 고를 때까지 내 목소리 위에 적용돼요.",
-  "Install the ffmpeg package from your distribution, then press this again.": "사용 중인 배포판에서 ffmpeg 패키지를 설치한 뒤 다시 눌러 주세요."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "사용 중인 배포판의 소프트웨어 앱이나 패키지 관리자에서 ffmpeg를 설치한 뒤 다시 확인을 눌러 주세요.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "설치되어 있지만 실행되지 않아서 ({error}) M4A, AAC, 동영상 파일이 재생되지 않습니다. 사용 중인 배포판의 소프트웨어 앱이나 패키지 관리자에서 ffmpeg를 다시 설치한 뒤 다시 확인을 눌러 주세요.",
+  "M4A, AAC and video files need FFmpeg.": "M4A, AAC, 동영상 파일을 재생하려면 FFmpeg가 필요합니다.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A, AAC, 동영상 파일이 재생되고 동영상을 저장할 수 있습니다. FFmpeg 업데이트는 배포판이 맡습니다."
 }

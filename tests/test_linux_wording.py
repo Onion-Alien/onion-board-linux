@@ -127,6 +127,57 @@ NOT_ON_LINUX = {
     ("soundboard/ui/window/windowbuild.py", "Uninstalls VB-Cable"): "VB-Cable's removal",
     ("soundboard/ui/window/windowbuild.py", "<b>You don't need the virtual cable any more</b>"):
         "VB-Cable's removal",
+    # moved or new upstream: the reason as for its neighbours above
+    ("soundboard/audio/devicelist.py", "vb-audio"): "a device-name hint for spotting cables",
+    ("soundboard/mic/cableformat.py", "vb-audio"): "a device-name hint for spotting cables",
+    ("soundboard/control/remote.py", "Windows couldn't say whether"):
+        "Windows' network types (_network_refusal: Windows only)",
+    ("soundboard/core/exitwatch.py", "(?:Windows )"): "patterns read from a crash log",
+    ("soundboard/core/exitwatch.py", "Windows fatal"): "patterns read from a crash log",
+    ("soundboard/core/exitwatch.py", "Fatal Python error|"): "patterns read from a crash log",
+    ("soundboard/core/usagenames.py", "taskbar-buttons"): "a usage event's name, never shown",
+    ("soundboard/mic/micbase.py", "SOFTWARE\\Microsoft"): "registry keys",
+    ("soundboard/mic/micstate.py", "Software\\Microsoft"): "registry keys",
+    ("soundboard/online/netconfig.py", "Installing the virtual cable from the app is switched"):
+        "the cable download's switch, hidden on Linux (linux/ui.py): nothing downloads",
+    ("soundboard/online/ytsites.py", "Mozilla/5.0"): "the web user agent",
+    ("soundboard/sounds/packs.py", "Windows XP "): "a meme sound's own name",
+    ("soundboard/sounds/packs.py", "The 87 most-played meme sounds"): "a meme sound's own name",
+    ("soundboard/ui/kit/failreport.py", "Windows {major}"):
+        "only with feedback.windows_version(): empty off Windows",
+    ("soundboard/ui/setup/audiorecovery.py", "Onion Board adds a small helper to Windows"):
+        "the mic helper's switch, hidden on Linux (linux/ui.py)",
+    ("soundboard/ui/setup/audiorecovery.py", "Off: Windows asks for permission"):
+        "the mic helper's switch, hidden on Linux (linux/ui.py)",
+    ("soundboard/ui/setup/cablestep.py", "Software\\Microsoft"): "registry keys",
+    ("soundboard/ui/setup/cablestep.py", "Click <b>Yes</b> when Windows asks"): "installer step",
+    ("soundboard/ui/setup/cablestep.py", "<span style='color:{colour}'>The cable installer"):
+        "installer outcome",
+    ("soundboard/ui/setup/cablestep.py", "<span style='color:{colour}'>Couldn't start the cable"):
+        "installer outcome",
+    ("soundboard/ui/setup/cablestep.py", "<b style='color:{colour}'>✓ Installed.</b>"):
+        "installer outcome",
+    ("soundboard/ui/setup/cablestep.py", "<b style='color:{colour}'>That didn't work.</b>"):
+        "installer outcome",
+    ("soundboard/ui/setup/cablestep.py", "<b style='color:{colour}'>It still isn't showing"):
+        "installer outcome (no restart on Linux)",
+    ("soundboard/ui/setup/whatsnew.py", "They install and start even when Windows"):
+        "a past release's note, about Windows",
+    ("soundboard/ui/setup/whatsnew.py", "If Windows switches your sound"):
+        "a past release's note, about Windows",
+    ("soundboard/ui/voice/speechlangs.py", "Installing the {language} voice"): "voice installs",
+    ("soundboard/ui/window/devicecontrol.py", "Windows plays your PC's sound"):
+        "VB-Cable as the default output (cableformat.is_cable_input: never Linux's cable)",
+    ("soundboard/ui/window/devicecontrol.py", "Windows had switched"):
+        "VB-Cable as the default output (cableformat.is_cable_input: never Linux's cable)",
+    ("soundboard/ui/window/miccontrol.py", "The helper is removed"):
+        "the mic helper's switch, hidden on Linux (linux/ui.py)",
+    ("soundboard/ui/window/miccontrol.py", "The helper is still there"):
+        "the mic helper's switch, hidden on Linux (linux/ui.py)",
+    ("soundboard/ui/window/setupbuild.py", "Uninstalls VB-Cable"): "VB-Cable's removal",
+    ("soundboard/win/systools.py", "C:\\Windows"): "a path, Windows' own tools",
+    ("soundboard/ui/window/ffmpegcontrol.py", "Through Windows' winget"):
+        "FFmpeg's download: never on Linux (linux/ui.py patch_ffmpeg)",
     # Windows-only parts
     ("soundboard/core/cleanup.py", ""): "OnionBoardCleanup.exe, a Windows tool",
     ("soundboard/mic/michelper.py", ""): "the mic effect's admin helper",
@@ -267,3 +318,19 @@ def test_every_rewording_still_matches_upstreams_text():
     stale = [old for old, _ in wording.PHRASES if old not in text and old not in _BUILT]
     stale += [w for w in wording.WHOLE if w not in consts and w not in _BUILT]
     assert not stale, f"reworded upstream, update soundboard/linux/wording.py: {stale}"
+
+
+def test_the_mic_route_has_no_driver_on_linux():
+    """Upstream's mic route is a driver on the user's mic; here it's a mic of its own."""
+    from soundboard.linux.wording import linux
+    assert linux("Install driver") == "Make Onion Board Mic"
+    assert linux("Install driver  →") == "Make Onion Board Mic  →"
+    assert linux("Driver") == "Onion Board Mic"
+    assert linux("Sound driver") == "Onion Board Mic"
+    assert "driver" not in linux("Driver installed on Blue Yeti. Test it in your voice chat.")
+    assert "driver" not in linux("Put Onion Board's driver on Blue Yeti, so your sounds can go "
+                                 "straight into it.").lower()
+    assert linux("Windows refused a file: an antivirus may be blocking the add-on's folder") \
+        == "The system refused a file: an antivirus may be blocking the add-on's folder"
+    assert "Voicemeeter" not in linux("Send your sounds to Voicemeeter or another virtual "
+                                      "device, or to nobody.")

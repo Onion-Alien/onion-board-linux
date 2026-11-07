@@ -71,6 +71,7 @@ fails `tests/test_linux_wording.py`, which lists each string: reword it in
 | MIDI pads | ALSA raw MIDI, busy = EBUSY, unplug detected | `linux/midi.py` |
 | Start at login | XDG autostart entry (AppImage path when run from one) | `linux/autostart.py` |
 | One copy at a time | flock()ed lock file in `$XDG_RUNTIME_DIR` (the temp folder when that is unset or gone, as seen on WSL), same "come to the front" socket | `linux/singleinstance.py` |
+| Restart | waits for the old copy's PID to go, so its lock is free | `linux/appstart.py` |
 | Data folder | `~/.local/share/OnionBoard` | `linux/__init__.py` |
 | Removed sounds | the desktop's Trash | `linux/library.py` |
 | Proxy / privacy relay | proxy variables set in both spellings (Linux's environment is case-sensitive), and neither `no_proxy` nor `NO_PROXY` (a radio station redirecting to 127.0.0.1 would step around the relay, as upstream fixed in 1.6.8) | `linux/net.py` |

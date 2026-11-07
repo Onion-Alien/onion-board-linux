@@ -4989,5 +4989,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Daha sonra yeni bir mikrofon ya da kulaklık mı? Onun için de tekrar yapın: sürücü aynı anda tek bir mikrofonda çalışır.",
   "Effects reset": "Efektler sıfırlandı",
   "On top of your voice, until you pick another voice.": "Başka bir ses seçene kadar sesinin üzerinde.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Dağıtımınızdan ffmpeg paketini kurun, sonra buna yeniden basın."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Dağıtımınızın yazılım uygulamasından veya paket yöneticisinden ffmpeg'i kurun, sonra Tekrar kontrol et'e basın.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Kurulu ama açılmıyor ({error}), bu yüzden M4A, AAC ve video dosyaları çalmıyor. Dağıtımınızın yazılım uygulamasından veya paket yöneticisinden ffmpeg'i yeniden kurun, sonra Tekrar kontrol et'e basın.",
+  "M4A, AAC and video files need FFmpeg.": "M4A, AAC ve video dosyaları FFmpeg gerektirir.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A, AAC ve video dosyaları çalıyor ve videolar kaydedilebiliyor. FFmpeg'i dağıtımınız güncel tutar."
 }

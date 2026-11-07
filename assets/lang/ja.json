@@ -4895,5 +4895,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "あとで新しいマイクやヘッドセットを使う？そのマイクでももう一度やってください。ドライバーは一度に1つのマイクでしか動作しません。",
   "Effects reset": "エフェクトをリセットしました",
   "On top of your voice, until you pick another voice.": "別のボイスを選ぶまで、声に重ねられます。",
-  "Install the ffmpeg package from your distribution, then press this again.": "お使いのディストリビューションから ffmpeg パッケージをインストールして、もう一度押してください。"
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "お使いのディストリビューションのソフトウェアアプリかパッケージマネージャーから ffmpeg をインストールして、「もう一度確認」を押してください。",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "インストールされていますが起動しません ({error})。そのため M4A・AAC・動画ファイルは再生できません。お使いのディストリビューションのソフトウェアアプリかパッケージマネージャーから ffmpeg を入れ直して、「もう一度確認」を押してください。",
+  "M4A, AAC and video files need FFmpeg.": "M4A・AAC・動画ファイルには FFmpeg が必要です。",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A・AAC・動画ファイルを再生でき、動画も保存できます。FFmpeg の更新はディストリビューションが行います。"
 }

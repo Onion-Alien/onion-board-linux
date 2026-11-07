@@ -842,3 +842,7 @@ def main():
     # says "already running". Nothing left needs it: flush the log and end here.
     logging.shutdown()
     end_process(code)
+
+
+if sys.platform != "win32":   # Linux: a restart waits for the old copy another way
+    from soundboard.linux.appstart import *  # noqa: E402,F403

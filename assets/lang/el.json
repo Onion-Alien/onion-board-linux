@@ -4989,5 +4989,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Νέο μικρόφωνο ή headset αργότερα; Κάν' το ξανά γι' αυτό: ο οδηγός λειτουργεί σε ένα μικρόφωνο κάθε φορά.",
   "Effects reset": "Έγινε επαναφορά των εφέ",
   "On top of your voice, until you pick another voice.": "Πάνω από τη φωνή σου, μέχρι να διαλέξεις άλλη φωνή.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Εγκατάστησε το πακέτο ffmpeg από τη διανομή σου και πάτησε ξανά εδώ."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Εγκατάστησε το ffmpeg από την εφαρμογή λογισμικού ή τον διαχειριστή πακέτων της διανομής σου και πάτησε Έλεγξε ξανά.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Είναι εγκατεστημένο αλλά δεν ξεκινά ({error}), οπότε τα αρχεία M4A, AAC και βίντεο δεν παίζουν. Εγκατάστησε ξανά το ffmpeg από την εφαρμογή λογισμικού ή τον διαχειριστή πακέτων της διανομής σου και πάτησε Έλεγξε ξανά.",
+  "M4A, AAC and video files need FFmpeg.": "Τα αρχεία M4A, AAC και βίντεο χρειάζονται FFmpeg.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "Τα αρχεία M4A, AAC και βίντεο παίζουν και τα βίντεο αποθηκεύονται. Η διανομή σου κρατά το FFmpeg ενημερωμένο."
 }

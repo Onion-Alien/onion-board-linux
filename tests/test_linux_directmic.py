@@ -217,11 +217,11 @@ def test_the_guides_last_page_says_default_not_your_old_mic(window, pa):  # noqa
     """Windows apps keep the user's mic (the effect is on it); on Linux an app pinned
     to that mic by name doesn't hear the sounds: the guide's last page says Default,
     and names no Windows-only mixer (found on Fedora)."""
-    from soundboard.ui.setup import setupwizard
+    from soundboard.ui.setup import cablestep, setupwizard
     w, _ = window
     directmic.install(None)
     w.cfg.route, w.cfg.mic_device = "mic", "Headset Mic"
-    setupwizard.resume_after_restart(True)
+    cablestep.resume_after_restart(True)
     wiz = setupwizard.SetupWizard(w)
     try:
         wiz._fill_direct()
