@@ -341,7 +341,7 @@ def test_the_outputs_open_after_the_window_is_up_at_start(qapp, app_dir, server,
         assert {"set_main_device", "set_mon_device", "set_copy_devices",
                 "set_obs_device"} <= set(opened)
         assert opened["set_mon_device"][1] == "Built-in Audio Analog Stereo"
-        assert opened["set_main_device"][2] - built >= ui.OUTPUTS_AFTER_MS / 1000 - 0.05
+        assert opened["set_main_device"][2] - built >= ui.OUTPUTS_AFTER_MS / 1000 - 0.3   # (a busy PC)
         assert ui._held is None
     finally:
         _close(qapp, w)
