@@ -11,9 +11,10 @@ log = logging.getLogger(__name__)
 __all__ = ["recycle"]
 
 
-def recycle(path: Path) -> bool:
-    """Send a file to the Trash (so it can still be restored from there). False if
-    that isn't possible: the caller deletes it instead."""
+def recycle(path: Path, warn_if_permanent: bool = False) -> bool:
+    """Send a file or folder to the Trash (so it can still be restored from there). False
+    if that isn't possible: the caller deletes it instead. `warn_if_permanent` is for
+    Windows' too-big-for-the-bin question: the Trash has no such limit, so it's unused."""
     if not path.exists():
         return False
     try:

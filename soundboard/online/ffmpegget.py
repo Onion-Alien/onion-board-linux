@@ -596,3 +596,7 @@ def fix(force: bool = False, progress: Callable[[int, int], None] | None = None,
                          error=after.why or (reasons[-1] if reasons else "")
                          or _("no reason given")),
                        " ".join([*faults, f"own-still-{after.fault or 'broken'}"]))
+
+
+if os.name != "nt":   # Linux: the distribution's ffmpeg, never the Windows download
+    from soundboard.linux.ffmpegget import *  # noqa: E402,F403

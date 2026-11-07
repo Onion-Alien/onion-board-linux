@@ -30,8 +30,13 @@ def _set_env():
     from soundboard.online import net
     if net._env_saved is None:
         keys = list(net.ENV_KEYS) + [k.upper() for k in net.ENV_KEYS]
-        net._env_saved = {k: os.environ.get(k) for k in keys}
+        # a copy started by an earlier one (a restart) may have its relay's address in
+        # these: never the user's own
+        old = os.environ.get(net.RELAY_MARK)
+        net._env_saved = {k: (None if old and os.environ.get(k) == old else os.environ.get(k))
+                          for k in keys}
     url = net.relay_url("radio")
+    os.environ[net.RELAY_MARK] = url
     for k in ("http_proxy", "https_proxy", "all_proxy"):
         os.environ[k] = url
         os.environ[k.upper()] = url

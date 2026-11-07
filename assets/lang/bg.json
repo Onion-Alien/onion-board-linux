@@ -4988,5 +4988,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "Когато микрофонът ти е включен, отиди в <b>Настройки → Аудио</b> и натисни <b>Инсталирай драйвера</b>. Без него звуците ти няма да стигат до Discord и игрите.",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Нов микрофон или слушалки по-късно? Направи го пак за тях: драйверът работи само на един микрофон наведнъж.",
   "Effects reset": "Ефектите са нулирани",
-  "On top of your voice, until you pick another voice.": "Върху гласа ти, докато не избереш друг глас."
+  "On top of your voice, until you pick another voice.": "Върху гласа ти, докато не избереш друг глас.",
+  "Install the ffmpeg package from your distribution, then press this again.": "Инсталирайте пакета ffmpeg от вашата дистрибуция и натиснете тук отново."
 }

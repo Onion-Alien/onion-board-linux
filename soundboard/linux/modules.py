@@ -18,7 +18,7 @@ from pathlib import Path
 
 from soundboard.linux import host_env
 
-__all__ = ["base_python", "env_dir", "venv_python"]
+__all__ = ["base_python", "env_dir", "venv_python", "remove_env", "_install"]
 
 MIN_PYTHON = (3, 12)   # the add-ons' pinned numpy (2.5) needs it
 CANDIDATES = ("python3.14", "python3.13", "python3.12", "python3", "python")
@@ -76,6 +76,60 @@ def base_python() -> str | None:
     return None
 
 
+def python_gone(folder: Path) -> bool:
+    """The environment was set up once and can't start any more: the Python it was made
+    from was removed, or a distribution upgrade moved it on (python3.12 gone for 3.13,
+    which can't read the packages in the environment's lib/python3.12)."""
+    py = venv_python(folder)
+    if not (py.exists() or py.is_symlink()):
+        return False
+    try:
+        cfg = (env_dir(folder) / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False   # can't tell: only a Python seen to be gone counts
+    keys = {k.strip().lower(): v.strip() for k, _eq, v in
+            (line.partition("=") for line in cfg.splitlines())}
+    home = keys.get("home")
+    if not home:
+        return False
+    version = keys.get("version", "").split(".")
+    names = (f"python{version[0]}.{version[1]}",) if len(version) > 1 else ("python3", "python")
+    return not any((Path(home) / n).is_file() for n in names)
+
+
+def _m():
+    return sys.modules["soundboard.addons.modules"]
+
+
+_upstream_install = _m()._install
+_upstream_remove_env = _m().remove_env
+
+
+def _away(info) -> Path | None:
+    """The environment, when it isn't the folder's own .venv (a read-only add-on's:
+    upstream only ever clears that one)."""
+    env = env_dir(info.path)
+    return None if env == info.path / ".venv" else env
+
+
+def remove_env(info) -> None:
+    if (env := _away(info)) is not None:
+        shutil.rmtree(env, ignore_errors=True)
+    _upstream_remove_env(info)
+
+
+def _install(info, on_line, on_note=None) -> str:
+    """Upstream's, which also clears a broken or half-made environment kept elsewhere."""
+    env = _away(info)
+    if env is not None and info.broken:
+        shutil.rmtree(env, ignore_errors=True)
+    fresh = not venv_python(info.path).exists()
+    why = _upstream_install(info, on_line, on_note)
+    if env is not None and fresh and why and not why.startswith("download"):
+        shutil.rmtree(env, ignore_errors=True)
+    return why
+
+
 def _patch(cls) -> None:
     """ModuleInfo's two places that know where the environment's Python is."""
     def _fill(self, arg: str, base_python: str = "python3") -> str:
@@ -91,12 +145,17 @@ def _patch(cls) -> None:
             return translation.is_downloaded(self)
         if self.kind != "service" or not any("{python}" in a for a in self.command):
             return True
-        return venv_python(self.path).exists()
+        return (venv_python(self.path).exists()
+                and not (self.path / _m().INSTALLING).exists() and not self.broken)
+
+    def broken(self) -> bool:
+        return self.kind == "service" and python_gone(self.path)
 
     cls._fill = _fill
     cls.installed = property(installed, doc=cls.installed.__doc__)
+    cls.broken = property(broken, doc=cls.broken.__doc__)
 
 
 # this module is imported by the last line of soundboard.addons.modules (import that one),
 # which has defined ModuleInfo by then
-_patch(sys.modules["soundboard.addons.modules"].ModuleInfo)
+_patch(_m().ModuleInfo)

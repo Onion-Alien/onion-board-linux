@@ -4988,5 +4988,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "जब आपका माइक लगा हो, तो <b>सेटिंग्स → ऑडियो</b> पर जाएँ और <b>ड्राइवर इंस्टॉल करें</b> दबाएँ। इसके बिना आपके साउंड Discord या गेम तक नहीं पहुँचेंगे।",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "बाद में नया माइक या हेडसेट? उसके लिए फिर से करें: ड्राइवर एक समय में एक ही माइक पर चलता है।",
   "Effects reset": "इफ़ेक्ट रीसेट हो गए",
-  "On top of your voice, until you pick another voice.": "आपकी आवाज़ के ऊपर, जब तक आप दूसरी आवाज़ न चुनें।"
+  "On top of your voice, until you pick another voice.": "आपकी आवाज़ के ऊपर, जब तक आप दूसरी आवाज़ न चुनें।",
+  "Install the ffmpeg package from your distribution, then press this again.": "अपने डिस्ट्रिब्यूशन से ffmpeg पैकेज इंस्टॉल करें, फिर इसे दोबारा दबाएँ।"
 }

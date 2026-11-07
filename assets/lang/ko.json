@@ -4894,5 +4894,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "마이크를 연결하면 <b>설정 → 오디오</b>에서 <b>드라이버 설치</b>를 누르세요. 이게 없으면 사운드가 Discord나 게임에 전달되지 않습니다.",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "나중에 새 마이크나 헤드셋을 씁니까? 그 마이크에도 다시 해 주세요. 드라이버는 한 번에 마이크 하나에서만 작동합니다.",
   "Effects reset": "효과 초기화됨",
-  "On top of your voice, until you pick another voice.": "다른 음성을 고를 때까지 내 목소리 위에 적용돼요."
+  "On top of your voice, until you pick another voice.": "다른 음성을 고를 때까지 내 목소리 위에 적용돼요.",
+  "Install the ffmpeg package from your distribution, then press this again.": "사용 중인 배포판에서 ffmpeg 패키지를 설치한 뒤 다시 눌러 주세요."
 }

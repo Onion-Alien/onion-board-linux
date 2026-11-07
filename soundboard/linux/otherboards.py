@@ -13,6 +13,10 @@ A board made on Windows or under Wine names its files Windows' way. Each Entry
 fixes its own path: backslashes become slashes, Z: is / and another drive letter
 is that drive in the Wine prefix the board was read from ($WINEPREFIX or ~/.wine
 for a board from elsewhere). A file that's there as written is left alone.
+
+A board someone sent can name any server, so a path is only looked at when it's on this
+computer: upstream's check for Windows' shares, plus the folders where looking is what
+makes autofs connect (/net/<host>, /smb/<host>).
 """
 from __future__ import annotations
 
@@ -28,7 +32,7 @@ from soundboard.linux.wine import DRIVE, in_wine, local_path, prefix_of
 
 through_upstream(__name__, "soundboard.otherboards")
 
-__all__ = ["Entry", "sources"]
+__all__ = ["Entry", "on_this_pc", "sources"]
 
 # the Wine prefix of the board being read (sources()' read sets it)
 _prefix: contextvars.ContextVar[Path | None] = contextvars.ContextVar("prefix", default=None)
@@ -40,6 +44,19 @@ def _w():
     return sys.modules["soundboard.otherboards"]
 
 
+_upstream_on_this_pc = _w().on_this_pc
+_AUTOMOUNTS = ("net", "smb")   # autofs's usual maps: a lookup there connects to that host
+
+
+def on_this_pc(path: Path) -> bool:
+    """`path` can be looked at without connecting anywhere (upstream's `usable` asks this
+    before every look, so a share is never stat'ed)."""
+    if not _upstream_on_this_pc(path):
+        return False
+    parts = Path(os.path.normpath(str(path))).parts
+    return not (len(parts) > 1 and parts[0] == "/" and parts[1] in _AUTOMOUNTS)
+
+
 @dataclasses.dataclass
 class Entry(_w().Entry):
     def __post_init__(self):
@@ -47,8 +64,10 @@ class Entry(_w().Entry):
             return
         if self.name == Path(self.path).stem.strip()[:40]:   # the file's name, not a title
             self.name = PureWindowsPath(self.path).stem.strip()[:40] or self.name
+        if not on_this_pc(Path(self.path)):   # a share is never looked at, in any spelling
+            return
         p = local_path(self.path, _prefix.get())
-        if Path(p).is_file():
+        if on_this_pc(Path(p)) and Path(p).is_file():   # (Z: is /, so Z:\\net\\x is /net/x)
             self.path, self.exists = p, True
 
 

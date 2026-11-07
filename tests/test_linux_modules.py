@@ -178,3 +178,173 @@ def test_an_addon_is_made_from_the_systems_python_never_a_download(monkeypatch, 
     monkeypatch.setattr(linux_modules, "base_python", lambda: None)
     with pytest.raises(pyget.GetError, match="package manager"):
         pyget.for_module(tmp_path, print)
+
+
+# ------------------------------------------------------------------ set up, half made, broken
+def _info(folder: Path) -> modules.ModuleInfo:
+    (info,) = modules.discover([folder.parent])
+    return info
+
+
+def _cfg(env: Path, home: Path, version: str = "3.12.3") -> None:
+    (env / "pyvenv.cfg").write_text(f"home = {home}\nversion = {version}\n", encoding="utf-8")
+
+
+def test_an_install_cut_off_by_the_app_closing_isnt_taken_for_installed(tmp_path):
+    info = _info(_service(tmp_path / "mods" / "s"))
+    _python(info.path / ".venv")
+    assert info.installed
+    (info.path / modules.INSTALLING).touch()
+    assert not info.installed
+
+
+def test_an_environment_whose_python_is_gone_is_broken(tmp_path):
+    info = _info(_service(tmp_path / "mods" / "s"))
+    assert not info.broken                      # never set up: nothing broke
+    _python(info.path / ".venv")
+    assert not info.broken                      # no pyvenv.cfg: can't tell
+    home = tmp_path / "usr" / "bin"
+    home.mkdir(parents=True)
+    _cfg(info.path / ".venv", home)
+    assert info.broken and not info.installed   # that Python isn't there
+    (home / "python3.13").write_bytes(b"")
+    assert info.broken                          # upgraded: 3.13 can't read 3.12's packages
+    (home / "python3.12").write_bytes(b"")
+    assert not info.broken and info.installed
+
+
+def test_a_dangling_link_to_the_python_is_broken(tmp_path):
+    info = _info(_service(tmp_path / "mods" / "s"))
+    py = info.path / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.symlink_to(tmp_path / "gone" / "python3.12")
+    _cfg(info.path / ".venv", tmp_path / "gone")
+    assert info.broken and not info.installed
+
+
+def test_a_real_environment_isnt_broken(tmp_path):
+    info = _info(_service(tmp_path / "mods" / "s"))
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(info.path / ".venv")],
+                   check=True, timeout=120)
+    assert not info.broken and info.installed
+
+
+def _steps(info, *steps):
+    info.install_steps = [list(s) for s in steps]
+    return info
+
+
+MAKE = ("import pathlib; p = pathlib.Path({env!r}) / 'bin'; p.mkdir(parents=True, exist_ok=True); "
+        "(p / 'python').write_bytes(b'')")
+FAIL = "import sys; sys.exit(1)"
+
+
+@pytest.fixture
+def online(monkeypatch):
+    from soundboard.core import usage
+    from soundboard.online import net
+    monkeypatch.setattr(usage, "used", lambda *a: None)
+    monkeypatch.setattr(net, "allowed", lambda feature: True)
+    monkeypatch.setattr(modules, "STEP_RETRY_WAIT_S", (0, 0), raising=False)
+
+
+def test_a_failed_update_keeps_the_working_environment(tmp_path, online):
+    info = _info(_service(tmp_path / "mods" / "s"))
+    _python(info.path / ".venv")
+    _steps(info, (sys.executable, "-c", FAIL, "-m", "pip"))
+    assert not modules.install(info, print)
+    assert info.installed
+
+
+def test_only_the_speech_model_failing_keeps_the_environment(tmp_path, online):
+    info = _info(_service(tmp_path / "mods" / "s"))
+    env = info.path / ".venv"
+    _steps(info, (sys.executable, "-c", MAKE.format(env=str(env))),
+           (sys.executable, "-c", FAIL, "helper.py", "--download", "x"))
+    assert not modules.install(info, print)
+    assert info.installed
+
+
+def _read_only(monkeypatch, folder: Path):
+    real_access = os.access
+    monkeypatch.setattr(os, "access", lambda p, mode: False if Path(p) == folder
+                        else real_access(p, mode))
+
+
+def test_a_failed_first_install_kept_elsewhere_leaves_nothing_half_made(tmp_path, online,
+                                                                        monkeypatch):
+    m = _service(tmp_path / "mods" / "s")
+    _read_only(monkeypatch, m)
+    info = _info(m)
+    env = modules.env_dir(m)
+    _steps(info, (sys.executable, "-c", MAKE.format(env=str(env))),
+           (sys.executable, "-c", FAIL, "-m", "pip"))
+    assert not modules.install(info, print)
+    assert not env.exists() and not info.installed
+
+
+def test_a_broken_environment_kept_elsewhere_is_made_again(tmp_path, online, monkeypatch):
+    m = _service(tmp_path / "mods" / "s")
+    _read_only(monkeypatch, m)
+    info = _info(m)
+    env = modules.env_dir(m)
+    _python(env)
+    (env / "old.txt").write_text("from the Python that's gone")
+    _cfg(env, tmp_path / "gone")
+    assert info.broken
+    _steps(info, (sys.executable, "-c", MAKE.format(env=str(env))))
+    assert modules.install(info, print)
+    assert not (env / "old.txt").exists()
+
+
+def test_removing_an_environment_kept_elsewhere_removes_it(tmp_path, monkeypatch):
+    m = _service(tmp_path / "mods" / "s")
+    _read_only(monkeypatch, m)
+    info = _info(m)
+    _python(modules.env_dir(m))
+    modules.remove_env(info)
+    assert not modules.env_dir(m).exists() and not info.installed
+
+
+def test_the_ai_voice_preview_runs_the_environments_own_python(tmp_path):
+    from soundboard.speech import aipreview
+    info = _info(_service(tmp_path / "mods" / "s"))
+    assert aipreview._venv_python(info) == info.path / ".venv" / "bin" / "python"
+
+
+def test_install_repairs_a_broken_environment(tmp_path, online):
+    info = _info(_service(tmp_path / "mods" / "s"))
+    env = info.path / ".venv"
+    _python(env)
+    (env / "old.txt").write_text("x")
+    _cfg(env, tmp_path / "gone")
+    _steps(info, (sys.executable, "-c", MAKE.format(env=str(env))))
+    assert modules.install(info, print)
+    assert not (env / "old.txt").exists() and info.installed
+
+
+def test_the_voice_card_offers_repair_for_a_broken_addon(qapp, tmp_path):
+    from soundboard.speech.aivoice import AiVoiceController
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
+    from soundboard.voicefx import VoiceChain
+    info = _info(_service(tmp_path / "mods" / "ai-voices"))
+    info.id = "ai-voices"
+    _python(info.path / ".venv")
+    _cfg(info.path / ".venv", tmp_path / "gone")
+    p = AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {}, [info])
+    try:
+        assert not p.b_install.isHidden() and p.b_install.text() == "Repair"
+    finally:
+        p.deleteLater()
+
+
+def test_ai_voices_with_its_piper_can_read_the_language_voices(tmp_path):
+    """bin/python's layout: lib/python3.x/site-packages."""
+    from soundboard.speech import piper
+    info = _info(_service(tmp_path / "mods" / "ai-voices"))
+    (info.path / "reader.py").write_text("")
+    _python(info.path / ".venv")
+    assert not piper.can_read(info)
+    (info.path / ".venv" / "lib" / "python3.12" / "site-packages" / "piper").mkdir(parents=True)
+    assert piper.can_read(info)
+

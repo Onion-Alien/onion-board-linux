@@ -208,14 +208,14 @@ def test_every_windows_string_is_reworded_or_never_shown_on_linux():
 # ---------------------------------------------------------------- the Voice tab
 
 def test_a_missing_voice_points_at_espeak_not_windows_update(qapp, monkeypatch):
-    from test_voicepanel import FakeEngine, _chinese_without_a_voice
+    from test_voicepanel import FakeEngine, _japanese_without_a_voice
 
     import soundboard.ui.window.mainwindow  # noqa: F401 - its Linux hook patches the Voice tab
     from soundboard.ui.voice.voicepanel import VoicePanel
     p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}}, {"voice": "", "rate": 0})
     try:
         s = p.speech
-        _chinese_without_a_voice(s, qapp)
+        _japanese_without_a_voice(s, qapp)
         i = s.installs
         assert i.b_voice_install.isHidden() and i.b_voices.isHidden()
         assert not i.b_voices_check.isHidden()            # Reload voices stays

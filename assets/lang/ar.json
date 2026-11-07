@@ -5364,5 +5364,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "عندما يكون ميكروفونك موصولًا، اذهب إلى <b>الإعدادات → الصوت</b> واضغط <b>ثبّت التعريف</b>. بدونه لن تصل أصواتك إلى Discord أو الألعاب.",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "ميكروفون أو سماعة جديدة لاحقًا؟ كرّرها لذلك الجهاز: يعمل التعريف على ميكروفون واحد في كل مرة.",
   "Effects reset": "تمت إعادة ضبط التأثيرات",
-  "On top of your voice, until you pick another voice.": "فوق صوتك، حتى تختار صوتًا آخر."
+  "On top of your voice, until you pick another voice.": "فوق صوتك، حتى تختار صوتًا آخر.",
+  "Install the ffmpeg package from your distribution, then press this again.": "ثبّت حزمة ffmpeg من توزيعتك، ثم اضغط هنا مرة أخرى."
 }
