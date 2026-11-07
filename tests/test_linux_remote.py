@@ -41,6 +41,7 @@ def test_a_flood_of_connections_hears_503_and_is_closed(qapp, monkeypatch):
     monkeypatch.setattr(remote, "PEER_CONNECTIONS", 3)
     c = remote.RemoteControl(lambda a, p: (200, {}))
     assert c.start(0, TOKEN)
+    c._server.per_peer = True   # (as on the Wi-Fi: on this PC alone there's no limit per address)
     held = []
     try:
         held = [socket.create_connection((remote.HOST, c.port), timeout=5) for _ in range(20)]
