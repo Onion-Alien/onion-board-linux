@@ -32,7 +32,7 @@ OUTPUTS_AFTER_MS = 800   # at start-up, the outputs open this long after the win
 # "allow these shortcuts?" dialog opens on top of them (portal.may_bind)
 BIND_AFTER_MS = 1500
 # the engine's output setters held back at start-up, and the name each one sets
-_OUTPUT_SETTERS = ("set_main_device", "set_tap_device", "set_mon_device", "set_obs_device")
+_OUTPUT_SETTERS = ("set_main_device", "set_copy_devices", "set_mon_device", "set_obs_device")
 _KEYS = {"set_main_device": "main", "set_mon_device": "mon", "set_obs_device": "obs"}
 _held: list | None = None   # (setter, device name) while the app's window is being built
 # why keyboard hotkeys don't work everywhere (linux/keys.Hotkeys.why), in words, for
@@ -60,9 +60,24 @@ def _open_held(win, held):
     e = win.engine
     for n, name in held:
         key = _KEYS.get(n)
-        if (e.names.get(key) if key else getattr(e, "tap_name", None)) is None:
+        if not (e.names.get(key) if key else e.copy_names):
             getattr(e, n)(name)
     win.statusctl._update_status()
+
+
+def _swap(owner, name: str, new):
+    """Put `new` in place of owner.name. A replacement that wraps the original fails by
+    itself if upstream moved it; one that doesn't would just add a method nothing calls,
+    with the Windows one still running: so it stops the app's import, and every test,
+    instead."""
+    if not hasattr(owner, name):
+        raise AttributeError(f"linux/ui.py replaces {owner.__name__}.{name}: gone upstream?")
+    setattr(owner, name, new)
+
+
+def _games_get_the_key(box) -> bool:
+    from soundboard.i18n import _
+    return box.text() == _("Games get the key too")
 
 
 def describe_action(win, action: str) -> str:
@@ -248,9 +263,9 @@ def patch_main_window(cls):
     # PC the timer fired first (AttributeError at every start on the Fedora VM)
     cls._shut_down = False
     # ...and it never asks for attention (triggers brought over from Windows)
-    cls._nudge_triggers = lambda self, index: None
-    MicControl.install_cable = install_cable
-    MicControl.open_windows_mic = open_windows_mic
+    _swap(cls, "_nudge_triggers", lambda self, index: None)
+    _swap(MicControl, "install_cable", install_cable)
+    _swap(MicControl, "open_windows_mic", open_windows_mic)
     from soundboard.ui.voice.voicepanel import SpeechPanel
     patch_speech_panel(SpeechPanel)
     from soundboard.ui.sounds.overlay import OverlayWindow
@@ -328,9 +343,21 @@ def patch_setup_wizard(cls):
         # nothing is downloaded: the switch for setup downloads doesn't apply
         self.btn_cable.setEnabled(True)
         self.btn_cable.setToolTip("")
-        if self.btn_cable.text().startswith("⬇") or self.btn_cable.text() == "Install the cable":
+        from soundboard.i18n import _
+        if self.btn_cable.text().startswith("⬇") or self.btn_cable.text() == _("Install the cable"):
             self.btn_cable.setText(MAKE)
         self.btn_restart.hide()   # never needed on Linux
+        # Offline mode: upstream hides the button (the installer is a download) and says
+        # to use the mic instead; here it makes the cable with no network at all
+        from soundboard.online import net
+        if (net.offline() and self.win.cfg.route == "cable" and self._proc is None
+                and not self.cable_ok()):
+            self.btn_cable.setText(MAKE)
+            self.btn_cable.show()
+            self.btn_recheck.hide()
+            self.cable_status.setText(_("<b style='color:{colour}'>Only you can hear your sounds "
+                                        "so far.</b> Install the driver on your mic, or the "
+                                        "free virtual cable.", colour=_bad_colour()))
 
     def install_cable(self):
         # on the mic route this is "Use the virtual cable instead", as upstream's
@@ -346,12 +373,19 @@ def patch_setup_wizard(cls):
             self.cable_status.setText(f"<span style='color:{_bad()}'>{html.escape(FAILED)}"
                                       "</span>")
 
-    cls.recheck_cable = recheck_cable
-    cls.install_cable = install_cable
+    _swap(cls, "recheck_cable", recheck_cable)
+    _swap(cls, "install_cable", install_cable)
     # Windows' RunOnce entry that reopens the guide after the cable's restart: no
     # restart here, and no registry
     from soundboard.ui.setup import cablestep
+    if not hasattr(cablestep, "resume_after_restart"):
+        raise AttributeError("linux/ui.py replaces cablestep.resume_after_restart: gone upstream?")
     cablestep.resume_after_restart = lambda on: None
+
+
+def _bad_colour() -> str:
+    from soundboard.ui.setup.setupwizard import _bad
+    return _bad()
 
 
 def _hide_option(box):
@@ -377,10 +411,20 @@ def _hide_option(box):
 def patch_settings(cls):
     """Privacy & security: no "Virtual cable download" switch, the app makes its own
     cable and downloads nothing for it. Add-ons & help: no Onion Watch card (there's
-    no Triggers tab on Linux). `cls` is SettingsDialog; its pages get the patches."""
+    no Triggers tab on Linux). Audio: no "Don't ask for admin each time" (the helper is
+    Windows': linux/michelper.py). `cls` is SettingsDialog; its pages get the patches."""
     from soundboard.ui.settings.addons import AddonsPage
     from soundboard.ui.settings.keys import KeysPage
     from soundboard.ui.settings.privacy import PrivacyPage
+    from soundboard.ui.setup.audiorecovery import RecoveryCard
+    orig_card_init = RecoveryCard.__init__
+
+    def card_init(self, *a, **k):
+        orig_card_init(self, *a, **k)
+        self.helper.hide()
+        self.helper_hint.hide()
+
+    RecoveryCard.__init__ = card_init
     orig_switches = PrivacyPage._switches_card
 
     def _switches_card(self, *a, **k):
@@ -408,7 +452,7 @@ def patch_settings(cls):
         w = orig_hotkeys(self)
         from PySide6.QtWidgets import QCheckBox
         for box in w.findChildren(QCheckBox):   # "Keys in games": a grab always takes it
-            if box.text() == "Games get the key too":
+            if _games_get_the_key(box):
                 card = box
                 while card is not None and card.objectName() != "card":
                     card = card.parentWidget()

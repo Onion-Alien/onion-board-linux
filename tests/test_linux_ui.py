@@ -96,11 +96,11 @@ def test_game_with_no_mic_setting_gets_the_cable_as_default_mic(window, server):
 def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server,
                                                                 monkeypatch):
     from soundboard.online import net
-    from soundboard.ui.setup import setupwizard
+    from soundboard.ui.setup import cablestep, setupwizard
     w, _ = window
     w.cfg.route = "cable"   # a cable user (a new one starts on the mic)
     monkeypatch.setattr(net, "allowed", lambda feature: feature != "setup_downloads")
-    setupwizard.resume_after_restart(True)   # no registry, no error
+    cablestep.resume_after_restart(True)   # no registry, no error
     wiz = setupwizard.SetupWizard(w)
     try:
         wiz.recheck_cable(rescan=False)
@@ -294,7 +294,7 @@ def _starting_window(qapp, monkeypatch, calls):
     from soundboard.ui.bun import splash
     monkeypatch.setattr(splash, "_splash", object())   # (only looked at, never shown)
     for name in ("set_main_device", "set_mon_device", "set_mic_device",
-                 "set_obs_device", "set_tap_device"):
+                 "set_obs_device", "set_copy_devices"):
         def record(self, n, _name=name):
             calls.append((_name, n, time.monotonic()))
             if _name in ("set_main_device", "set_mon_device"):
@@ -335,7 +335,7 @@ def test_the_outputs_open_after_the_window_is_up_at_start(qapp, app_dir, server,
         assert [c[0] for c in calls] == ["set_mic_device"]
         _wait(qapp, ui.OUTPUTS_AFTER_MS / 1000 + 0.5)
         opened = {c[0]: c for c in calls}
-        assert {"set_main_device", "set_mon_device", "set_tap_device",
+        assert {"set_main_device", "set_mon_device", "set_copy_devices",
                 "set_obs_device"} <= set(opened)
         assert opened["set_mon_device"][1] == "Built-in Audio Analog Stereo"
         assert opened["set_main_device"][2] - built >= ui.OUTPUTS_AFTER_MS / 1000 - 0.05
@@ -411,3 +411,90 @@ def test_settings_hotkeys_says_when_the_desktop_limits_them(window, why, monkeyp
     finally:
         d.close()
         d.deleteLater()
+
+
+# ---------------------------------------------------------------- patches that land
+
+def test_a_replaced_method_that_moved_upstream_stops_the_import():
+    """A replacement that doesn't wrap the original would add a method nothing calls."""
+    from soundboard.linux import ui
+
+    class Moved:
+        pass
+    with pytest.raises(AttributeError, match="Moved.gone"):
+        ui._swap(Moved, "gone", lambda self: None)
+
+
+def test_every_patch_is_on_the_method_upstream_calls(qapp):
+    from soundboard.linux import ui
+    from soundboard.ui.settings import settings  # noqa: F401 - its hook patches the pages
+    from soundboard.ui.settings.addons import AddonsPage
+    from soundboard.ui.settings.keys import KeysPage
+    from soundboard.ui.settings.privacy import PrivacyPage
+    from soundboard.ui.setup import cablestep, setupwizard
+    from soundboard.ui.setup.audiorecovery import RecoveryCard
+    from soundboard.ui.sounds.overlay import Overlay, OverlayWindow
+    from soundboard.ui.voice.voicepanel import SpeechPanel
+    from soundboard.ui.window import mainwindow
+    from soundboard.ui.window.appsetupcontrol import AppSetupControl
+    from soundboard.ui.window.devicecontrol import DeviceControl
+    from soundboard.ui.window.hotkeycontrol import HotkeyControl
+    from soundboard.ui.window.miccontrol import MicControl
+    from soundboard.ui.window.routecontrol import RouteControl
+    patched = [(AppSetupControl, "_heard_device"), (DeviceControl, "_init_devices"),
+               (HotkeyControl, "on_hotkeys_failed"), (RouteControl, "set_route"),
+               (MicControl, "install_cable"), (MicControl, "open_windows_mic"),
+               (mainwindow.MainWindow, "shutdown"), (mainwindow.MainWindow, "__init__"),
+               (mainwindow.MainWindow, "_nudge_triggers"), (OverlayWindow, "_screen"),
+               (Overlay, "_set_previewing"), (SpeechPanel, "_refresh_translation"),
+               (setupwizard.SetupWizard, "recheck_cable"),
+               (setupwizard.SetupWizard, "install_cable"), (RecoveryCard, "__init__"),
+               (PrivacyPage, "_switches_card"), (AddonsPage, "_addons_card"),
+               (KeysPage, "_hotkeys")]
+    # (each one's code object is linux/ui.py's: the name is where upstream looks)
+    left = [f"{c.__name__}.{n}" for c, n in patched
+            if getattr(c, n).__code__.co_filename != ui.__file__]
+    assert left == []
+    assert cablestep.resume_after_restart(True) is None   # no registry, no error
+    # the setters held back at start-up, and the ones the engine really has
+    assert all(callable(getattr(engine.Engine, n)) for n in ui._OUTPUT_SETTERS)
+
+
+def test_settings_has_no_mic_helper_switch(window):
+    """"Don't ask for admin each time": Windows' helper, and no admin step here."""
+    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.ui.setup.audiorecovery import RecoveryCard
+    w, _ = window
+    d = SettingsDialog(w, "audio")
+    try:
+        card = d.findChild(RecoveryCard)
+        assert card is not None
+        assert card.helper.isHidden() and card.helper_hint.isHidden()
+    finally:
+        d.close()
+
+
+def test_offline_the_guide_still_makes_the_cable(window, server, monkeypatch):
+    """Upstream hides the button offline: its installer is a download, this cable isn't."""
+    from soundboard.online import net
+    from soundboard.ui.setup import setupwizard
+    w, _ = window
+    w.cfg.route = "cable"
+    monkeypatch.setattr(net, "offline", lambda: True)
+    monkeypatch.setattr(net, "allowed", lambda feature: False)
+    wiz = setupwizard.SetupWizard(w)
+    try:
+        wiz.recheck_cable(rescan=False)
+        assert not wiz.btn_cable.isHidden() and wiz.btn_cable.isEnabled()
+        assert wiz.btn_cable.text() == "✚  Make it now (free, no download)"
+        words = wiz.cable_status.text()
+        assert "download" not in words and "driver" not in words and "Offline" not in words
+    finally:
+        wiz.done(0)
+        wiz.deleteLater()
+
+
+def test_the_mic_route_is_never_called_a_driver(window):
+    w, _ = window
+    assert w.seg_mic.text() == "Onion Board Mic"
+    assert "real mic" not in w.seg_mic.toolTip()
