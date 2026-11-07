@@ -18,6 +18,8 @@ permissions:
 
 jobs:
   lychee:
+    # the main repo's job, not this private Linux repo's (paid minutes)
+    if: github.repository == 'Onion-Alien/onion-board'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

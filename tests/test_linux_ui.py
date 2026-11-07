@@ -613,3 +613,17 @@ def test_settings_says_to_install_ffmpeg(window, monkeypatch):
         assert "bad build" in d.ff_note.text() and "Install ffmpeg again" in d.ff_note.text()
     finally:
         d.close()
+
+
+def test_settings_says_the_distribution_updates_ffmpeg(window):
+    from PySide6.QtWidgets import QLabel
+
+    from soundboard.ui.settings.settings import SettingsDialog
+    d = SettingsDialog(window[0], "updates")
+    try:
+        words = [x.text() for x in d.findChildren(QLabel) if "Only yt-dlp" in x.text()]
+        assert len(words) == 1
+        assert "distribution keeps FFmpeg" in words[0] and "The others update" in words[0]
+        assert "They update with the app" not in words[0]
+    finally:
+        d.close()

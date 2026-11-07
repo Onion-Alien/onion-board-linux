@@ -4898,5 +4898,6 @@
   "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "사용 중인 배포판의 소프트웨어 앱이나 패키지 관리자에서 ffmpeg를 설치한 뒤 다시 확인을 눌러 주세요.",
   "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "설치되어 있지만 실행되지 않아서 ({error}) M4A, AAC, 동영상 파일이 재생되지 않습니다. 사용 중인 배포판의 소프트웨어 앱이나 패키지 관리자에서 ffmpeg를 다시 설치한 뒤 다시 확인을 눌러 주세요.",
   "M4A, AAC and video files need FFmpeg.": "M4A, AAC, 동영상 파일을 재생하려면 FFmpeg가 필요합니다.",
-  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A, AAC, 동영상 파일이 재생되고 동영상을 저장할 수 있습니다. FFmpeg 업데이트는 배포판이 맡습니다."
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A, AAC, 동영상 파일이 재생되고 동영상을 저장할 수 있습니다. FFmpeg 업데이트는 배포판이 맡습니다.",
+  "The programs the app uses to download and play sounds. Your distribution keeps FFmpeg up to date. The others update with the app, to the exact versions it was tested with. Only yt-dlp can update sooner, if you let it.": "앱이 사운드를 다운로드하고 재생하는 데 쓰는 프로그램입니다. FFmpeg 업데이트는 배포판이 맡습니다. 나머지는 앱과 함께, 테스트를 거친 바로 그 버전으로 업데이트됩니다. 허락하면 yt-dlp만 더 일찍 업데이트할 수 있습니다."
 }

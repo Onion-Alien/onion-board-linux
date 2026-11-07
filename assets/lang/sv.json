@@ -4992,5 +4992,6 @@
   "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Installera ffmpeg från programvaruappen eller pakethanteraren i din distribution och tryck på Kolla igen.",
   "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Det är installerat men startar inte ({error}), så M4A-, AAC- och videofiler spelas inte. Installera ffmpeg igen från programvaruappen eller pakethanteraren i din distribution och tryck på Kolla igen.",
   "M4A, AAC and video files need FFmpeg.": "M4A-, AAC- och videofiler behöver FFmpeg.",
-  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A-, AAC- och videofiler spelas och videor kan sparas. Din distribution håller FFmpeg uppdaterat."
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A-, AAC- och videofiler spelas och videor kan sparas. Din distribution håller FFmpeg uppdaterat.",
+  "The programs the app uses to download and play sounds. Your distribution keeps FFmpeg up to date. The others update with the app, to the exact versions it was tested with. Only yt-dlp can update sooner, if you let it.": "Programmen appen använder för att ladda ner och spela upp ljud. Din distribution håller FFmpeg uppdaterat. De andra uppdateras med appen, till exakt de versioner den testades med. Bara yt-dlp kan uppdateras tidigare, om du låter den."
 }

@@ -34,6 +34,8 @@ jobs:
   # text as an artifact. `open` has the write token and runs nothing downloaded: it
   # puts those pin files back (only files a checker may edit) and opens the PRs.
   check:
+    # the main repo's job, not this private Linux repo's (paid minutes)
+    if: github.repository == 'Onion-Alien/onion-board'
     runs-on: windows-latest
     timeout-minutes: 25
     permissions:
@@ -70,7 +72,7 @@ jobs:
 
   open:
     needs: check
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.repository == 'Onion-Alien/onion-board' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

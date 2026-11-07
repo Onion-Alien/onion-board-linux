@@ -541,6 +541,25 @@ def patch_settings(cls):
             icons.set_icon(button, "reload")
 
     PrivacyPage._ffmpeg_sync = _ffmpeg_sync
+    orig_tools = PrivacyPage._tools_card
+
+    def _tools_card(self):
+        """Updates' Helper programs: FFmpeg is the distribution's, so it doesn't update
+        with the app as upstream's card says."""
+        card = orig_tools(self)
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QLabel
+
+        from soundboard.i18n import _
+        hint = card.findChild(QLabel, "hint", Qt.FindChildOption.FindDirectChildrenOnly)
+        if hint is not None:
+            hint.setText(_("The programs the app uses to download and play sounds. Your "
+                           "distribution keeps FFmpeg up to date. The others update with the "
+                           "app, to the exact versions it was tested with. Only yt-dlp can "
+                           "update sooner, if you let it."))
+        return card
+
+    PrivacyPage._tools_card = _tools_card
     cls = AddonsPage
     orig_addons = cls._addons_card
 

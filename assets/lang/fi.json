@@ -4992,5 +4992,6 @@
   "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Asenna ffmpeg jakelusi ohjelmistosovelluksesta tai paketinhallinnasta ja paina Tarkista uudelleen.",
   "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Se on asennettu, mutta ei käynnisty ({error}), joten M4A-, AAC- ja videotiedostot eivät soi. Asenna ffmpeg uudelleen jakelusi ohjelmistosovelluksesta tai paketinhallinnasta ja paina Tarkista uudelleen.",
   "M4A, AAC and video files need FFmpeg.": "M4A-, AAC- ja videotiedostot tarvitsevat FFmpegin.",
-  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A-, AAC- ja videotiedostot soivat ja videoita voi tallentaa. Jakelusi pitää FFmpegin ajan tasalla."
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A-, AAC- ja videotiedostot soivat ja videoita voi tallentaa. Jakelusi pitää FFmpegin ajan tasalla.",
+  "The programs the app uses to download and play sounds. Your distribution keeps FFmpeg up to date. The others update with the app, to the exact versions it was tested with. Only yt-dlp can update sooner, if you let it.": "Ohjelmat, joilla sovellus lataa ja soittaa ääniä. Jakelusi pitää FFmpegin ajan tasalla. Muut päivittyvät sovelluksen mukana, juuri niihin versioihin, joilla se testattiin. Vain yt-dlp voi päivittyä aiemmin, jos annat sen."
 }

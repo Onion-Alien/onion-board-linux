@@ -21,6 +21,8 @@ permissions:
 
 jobs:
   bump:
+    # the main repo's job, not this private Linux repo's (paid minutes)
+    if: github.repository == 'Onion-Alien/onion-board'
     runs-on: windows-latest
     timeout-minutes: 20
     env:

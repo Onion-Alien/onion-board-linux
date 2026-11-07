@@ -4898,5 +4898,6 @@
   "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "請從你的發行版的軟體應用程式或套件管理員安裝 ffmpeg，然後按「再檢查一次」。",
   "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "已安裝但無法啟動（{error}），所以 M4A、AAC 和影片檔無法播放。請從你的發行版的軟體應用程式或套件管理員重新安裝 ffmpeg，然後按「再檢查一次」。",
   "M4A, AAC and video files need FFmpeg.": "M4A、AAC 和影片檔需要 FFmpeg。",
-  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A、AAC 和影片檔可以播放，也可以儲存影片。FFmpeg 由你的發行版負責更新。"
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A、AAC 和影片檔可以播放，也可以儲存影片。FFmpeg 由你的發行版負責更新。",
+  "The programs the app uses to download and play sounds. Your distribution keeps FFmpeg up to date. The others update with the app, to the exact versions it was tested with. Only yt-dlp can update sooner, if you let it.": "程式用來下載和播放音效的輔助程式。FFmpeg 由你的發行版負責更新。其餘的會跟著程式一起更新，更新到測試過的確切版本。只有 yt-dlp 可以提早更新，前提是你允許。"
 }

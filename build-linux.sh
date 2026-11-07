@@ -87,7 +87,7 @@ cp "$pactl_exe" dist/OnionBoard/_internal/pactl-bin/pactl
 # PySide6 brings all of Qt: cut what the app never loads (QML, Quick 3D, translations…)
 "$py" scripts/prune_build_linux.py dist/OnionBoard
 
-QT_QPA_PLATFORM=offscreen QTWEBENGINE_DISABLE_SANDBOX="${QTWEBENGINE_DISABLE_SANDBOX:-0}" \
+ONIONBOARD_NO_STATS=1 QT_QPA_PLATFORM=offscreen QTWEBENGINE_DISABLE_SANDBOX="${QTWEBENGINE_DISABLE_SANDBOX:-0}" \
     dist/OnionBoard/OnionBoard --selftest
 
 # add-ons ship with the app, as source (an add-on's environment is made on the user's
@@ -100,7 +100,7 @@ for m in modules/*/; do
   name="$(basename "$m")"
   if [ "$name" = ai-voices ]; then continue; fi
   mkdir -p "dist/OnionBoard/modules/$name"
-  (cd "$m" && find . \( -name .venv -o -name __pycache__ \) -prune -o -type f ! -name '*.pyc' ! -name '*.bat' \
+  (cd "$m" && find . \( -name .venv -o -name .python -o -name __pycache__ \) -prune -o -type f ! -name '*.pyc' ! -name '*.bat' \
      -exec cp --parents {} "../../dist/OnionBoard/modules/$name/" \;)
 done
 

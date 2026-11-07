@@ -26,6 +26,8 @@ concurrency:
 
 jobs:
   secrets:
+    # the nightly is the main repo's, not this private Linux repo's (paid minutes)
+    if: github.repository == 'Onion-Alien/onion-board' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -90,6 +92,7 @@ jobs:
   # only the tests of what it changed, so a docs-only PR doesn't start Windows at all.
   # main (after each merge) and a manual run take the whole suite.
   pick:
+    if: github.repository == 'Onion-Alien/onion-board' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     outputs:
       tests: ${{ steps.pick.outputs.tests }}
@@ -359,7 +362,7 @@ jobs:
   # --reruns. The list it saves (flaky-all) is what the next night compares with.
   flaky-trend:
     needs: windows
-    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    if: ${{ !cancelled() && github.event_name == 'schedule' && github.repository == 'Onion-Alien/onion-board' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read   # the last nightly's list
@@ -409,7 +412,7 @@ jobs:
   # so it can't pass over a lint or type error.
   test:
     needs: [pick, windows, types, mic-effect]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.repository == 'Onion-Alien/onion-board' || github.event_name != 'schedule') }}
     runs-on: ubuntu-latest
     steps:
       - env:

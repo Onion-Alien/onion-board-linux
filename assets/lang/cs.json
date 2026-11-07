@@ -5086,5 +5086,6 @@
   "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Nainstalujte ffmpeg z aplikace pro software nebo správce balíčků své distribuce a stiskněte Zkontrolovat znovu.",
   "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Je nainstalovaný, ale nespustí se ({error}), takže soubory M4A, AAC a videa nehrají. Nainstalujte ffmpeg znovu z aplikace pro software nebo správce balíčků své distribuce a stiskněte Zkontrolovat znovu.",
   "M4A, AAC and video files need FFmpeg.": "Soubory M4A, AAC a videa potřebují FFmpeg.",
-  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "Soubory M4A, AAC a videa hrají a videa jde ukládat. FFmpeg aktualizuje vaše distribuce."
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "Soubory M4A, AAC a videa hrají a videa jde ukládat. FFmpeg aktualizuje vaše distribuce.",
+  "The programs the app uses to download and play sounds. Your distribution keeps FFmpeg up to date. The others update with the app, to the exact versions it was tested with. Only yt-dlp can update sooner, if you let it.": "Programy, které aplikace používá ke stahování a přehrávání zvuků. FFmpeg aktualizuje vaše distribuce. Ostatní se aktualizují s aplikací, přesně na verze, se kterými byla otestovaná. Jen yt-dlp se může aktualizovat dřív, pokud mu to dovolíš."
 }

@@ -5368,5 +5368,6 @@
   "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "ثبّت ffmpeg من تطبيق البرامج أو مدير الحزم في توزيعتك، ثم اضغط تحقّق مجددًا.",
   "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "إنه مثبت لكنه لا يعمل ({error})، لذلك لا تعمل ملفات M4A وAAC والفيديو. ثبّت ffmpeg من جديد من تطبيق البرامج أو مدير الحزم في توزيعتك، ثم اضغط تحقّق مجددًا.",
   "M4A, AAC and video files need FFmpeg.": "ملفات M4A وAAC والفيديو تحتاج إلى FFmpeg.",
-  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "ملفات M4A وAAC والفيديو تعمل ويمكن حفظ الفيديوهات. توزيعتك تُبقي FFmpeg محدّثًا."
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "ملفات M4A وAAC والفيديو تعمل ويمكن حفظ الفيديوهات. توزيعتك تُبقي FFmpeg محدّثًا.",
+  "The programs the app uses to download and play sounds. Your distribution keeps FFmpeg up to date. The others update with the app, to the exact versions it was tested with. Only yt-dlp can update sooner, if you let it.": "البرامج التي يستخدمها التطبيق لتنزيل الأصوات وتشغيلها. توزيعتك تُبقي FFmpeg محدّثًا. أما البقية فتتحدّث مع التطبيق، إلى النسخ نفسها التي اختُبر بها. فقط yt-dlp يمكنه التحديث قبل ذلك، إن سمحت له."
 }

@@ -4898,5 +4898,6 @@
   "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "ติดตั้ง ffmpeg จากแอปซอฟต์แวร์หรือตัวจัดการแพ็กเกจของดิสโทรของคุณ แล้วกด ตรวจสอบอีกครั้ง",
   "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "ติดตั้งไว้แล้วแต่เปิดไม่ขึ้น ({error}) ไฟล์ M4A, AAC และวิดีโอจึงเล่นไม่ได้ ติดตั้ง ffmpeg ใหม่จากแอปซอฟต์แวร์หรือตัวจัดการแพ็กเกจของดิสโทรของคุณ แล้วกด ตรวจสอบอีกครั้ง",
   "M4A, AAC and video files need FFmpeg.": "ไฟล์ M4A, AAC และวิดีโอต้องใช้ FFmpeg",
-  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "ไฟล์ M4A, AAC และวิดีโอเล่นได้ และบันทึกวิดีโอได้ ดิสโทรของคุณจะอัปเดต FFmpeg ให้"
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "ไฟล์ M4A, AAC และวิดีโอเล่นได้ และบันทึกวิดีโอได้ ดิสโทรของคุณจะอัปเดต FFmpeg ให้",
+  "The programs the app uses to download and play sounds. Your distribution keeps FFmpeg up to date. The others update with the app, to the exact versions it was tested with. Only yt-dlp can update sooner, if you let it.": "โปรแกรมที่แอปใช้ดาวน์โหลดและเล่นเสียง ดิสโทรของคุณจะอัปเดต FFmpeg ให้ ส่วนตัวอื่นอัปเดตไปพร้อมกับแอป เป็นเวอร์ชันที่แอปทดสอบมาแล้วพอดี มีแค่ yt-dlp ที่อัปเดตก่อนได้ ถ้าคุณอนุญาต"
 }
