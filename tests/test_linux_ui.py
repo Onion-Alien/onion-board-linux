@@ -315,6 +315,9 @@ def _wait(qapp, secs):
 
 def _close(qapp, w):
     from PySide6.QtCore import QEvent
+
+    from soundboard.linux import portal
+    portal.may_bind.set()   # (a starting window's timer goes with it: the next test binds at once)
     w.soundctl._load_thread.join(15)
     w.close()
     w.deleteLater()
