@@ -43,6 +43,10 @@ WINDOWS_ONLY = {
     "tests/test_livesize.py::test_the_mixer_comes_back_after_the_mini_player":
         "440 px only turns mini with Windows' fonts (Linux's window fits it: 421 px; "
         "tests/test_linux_ui.py goes to 400)",
+    "tests/test_setupwizard.py::test_the_last_step_picks_the_tabs":
+        "the guide's Triggers switch: never offered on Linux (tests/test_linux_ui.py)",
+    "tests/test_tab_switches.py::test_more_tabs_lists_the_switched_off_ones_and_adds_one":
+        "+ More tabs' Triggers: never offered on Linux (tests/test_linux_ui.py)",
     "tests/test_remote_addons.py::test_never_on_a_network_windows_calls_public":
         "Windows' network types (soundboard/online/netcategory.py: none off Windows)",
     "tests/test_remote_addons.py::test_a_flood_of_connections_cant_pile_up_threads":
