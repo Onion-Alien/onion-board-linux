@@ -441,8 +441,8 @@ def test_a_folder_goes_to_the_trash_as_the_uninstaller_asks(tmp_path, monkeypatc
 def test_tors_download_is_the_linux_bundle_of_upstreams_version():
     """A new upstream Tor needs its Linux hash here (sha256sums-signed-build.txt of that
     release): a stale one failed every download."""
-    from soundboard.linux import torget as linux_torget
-    from soundboard.online import torget
+    from soundboard.online import torget   # (first: its last line imports the Linux one)
+    linux_torget = sys.modules["soundboard.linux.torget"]
     assert linux_torget.SHA256_FOR == torget.VERSION
     for url in (torget.URL, torget.ARCHIVE_URL):
         assert url.endswith(f"/{torget.VERSION}/tor-expert-bundle-linux-x86_64-"
