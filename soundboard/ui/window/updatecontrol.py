@@ -87,7 +87,7 @@ class UpdateControl(Controller):
             offer = watchaddon.check_update()
             return worker.SKIP if offer is None else offer
         # (nothing waits on the add-on's answer)
-        worker.run(run, mw.bridge.watch_update, "update-check", error=worker.SKIP,
+        worker.start(run, mw.bridge.watch_update, "update-check", error=worker.SKIP,
                    owner=mw)
 
     def _on_update(self, rel, err: str, asked: bool):
@@ -218,14 +218,20 @@ class UpdateControl(Controller):
         import threading
 
         from soundboard.ui.bun import splash
-        t = threading.Thread(target=fn, daemon=True, name=name)
-        t.start()
-        while t.is_alive():
+        done = threading.Event()
+
+        def body():
+            try:
+                fn()
+            finally:
+                done.set()
+        worker.start(body, name=name)   # (Thread.start can wait for good: worker.start)
+        while not done.is_set():
             if give_up():
                 return False
             splash.pump()
             remote.answer_waiting()
-            t.join(0.03)
+            done.wait(0.03)
         return True
 
     def _can_auto(self, rel) -> bool:
@@ -459,7 +465,7 @@ class UpdateControl(Controller):
             self._update_detail_next = "".join(traceback.format_exception(e, limit=8))
             return None, errors.plain(e)
         self._update_detail_next = ""
-        worker.run(lambda: (updates.download(rel, progress,
+        worker.start(lambda: (updates.download(rel, progress,
                                              lambda: mw._shut_down or self._update_cancel),
                             ""),
                    mw.bridge.update_ready, "update-download", error=failed, owner=mw)
@@ -568,7 +574,7 @@ class UpdateControl(Controller):
             return rel, e, traceback.format_exc(limit=8)
         # on a thread: Windows checks a freshly downloaded installer before it runs it,
         # and the window stayed frozen meanwhile (for good, when that check hung)
-        worker.run(lambda: (rel, updates.start_install(path), ""), mw.bridge.update_started,
+        worker.start(lambda: (rel, updates.start_install(path), ""), mw.bridge.update_started,
                    "update-start-install", error=failed, owner=mw)
 
     def _on_update_started(self, rel, e, trace: str):
@@ -612,7 +618,7 @@ class UpdateControl(Controller):
         """The header's version, clicked: the newest release's notes, any time."""
         mw = self.mw
         from soundboard.ui.setup import whatsnew
-        dlg = whatsnew.WhatsNewDialog(mw, [whatsnew.notes()[0]])
+        dlg = whatsnew.WhatsNewDialog(mw, [whatsnew.current()])
         dlg.exec()
         page = dlg.page
         free_dialog(dlg)
@@ -621,7 +627,7 @@ class UpdateControl(Controller):
 
     def whats_new(self, updated: bool = False):
         """What's new in this version (ui/setup/whatsnew.py), if they haven't seen it: once,
-        with a button to the settings it's about. Waits while the window is in the tray
+        as a toast whose button opens it. Waits while the window is in the tray
         or the setup guide is about to run. `updated`: the app updated itself."""
         mw = self.mw
         from soundboard import __version__
@@ -636,14 +642,10 @@ class UpdateControl(Controller):
             mw.cfg.whats_new_seen = __version__
             mw._save_later()
         if notes:
-            dlg = whatsnew.WhatsNewDialog(mw, notes, updated)
             usage.used("whats-new-shown")
-            dlg.exec()
-            page = dlg.page
-            free_dialog(dlg)
-            if page:
-                usage.used("whats-new-page")
-                mw.setctl.open_settings(page)
+            mw.toast(_("Onion Board is up to date: version {version}.", version=__version__),
+                     "ok", 10000,
+                     action=(_("What's new"), lambda: self._open_whats_new(notes, updated)))
             return
         if not updated:
             return
@@ -651,6 +653,18 @@ class UpdateControl(Controller):
         mw.toast(_("Onion Board is up to date: version {version}.", version=__version__),
                    "ok", 10000,
                    action=(_("What's new"), lambda: QDesktopServices.openUrl(QUrl(url))))
+
+    def _open_whats_new(self, notes, updated: bool):
+        """The toast's What's new button: the window, with its button to the settings."""
+        mw = self.mw
+        from soundboard.ui.setup import whatsnew
+        dlg = whatsnew.WhatsNewDialog(mw, notes, updated)
+        dlg.exec()
+        page = dlg.page
+        free_dialog(dlg)
+        if page:
+            usage.used("whats-new-page")
+            mw.setctl.open_settings(page)
 
     def _update_failed(self, pending: str):
         mw = self.mw

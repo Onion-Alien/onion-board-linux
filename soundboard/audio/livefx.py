@@ -11,9 +11,12 @@ turning it back up starts from silence instead of an old tail.
 the UI and read once per block on the audio thread."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from soundboard.audio.dsp import SmoothSos, butter, matched_biquad
+from soundboard.audio.engineparts import LivePitch, soft_limit
 from soundboard.voicefx import Param
 from soundboard.voicefx.builtin import Distortion, Echo, Reverb
 
@@ -26,22 +29,47 @@ REVERB = Param("reverb", "Reverb", 0, 1, 0)
 ECHO = Param("echo", "Echo", 0, 1, 0)
 CRUNCH = Param("crunch", "Distortion", 0, 1, 0)
 PARAMS = (BASS, TREBLE, MUFFLE, REVERB, ECHO, CRUNCH)
+# the volume of everything here (100 % = as it is): kept apart from the effect knobs,
+# its slider sits under the pitch. Over 100 % the peaks are rounded off (soft_limit) so
+# a boost gets louder instead of crackling
+VOLUME = Param("volume", "Volume", 0, 400, 100, "%", 5)
 
+# the chips under the knobs. One with a speed, pitch or "keep" (keep pitch, 0 = off:
+# record-style, the pitch rises with the speed) also sets those (tuning()); the rest
+# only the knobs. Nightcore: 1.3x record-style (+4.5 st), like nightcore uploads.
 PRESETS: dict[str, dict[str, float]] = {
+    "Nightcore": {"speed": 1.3, "keep": 0, "bass": 3},
+    "Slowed + reverb": {"speed": 0.8, "keep": 0, "reverb": 0.45, "bass": 3},
     "Bass boosted": {"bass": 12},
-    "Blown out": {"bass": 15, "crunch": 0.7},
-    "Concert hall": {"reverb": 0.55},
-    "Canyon": {"echo": 0.6, "reverb": 0.2},
+    "Chipmunk": {"pitch": 7},
+    "Deep voice": {"pitch": -5, "bass": 4},
     "Underwater": {"muffle": 0.8, "reverb": 0.3, "bass": 4},
-    "Phone call": {"bass": -12, "treble": -4, "muffle": 0.45, "crunch": 0.15},
 }
+TUNING = ("speed", "pitch", "keep")
+
+
+def tuning(preset: dict, has_speed: bool = True) -> tuple[float, float, bool] | None:
+    """The (speed, semitones, keep pitch) a preset sets, None if it only sets knobs.
+    Without a speed (a live stream: radio, apps) a record-style speed-up becomes the
+    pitch it would have given."""
+    if not any(k in preset for k in TUNING):
+        return None
+    speed, pitch = preset.get("speed", 1.0), preset.get("pitch", 0.0)
+    keep = bool(preset.get("keep", 1))
+    if not has_speed:
+        if not keep:
+            pitch += round(12 * math.log2(speed))
+        speed, keep = 1.0, True
+    return speed, pitch, keep
+
 
 MUFFLE_TOP, MUFFLE_LOW = 18000.0, 350.0     # lowpass cutoff at 0 and at full muffle
 FADE = 1024    # samples an effect takes to fade out once its knob hits 0 (as SmoothSos)
 
 
 def clean(fx) -> dict[str, float]:
-    """Only the knobs that are off 0, each clamped into its range."""
+    """Only the knobs that are off 0 (the volume: off 100 %), each clamped into its
+    range."""
     if not isinstance(fx, dict):
         return {}
     out = {}
@@ -49,6 +77,9 @@ def clean(fx) -> dict[str, float]:
         v = q.clamp(fx.get(q.key, 0))
         if abs(v) > 1e-6:
             out[q.key] = v
+    v = VOLUME.clamp(fx.get(VOLUME.key, VOLUME.default))
+    if abs(v - VOLUME.default) > 1e-6:
+        out[VOLUME.key] = v
     return out
 
 
@@ -89,7 +120,9 @@ class _Shelf:
 class LiveFx:
     """The live effects for one output (stereo blocks at its rate)."""
 
-    def __init__(self, rate: int):
+    def __init__(self, rate: int, fx: dict | None = None):
+        """`fx`: a sound's own knobs it starts with (a sound starting, not a knob
+        moved mid-stream): its volume is there from the first sample, not glided to."""
         self.rate = rate
         self.shelf = _Shelf(rate)
         self._fx: dict[str, tuple] = {}      # key -> one effect per channel
@@ -97,10 +130,12 @@ class LiveFx:
         self._gone: dict[str, int] = {}      # key -> samples into its fade-out
         self._flush: int | None = None       # samples into a flush() fade, or None
         self.gen = 0                         # the engine's flush count it last saw
+        # the volume the last block ended at
+        self._gain = float((fx or {}).get(VOLUME.key, VOLUME.default)) / 100.0
 
     @property
     def idle(self) -> bool:
-        return not self._fx and self.shelf.idle
+        return not self._fx and self.shelf.idle and self._gain == 1.0
 
     def _pair(self, key: str, cls, values: dict):
         pair = self._fx.get(key)
@@ -159,12 +194,32 @@ class LiveFx:
         if self._fx:
             self._flush = 0
 
+    def _volume(self, y: np.ndarray, to: float) -> np.ndarray:
+        """`y` at the volume (1 = 100 %), glided from the last block's over this one
+        so a drag doesn't click; over 100 % its peaks are rounded off."""
+        was, self._gain = self._gain, to
+        if was == to == 1.0 or not len(y):
+            return y
+        if was == to:
+            y = y * F32(to)
+        else:
+            ramp = np.linspace(was, to, len(y) + 1, dtype=F32)[1:]
+            y = y * ramp[:, None]
+        if max(was, to) > 1.0:
+            soft_limit(y)
+        return y.astype(F32, copy=False)
+
     def process(self, x: np.ndarray, fx: dict) -> np.ndarray:
         g = {q.key: float(fx.get(q.key, 0.0)) for q in PARAMS}
         dry = self.shelf.process(x, (g["bass"], g["treble"], g["muffle"]))
         y = self._knob("crunch", g["crunch"], dry, self._crunch)
         y = self._knob("echo", g["echo"], y, self._echo)
         y = self._knob("reverb", g["reverb"], y, self._reverb)
+        y = self._wet(dry, y)
+        return self._volume(y, float(fx.get(VOLUME.key, VOLUME.default)) / 100.0)
+
+    def _wet(self, dry: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """The effects' output, or during a flush() its fade back to `dry`."""
         if self._flush is None:
             return y
         pos, n = self._flush, len(y)
@@ -178,3 +233,49 @@ class LiveFx:
         else:
             self._flush = pos + n
         return y
+
+
+
+# One sound's own live stage (Engine.set_sound_live): what Edit sound changes, heard
+# at once on the playing sound instead of baked in first. (speed, pitch in semitones,
+# its Live controls stages, boost as a gain): the speed is how fast the engine reads
+# the sound (like Live controls' speed), the rest runs here. A stage {} is knobs at
+# 0; NO_STAGE fades a stage that was on back out.
+Stage = tuple[float, float, tuple[dict, ...], float]
+NO_STAGE: Stage = (1.0, 0.0, (), 1.0)
+
+
+class SoundStage:
+    """A playing sound's live stage on one output: its pitch shift (Live controls'
+    shifter), each Live controls stage (a LiveFx, as the bake runs them), then the
+    boost and the clip to [-1, 1] the bake ends with. A stage taken off fades out (its
+    knobs to 0) before it's dropped. The shifter is there from the start, as on the
+    sounds bus: at 0 st it only keeps its history, so turning it on crossfades."""
+
+    def __init__(self, rate: int, fresh: bool = False):
+        """`fresh`: the sound is starting with it (else it came on mid-way): its
+        volume and boost are there from the first sample, not glided to."""
+        self.rate = rate
+        self._pitch = LivePitch(rate)
+        self._fx: list[LiveFx] = []
+        self._gain = 1.0
+        self._fresh = fresh
+
+    def process(self, x: np.ndarray, stage: Stage) -> np.ndarray:
+        _speed, st, stages, gain = stage
+        fresh, self._fresh = self._fresh, False
+        if fresh:
+            self._gain = gain
+        x = self._pitch.process(x, float(st))
+        while len(self._fx) < len(stages):
+            self._fx.append(LiveFx(self.rate, stages[len(self._fx)] if fresh else None))
+        for i, f in enumerate(self._fx):
+            x = f.process(x, stages[i] if i < len(stages) else {})
+        while len(self._fx) > len(stages) and self._fx[-1].idle:
+            self._fx.pop()
+        was, self._gain = self._gain, gain
+        if was != gain and len(x):   # glided over the block, like the volume
+            x = x * np.linspace(was, gain, len(x) + 1, dtype=F32)[1:, None]
+        elif gain != 1.0:
+            x = x * F32(gain)
+        return np.clip(x, -1.0, 1.0).astype(F32, copy=False)

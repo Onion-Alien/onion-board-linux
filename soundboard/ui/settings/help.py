@@ -3,10 +3,13 @@ disclaimer."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QVBoxLayout, QWidget)
 
+from soundboard.core import usage
 from soundboard.i18n import _, ngettext
 from soundboard.ui.kit import busy, icons
+from soundboard.ui.kit.wrapbutton import WrapButton
 from soundboard.ui.settings import Page, _button_row
 
 
@@ -15,9 +18,10 @@ DISCLAIMER = _(
     "Onion Board is provided as is, with no warranty: use it at your own risk (the "
     "LICENSE file has the full terms). In plain words:"
     "<ul style='margin-left:-24px'>"
-    "<li><b>Your sounds are on you.</b> It comes with none of its own. Only download, "
-    "play or stream things you have the right to use, and follow the rules of the sites "
-    "you get them from.</li>"
+    "<li><b>Your sounds are on you.</b> Only add, play or stream sounds you're allowed "
+    "to use: your own, ones you have permission for, or free-licence ones, and follow "
+    "the rules of the sites you get them from. Free packs that link to a site (like "
+    "Myinstants) download from that site, and those sounds belong to their owners.</li>"
     "<li><b>Recording people.</b> Instant replay and radio clips record what your PC "
     "plays. Some places need everyone's OK to record a call, so ask first.</li>"
     "<li><b>Voices.</b> Don't use the voice changer or text-to-speech to pretend to be "
@@ -97,6 +101,7 @@ class HelpPage(Page):
         w, v = self._page()
         v.addWidget(self._about_card())
         v.addWidget(self._contact_card())
+        v.addWidget(self._invite_card())
         v.addWidget(self._support_card())
         v.addWidget(self._note_card())
         v.addWidget(self._disclaimer_card())
@@ -112,17 +117,21 @@ class HelpPage(Page):
         ver = self.dlg.about_version = QLabel(_("Version {version}", version=version_text()))
         ver.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         cv.addWidget(ver)
-        hint = QLabel(_("Free, with no ads and no account. Made by OnionAlien. MIT license with "
-                        "the Commons Clause: use it for anything, share it for free, never sell "
-                        "it."))
+        hint = QLabel(_("Free, with no ads and no account. Made by OnionAlien. Open source under "
+                        "the GNU GPL v3: use it, change it and share it, as long as your version "
+                        "stays open source too."))
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         cv.addWidget(hint)
         row = _button_row()
-        row.addWidget(self._link_button(_("Website"), "https://onion-alien.github.io/onion-board/",
+        row.addWidget(self._link_button(_("Website"), "https://onionalien.com/onionboard/",
                                         "browser"))
         row.addWidget(self._link_button(_("Source code"), f"https://github.com/{REPO}"))
         row.addWidget(self._link_button(_("Licenses"), f"https://github.com/{REPO}#license"))
+        star = self.dlg.star_btn = self._link_button(_("Star Onion Board on GitHub"),
+                                                     f"https://github.com/{REPO}", "star")
+        star.clicked.connect(lambda: usage.used("github-star"))
+        row.addWidget(star)
         cv.addLayout(row)
         return card
 
@@ -141,7 +150,7 @@ class HelpPage(Page):
         discord = self._link_button(_("Join the Discord"), feedback.DISCORD_URL, "speech")
         discord.setObjectName("primary")
         row.addWidget(discord)
-        send = QPushButton(_("Send feedback"))
+        send = WrapButton(_("Send feedback"))
         icons.set_icon(send, "edit")
         send.clicked.connect(self._ask_feedback)
         row.addWidget(send)
@@ -154,6 +163,42 @@ class HelpPage(Page):
             "shield"))
         cv.addLayout(row)
         cv.addWidget(ProblemsLine(card))
+        return card
+
+    def _invite_card(self):
+        """A link to the download page for a friend, with their name or gamertag on it
+        so the friend's first start says who invited them (soundboard.core.invite).
+        The name only travels in the link; the site counts the download, never the name."""
+        from soundboard.core import invite
+        card, cv = self._card(_("Invite a friend"),
+                              _("Send a friend a link to download Onion Board. Put your name "
+                                "or gamertag on it and it says hi from you when they first "
+                                "open the app. The download is counted, but never your name."),
+                              icon="link")
+        name = self.dlg.invite_name = QLineEdit(self.mw.cfg.invite_name)
+        name.setPlaceholderText(_("Your name or gamertag (optional)"))
+        name.setMaxLength(invite.MAX_NAME)
+        name.setMaximumWidth(320)
+        cv.addWidget(name)
+        shown = self.dlg.invite_link = QLabel(invite.link(name.text()))
+        shown.setObjectName("hint")
+        shown.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        cv.addWidget(shown)
+
+        def typed(text):
+            self.mw.set_option("invite_name", invite.clean(text))
+            shown.setText(invite.link(text))
+        name.textChanged.connect(typed)
+        copy = self.dlg.invite_copy = WrapButton(_("Copy invite link"))
+        icons.set_icon(copy, "link")
+
+        def copied():
+            QApplication.clipboard().setText(invite.link(name.text()))
+            busy.flash(copy, _("✓ Copied"))
+        copy.clicked.connect(copied)
+        row = _button_row()
+        row.addWidget(copy)
+        cv.addLayout(row)
         return card
 
     def _disclaimer_card(self):

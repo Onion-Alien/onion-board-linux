@@ -11,6 +11,11 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--firewall-rule"]:
     from soundboard.online.firewall import cli
     sys.exit(cli(sys.argv[2:]))
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--uninstall-cleanup"]:
+    # the uninstaller's tidy-up of what's outside the app's folder (soundboard.core.uninstallclean)
+    from soundboard.core.uninstallclean import cli as uninstall_cleanup_cli
+    sys.exit(uninstall_cleanup_cli(sys.argv[2:]))
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--direct-mic"]:
     # the admin copy that installs / removes the mic effect (soundboard.mic.directmic), no app
     from soundboard.mic.directmic import cli as direct_mic_cli
@@ -41,6 +46,9 @@ if __name__ == "__main__" and not (set(sys.argv[1:]) & set(bootmark.ONE_OFF)):
     # a breadcrumb before the heavy import below, so a crash while it loads is counted
     from soundboard import __version__  # noqa: E402
     bootmark.start(__version__)
+    # Bun on screen now, not after the heavy import below: the copy that runs only
+    from soundboard.core import earlystart  # noqa: E402
+    earlystart.show(sys.argv, bootmark.app_dir())
 
 try:
     from soundboard.core.app import main  # noqa: E402

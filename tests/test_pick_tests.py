@@ -2,8 +2,27 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import pick_tests  # noqa: E402
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _parse_each_file_once():
+    """pick() parses every source file on each call (~13 s); these tests call it
+    ~25 times, so each file is parsed once here (again only if it changed)."""
+    scan, seen = pick_tests.imported_names, {}
+
+    def cached(path):
+        key = (path, path.stat().st_mtime_ns)
+        if key not in seen:
+            seen[key] = scan(path)
+        return seen[key]
+
+    pick_tests.imported_names = cached
+    yield
+    pick_tests.imported_names = scan
 
 
 def test_what_every_test_runs_on_runs_them_all():
@@ -24,10 +43,17 @@ def test_a_module_runs_the_tests_that_import_it():
     assert "tests/test_dsp.py" not in picked
 
 
+def test_an_app_module_runs_the_checks_that_read_every_source_file():
+    # they import nothing from the app, so imports alone never pick them
+    picked = pick_tests.pick(["soundboard/ui/voice/cleanmicpanel.py"])
+    assert "tests/test_no_flash_windows.py" in picked
+    assert "tests/test_no_flash_windows.py" not in pick_tests.pick(["docs/DESIGN.md"])
+
+
 def test_a_module_a_package_hands_on_runs_the_tests_of_the_package():
     # test_remote imports soundboard.voicefx, whose __init__ re-exports
     # voicefx.builtin's PRESETS: a new preset changed its "did you mean" answer (#702)
-    picked = pick_tests.pick(["soundboard/voicefx/builtin.py"])
+    picked = pick_tests.pick(["soundboard/voicefx/builtin/presets.py"])
     assert {"tests/test_voicefx.py", "tests/test_remote.py"} <= set(picked)
     assert "tests/test_dsp.py" not in picked
 

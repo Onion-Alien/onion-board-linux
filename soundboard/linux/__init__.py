@@ -52,6 +52,16 @@ class NoReg:
         return 0 if attr.isupper() else _NoFunc(f"winreg.{attr}")
 
 
+def seat(module: str, linux_module) -> None:
+    """The end-of-module hook for an upstream module that split into parts (engine,
+    library, net, ...): `from soundboard.linux.x import *` only writes that module's own
+    globals, and the parts it reads from would keep the Windows code. Going through
+    setattr, the module's own __setattr__ sets each name in the part that has it."""
+    target = sys.modules[module]
+    for name in linux_module.__all__:
+        setattr(target, name, getattr(linux_module, name))
+
+
 def through_upstream(name: str, upstream: str) -> None:
     """A Linux hook module (`name`) imported on its own, before the upstream module it
     patches: import that one now; its last line imports `name` afresh, and that copy

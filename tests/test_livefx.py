@@ -25,8 +25,17 @@ def _rms(x):
 def test_clean_keeps_only_knobs_off_zero_and_clamps():
     assert livefx.clean({"bass": 0, "reverb": 2, "nope": 1, "echo": "x"}) == {"reverb": 1.0}
     assert livefx.clean(None) == {}
-    for amounts in livefx.PRESETS.values():
-        assert livefx.clean(amounts) == amounts
+    for amounts in livefx.PRESETS.values():   # their speed and pitch aren't knobs
+        assert livefx.clean(amounts) == {k: v for k, v in amounts.items()
+                                         if k not in livefx.TUNING}
+
+
+def test_a_preset_with_a_speed_sets_all_three_and_a_stream_gets_the_pitch():
+    nightcore = livefx.PRESETS["Nightcore"]
+    assert livefx.tuning(nightcore) == (1.3, 0.0, False)
+    assert livefx.tuning(nightcore, has_speed=False) == (1.0, 5, True)   # +4.5 st
+    assert livefx.tuning(livefx.PRESETS["Chipmunk"]) == (1.0, 7, True)
+    assert livefx.tuning(livefx.PRESETS["Bass boosted"]) is None
 
 
 def test_every_knob_and_preset_keeps_shape_and_stays_finite():
@@ -60,3 +69,18 @@ def test_back_to_zero_goes_idle_and_passes_straight_through():
     for i in range(0, len(x), BLOCK):
         y = f.process(x[i:i + BLOCK], {})
     assert f.idle and np.array_equal(y, x[i:i + BLOCK])
+
+
+def test_volume_scales_and_a_boost_never_clips():
+    assert livefx.clean({"volume": 100}) == {}
+    assert livefx.clean({"volume": 900}) == {"volume": 400.0}
+    x = _tone(440)
+    assert abs(_rms(_run({"volume": 50}, x)) - _rms(x) / 2) < 1e-3
+    loud = _run({"volume": 400}, x)
+    assert _rms(loud) > 2 * _rms(x) and np.abs(loud).max() <= 1.0
+    f = livefx.LiveFx(RATE)
+    f.process(x[:BLOCK], {"volume": 200})
+    assert not f.idle
+    back = f.process(x[BLOCK:2 * BLOCK], {})   # glides back to 100 %, then idles
+    assert np.isfinite(back).all() and f.idle
+    assert np.array_equal(f.process(x[:BLOCK], {}), x[:BLOCK])

@@ -2,7 +2,7 @@
 categories, undo after Remove, export / import, the trim control, the tray."""
 from pathlib import Path
 
-from conftest import process_events, said, unsay
+from conftest import loose_look, process_events, said, unsay, windows_cant_read
 from soundboard.core import backup
 from soundboard.ui.sounds.dialogs import EditDialog
 from soundboard.ui.kit import toast
@@ -86,6 +86,18 @@ def test_web_results_put_a_back_button_in_place_of_the_category_tabs(window, mon
     window.ytresults.btn_back.click()
     assert window.catctl._cat_row.isVisibleTo(window) and window._pads_scroll.isVisibleTo(window)
     assert window.ytresults.isHidden()
+
+
+def test_a_dragged_category_tab_is_drawn_once(window):
+    """Qt floats a picture of a dragged tab over the bar, which draws the tab too; with
+    our see-through tabs both showed and the name looked doubled."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QWidget
+    from PySide6.QtGui import QPaintEvent
+    tabs = window.catctl.cat_tabs
+    floating = QWidget(tabs)   # the kind of child Qt makes for the dragged tab
+    assert tabs.eventFilter(floating, QPaintEvent(floating.rect()))
+    assert not tabs.eventFilter(floating, QEvent(QEvent.Type.Show))
 
 
 def test_my_sounds_shows_all_the_pads_not_the_ones_matching_the_web_search(
@@ -304,6 +316,45 @@ def test_dropped_folders_open_up_into_sounds_and_zips(tmp_path):
     assert [Path(f).name for f in got] == ["a.mp3", "c.zip", "b.wav", "x.wav"]
 
 
+def test_a_dropped_folder_skips_an_entry_windows_cant_read(tmp_path, monkeypatch, caplog):
+    from soundboard.ui.kit.widgets import expand_dropped
+    d = tmp_path / "pack"
+    (d / "sub").mkdir(parents=True)
+    for n in ("a.mp3", "bad.wav", "sub/b.wav"):
+        (d / n).write_bytes(b"x")
+    windows_cant_read(monkeypatch, "bad.wav")
+    with caplog.at_level("WARNING"):
+        got = expand_dropped([str(d)])
+    assert [Path(f).name for f in got] == ["a.mp3", "b.wav"]
+    assert [r for r in caplog.records if "bad.wav" in r.getMessage()]
+
+
+def test_add_a_whole_folder_with_an_entry_windows_cant_read(window, qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    d = tmp_path / "songs"
+    d.mkdir()
+    (d / "Good.wav").write_bytes(_wav_bytes(tmp_path, 300))
+    (d / "bad.wav").write_bytes(b"x")
+    windows_cant_read(monkeypatch, "bad.wav")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(d))
+    next(a for a in window._add_menu.actions() if a.text() == "A whole folder").trigger()
+    assert process_events(qapp, lambda: not window.impctl._pending_imports
+                          and len(window.cfg.sounds) == 3)
+    assert window.cfg.sounds[2].name == "Good"
+    assert not window.impctl._import_errors
+
+
+def test_picking_a_file_windows_cant_read_is_one_problem_and_the_rest_import(
+        window, qapp, tmp_path, monkeypatch):
+    bad, good = tmp_path / "bad.wav", tmp_path / "Good.wav"
+    bad.write_bytes(b"x")
+    good.write_bytes(_wav_bytes(tmp_path, 300))
+    windows_cant_read(monkeypatch, "bad.wav")
+    window.impctl.import_files([str(bad), str(good)])
+    assert process_events(qapp, lambda: not window.impctl._pending_imports)
+    assert [m.name for m in window.cfg.sounds[2:]] == ["Good"]
+
+
 def test_effects_tab_has_the_trim(window):
     d = EditDialog(window.meta("s0"), window.hotkeys, lambda *a: None, window, tab="effects")
     tp = d.effects.trim
@@ -411,11 +462,32 @@ def test_a_sound_on_the_undo_bar_isnt_taken_back_in_as_a_loose_file(window, qapp
     m.file, m.hotkey = str(plain), "ctrl+alt+2"
     window.rmctl.remove_sound("s1")
     for _ in range(3):   # two looks at the same size = "done copying in"
-        window.impctl._loose_timer.stop()
-        window.impctl._take_loose()
+        loose_look(window)
     # an import runs on a thread: give one the time to land
     assert not process_events(qapp, lambda: len(window.cfg.sounds) > 1, timeout=3)
     assert [s.name for s in window.cfg.sounds] == ["Boom"]
     window.rmctl.undo_remove()
     assert [(s.name, s.hotkey) for s in window.cfg.sounds] == [("Boom", ""),
                                                                ("Airhorn", "ctrl+alt+2")]
+
+
+def test_adding_a_sound_you_have_shows_it_ringed(window, qapp):
+    """Add refused as already in the library: the board switches to a tab that shows
+    that sound, picks it and a yellow ring pulses round its pad, then goes."""
+    from soundboard.ui.kit import reveal
+    window.cfg.sounds[0].fingerprint = "fp-boom"
+    window.catctl.new_category(name="Memes")
+    window.catctl.toggle_tag("s1", "Memes")
+    assert window.cfg.category == "Memes" and window.pads["s0"].property("filtered")
+    window.linkbar._on_msg("dup", window.linkbar.url, "fp-boom")
+    process_events(qapp, lambda: window.findChild(reveal._Ring) is not None)
+    ring = window.findChild(reveal._Ring)
+    assert window.cfg.category == "" and not window.pads["s0"].property("filtered")
+    assert ring.parentWidget() is window.pads["s0"] and window.current == "s0"
+    process_events(qapp, lambda: window.findChild(reveal._Ring) is None, timeout=8)
+    # a sound only in a category hidden from All: its own tab
+    window.catctl.toggle_tag("s0", "Memes")
+    window.catctl.set_hidden_from_all("Memes", True)
+    window.catctl.new_category(name="Other")
+    window.linkbar._on_msg("dup", window.linkbar.url, "fp-boom")
+    assert window.cfg.category == "Memes"

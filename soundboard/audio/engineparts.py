@@ -4,14 +4,16 @@ shifter, the device thread, and the small sample helpers the mix uses.
 
 Moved out of soundboard.audio.engine as they were; that module still imports every name, so
 `from soundboard.audio.engine import Ring` keeps working. Nothing here opens a device or
-reads the device list (those stay in engine.py, where tests swap them).
+reads the device list (that's devicelist.py; tests swap its names in engine).
 """
 from __future__ import annotations
 
+import ctypes
 import functools
 import math
 import logging
 import queue
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -119,6 +121,11 @@ class DeviceWorker:
                 self._thread.start()
 
     def _loop(self):
+        if sys.platform == "win32":
+            # for all of this thread's life. Without it PortAudio opens a stream here and
+            # then can't start it, so the first change after launch fell back to a re-scan
+            # that stopped every stream for over a second.
+            ctypes.windll.ole32.CoInitializeEx(None, 0)   # COINIT_MULTITHREADED
         while True:
             fn, done = self._q.get()
             t0 = time.monotonic()
@@ -673,7 +680,7 @@ class LivePitch:
 
     def process(self, x: np.ndarray, semitones: float) -> np.ndarray:
         if semitones != self._st:
-            self._st = semitones   # set directly: past the voice changer's ±12 limit
+            self._st = semitones   # set directly: past the voice changer's -12 / +24 limit
             self.shift.p = {"semitones": float(semitones), "mix": 1.0}
         return self.shift.run(x, self.rate)
 
@@ -804,6 +811,9 @@ class Voice:
     fade_in: float = 0.0       # seconds: rises from silence when it starts
     fade_out: float = 0.0      # seconds: falls to silence when stopped, and before its end
     fading: set = field(default_factory=set)   # outs still on their way up from the start
+    # a one-shot's volume line instead of its fades (SoundMeta.volume_line, see
+    # volumeline), read by where it is; None: the plain fades
+    line: tuple | None = None
     # out -> requested position (0..1). seek() only posts it; the audio callback
     # applies it at the start of its next block, since it writes `pos` and `gate`
     # back at the end of every block and would otherwise undo a seek made meanwhile
@@ -823,6 +833,13 @@ class Voice:
     cut_at: float = 0.0        # when an output was last cut (see CUT_KEEP_S)
     # out -> the gain its last block ended at (_render glides from there to a new one)
     gnow: dict = field(default_factory=dict)
+    # Edit sound's changes heard at once (a livefx.Stage, Engine.set_sound_live; None:
+    # none): its speed multiplies the live speed, the rest runs per output in `stage`
+    # (out -> livefx.SoundStage). `ring`: out -> frames played on past its end, while
+    # its echo / reverb dies away
+    live: tuple | None = None
+    stage: dict = field(default_factory=dict)
+    ring: dict = field(default_factory=dict)
 
     def __post_init__(self):
         self.pos = {o: 0 for o in self.data}
@@ -869,5 +886,8 @@ class Voice:
             d = self.data[o]
             if len(d):
                 frac = self.seek_to.get(o)   # a seek the callback hasn't taken yet
-                return frac if frac is not None else (self.pos[o] % len(d)) / len(d)
+                if frac is not None:
+                    return frac
+                p = self.pos[o]   # (a one-shot's echo tail goes on at its end)
+                return (p % len(d) if self.loop else min(p, len(d))) / len(d)
         return 1.0

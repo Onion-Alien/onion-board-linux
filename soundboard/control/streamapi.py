@@ -410,9 +410,19 @@ def fill(template: str, values: dict) -> str:
     return _FIELD.sub(one, template)
 
 
+def loading_answer(mw: MainWindow, m) -> tuple[int, dict]:
+    """Play pressed on a sound that isn't loaded: still loading, it plays once it is
+    (as a pad press does); a file that failed to load can't."""
+    p = mw.pads.get(m.id)
+    if p is not None and p.state == "error":
+        return 409, {"error": "that sound couldn't load" + (f": {p.error}" if p.error else "")}
+    mw.playctl.play(m.id)
+    return 200, {"playing": m.id, "name": m.name, "loading": True}
+
+
 def _play(mw: MainWindow, m) -> tuple[int, dict]:
     if m.id not in mw.audio:
-        return 409, {"error": "that sound hasn't loaded (yet)"}
+        return loading_answer(mw, m)
     mw.playctl.play(m.id)
     return 200, {"playing": m.id, "name": m.name}
 
@@ -421,7 +431,7 @@ def _say(mw: MainWindow, text: str) -> tuple[int, dict]:
     from soundboard.control import remote
     if not mw.tabctl.tab_on("voice"):
         return 409, remote.VOICE_OFF
-    remote._voice_tab(mw).speech.say_line(text)
+    remote._voice_tab(mw).speech.say_line(text, "chat")
     return 200, {"saying": text}
 
 
@@ -434,7 +444,7 @@ def voice_for(mw: MainWindow, name: str, seconds: float) -> dict:
     was_on, was = fx.btn_power.isChecked(), fx.preset
     if st.voice_turn is not None:   # a timed voice is on: go back to what was before it
         was_on, was = st.voice_turn[1], st.voice_turn[2]
-    fx.pick(name)
+    fx.pick(name, keep_effects=seconds > 0)
     if seconds <= 0:
         st.voice_turn = None
         return remote.voice_state(mw)
@@ -446,10 +456,13 @@ def voice_for(mw: MainWindow, name: str, seconds: float) -> dict:
             return
         st.voice_turn = None
         f = remote._voice_tab(mw).fx
+        if f.waiting == name:   # still downloading: it doesn't go on after its time
+            f.cancel_wait()
+            return
         if f.preset != name or not f.btn_power.isChecked():
             return   # changed by hand meanwhile: leave it
         if was_on and was:
-            f.pick(was)
+            f.pick(was, keep_effects=True)
         else:
             mw.hkctl._set_voice(False)
     QTimer.singleShot(int(seconds * 1000), mw, back)
@@ -525,12 +538,13 @@ def chat(mw: MainWindow, params: dict) -> tuple[int, object]:
         if not _allowed(rules, "tts", rank):
             return 200, {**out, "reason": "not a command"}
         text = clean_text(line, rules)
-        if text is None:
+        who = clean_text(user, rules)   # their name is read out too: the same filter
+        if text is None or who is None:
             return 200, {**out, "reason": "blocked word"}
         wait = _cooldown(mw, rules, user, rank)
         if wait:
             return 200, {**out, "reason": "cooldown", "wait": wait}
-        status, body = _say(mw, fill(str(rules["tts_format"]), {"user": user, "message": text}))
+        status, body = _say(mw, fill(str(rules["tts_format"]), {"user": who, "message": text}))
         if status != 200:
             return 200, {**out, "reason": body.get("error", "")}
         _used(mw, user)
@@ -572,8 +586,14 @@ def chat(mw: MainWindow, params: dict) -> tuple[int, object]:
                          "reply": f"@{user} {prefix}sound <name> · {prefix}sounds lists them"}
         m = _sound_named(mw, rest, pool)
         if m is None:
+            # posted from the streamer's own account: what the viewer typed goes through
+            # the blocked words and the link rule first, and counts for the cooldown
+            _used(mw, user)
+            asked = clean_text(rest, rules)
+            if asked is None:
+                return 200, {**out, "reason": "blocked word"}
             close = difflib.get_close_matches(rest, [s.name for s in pool], 3, 0.5)
-            reply = fill(str(rules["reply_missing"]), {"user": user, "name": rest[:60],
+            reply = fill(str(rules["reply_missing"]), {"user": user, "name": asked[:60],
                                                       "prefix": prefix})
             if close:
                 reply += " (" + ", ".join(close) + "?)"
@@ -584,8 +604,11 @@ def chat(mw: MainWindow, params: dict) -> tuple[int, object]:
         if rest:
             cat = remote.find_category(mw.cfg, rest)
             if cat is None:
+                _used(mw, user)
+                asked = clean_text(rest, rules)
                 return 200, {**out, "reason": "no such category",
-                             "reply": f"@{user} no category called “{rest[:60]}”"}
+                             "reply": f"@{user} no category called “{asked[:60]}”"
+                             if asked else ""}
             if rules["category"] and cat != rules["category"]:   # a real one, not chat's
                 return 200, {**out, "reason": "not chat's category",
                              "reply": f"@{user} chat plays {rules['category']} sounds only: "
@@ -811,6 +834,11 @@ def event(mw: MainWindow, params: dict) -> tuple[int, object]:
     inline = {k: params[k] for k in ("sound", "category", "say", "voice", "voice_seconds")
               if isinstance(params.get(k), str)}
     if inline:
+        if "say" in inline:   # a viewer's name can carry it (an unencoded bot template)
+            said = clean_text(inline["say"], chat_rules(mw))
+            if said is None:
+                return 200, {"handled": False, "reason": "blocked word", "event": ev}
+            inline["say"] = said
         rule: dict = {}
         err = _rule_from(mw, inline, rule)
         if err:

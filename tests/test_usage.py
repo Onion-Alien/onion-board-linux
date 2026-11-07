@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from soundboard import __version__
+from soundboard import __version__, i18n
 from soundboard.core import app, applog, reset, usage
 from soundboard.sounds import library
 from soundboard.online import net
@@ -58,8 +58,8 @@ class _Inline:
         pass
 
 
-ABOUT = ("age/", "route/", "sounds/", "played/", "open/", "lang/", "used/", "os/",
-         "launches/", "downloads/", "theme/", "achievements/",
+ABOUT = ("age/", "route/", "sounds/", "played/", "open/", "lang/", "lang-windows/",
+         "used/", "os/", "launches/", "downloads/", "theme/", "achievements/",
          "ach-score/")
 
 
@@ -189,12 +189,10 @@ def test_an_old_config_without_privacy_settings_is_off_too(app_dir):
 
 
 def test_a_settings_reset_never_switches_it_back_on(app_dir):
+    """Nor any other switch: a reset keeps how the app goes online."""
     Config(net_off=["usage_stats", "radio"]).save()
     reset.reset([reset.SETTINGS])
-    assert Config.load().net_off == ["usage_stats"]
-    Config(net_off=["radio"]).save()
-    reset.reset([reset.SETTINGS])
-    assert Config.load().net_off == []
+    assert Config.load().net_off == ["usage_stats", "radio"]
 
 
 @pytest.fixture
@@ -274,9 +272,11 @@ def test_update_now_fetches_its_own_copy_of_the_installer():
 def _no_pending():
     usage._pending.clear()
     usage._warned.clear()
+    usage._failed.clear()
     yield
     usage._pending.clear()
     usage._warned.clear()
+    usage._failed.clear()
 
 
 def test_the_daily_count_says_which_tabs_were_opened_then_forgets_them(sent):
@@ -370,6 +370,29 @@ def test_new_crash_and_freeze_reports_are_counted_once_never_sent(sent, app_dir)
     assert cfg.stats_problems_seen == 2002 and saved == [1]
     usage.maybe_send(cfg, app_dir=app_dir)   # nothing new: nothing sent
     assert len(sent) == 1
+
+
+def test_the_reports_folder_is_read_on_the_counts_thread(sent, app_dir, monkeypatch):
+    """maybe_send runs on the UI thread a minute after each saved report, so on a PC
+    that's already struggling: listing and reading the reports goes on the send's
+    thread, and the window only gathers what's in memory."""
+    import threading
+    monkeypatch.setattr(usage, "threading", threading)   # a real thread this time
+    _report(app_dir, "crash-a.txt", "Onion Board froze for 12 s\nVersion:  1.9.7\n", 2000)
+    readers, real, done = [], usage.problems, threading.Event()
+
+    def problems(*a, **k):
+        readers.append(threading.current_thread() is threading.main_thread())
+        return real(*a, **k)
+    monkeypatch.setattr(usage, "problems", problems)
+    cfg = Config(stats_sent=1e18, stats_problems_seen=1000.0)   # daily not due
+    queued = []
+    usage.maybe_send(cfg, lambda apply: (queued.append(apply), done.set()), app_dir=app_dir)
+    assert done.wait(5)
+    assert readers == [False]
+    assert [h["path"] for h in _hits(sent[0][0])] == ["freeze/1.9.7"]
+    queued[0]()   # on the UI thread
+    assert cfg.stats_problems_seen == 2000
 
 
 def _real_report(where_from: str) -> str:
@@ -466,6 +489,10 @@ def test_a_freeze_says_its_caller_what_it_waited_in_how_long_and_who_was_busy(tm
     _freeze(f, "12 s", 0, "", inner="\n(every thread was held up, this watch too)\n"
             "\n(a full garbage sweep over the whole app ran meanwhile: 11.8 s)\n")
     assert usage._report_event(f).endswith("/all-held/gc-sweep/lasted-10-30s/idle")
+    # ...with nobody on the CPU (hangwatch.NO_CPU_NOTE)
+    _freeze(f, "12 s", 0, "", inner="\n(every thread was held up, this watch too)\n"
+            "\n(the app used no CPU meanwhile)\n")
+    assert usage._report_event(f).endswith("/all-held/no-cpu/lasted-10-30s/idle")
     # an older report (no Lasted / CPU lines): only what it has
     _freeze(f, "", None, hog)
     assert usage._report_event(f) == ("freeze/1.9.28@soundboard/mic/voicesdk.py:80"
@@ -708,7 +735,9 @@ def test_downloads_say_the_site_and_how_many_never_the_link(sent):
     usage.maybe_send(cfg)
     paths = _paths(sent[0][0])
     assert "downloads/2-5" in paths
-    for k in ("dl-youtube", "dl-tiktok", "dl-search", "dl-link", "dl-add", "dl-play",
+    # the TikTok link went while it was off: never sent later
+    assert "used/dl-tiktok" not in paths and "used/dl-link" not in paths
+    for k in ("dl-youtube", "dl-search", "dl-add", "dl-play",
               "dl-failed-other", "dl-failed-youtube", "dl-failed-why-403",
               "dl-failed-why-other"):
         assert f"used/{k}" in paths
@@ -813,7 +842,7 @@ def test_the_daily_count_says_roughly_how_its_used(sent):
     paths = _paths(sent[0][0])
     # 24 plays already: not a new install, so it's aged from its folder
     assert [p for p in paths if p.startswith(("route/", "sounds/", "played/", "lang/"))] == [
-        "route/mic", "sounds/11-50", "played/0", "lang/de"]
+        "route/mic", "sounds/11-50", "played/0", f"lang/{i18n.current()}/picked"]
     assert {p for p in paths if p.startswith("used/")} == {"used/voice-changer", "used/hotkeys"}
     assert sum(p.startswith("age/") for p in paths) == 1
     body = sent[0][0].data.decode("utf-8")
@@ -844,7 +873,32 @@ def test_an_odd_language_or_route_isnt_sent_as_typed(sent):
     cfg = Config(route="somewhere-new", language="<script>")
     usage.maybe_send(cfg)
     paths = _paths(sent[0][0])
-    assert "lang/auto" in paths and not any(p.startswith("route/") for p in paths)
+    assert f"lang/{i18n.current()}/picked" in paths
+    assert not any(p.startswith("route/") for p in paths)
+    assert "<script>" not in sent[0][0].data.decode("utf-8")
+
+
+def test_the_daily_count_says_the_language_showing_and_windows_own(sent, monkeypatch):
+    monkeypatch.setattr(i18n, "windows_language", lambda: "de-AT")
+    i18n.in_language("de", lambda: usage.maybe_send(Config(language="de")))
+    paths = _paths(sent[0][0])
+    assert "lang/de/picked" in paths and "lang-windows/de" in paths
+    # none picked: English, as the board doesn't follow Windows by itself yet
+    assert usage.lang_tags(Config()) == ["lang/en/default", "lang-windows/de"]
+    monkeypatch.setattr(i18n, "FOLLOW_WINDOWS", True)
+    assert i18n.in_language("pt-BR", lambda: usage.lang_tags(Config()))[0] == (
+        "lang/pt-BR/windows")
+    # a Windows language the app doesn't come in, or a full locale: a shipped code only
+    monkeypatch.setattr(i18n, "windows_language", lambda: "en-NZ")
+    assert usage.lang_tags(Config())[1] == "lang-windows/en"
+    monkeypatch.setattr(i18n, "windows_language", lambda: "kl-GL")
+    assert usage.lang_tags(Config())[1] == "lang-windows/en"
+
+
+def test_the_language_isnt_sent_with_the_count_off(sent, monkeypatch):
+    monkeypatch.setenv("ONIONBOARD_NO_STATS", "1")
+    usage.maybe_send(Config(language="de"))
+    assert not sent
 
 
 def test_a_new_install_sends_its_first_steps_once_each(sent):
@@ -1093,6 +1147,8 @@ def test_every_name_in_a_used_call_is_in_features():
         assert f"voice-tab-{k}" in usage.FEATURES
     for k in usage.RECOVERY:
         assert f"recovery-{k}" in usage.FEATURES
+    for k in (*usage.MIC_FAILS, *usage.RECOVERY_FAILS):
+        assert f"recovery-failed-{k}" in usage.FEATURES
     for k in usage.MIC_FAILS:
         assert f"mic-effect-failed-{k}" in usage.FEATURES
         assert f"mic-effect-fix-failed-{k}" in usage.FEATURES
@@ -1151,10 +1207,10 @@ def test_views_hotkeys_leveler_and_sound_voices_count_every_day():
     the leveler off and sounds with a voice: names only, every day they're set."""
     ai = library.SoundMeta(id="a", name="A", file="a.wav",
                            fx={"voice": {"name": "Robot", "ai": {"id": "x"}}})
-    cfg = Config(pad_view="list", app_view="list", voice_view="list", hotkeys_share=False,
+    cfg = Config(pad_view="list", app_view="list", voice_view="advanced", hotkeys_share=False,
                  voice_hotkeys={"Robot": "F9"}, ptt_key="v", voice_level=False, sounds=[ai])
     got = set(usage.features_now(cfg))
-    assert {"view-list-sounds", "view-list-apps", "view-list-voice", "hotkeys-share-off",
+    assert {"view-list-sounds", "view-list-apps", "view-advanced-voice", "hotkeys-share-off",
             "voice-hotkeys", "auto-ptt", "voice-leveler-off", "sound-voice",
             "sound-ai-voice"} <= got
     assert got <= set(usage.FEATURES)
@@ -1163,14 +1219,14 @@ def test_views_hotkeys_leveler_and_sound_voices_count_every_day():
     assert "sound-voice" in got and "sound-ai-voice" not in got
     plain = set(usage.features_now(Config(sounds=[library.SoundMeta(id="c", name="C",
                                                                      file="c.wav")])))
-    assert not {k for k in plain if k.startswith(("view-list-", "sound-", "voice-", "auto-",
+    assert not {k for k in plain if k.startswith(("view-", "sound-", "voice-", "auto-",
                                                   "hotkeys-share"))}
 
 
 def test_bun_games_are_counted_by_a_fixed_name():
     from soundboard.ui.bun import bunpong
     assert set(bunpong.games()) <= set(usage.BUN_GAMES)
-    assert usage.game_tag("ttt") == "ttt" and usage.game_tag("chess") == "other"
+    assert usage.game_tag("whack") == "whack" and usage.game_tag("chess") == "other"
     assert all(f"egg-game-{g}" in usage.FEATURES for g in usage.BUN_GAMES)
 
 
@@ -1185,13 +1241,14 @@ def test_addon_installs_are_counted_by_a_fixed_name(monkeypatch):
     assert with_steps and with_steps <= set(usage.ADDONS)
     seen = []
     monkeypatch.setattr(usage, "used", seen.append)
-    for ok, mid, broken in ((True, "ai-voices", False), (False, "secret-addon", False),
-                            (True, "live-voice", True)):
-        monkeypatch.setattr(modules, "_install", lambda *a, ok=ok, **k: ok)
-        info = SimpleNamespace(id=mid, broken=broken)
-        assert modules.install(info, print) is ok
+    for why, mid, broken in (("", "ai-voices", False), ("pip", "secret-addon", False),
+                             ("", "live-voice", True)):
+        monkeypatch.setattr(modules, "_install", lambda *a, why=why, **k: why)
+        info = SimpleNamespace(id=mid, broken=broken, installed=not broken,
+                               path=Path("nowhere"))
+        assert modules.install(info, print) is (not why)
     assert seen == ["addon-installed-ai-voices", "addon-failed-other",
-                    "addon-installed-live-voice", "addon-repaired"]
+                    "addon-failed-other-pip", "addon-installed-live-voice", "addon-repaired"]
     assert set(seen) <= set(usage.FEATURES)
 
 
@@ -1296,6 +1353,20 @@ def test_packs_settings_pages_and_ytdlp_buttons_count_by_fixed_names():
     for job in (ytdl.update, ytdl.reset, ytdl.force_newest):
         assert connection.YTDLP_COUNTS[job.__name__] in usage.FEATURES
     assert {f"settings-page-{k}" for k in usage.SETTINGS_PAGES} <= set(usage.FEATURES)
+
+
+def test_pack_voice_server_and_edit_follow_counts_are_fixed_names():
+    """A pack's Add, a failed download, links asked for later, the Voice tab's view,
+    a voice server added (by the kinds Add a voice server offers) or its card, and Edit
+    sound following a pad: every name is in FEATURES, so none is dropped."""
+    from soundboard.speech import customvoices
+    kinds = {k for k, *_rest in customvoices.PRESETS}
+    assert kinds == set(usage.VOICE_SERVERS)
+    names = {*(f"pack-started-{k}" for k in usage.PACKS), "pack-failed",
+             "pack-links-try-later", "voice-view-simple", "voice-view-advanced",
+             "voice-server-card", *(f"voice-server-added-{k}" for k in kinds),
+             "edit-followed"}
+    assert names <= set(usage.FEATURES)
 
 
 def test_settings_pages_match_the_dialog():
@@ -1429,3 +1500,102 @@ def test_a_long_send_goes_in_parts_goatcounter_takes(sent):
     parts = [json.loads(req.data)["hits"] for req, _f in sent]
     assert [len(p) for p in parts] == [usage.MAX_HITS, usage.MAX_HITS, 5]
     assert [h for p in parts for h in p] == hits
+
+
+@pytest.mark.parametrize("kind", usage.MIC_TESTS)
+def test_the_setup_guides_mic_test_is_one_fixed_name(sent, kind):
+    """How the guide's mic test went: `used/mic-test-<kind>` and nothing about the mic,
+    once a day however often it's tried (the network is blocked: `sent` records it)."""
+    cfg = Config(mic_device="Headset Mic (Secret Brand)")
+    usage.used(f"mic-test-{kind}")
+    usage.used(f"mic-test-{kind}")
+    usage.maybe_send(cfg)
+    paths = _paths(sent[0][0])
+    assert paths.count(f"used/mic-test-{kind}") == 1
+    assert "Secret" not in sent[0][0].data.decode("utf-8")
+    cfg.stats_sent -= usage.EVERY_S
+    usage.maybe_send(cfg)   # the next day: not again unless it happened again
+    assert f"used/mic-test-{kind}" not in _paths(sent[1][0])
+
+
+@pytest.mark.parametrize("why", ["switched off", "source", "dev pc"])
+def test_the_mic_test_count_obeys_the_switch(sent, monkeypatch, why):
+    if why == "switched off":
+        net.configure_features(["usage_stats"])
+    elif why == "source":
+        monkeypatch.delattr(sys, "frozen")
+    else:
+        monkeypatch.setenv("ONIONBOARD_NO_STATS", "1")
+    cfg = Config()
+    usage.used("mic-test-blocked")
+    usage.maybe_send(cfg)
+    assert usage.at_quit(cfg) is None
+    assert sent == [] and cfg.stats_used == []
+
+
+# -- failed(): what a vague failure count can add ----------------------------------------
+
+def test_a_vague_failure_says_its_type_place_and_number_never_its_words():
+    """dl-failed-why-other told nothing: failed() adds the error's type, our own line and
+    the number it carried, never the message (a title, a path, a link)."""
+    try:
+        exec(compile("def f():\n    raise OSError(22, 'D:/private/secret.mp3')\nf()",
+                     "D:\\private\\soundboard\\online\\ytfetch.py", "exec"), {})
+    except OSError as e:
+        usage.failed("dl-other", *usage.error_detail(e))
+        usage.failed("dl-other", *usage.error_detail(e))   # the same again: once
+    assert usage._pending == [f"failed/{__version__}/dl-other/"
+                              "OSError@soundboard/online/ytfetch.py:2/errno-22"]
+    assert "secret" not in usage._pending[0] and "private" not in usage._pending[0]
+
+
+def test_error_detail_reads_the_numbers_an_error_carries():
+    import urllib.error
+    err = urllib.error.HTTPError("https://example.com/x", 410, "Gone", {}, None)
+    assert usage.error_detail(err) == ["HTTPError", "http-410"]
+    win = OSError(0, "x")
+    win.winerror = 10013   # (what Windows sets)
+    assert usage.error_detail(win)[1:] == ["err-10013"]
+    from soundboard.online.ytsites import FetchError
+    fetch = FetchError("The site refused it.")
+    fetch.kind, fetch.raw = "ExtractorError", "ERROR: [youtube] x: HTTP Error 403: Forbidden"
+    assert usage.error_detail(fetch) == ["ExtractorError", "http-403"]
+    assert usage.error_detail(RuntimeError("[WinError 1450] odd")) == ["RuntimeError",
+                                                                      "err-1450"]
+    assert usage.error_detail(None) == []
+
+
+@pytest.mark.parametrize("text, word", [
+    ("Read timed out. (read timeout=20)", "read"),
+    ("<urlopen error _ssl.c:983: The handshake operation timed out>", "handshake"),
+    ("Connection to www.youtube.com timed out. (connect timeout=20)", "connect"),
+    ("The connection timed out. Check your internet and try again.", "connect"),
+    ("timed out", "other")])
+def test_timeout_kind_says_which_wait_ran_out(text, word):
+    assert usage.timeout_kind(Exception(text)) == word
+
+
+def test_a_search_timeout_says_if_it_was_our_own_helper():
+    from soundboard.online.ytsites import FetchError
+    e = FetchError("The site took too long to answer. Try again.")
+    e.kind = "helper-timeout"
+    assert usage.failure_detail("timeout", e) == ["helper"]
+    assert usage.failure_detail("private", e) == []   # its word says it already
+
+
+def test_failed_sends_only_known_counts_and_safe_parts():
+    usage.failed("not-a-count", "x")
+    usage.failed("addon-other", "")   # nothing known: nothing sent
+    usage.failed("addon-other", "live-voice", "has space", "https://example.com",
+                 "D:/private/me", "KeyError@C:/Python/Lib/json.py:3", "http-500")
+    assert usage._pending == [f"failed/{__version__}/addon-other/live-voice/http-500"]
+    assert set(usage.FAILED) >= {"dl-other", "search-other", "search-timeout",
+                                 "ffmpeg-broken", "ffmpeg-get", "mic-code-1", "mic-code",
+                                 "addon-other"}
+
+
+def test_a_broken_ffmpeg_is_counted_with_why(sent):
+    cfg = Config()
+    usage.ffmpeg_state(cfg, "broken", "err-193")
+    assert usage._pending == [f"failed/{__version__}/ffmpeg-broken/err-193"]
+    assert "ffmpeg-broken" in usage._used and cfg.stats_ffmpeg_failed

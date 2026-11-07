@@ -12,11 +12,11 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout
 
 from soundboard.core import applog
-from soundboard.addons import modules as mods
+from soundboard.addons import addonmarks, modules as mods
 from soundboard.core import langnames
 from soundboard.online import net, netlog
 from soundboard.speech import live, translation, winvoices
@@ -125,6 +125,8 @@ class SpeechInstalls(QObject):
         mv.addLayout(mrow)
         mv.addStretch(1)
         sv.addLayout(mv, 1)
+        self._sv, self._mrow = sv, mrow
+        self.missing.installEventFilter(self)   # narrow: Pilot Bun steps aside (_fit_missing)
         # install / update progress: outside `missing`, which is hidden for an update
         self.lbl_install = hint_label("")
         self.lbl_install.hide()
@@ -133,11 +135,27 @@ class SpeechInstalls(QObject):
         self.b_update.setToolTip(_("Runs its install again: picks up what a newer Onion Board "
                                    "needs (translation, for one)."))
         self.b_update.clicked.connect(self._install)
-        self.b_remove = QPushButton(_("Remove languages"))
+        self.b_remove = QPushButton(_("Remove speech recognition"))
         self.b_remove.setToolTip(_("Deletes speech recognition, its speech models and every "
                                    "downloaded language from this PC. Get them again any "
                                    "time."))
         self.b_remove.clicked.connect(self._remove)
+
+    def eventFilter(self, obj, e):   # noqa: N802 - Qt
+        # (a new button text asks its box for a layout: the same check then)
+        if obj is self.missing and e.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            self._fit_missing()
+        return False
+
+    def _fit_missing(self):
+        """Too narrow for Pilot Bun and the whole install button side by side (a 640 px
+        window cut it to "Install speech recog"): he steps aside, the button keeps its
+        words."""
+        sv = self._sv
+        m = sv.contentsMargins()
+        need = (m.left() + self.bun_pilot.width() + sv.spacing()
+                + self._mrow.sizeHint().width() + m.right())
+        self.bun_pilot.setVisible(self.missing.width() >= need)
 
     def tr_buttons(self) -> tuple[QPushButton, ...]:
         """The buttons under "Speak in", in their row's order."""
@@ -284,7 +302,8 @@ class SpeechInstalls(QObject):
                 applog.report(where="translation download")
                 busy.emit(self._dl_done, errors.plain(e))
 
-        threading.Thread(target=work, name="translation-download", daemon=True).start()
+        threading.Thread(target=addonmarks.marked(addonmarks.TRANSLATION + m.id, work),
+                         name="translation-download", daemon=True).start()
 
     def _cancel_download(self):
         self._dl_cancel = True
@@ -315,7 +334,7 @@ class SpeechInstalls(QObject):
         elif err and m is not None:
             busy.toast(p, html.escape(_(
                 "⚠ {language}: {error}. Check your internet connection and press "
-                "Download again.", language=langnames.of(m), error=errors.plain(err))
+                "Download again.", language=langnames.of(m), error=errors.plain(err).rstrip("."))
                 .removeprefix("⚠ ")), "error")
         p.downloaded.emit()
 
@@ -347,10 +366,13 @@ class SpeechInstalls(QObject):
 
     def _remove(self):
         p = self.p
-        if p.module is None or p.ctl.live or self._installing or self._dl_busy is not None:
+        if p.module is None or self._installing or self._dl_busy is not None:
+            return
+        if p.ctl.live:   # (in use: the click did nothing and said nothing)
+            busy.toast(p, _("Turn off Speak another language first."), "warn")
             return
         if QMessageBox.question(
-                p, _("Remove languages"),
+                p, _("Remove speech recognition"),
                 _("Delete speech recognition and every downloaded language from this PC? "
                   "You can get them again any time.")) != QMessageBox.StandardButton.Yes:
             return
@@ -368,20 +390,18 @@ class SpeechInstalls(QObject):
             self._refresh_module()
             p.downloaded.emit()
             if gone:
-                busy.toast(p, _("Languages are removed."), "ok")
+                busy.toast(p, _("Speech recognition is removed."), "ok")
             else:
                 busy.toast(p, _("Couldn't delete all of it (a file is in use). Restart "
                                 "Onion Board and try again."), "warn")
         busy.run_busy(self.b_remove, _("Removing…"), go, said)
 
     def show_remove(self):
-        """Remove languages, while there's anything of it on this PC: speech recognition,
-        its speech models or a downloaded language (one can be there without the others)."""
-        p = self.p
-        m = p.module
-        self.b_remove.setVisible(
-            (m is not None and m.installed) or any(lang.installed for lang in p.langs)
-            or bool(live.speech_model_dirs()))
+        """Remove speech recognition, only while it's installed: its button is the
+        Install button's undo. Languages or speech models left without it (an app
+        reinstall, a crashed install) wait to be used again by the next install."""
+        m = self.p.module
+        self.b_remove.setVisible(m is not None and m.installed)
 
     # ---- speech recognition (the live-voice add-on)
     def _net_changed(self):
@@ -444,7 +464,8 @@ class SpeechInstalls(QObject):
                     applog.report(where="module install")
                 busy.emit(self._install_done, False, errors.plain(e))
 
-        threading.Thread(target=work, name="module-install", daemon=True).start()
+        threading.Thread(target=addonmarks.marked(addonmarks.LIVE_VOICE, work),
+                         name="module-install", daemon=True).start()
 
     def _on_install_done(self, ok: bool, err: str = ""):
         p = self.p

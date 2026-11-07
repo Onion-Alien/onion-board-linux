@@ -55,6 +55,37 @@ def test_original_peaks_read_the_cache_without_effects(app_dir):
     assert peaks[:9].max() < 0.01 and peaks[11:].min() > 0.9   # quiet, then loud
 
 
+def test_edit_reads_the_waveform_off_the_ui_thread(qapp, monkeypatch):
+    import threading
+    from soundboard.ui.sounds import dialogs
+    read_on, gate = [], threading.Event()
+
+    def slow_peaks(m):
+        read_on.append(threading.current_thread() is threading.main_thread())
+        gate.wait(5)   # a paged-out cache: the dialog must be up before this answers
+        return np.full(40, 0.5, np.float32), 3.0
+    monkeypatch.setattr(dialogs, "original_length", lambda m: 3.0)
+    monkeypatch.setattr(dialogs, "original_peaks", slow_peaks)
+    p = dialogs.EffectsPanel({}, SoundMeta(id="s1", name="Horn", file=""))
+    assert p.trim.length == 3.0 and len(p.trim.wave.peaks) == 0
+    gate.set()
+    deadline = time.monotonic() + 5
+    while not len(p.trim.wave.peaks) and time.monotonic() < deadline:
+        qapp.processEvents()
+    assert read_on == [False] and len(p.trim.wave.peaks) == 40
+
+
+def test_a_late_waveform_skips_the_next_sound_in_a_reused_edit(qapp, monkeypatch):
+    from soundboard.ui.sounds import dialogs
+    monkeypatch.setattr(dialogs, "original_length", lambda m: 3.0)
+    monkeypatch.setattr(dialogs, "original_peaks", lambda m: (np.zeros(0), 3.0))
+    p = dialogs.EffectsPanel({}, SoundMeta(id="s1", name="Horn", file=""))
+    old = p._trim_gen
+    p.set_sound(SoundMeta(id="s2", name="Bell", file=""))
+    p._on_peaks(old, np.full(40, 0.5, np.float32))    # the first sound's, arriving late
+    assert len(p.trim.wave.peaks) == 0
+
+
 def test_trim_panel_values(qapp):
     from soundboard.ui.sounds.trim import TrimPanel
     p = TrimPanel(np.zeros(10, np.float32), 10.0)
@@ -66,6 +97,24 @@ def test_trim_panel_values(qapp):
     p.box_start.setValue(9.99)
     s, e = p.values()
     assert s < 10.0 and e == 0.0                     # never an empty sound
+
+
+def test_trim_boxes_say_minutes_and_seconds(qapp):
+    """Start / End read like the ruler (2:14.70, not 134.70 s); typed either way."""
+    from PySide6.QtGui import QValidator
+    from soundboard.ui.sounds.trim import TrimPanel
+    p = TrimPanel(np.zeros(10, np.float32), 134.7)
+    assert p.box_end.text() == "2:14.70" and p.box_start.text() == "0:00.00"
+    for typed, want in (("1:05.5", 65.5), ("90", 90.0), ("0:07,25", 7.25)):
+        p.box_start.lineEdit().setText(typed)
+        p.box_start.interpretText()
+        assert p.values()[0] == want
+    assert p.box_start.text() == "0:07.25"
+    ok = QValidator.State.Acceptable
+    assert p.box_end.validate("2:", 2)[0] == QValidator.State.Intermediate   # still typing
+    assert p.box_end.validate("1:75", 4)[0] != ok      # no 75th second
+    assert p.box_end.validate("3:00", 4)[0] != ok      # past the end of the sound
+    assert p.box_end.validate("abc", 3)[0] == QValidator.State.Invalid
 
 
 # --------------------------------------------------------------------------- updates

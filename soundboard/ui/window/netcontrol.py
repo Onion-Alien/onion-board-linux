@@ -7,14 +7,19 @@ UI thread."""
 from __future__ import annotations
 
 import html
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from PySide6.QtCore import QPoint
+from PySide6.QtWidgets import QMenu
+
 from soundboard.online import net, tor
+from soundboard.sounds import packs
 from soundboard.control import remote
 from soundboard.i18n import _
 from soundboard.ui.kit import busy
 from soundboard.ui.settings import lite
-from soundboard.ui.window import sidebar
+from soundboard.ui.window import onaircard
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.radio.radiopanel import RadioTab
 from soundboard.ui.window.tabcontrol import TAB_INDEX
@@ -22,6 +27,13 @@ from soundboard.ui.kit.widgets import fit_placeholder
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
+
+
+VOICE_TAB = "voice:"   # a card line's page that's a Voice tab ("voice:clean"), not Settings
+# the Voice tabs a click on their card line switches off and on, and the voices that are
+# (VoiceSwitch's keys; Clean mic isn't a voice): Languages is the computer voice and the
+# translating both. Add-ons isn't one: its line opens its tab
+VOICE_SWITCHES = {"clean": (), "fx": ("fx",), "ai": ("ai",), "speak": ("speak", "lang")}
 
 
 class NetControl(Controller):
@@ -47,7 +59,7 @@ class NetControl(Controller):
         (needs_online) out of the tab bar and + More tabs; back when it's off."""
         mw = self.mw
         self._net_follow()
-        for key in ("radio", "triggers"):
+        for key in ("radio", "triggers", "store"):
             i = TAB_INDEX[key]
             shown = mw.tabctl.tab_shown(key)
             if not shown and mw.tabs.currentIndex() == i:
@@ -55,12 +67,22 @@ class NetControl(Controller):
             mw.tabs.setTabVisible(i, shown)
         mw.tabctl._update_more_tabs()
 
+    def _follow_packs(self):
+        """The Library menu opening: in Offline mode, Free sound packs only with a pack
+        already here to add (every other one is a download)."""
+        self.mw._packs_act.setVisible(
+            not net.offline() or any(p.downloaded() for p in packs.built_in()))
+
     def _search_follow_switch(self):
         """Finding sounds online switched off: no Search button, and the search box
         only filters your own sounds (and says so)."""
         mw = self.mw
         online = mw.ytresults.available()
         mw.btn_yt.setVisible(online)
+        mw._add_link.setVisible(online)   # (a link is only ever downloaded)
+        mw.btn_add.setToolTip(_("Add sounds: files, a folder, a recording or a link "
+                                "(or drag files onto the window)") if online
+                              else _("Add sounds"))
         if online:
             fit_placeholder(mw.search, _("Search sounds or paste a link"),
                             _("Search sounds"), _("Search"))
@@ -108,25 +130,94 @@ class NetControl(Controller):
         if playing:
             mw.toast(html.escape(_("Radio was switched off, so the station stopped.")))
 
-    def card_lines(self) -> list[sidebar.Line]:
+    def card_lines(self) -> list[onaircard.Line]:
         """What the On Air card says under its status (OutputBlock.set_lines): how the
-        app goes online, a remote control listening, and lite mode."""
-        return [line for line in (self._network_line(), self._remote_line(),
-                                  self._lite_line()) if line]
+        app goes online, a remote control listening, lite mode, and the Voice tabs that
+        are on."""
+        connection = (replace(line, group="connection")
+                      for line in (self._network_line(), self._remote_line()) if line)
+        return [*self._voice_lines(), *connection,
+                *(line for line in (self._lite_line(),) if line)]
+
+    def _voice_lines(self) -> list[onaircard.Line]:
+        """A line for each Voice tab that's on (Clean mic, the voice changer, an AI voice,
+        another language): they change your mic on every tab, so the card says so
+        wherever you are, in green. One switched off from here (or paused on the Voice
+        tab) stays, in red, to switch back on with a click, until the app closes."""
+        voice = getattr(self.mw, "voice", None)
+        live = getattr(voice, "live_tabs", None)
+        if voice is None or live is None:   # (the Voice tab switched off in Settings)
+            return []
+        from soundboard.ui.voice.voicecards import CARD_ICONS, TAB_KEYS, TAB_NAMES
+        on = {key for key, _icon, _name in live()}
+        paused = set(voice.card_paused_keys())   # (Stop all's: no line)
+        lines = []
+        for key in TAB_KEYS:
+            name = TAB_NAMES[key]()
+            if key in on:
+                tip = (_("Click to turn it off. Right-click to open it.")
+                       if key in VOICE_SWITCHES else _("Click to change it."))
+                tone = "ok"
+            elif (voice.clean_paused() if key == "clean"
+                  else paused & set(VOICE_SWITCHES.get(key, ()))):
+                tip, tone = _("Off. Click to turn it back on. Right-click to open it."), "error"
+            else:
+                continue
+            lines.append(onaircard.Line(CARD_ICONS[key], name, tone, "\n".join((name, tip)),
+                                        VOICE_TAB + key, "voice"))
+        return lines
+
+    def toggle_voice(self, key: str):
+        """A Voice tab's line clicked: on, it goes off (it stays, in red); off, it comes
+        back as it was: as its bar's pause on the Voice tab (VoiceSwitch.toggle_one), its
+        bar kept, dimmed."""
+        voice = self.mw.voice
+        if key == "clean":
+            voice.toggle_one("clean")
+        else:
+            keys = VOICE_SWITCHES[key]
+            on = [k for k in keys if k in voice.on_keys()]
+            for k in on or [k for k in keys if k in voice.paused_keys()]:
+                voice.toggle_one(k)
+        self._net_follow()
+
+    def remove_voice(self, key: str):
+        """A Voice tab's line's Remove: off, and its line goes (as the Voice tab's close
+        button: the Voices switch won't bring it back either), paused or not."""
+        for k in VOICE_SWITCHES[key] or (key,):   # (Clean mic: its own)
+            self.mw.voice.forget_one(k)
+        self._net_follow()
+
+    def line_menu(self, page: str, pos: QPoint):
+        """A Voice tab's line right-clicked: its menu (voice_menu), where it was clicked."""
+        menu = self.voice_menu(page)
+        if menu is not None:
+            menu.exec(pos)
+
+    def voice_menu(self, page: str) -> QMenu | None:
+        """A Voice tab's line's menu: Open it there, or Remove it from the card (None for
+        the other lines)."""
+        key = page[len(VOICE_TAB):] if page.startswith(VOICE_TAB) else ""
+        if key not in VOICE_SWITCHES:
+            return None
+        menu = QMenu(self.mw)
+        menu.addAction(_("Open"), lambda: self.open_page(page))
+        menu.addAction(_("Remove"), lambda: self.remove_voice(key))
+        return menu
 
     @staticmethod
-    def _lite_line() -> sidebar.Line | None:
-        """Lite mode on (Settings > Appearance), else None."""
+    def _lite_line() -> onaircard.Line | None:
+        """Lite mode on (Settings > General), else None."""
         if not lite.on():
             return None
-        return sidebar.Line("leaf", _("Lite mode"), "",
+        return onaircard.Line("leaf", _("Lite mode"), "",
                             _("Lite mode is on: no animations, plain themes and less CPU. "
-                              "Click to change it."), "appearance")
+                              "Click to change it."), "general")
 
-    def _network_line(self) -> sidebar.Line | None:
+    def _network_line(self) -> onaircard.Line | None:
         """Offline mode, a proxy or Tor (and how far Tor got), or None when direct."""
         if net.offline():
-            return sidebar.Line("offline", _("Offline"), "",
+            return onaircard.Line("offline", _("Offline"), "",
                                 _("Offline mode is on: nothing goes online, and what needs "
                                   "the internet is hidden. Click to change it."), "privacy")
         mode = net.mode()
@@ -135,38 +226,38 @@ class NetControl(Controller):
             t = tor.manager()
             tip = "\n".join((t.status_text(), click))
             if t.state == tor.READY:
-                return sidebar.Line("tor", _("Through Tor"), "ok", tip, "privacy")
+                return onaircard.Line("tor", _("Through Tor"), "ok", tip, "privacy")
             if t.state == tor.STARTING:
-                return sidebar.Line("tor", _("Tor {percent}%", percent=t.progress), "", tip,
+                return onaircard.Line("tor", _("Tor {percent}%", percent=t.progress), "", tip,
                                     "privacy")
             if t.state == tor.FAILED:
-                return sidebar.Line("tor", _("Tor failed"), "warn", tip, "privacy")
-            return sidebar.Line("tor", _("Tor"), "", tip, "privacy")
+                return onaircard.Line("tor", _("Tor failed"), "warn", tip, "privacy")
+            return onaircard.Line("tor", _("Tor"), "", tip, "privacy")
         if mode == net.PROXY:
             p = net.proxy()
             if p is None:
-                return sidebar.Line("shield", _("Proxy not working"), "warn",
+                return onaircard.Line("shield", _("Proxy not working"), "warn",
                                     "\n".join((net.describe(), click)), "privacy")
-            return sidebar.Line("shield", _("Through proxy"), "ok",
+            return onaircard.Line("shield", _("Through proxy"), "ok",
                                 "\n".join((_("Everything goes through your proxy "
                                              "({address}).", address=p.where), click)),
                                 "privacy")
         return None
 
-    def _remote_line(self) -> sidebar.Line | None:
+    def _remote_line(self) -> onaircard.Line | None:
         """A phone remote (a remote add-on such as Onion Pocket) listening on the home
         network, or else the control API listening on this PC; None when neither."""
         servers = remote.listening()
         click = _("Click to change it.")
         phone = [s for s in servers if s.lan]
         if phone:
-            return sidebar.Line("phone", _("Phone remote on"), "ok",
+            return onaircard.Line("phone", _("Phone remote on"), "ok",
                                 "\n".join((_("Phones on your home network can control the "
                                              "board ({address}).",
                                              address=f"{phone[0].host}:{phone[0].port}"),
                                             click)), "remote")
         if servers:
-            return sidebar.Line("phone", _("Remote control on"), "",
+            return onaircard.Line("phone", _("Remote control on"), "",
                                 "\n".join((_("Stream Deck buttons and scripts on this PC "
                                              "can control the board (port {port}).",
                                              port=servers[0].port), click)), "remote")
@@ -175,6 +266,25 @@ class NetControl(Controller):
     def _remote_watch(self):
         mw = self.mw
         mw.remote_changed.emit()   # (maybe from the thread that stopped it)
+
+    def open_line(self, page: str):
+        """A card line clicked: a Voice tab's line switches it off or back on (toggle_voice);
+        the rest open their page."""
+        key = page[len(VOICE_TAB):] if page.startswith(VOICE_TAB) else ""
+        if key in VOICE_SWITCHES:
+            self.toggle_voice(key)
+        else:
+            self.open_page(page)
+
+    def open_page(self, page: str):
+        """A card line's Settings page, or its tab on the Voice tab."""
+        mw = self.mw
+        if not page.startswith(VOICE_TAB):
+            mw.setctl.open_settings(page)
+            return
+        if mw.tabctl.tab_on("voice"):
+            mw.tabs.setCurrentWidget(mw.voice)
+            mw.voice._open_card(page[len(VOICE_TAB):])
 
     def _net_follow(self):
         mw = self.mw

@@ -9,7 +9,7 @@ from __future__ import annotations
 import html
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -29,6 +29,7 @@ from soundboard.i18n import _, ngettext
 from soundboard.sounds.library import SoundMeta
 from soundboard.ui.kit.hotkeypick import pretty_key
 from soundboard.ui.kit import icons
+from soundboard.ui.kit.plaintext import plain_tip   # (names from backups and packs)
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.sounds.padbatch import fill_colour_menu
 from soundboard.ui.kit.panel import Flow
@@ -47,6 +48,20 @@ class SnugTabBar(QTabBar):
     def minimumSizeHint(self) -> QSize:
         m = super().minimumSizeHint()
         return QSize(min(m.width(), self.sizeHint().width()), m.height())
+
+    def childEvent(self, e):
+        # A dragged tab is drawn twice: by the bar where it's being dragged to, and by
+        # a picture of it Qt floats on top (a plain QWidget child). Our tabs have no
+        # background, so the picture didn't hide the bar's copy: the name showed doubled.
+        super().childEvent(e)
+        w = e.child()
+        if e.type() == QEvent.Type.ChildAdded and type(w) is QWidget:
+            w.installEventFilter(self)
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Type.Paint and obj.parent() is self:
+            return True   # the floating picture: the bar's own copy is enough
+        return super().eventFilter(obj, e)
 
 
 class CategoryControl(Controller):
@@ -159,7 +174,7 @@ class CategoryControl(Controller):
         add.setProperty("add", True)
         add.setCursor(Qt.CursorShape.PointingHandCursor)
         # the name is typed where the new chip will show
-        box = self.sub_name_box = InlineNameBox(add, _("New subcategory"), width=150)
+        box = self.sub_name_box = InlineNameBox(add, _("New subcategory"), width=None)
         box.named.connect(lambda text: self.new_subcategory(cat, name=text))
         flow.addWidget(box)
         flow.addWidget(add)
@@ -250,9 +265,11 @@ class CategoryControl(Controller):
         n = sum(tag in m.tags for m in mw.cfg.sounds)
         if n and QMessageBox.question(
                 mw, _("Delete subcategory"),
-                ngettext("Delete the “{name}” subcategory? Its {n} sound stay in {cat}.",
-                         "Delete the “{name}” subcategory? Its {n} sounds stay in {cat}.",
-                         n, name=sub, cat=cat)) != QMessageBox.StandardButton.Yes:
+                plain_tip(ngettext("Delete the “{name}” subcategory? Its {n} sound stay in "
+                                   "{cat}.",
+                                   "Delete the “{name}” subcategory? Its {n} sounds stay in "
+                                   "{cat}.", n, name=sub, cat=cat))
+                ) != QMessageBox.StandardButton.Yes:
             return
         subs.remove(sub)
         if not subs:
@@ -533,11 +550,11 @@ class CategoryControl(Controller):
         n = sum(name in m.tags for m in mw.cfg.sounds)
         if n and QMessageBox.question(
                 mw, _("Delete category"),
-                ngettext("Delete the “{name}” category? Its {n} sound stay in All (and any other "
-                         "categories they're in).",
-                         "Delete the “{name}” category? Its {n} sounds stay in All (and any "
-                         "other categories they're in).",
-                         n, name=name)) != QMessageBox.StandardButton.Yes:
+                plain_tip(ngettext("Delete the “{name}” category? Its {n} sound stay in All "
+                                   "(and any other categories they're in).",
+                                   "Delete the “{name}” category? Its {n} sounds stay in All "
+                                   "(and any other categories they're in).", n, name=name))
+                ) != QMessageBox.StandardButton.Yes:
             return
         cfg = mw.cfg
         was = {   # for Undo: everything below takes from it
@@ -605,10 +622,26 @@ class CategoryControl(Controller):
         mw.toast(_("“{name}” is back.", name=html.escape(name)), "ok",
                  key="category-deleted")
 
+    def _all_menu(self, pos):
+        """The All tab's right-click menu: only the red way to delete every sound."""
+        mw = self.mw
+        if not mw.cfg.sounds:
+            return
+        menu = QMenu(mw)
+        menu.setObjectName("dangermenu")
+        a_del = menu.addAction(icons.icon("trash", "danger_text"), _("Delete all sounds"))
+        act = menu.exec(self.cat_tabs.mapToGlobal(pos))
+        menu.deleteLater()
+        if act is not None and act == a_del:
+            mw.rmctl.ask_remove_all()
+
     def _category_menu(self, pos):
         mw = self.mw
         i = self.cat_tabs.tabAt(pos)
-        if i < 1:
+        if i == 0:
+            self._all_menu(pos)
+            return
+        if i < 0:
             return
         name = self.cat_tabs.tabData(i)
         menu = QMenu(mw)
@@ -620,9 +653,12 @@ class CategoryControl(Controller):
         fill_colour_menu(cm, mw.cfg.category_colors.get(name, ""),
                          lambda col: self.set_category_color(name, col), none=True)
         adv = menu.addMenu(icons.icon("sliders"), _("Advanced"))
-        a_hide = adv.addAction(_("Hide its sounds from All"))
+        hidden = name in mw.cfg.hidden_from_all
+        # an icon takes the tick's place, so the ticked one shows a tick icon instead
+        a_hide = adv.addAction(icons.icon("check" if hidden else "eye", checked_color="accent"),
+                               _("Hide its sounds from All"))
         a_hide.setCheckable(True)
-        a_hide.setChecked(name in mw.cfg.hidden_from_all)
+        a_hide.setChecked(hidden)
         hk = mw.cfg.category_hotkeys.get(name, "")
         a_hk = adv.addAction(icons.icon("keyboard"),
                              _("Random-sound hotkey: {hk} (change…)", hk=pretty_key(hk)) if hk

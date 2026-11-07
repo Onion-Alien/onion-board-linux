@@ -11,6 +11,13 @@ def _write(path, raw):
     path.write_text(json.dumps(raw), encoding="utf-8")
 
 
+def test_a_settings_file_from_when_keep_on_top_was_on_still_loads(app_dir):
+    _write(library.CONFIG_PATH, {"always_on_top": True, "theme": "Ocean"})
+    cfg = Config.load()
+    assert cfg.theme == "Ocean" and not cfg.load_note
+    assert not hasattr(cfg, "always_on_top")
+
+
 def test_wrong_typed_values_fall_back_to_defaults(app_dir):
     _write(library.CONFIG_PATH, {"tab": "1", "theme": ["x"], "sound_vol": 1, "tray": "yes",
                                  "sounds": [{"id": "a", "name": "A", "file": "a.wav",
@@ -184,6 +191,11 @@ def test_another_programs_soundboard_folder_is_left_alone(tmp_path, monkeypatch)
     _write(old / "config.json", {"boards": [{"name": "Other app"}], "volume": 0.4})
     library.migrate_from_soundboard()
     assert (old / "config.json").exists() and not new.exists()
+    for theirs in ({"version": "1.4.2"}, {"sounds": {"a": 1}}, {"version": 2},
+                   {"version": 1, "sounds": [{"path": "x.mp3"}]}):
+        _write(old / "config.json", theirs)
+        library.migrate_from_soundboard()
+        assert (old / "config.json").exists() and not new.exists(), theirs
     # one of ours (a config with sounds / a version, or a sounds folder) still moves
     _write(old / "config.json", {"version": 1, "sounds": []})
     library.migrate_from_soundboard()

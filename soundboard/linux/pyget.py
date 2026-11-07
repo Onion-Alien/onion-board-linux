@@ -7,6 +7,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from soundboard.addons import modules as _addon_modules  # noqa: F401 - first: linux.modules patches it
 from soundboard.linux import modules as linux_modules
 
 __all__ = ["for_module"]

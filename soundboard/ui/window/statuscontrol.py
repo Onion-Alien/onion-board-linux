@@ -21,6 +21,7 @@ from soundboard.audio import engine as eng
 from soundboard.i18n import _, ngettext
 from soundboard.ui.kit import busy, icons, reveal
 from soundboard.ui.window import sidebar
+from soundboard.ui.window.alertcontrol import clean_mic_note
 from soundboard.ui.window.controller import Controller
 
 if TYPE_CHECKING:
@@ -44,22 +45,17 @@ class StatusControl(Controller):
         main = mw.routectl._main_name() or ""
         self.virtual_mic = eng.virtual_mic_for(main)
         if c.route == "off":
-            mw.setup_hint.setText(_("Sending to others is off: your sounds play in your "
-                                      "headphones and on a device set to Clean, for streaming "
-                                      "(Also play on) only."))
+            hint = ""   # (the card's words say it)
         elif c.route == "device" and c.main_device and c.main_device == c.mon_device:
-            mw.setup_hint.setText(_("<span style='color:{status}'>That's your headphones too, "
-                                      "so nothing is sent (you'd hear everything twice). Pick "
-                                      "another device, or pick <b>Nobody</b>: your sounds "
-                                      "already play in your headphones, where OBS's Desktop "
-                                      "Audio picks them up.</span>", status=theme.status('warn')))
+            hint = _("<span style='color:{status}'>That's your headphones too, "
+                     "so nothing is sent (you'd hear everything twice). Pick "
+                     "another device, or pick <b>Nobody</b>: your sounds "
+                     "already play in your headphones, where OBS's Desktop "
+                     "Audio picks them up.</span>", status=theme.status('warn'))
         elif c.route == "mic":
-            mw.setup_hint.setText(_("Your sounds go straight into <b>My mic</b>, so Discord "
-                                      "and games hear them through the mic they already use."))
+            hint = ""   # the status box says it, with its button when one's needed
         elif self.virtual_mic:
-            hint = (_("A virtual cable is a pipe: audio goes in at <b>{main}</b> and comes out "
-                      "at <b>{virtual_mic}</b>, which Discord / the game uses as your mic.",
-                      main=main, virtual_mic=self.virtual_mic))
+            hint = ""   # (the step above says which to pick; only trouble is added)
             if mw.micctl.cable_bad:
                 rates = [f"{x.rate / 1000:g} kHz" for x in mw.micctl.cable_bad]
                 if len(rates) > 1:
@@ -69,32 +65,30 @@ class StatusControl(Controller):
                           "{rates}, so it converts your sound on the way through. Fix it for "
                           "the cleanest sound.</span>", colour=theme.status('warn'),
                           rates=rates[0])
-            mw.setup_hint.setText(hint)
-        elif main and c.route == "device":
-            mw.setup_hint.setText(_("Whatever listens to <b>{main}</b> gets your sounds (and "
-                                      "your voice, if you send it): OBS, Voicemeeter, a mixer or "
-                                      "a capture card.", main=html.escape(main)))
+        elif main and (c.route == "device" or eng.is_virtual(main)):
+            # (a virtual device with no mic end, e.g. Voicemeeter's inputs: a mixer. The
+            # step above it says who gets them)
+            hint = ""
         elif main:
-            mw.setup_hint.setText(_("<span style='color:{status}'>That's a normal "
-                                      "speaker/headphone device, so only you will hear the "
-                                      "sounds. Set <b>Send my sounds to</b> back to <b>My "
-                                      "mic</b>, unless that's on purpose.</span>",
-                                      status=theme.status('warn')))
+            hint = _("<span style='color:{status}'>That's a normal "
+                     "speaker/headphone device, so only you will hear the "
+                     "sounds. Pick <b>Driver</b> above, unless that's on "
+                     "purpose.</span>",
+                     status=theme.status('warn'))
         elif c.route == "cable":
             # the cable is picked, just not installed yet: the line above it and Your
             # virtual mic already say so ("Nothing picked" was wrong, and said it twice)
-            mw.setup_hint.setText("")
+            hint = ""
         else:
-            mw.setup_hint.setText(_("<span style='color:{status}'>Nothing picked: only you "
-                                      "will hear sounds.</span>", status=theme.status('warn')))
+            hint = _("<span style='color:{status}'>Nothing picked: only you "
+                     "will hear sounds.</span>", status=theme.status('warn'))
+        dev_hint = ""   # Devices' own trouble, said in that card
         down = [n for n in mw.engine.copies_down() if n in mw.routectl._copy_names()]
         if down:
             devices = ", ".join(f"<b>{html.escape(n)}</b>" for n in down)
-            mw.setup_hint.setText(
-                mw.setup_hint.text()
-                + _("<br><span style='color:{status}'>Can't open {devices} (under Also play on). "
-                    "Plugged in? It's tried again by itself.</span>",
-                    status=theme.status('warn'), devices=devices))
+            dev_hint += _("<br><span style='color:{status}'>Can't open {devices} (under Also "
+                          "play on). Plugged in? It's tried again by itself.</span>",
+                          status=theme.status('warn'), devices=devices)
         # the headphones or mic picked here won't open (unplugged): the toast about it
         # fades, so say it where the device is picked until it's back
         unplugged = {}   # ...and the toast says it in the same words, not PortAudio's
@@ -111,16 +105,19 @@ class StatusControl(Controller):
                     "<br><span style='color:{status}'>Can't open {devices} (My headphones). "
                     "Plugged in? It's tried again by itself.</span>",
                     status=theme.status('warn'), devices=dev)
-                mw.setup_hint.setText(mw.setup_hint.text() + unplugged["mon"])
+                dev_hint += unplugged["mon"]
             if dev := gone("mic"):
                 unplugged["mic"] = _(
                     "<br><span style='color:{status}'>Can't open {devices} (My mic). "
                     "Plugged in? It's tried again by itself.</span>",
                     status=theme.status('warn'), devices=dev)
-                mw.setup_hint.setText(mw.setup_hint.text() + unplugged["mic"])
-        if mw.setup_hint.text().startswith("<br>"):   # only the lines above: no blank first line
-            mw.setup_hint.setText(mw.setup_hint.text()[4:])
-        mw.setup_hint.setVisible(bool(mw.setup_hint.text()))   # (no empty gap)
+                hint += unplugged["mic"]
+        hint = hint.removeprefix("<br>")   # only the lines above: no blank first line
+        mw.setup_hint.setText(hint)
+        mw.setup_hint.setVisible(bool(hint))   # (no empty gap)
+        dev_hint = dev_hint.removeprefix("<br>")
+        mw.dev_hint.setText(dev_hint)
+        mw.dev_hint.setVisible(bool(dev_hint))
         mw.set_sending(mw.btn_air.isChecked())   # its label follows the route
         self._update_flow()
         where = {"main": _("sending"), "mon": _("headphones"), "mic": _("mic"),
@@ -176,31 +173,26 @@ class StatusControl(Controller):
             return "not-on"
         return "no-stream" if self.mw.engine.main_stream is None else "not-running"
 
-    def _update_flow(self, talking=False):
+    def _update_flow(self):
         mw = self.mw
         e = mw.engine
-        ok, bad = theme.status("ok"), theme.status("error")
-        if not mw.cfg.mic_enabled:
-            mic = _("Your mic  <b style='color:{colour}'>not sent (sounds only)</b>",
-                    colour=theme.status('warn'))
-        elif e.mic_stream is None:
-            mic = _("Your mic  <b style='color:{colour}'>✗ off</b>", colour=bad)
-        elif talking:
-            mic = _("Your mic  <b style='color:{colour}'>✓ hearing you</b>", colour=ok)
-        else:
-            mic = _("Your mic  <b style='color:{colour}'>✓</b>", colour=ok)
         vm = self.virtual_mic
         route = mw.cfg.route
         dev = mw.routectl._main_name()
         any_cable = not mw._cable_gone and bool(eng.virtual_outputs())
         direct = directmic.status(mw.cfg.mic_device) if route == "mic" else ""
-        warn = theme.status("warn")
+        ok, warn = theme.status("ok"), theme.status("warn")
         # just set up: until Windows has it running, say so (not "Repair" straight away)
         settling = (route == "mic" and not mw._attaching
                     and time.monotonic() < mw._settle_until)
-        if route == "mic" and mw._attaching:
+        # a virtual device with no mic end found (Voicemeeter's inputs go through its
+        # mixer, not a pipe): like any device sent to, never "Virtual mic not connected"
+        mixer = route == "device" or (route == "cable" and bool(dev) and not vm
+                                      and eng.is_virtual(dev) and any_cable)
+        # setting up straight into the mic from another route (the picker or the
+        # button): the route only turns to "mic" once it works, so it's said here too
+        if mw._attaching:
             state = "missing"
-            out = _("Into your mic  <b>setting up…</b>")
             step = ("" if mw.micctl._autofixing else
                     _("Click <b>Yes</b> when Windows asks for permission. Your PC's sound "
                       "drops out for a second while Windows reloads it.")
@@ -209,50 +201,32 @@ class StatusControl(Controller):
         elif settling and not (e.main_stream is not None and directmic.works(direct)
                                and e.effect_alive()):
             state = "missing"
-            out = _("Into your mic  <b>starting…</b>")
             step = _("Windows is reloading your sound with Onion Board on your mic. This "
                      "takes a few seconds.")
         elif route == "mic" and directmic.needs_repair(direct):
             state = "missing"
-            out = _("Into your mic  <b style='color:{colour}'>✗ needs a quick repair</b>",
-                    colour=bad)
             step = _("<b style='color:{colour}'>One click:</b> Windows took Onion Board off "
                      "your mic (a driver or Windows update does that). Windows asks for "
                      "permission once, and your sounds are back in your mic.", colour=warn)
         elif route == "mic" and not directmic.works(direct):
             state = "missing"
-            out = (_("Into your mic  <b style='color:{colour}'>one click to go</b>",
-                     colour=warn) if direct == "missing" else
-                   _("Into your mic  <b style='color:{colour}'>set up on another mic</b>",
-                     colour=warn))
             step = _("<b style='color:{colour}'>One click:</b> put your sounds straight into "
                      "your mic. Windows asks for permission once; after that Discord and "
                      "games hear them through your normal mic, with nothing to set there.",
                      colour=warn)
         elif route == "mic" and e.main_stream is not None and mw.micctl._direct_not_running():
             state = "unrouted"
-            out = _("Into your mic  <b style='color:{colour}'>✗ not running</b>", colour=bad)
             step = _("Another app may have your mic to itself (an <b>exclusive mode</b> "
                      "setting), or Windows hasn't loaded Onion Board on it. Repair it below, "
                      "or send through the virtual cable instead.")
         elif route == "mic" and e.main_stream is not None:
             state = "ok"
-            name = html.escape(mw.cfg.mic_device or _("your mic"))
-            apps = e.direct_apps()
-            out = (_("<b style='color:{colour}'>{name}</b>, your sounds are in it "
-                     "<b style='color:{colour}'>✓</b>", colour=ok, name=name)
-                   + ("  " + _("<b style='color:{colour}'>(live)</b>", colour=ok)
-                      if apps else ""))
             step = _("<b>Nothing to set.</b> Discord and games keep your normal mic, and "
                      "your sounds are in it.").replace("</b>", "</b><br>", 1)
             if direct == "outdated":   # works, but an old part: the banner below says so
-                out = _("<b style='color:{colour}'>{name}</b>, with an old version of "
-                        "Onion Board's mic part", colour=warn, name=name)
                 step = ""
         elif route == "mic":
             state = "unrouted"
-            out = _("Into your mic  <b style='color:{colour}'>✗ can't reach it</b>",
-                    colour=bad)
             err = html.escape(e.errors_snapshot().get("main", ""))
             step = (_("{error}. Repair it below, or send through the virtual cable instead.",
                       error=err) if err else
@@ -260,107 +234,71 @@ class StatusControl(Controller):
                       "through the virtual cable instead."))
         elif route == "off":
             state = "off"
-            out = _("Sent to others  <b>nowhere (your choice)</b>")
             step = _("<b>Nothing goes out as a mic</b>, so Discord and games don't hear your "
                      "sounds. They play in your headphones (OBS's <b>Desktop Audio</b> picks "
                      "them up there) and on the <b>stream output</b> if you set one "
-                     "(Settings → Audio). To send them out, set <b>Send my sounds to</b> "
-                     "back to <b>My mic</b> under Devices.")
-        elif route == "device" and dev and e.main_stream is not None and not vm:
+                     "(Settings → Audio). To send them out, pick <b>Driver</b> above.")
+        elif mixer and dev and e.main_stream is not None and not vm:
             state = "ok"
             name = html.escape(dev)
-            out = _("<b style='color:{colour}'>{name}</b>, sending "
-                    "<b style='color:{colour}'>✓</b>", colour=ok, name=name)
-            step = _("<b>Your sounds go to {name}.</b> Whatever listens there gets them. "
+            step = _("Whatever listens there gets them. "
                      "In OBS: Sources → + → <b>Audio Output Capture</b> → "
                      "<b>{name}</b>. In Voicemeeter or a mixer, send that input on "
                      "to wherever it should go. Not going on to a voice chat? Untick "
                      "<b>Send in mono</b> under Who's listening to keep it stereo.", name=name)
-        elif route == "device" and not (dev and e.main_stream is not None):
+        elif mixer and not (dev and e.main_stream is not None):
             state = "unrouted"
-            if mw.cfg.main_device and dev is None:
-                out = _("Sending  <b style='color:{colour}'>✗ same device as your "
-                        "headphones</b>", colour=bad)
-            elif dev:
-                out = _("Sending  <b style='color:{colour}'>✗ can't open {device}</b>",
-                        colour=bad, device=html.escape(dev))
-            else:
-                out = _("Sending  <b style='color:{colour}'>✗ no device picked</b>", colour=bad)
-            step = (_("<b style='color:{colour}'>Almost:</b> under <b>Devices</b>, set <b>Send "
-                      "my sounds to</b> to another device than your headphones, or to <b>My "
-                      "mic</b>.", colour=warn)
+            step = (_("<b style='color:{colour}'>Almost:</b> that's your headphones too. "
+                      "Pick <b>Driver</b> or <b>Virtual cable</b> above.", colour=warn)
                     if mw.cfg.main_device and dev is None else
-                    _("<b style='color:{colour}'>Almost:</b> under <b>Devices</b>, set <b>Send "
-                      "my sounds to</b> to the device that should get your sounds (and check "
-                      "it's plugged in), or to <b>My mic</b>.", colour=warn))
+                    _("<b style='color:{colour}'>Almost:</b> check that device is plugged in, "
+                      "or pick <b>Driver</b> or <b>Virtual cable</b> above.", colour=warn))
         elif route == "device":   # another virtual cable: its other end is the mic
             state = "ok"
-            out = _("<b style='color:{colour}'>{device}</b>, your new mic "
-                    "<b style='color:{colour}'>✓ working</b>", colour=ok, device=vm)
             step = _("<b>The only thing you set:</b> in Discord, your game or OBS, pick "
                      "<b style='color:{colour}'>{device}</b> as the <b>microphone</b> / audio "
                      "input.", colour=ok, device=vm)
         elif not any_cable:
             state = "missing"
             # not wrong, just not done yet: orange like the step below, not a red cross
-            out = _("Virtual mic  <b style='color:{colour}'>not installed yet</b>",
-                    colour=warn)
-            step = (_("<b style='color:{colour}'>One-time setup:</b> put your sounds straight "
-                      "into your mic, so Discord and games hear them (nothing to install). The "
-                      "virtual cable is a download, and Offline mode is on. Voicemeeter, a "
-                      "mixer or OBS? Pick that device under <b>Send my sounds to</b>.",
-                      colour=warn) if net.offline() else
-                    _("<b style='color:{colour}'>One step left:</b> click <b>Put my sounds "
-                      "into my mic</b> and Discord and games hear them. Nothing to install.",
-                      colour=warn))
+            step = (_("<b style='color:{colour}'>One step left:</b> restart your PC, then you "
+                      "can install the virtual cable again. Or pick <b>Driver</b> above: "
+                      "nothing to install.", colour=warn) if mw._cable_gone else
+                    _("<b style='color:{colour}'>One-time setup:</b> the virtual cable is a "
+                      "download, and Offline mode is on. Pick <b>Driver</b> above: nothing to "
+                      "download.", colour=warn) if net.offline() else
+                    _("<b style='color:{colour}'>One step left:</b> install the free virtual "
+                      "cable, or pick <b>Driver</b> above: nothing to install.", colour=warn))
         elif vm and e.main_stream is not None:
             state = "ok"
-            out = _("<b style='color:{colour}'>{device}</b>, your new mic "
-                    "<b style='color:{colour}'>✓ working</b>", colour=ok, device=vm)
             step = _("<b>The only thing you set:</b> in Discord or your game, pick "
                      "<b style='color:{colour}'>{device}</b> as your <b>microphone</b>, and "
                      "switch off its noise suppression (Discord: <b>Input Profile → "
                      "Studio</b>), or it chops your sounds up.", colour=ok, device=vm)
+            step = " ".join(filter(None, (step, clean_mic_note())))
         else:
             state = "unrouted"
-            out = _("Virtual mic  <b style='color:{colour}'>✗ not connected</b>", colour=bad)
-            step = _("<b style='color:{colour}'>Almost:</b> under <b>Devices</b>, set "
-                     "<b>Send my sounds to</b> to your virtual cable, or to <b>My mic</b>.",
-                     colour=warn)
-        if state == "missing" and mw.cfg.mic_enabled and e.mic_stream is None:
-            # nothing is set up yet: the mic being closed is part of that, not a second
-            # fault (the card showed two red crosses and the header a warning over
-            # one thing to do)
-            mic = _("Your mic  <b style='color:{colour}'>after the setup below</b>",
-                    colour=warn)
-        # the app's own painted tick and cross, not the font's ✓ / ✗ (a brushy x)
-        # level with the words in the theme's font, whatever its shape
-        dpr = mw.flow_out.devicePixelRatioF() or 1.0
-        mw.flow_out.ensurePolished()
-        font = mw.flow_out.font()
-
-        def marks(text: str) -> str:
-            return (text.replace("✗", icons.inline("cross", bad, dpr=dpr, font=font))
-                    .replace("✓", icons.inline("check", ok, dpr=dpr, font=font)))
-        mw.flow_mic.setText(marks(mic))
-        mw.flow_out.setText(marks(out))
+            step = _("<b style='color:{colour}'>Almost:</b> check your virtual cable is "
+                     "plugged in or installed, or pick <b>Driver</b> above.", colour=warn)
+        if route != "mic" and mw.micctl._declined and not mw._attaching:
+            # a No to the set-up from another route: the route stays, the card says why
+            step = mw.micctl.declined_text()
         mic_route = route == "mic"
         button = None   # straight into the mic: the one button, when it needs a click
-        self._place_ways(mic_route)
+        # one status box whatever the route: what's happening, why, what to do
         if mic_route:
             reason, button = mw.micctl._show_mic_status(direct, state, settling, step)
-            mw.mic_reason.setText(reason)
-            reveal.set_shown(mw.mic_reason, bool(reason))
-            step = ""   # (said in the box)
-        mw.mic_flow.setVisible(not mic_route)
-        if not mic_route:
-            reveal.set_shown(mw.mic_voice, False)   # (_show_mic_status says when, on the mic)
-        mw.mic_status.setVisible(mic_route)
-        mw.mic_pill.setVisible(mic_route)
-        mw.step_lbl.setText(step)
+        else:
+            reason = self._show_route_status(state, bool(vm), dev, step)
+        mw.mic_reason.setText(reason)
+        reveal.set_shown(mw.mic_reason, bool(reason))
+        # a card asking for a click after a failed set-up: the report button under it
+        mw.mic_report.set_failed(mic_route and button is not None and not mw._attaching
+                                 and bool(mw.micctl.fail_code))
+        self._show_mic_level()
+        mw.mic_pill.setVisible(True)
         mw.btn_mictips.setVisible(route == "mic")
         update = route == "mic" and state == "ok" and direct == "outdated"
-        mw.step_lbl.setVisible(bool(step))   # (the update banner says it instead)
         if update:
             mw.mic_update_text.setText(_(
                 "<b style='color:{colour}'>Update your mic part</b><br>It's from an older "
@@ -372,7 +310,7 @@ class StatusControl(Controller):
                 "your sounds. Your sound drops out for a second.", colour=warn))
         # setting up, or Windows still loading it: the button stays "Setting up…" and
         # takes no clicks (attach_mic holds it) until it works or the wait is over
-        mic_busy = route == "mic" and (mw._attaching or (settling and state != "ok"))
+        mic_busy = mw._attaching or (route == "mic" and settling and state != "ok")
         if (mw._done_toast and not mic_busy and route == "mic" and state != "ok"
                 and not mw._settle_more):
             # not working yet when the wait ran out: after Windows' audio restart the
@@ -397,9 +335,11 @@ class StatusControl(Controller):
             mw._show_bun = False
         effect_on = (mic_route and not mic_busy and not mw.setup_show.on
                      and directmic.works(direct))
-        mw.btn_michange.setVisible(effect_on)
-        mw.btn_micredo.setVisible(effect_on)
-        mw.btn_micoff.setVisible(effect_on)
+        # no mic picked: nothing to reinstall or remove, only a mic to pick
+        no_mic = mic_route and not mic_busy and not mw.cfg.mic_device
+        mw.btn_michange.setVisible(no_mic and mw.cb_mic.count() > 0)
+        mw.btn_micredo.setVisible(effect_on and not no_mic)
+        mw.btn_micoff.setVisible(effect_on and not no_mic)
         said = mw._done_toast
         if said and not mic_busy:
             mw._done_toast = None
@@ -418,15 +358,18 @@ class StatusControl(Controller):
             mw.micctl.probe_mic()   # (once after a set-up: does the mic carry the sounds?)
         # an old part: the banner and its button, until Bun's show is over
         mw.mic_update_note.setVisible(update and not mw.setup_show.on)
-        mw.btn_install.setVisible((button is not None if mic_route else state == "missing")
+        # (removed, and the PC hasn't restarted: its Restart button, nothing to install yet)
+        restart = not mic_route and state == "missing" and mw._cable_gone
+        mw.btn_restart_pc.setVisible(restart)
+        mw.btn_install.setVisible((button is not None if mic_route else
+                                   state == "missing" and not restart)
                                     and not mw.setup_show.on)   # Bun's show instead
         if not busy.is_busy(mw.btn_install):
             mw.btn_install.setText(button or _("Install the free virtual cable"))
             # Windows' shield when its prompt comes, like Windows' own buttons
-            # white only while it's the filled main button: on the cable route it's a
-            # plain one, and white vanished on Light's grey
+            # white only while it's the filled main button (white vanished on Light's grey)
             look = (("shield" if michelper.will_ask() else "mic") if mic_route else "cable",
-                    "muted" if update else "on_accent" if route == "mic" else None)
+                    "muted" if update else "on_accent")
             if look != mw._install_icon:
                 mw._install_icon = look
                 if look[0] == "shield":
@@ -434,48 +377,30 @@ class StatusControl(Controller):
                     _shield(mw.btn_install)
                 else:
                     icons.set_icon(mw.btn_install, *look)
-        # the mic is the main way: on the cable route the cable's button comes second
-        self._set_primary(mw.btn_install, route == "mic" and not update)   # (optional)
+        self._set_primary(mw.btn_install, not update)   # (the update: optional)
         mw.install_glow.set_on(route == "mic" and not update)   # the main one glows
-        self._set_primary(mw.btn_attach, route == "cable")
-        # its mic in the fill's colour while it's the main button (text colour on the
-        # accent was 1.0:1 on Hacker's green)
-        icons.recolor(mw.btn_attach, "on_accent" if route == "cable" else None)
-        # the other ways sit beside the main button as plain words, every time
-        reveal.set_shown(mw.mic_alt, route == "mic" and not mic_busy)   # also when it works
-        mw.alt_cable.setVisible(not mw._cable_gone)   # (back after a restart)
-        mw.btn_usecable.setVisible(route == "mic" and not mic_busy and not mw._cable_gone)
-        mw.btn_cableinfo.setVisible(mw.btn_usecable.isVisibleTo(mw.alt_cable))
-        spare = route == "mic" and state == "ok" and mw.micctl._spare_cable()
-        mw.btn_rmcable.setVisible(spare)
-        # installed and spare: say why there's a Use and a Remove, not two puzzles
-        mw.alt_cable_words.setText(
-            _("It's installed, but your sounds go into your mic now. Use it if a game skips "
-              "your mic, or remove it if nothing else needs it.") if spare else
-            _("No mic, or you'd rather Onion Board didn't touch yours? Use a free virtual "
-              "cable instead: you pick it as the mic in Discord and games."))
-        mw.rmcable_note.hide()   # (its tooltip says it)
+        mw.btn_rmcable_on.setVisible(
+            route == "cable" and not mic_busy and mw.micctl._spare_cable()
+            and "voicemeeter" not in (mw.cfg.main_device or "").lower())   # (not what it removes)
+        mw.mic_fix.setVisible(not (mw.btn_micredo.isHidden() and mw.btn_micoff.isHidden()
+                                   and mw.btn_rmcable_on.isHidden()))
         if route == "mic":
             mw._direct_shown = mw.micctl._direct_health()
         mw.netctl._cable_follow_switch()
         # "check again" only once they've started a cable install: before, it was a
         # fourth button about a thing they hadn't done
-        mw.btn_rescan.setVisible(state == "missing" and route != "mic"
+        mw.btn_rescan.setVisible(state == "missing" and route != "mic" and not restart
                                  and getattr(mw, "_cable_started", False))
-        mw.btn_attach.setVisible(route == "cable" and not mw._attaching)
-        mw.ways_or.setVisible(not mw.btn_attach.isHidden() and not mw.btn_install.isHidden())
-        if route == "mic":
-            mw.micctl._cable_tip()
+        mw.routectl._show_switch()
+        mw.route_switch.setEnabled(not mic_busy)
         # Discord / the game picks a mic, or keeps its own one: help with its settings
         mic_side = state == "ok" and (bool(vm) or route == "mic")
         mw.btn_nomic.setVisible(mic_side and route != "mic")   # (no mic to switch to)
         mw.btn_chat.setVisible(mic_side)
         mw.btn_game.setVisible(mic_side)
         mw.btn_meeting.setVisible(mic_side)
-        # one rule: Connect your chat shows when there's a chat to connect; until then
-        # its one button (the guide) sits in the mic card
-        mw.helpcard.setVisible(mic_side)
-        mw.btn_guide.setVisible(not mic_side)   # (Connect your chat has it then)
+        # no chat to connect yet: Set up your voice apps holds just the step-by-step guide
+        mw.chat_hint.setVisible(mic_side)
         cablefix = state == "ok" and bool(vm) and bool(mw.micctl.cable_bad)
         mw.btn_cablefix.setVisible(cablefix)
         # "off" was picked on purpose: it's set up, as far as the rest of the app goes
@@ -527,14 +452,18 @@ class StatusControl(Controller):
                         else _("Not configured: click to fix"))
             pills.append(pill)
         pill_short, pill = pills
-        mw.setup_connection.setText(pill)
-        mw.setup_connection.setVisible(route != "mic")   # (the mic card's pill says it)
+        if route != "mic":   # (on the mic, _show_mic_status has said it)
+            mw.mic_pill.setText(pill_short)
+            theme.set_tone(mw.mic_pill, "" if state == "off" else
+                           "ok" if state == "ok" else "warn")
         # into the mic, not in it yet: "What others hear" moves with your voice alone
-        mw.voice_only.setVisible(route == "mic" and state not in ("ok", "off") and not mic_busy
-                                 and mw.engine.mic_stream is not None and mw.cfg.mic_enabled)
-        mw.setup_connection.setProperty("tone", "ok" if state in ("ok", "off") else "warn")
-        mw.setup_connection.style().unpolish(mw.setup_connection)
-        mw.setup_connection.style().polish(mw.setup_connection)
+        voice_only = (route == "mic" and state not in ("ok", "off") and not mic_busy
+                      and mw.engine.mic_stream is not None and mw.cfg.mic_enabled)
+        if voice_only == mw.voice_only.isHidden():
+            mw.voice_only.setVisible(voice_only)
+            # it makes the strip wider with no resize to fit it again: squeezed, it read
+            # "ice on" and Hear what they hear lost letters too
+            QTimer.singleShot(0, mw, mw.fitctl.strip_changed)
         if hasattr(mw, "mini_connection"):
             route_name = (_("My mic") if route == "mic" else
                           _("Only you") if state == "off" else _("Output"))
@@ -542,6 +471,10 @@ class StatusControl(Controller):
                                           route=route_name, status=pill_short))
             mw.mini_connection.setToolTip(pill)
             mw.mini_connection.setAccessibleName(pill)
+            mw.mini_connection.cut_icon = (   # as the setup pill's, for the narrowest sizes
+                icons.icon("headphones", "live_text") if state == "off" else
+                icons.icon("check", "live_text") if state == "ok" else
+                icons.icon("warn", "warn_text"))
             mw.mini_connection.setProperty("state", "ok" if state in ("ok", "off")
                                               else "warn")
             mw.mini_connection.style().unpolish(mw.mini_connection)
@@ -553,30 +486,57 @@ class StatusControl(Controller):
             mw._show_pill()
         if mw._pill_long != pill:
             mw._pill_long = pill
-            sidebar.put(mw.pill, pill_short, pill,
-                        _("Where your sounds go, click for setup and testing"))
+            # (the icon first: the On Air card copies it when `put` refreshes it)
             mw.pill.setIcon(icons.icon("headphones", "live_text") if state == "off" else
                               icons.icon("check", "live_text") if good else
                               icons.icon("warn", "warn_text"))
+            sidebar.put(mw.pill, pill_short, pill,
+                        _("Where your sounds go, click for setup and testing"))
             mw.pill.setProperty("state", "ok" if good else "warn")
             mw.pill.style().unpolish(mw.pill)
             mw.pill.style().polish(mw.pill)
             mw.set_sending(mw.btn_air.isChecked())   # its tooltip carries the pill's text
 
-    def _place_ways(self, mic: bool):
-        """The set-up buttons sit in the status box on the mic route (one place for
-        the state and what to do about it), in their row under the picture otherwise."""
+    def _show_mic_level(self):
+        """Beside the mic's box: its level, and what the level can't say by itself."""
         mw = self.mw
-        if mw._ways_in == mic:
-            return
-        mw._ways_in = mic
-        src, dst = (mw._ways, mw.mic_ways) if mic else (mw.mic_ways, mw._ways)
-        # (check again too: it stays last, after them)
-        for b in (mw.btn_install, mw.btn_guide, mw.btn_rescan):
-            src.removeWidget(b)
-            dst.addWidget(b)
-        mw.mic_ways.invalidate()
-        mw._ways.invalidate()
+        e = mw.engine
+        mic = mw.cfg.mic_device
+        mw.card_meter.setVisible(bool(mic) and e.mic_stream is not None)
+        if mic:
+            # (on the cable two things read as "a mic": this one is where the voice comes from)
+            sub = (_("Not sent, sounds only") if not mw.cfg.mic_enabled else
+                   _("Your voice comes from here") if mw.cfg.route in ("cable", "device") else "")
+        else:
+            sub = ""
+            if mw.cfg.route in ("cable", "device"):
+                sub = (_("Pick your mic so others hear you too") if mw.cb_mic.count()
+                       else _("No mic found: others hear only your sounds"))
+        mw.mic_sub.setText(sub)
+        mw.mic_sub.setToolTip(sub)
+        mw.mic_sub.setVisible(bool(sub))
+
+    def _show_route_status(self, state: str, cable_mic: bool, dev: str | None, step: str) -> str:
+        """The status box off the mic route (on it: _show_mic_status). Gives its reason."""
+        mw = self.mw
+        voice = bool(mw.cfg.mic_device) and mw.cfg.mic_enabled
+        if mw._attaching:   # on its way to the mic: the route only turns once it works
+            look = ("warn", "reload", _("Setting up…"))
+        elif state == "off":
+            look = ("", "headphones", _("Only you hear your sounds"))
+        elif state == "ok" and cable_mic:
+            look = ("ok", "check", _("Your sounds and voice go into the virtual cable") if voice
+                    else _("Your sounds go into the virtual cable"))
+        elif state == "ok":
+            look = ("ok", "check", _("Your sounds go to {device}", device=dev))
+        elif state == "missing" and mw._cable_gone:
+            look = ("warn", "reload", _("Restart your PC to finish removing the cable"))
+        elif state == "missing":
+            look = ("warn", "cable", _("The virtual cable isn't installed yet"))
+        else:
+            look = ("error", "warn", _("Not sending"))
+        mw.micctl._set_status(*look)
+        return step
 
     @staticmethod
     def _set_primary(btn, on: bool):

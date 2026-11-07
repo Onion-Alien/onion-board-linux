@@ -9,7 +9,7 @@ from soundboard.ui.settings import settings
 from soundboard.ui.kit import theme
 from soundboard.control import winkeys
 from soundboard.ui.window import fitcontrol, settingscontrol
-from soundboard.ui.setup import setupwizard
+from soundboard.ui.setup import cablestep, setupwizard
 from soundboard.ui.window import mainwindow as main
 from soundboard.ui.window.livedot import set_tab_live
 from soundboard.ui.window.tabcontrol import TAB_INDEX
@@ -20,7 +20,7 @@ def win(qapp, app_dir, monkeypatch):
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
         monkeypatch.setattr(engine.Engine, name, lambda self, n, _k=name: None)
     monkeypatch.setattr(winkeys.Hotkeys, "register", lambda self, m: None)
-    monkeypatch.setattr(setupwizard, "resume_after_restart", lambda on: None)
+    monkeypatch.setattr(cablestep, "resume_after_restart", lambda on: None)
     w = main.MainWindow()
     w.soundctl._load_thread.join(15)
     yield w
@@ -61,7 +61,7 @@ def test_settings_opened_again_is_the_kept_one_unless_its_config_changed(qapp, w
     assert d._page_keys[d.tabs.currentIndex()] == "appearance"
     again.accept()
     qapp.processEvents()
-    win.cfg.always_on_top = not win.cfg.always_on_top   # changed outside Settings
+    win.cfg.single_click = not win.cfg.single_click   # changed outside Settings
     fresh = win.setctl.open_settings("general")
     assert fresh is not d and win.setctl.settings_open()
     fresh.accept()
@@ -428,7 +428,7 @@ def test_every_theme_builds_a_clean_stylesheet(qapp, name):
 def test_setup_tab_uses_the_themes_status_colours(qapp, win):
     win.themectl.apply_theme("Light")
     try:
-        text = win.flow_mic.text() + win.flow_out.text() + win.step_lbl.text()
+        text = win.mic_line.text() + win.mic_reason.text()
         assert "#13ce66" not in text and "#ffb020" not in text and "#ff4d4f" not in text
     finally:
         win.themectl.apply_theme("Dark")

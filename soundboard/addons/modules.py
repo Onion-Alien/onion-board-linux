@@ -62,6 +62,7 @@ import threading
 import time
 import uuid
 import zipfile
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -76,6 +77,12 @@ log = logging.getLogger(__name__)
 
 KINDS = ("effects", "service", "translation", "triggers", "remote")
 INSTALL_STEP_TIMEOUT_S = 30 * 60     # one install step (pip) before it's given up on
+STEP_TRIES = 3                       # a step that failed for a reason that can pass (RETRY_WHY)
+STEP_RETRY_WAIT_S = (5, 20)          # before its 2nd and 3rd try
+# In a service's folder while its install steps run: still there on the next start means
+# the app was closed or crashed mid-install, so its .venv is half made (not installed)
+INSTALLING = ".installing"
+FEATURE = "addons"                   # net's switch for what an install step fetches
 TRIGGERS_API = (1, 1)   # the oldest and newest "triggers" api_version this app can host
 REMOTE_API = (1, 1)     # ...and "remote" api_version
 PACKAGE_KINDS = {"triggers": TRIGGERS_API, "remote": REMOTE_API}   # loaded as packages
@@ -113,6 +120,7 @@ class ModuleInfo:
     language: str = ""
     language_name: str = ""
     download: dict = field(default_factory=dict)
+    voice: dict = field(default_factory=dict)      # a translation's Piper voice
     credits: str = ""
     api_version: int = 0
     package: str = ""
@@ -122,6 +130,7 @@ class ModuleInfo:
 
     def resolved_command(self, extra: Sequence[str] = ()) -> list[str]:
         """argv for a service module, with {python} and {dir} filled in."""
+        cpp_runtime(self.path / ".venv")   # an install from before this came gets it here
         return [self._fill(a) for a in self.command] + list(extra)
 
     def _fill(self, arg: str, base_python: str = "python") -> str:
@@ -139,7 +148,8 @@ class ModuleInfo:
             return translation.is_downloaded(self)
         if self.kind != "service" or not any("{python}" in a for a in self.command):
             return True
-        return (self.path / ".venv" / "Scripts" / "python.exe").exists() and not self.broken
+        return ((self.path / ".venv" / "Scripts" / "python.exe").exists()
+                and not (self.path / INSTALLING).exists() and not self.broken)
 
     @property
     def broken(self) -> bool:
@@ -158,6 +168,45 @@ class ModuleInfo:
             if key.strip().lower() == "home":
                 return not (Path(value.strip()) / "python.exe").is_file()
         return False
+
+
+CPP_RUNTIME = ("MSVCP140.dll", "MSVCP140_1.dll", "MSVCP140_2.dll", "VCRUNTIME140.dll",
+               "VCRUNTIME140_1.dll")
+CPP_RUNTIME_DONE = "cpp-runtime.done"   # in the .venv: given once, not looked at again
+
+
+def cpp_runtime(venv: Path) -> int:
+    """Give an add-on's environment Microsoft's C++ runtime: a copy of the app's own
+    (PySide6 ships it) next to every package in it that has compiled code. A new PC
+    hasn't got it until something installs it, and then onnxruntime (AI voices),
+    ctranslate2 and sentencepiece (live voice) failed with "DLL load failed": the AI
+    voices said "aren't fully installed" and live voice's install stopped at its
+    download step. A package that brings its own copy keeps it. Returns how many files
+    were copied; cheap once done (the marker), and never raises."""
+    try:
+        site = venv / "Lib" / "site-packages"
+        if not site.is_dir() or (venv / CPP_RUNTIME_DONE).exists():
+            return 0
+        import PySide6
+        src = Path(PySide6.__file__).parent
+        have = [src / n for n in CPP_RUNTIME if (src / n).is_file()]
+        if not have:
+            return 0
+        folders = {f.parent for pat in ("*.pyd", "*.dll") for f in site.rglob(pat)
+                   if not f.parent.name.endswith(".libs")}
+        n = 0
+        for folder in folders:
+            for f in have:
+                if not (folder / f.name).exists():
+                    shutil.copy2(f, folder / f.name)
+                    n += 1
+        (venv / CPP_RUNTIME_DONE).write_text(f"{len(folders)} folders\n", encoding="utf-8")
+        if n:
+            log.info("C++ runtime: %d file(s) into %d folder(s) of %s", n, len(folders), venv)
+        return n
+    except Exception:  # noqa: BLE001 (a missing copy shows up as the add-on's own error)
+        log.exception("C++ runtime for %s", venv)
+        return 0
 
 
 def _strings(v, what: str) -> list[str]:
@@ -192,6 +241,7 @@ def _read(folder: Path) -> ModuleInfo | None:
                           language=str(d.get("language", "")),
                           language_name=str(d.get("language_name", "")),
                           download=dict(d.get("download") or {}),
+                          voice=dict(d.get("voice") or {}),
                           credits=str(d.get("credits", "")),
                           package=str(d.get("package", "")),
                           imports=_strings(d.get("imports", []), "imports"))
@@ -212,6 +262,11 @@ def _read(folder: Path) -> ModuleInfo | None:
             and str(info.download.get("url", "")).startswith("https://")
             and re.fullmatch(r"[0-9a-f]{64}", str(info.download.get("sha256", "")))):
         info.error = "needs a language code and an https download with its sha256"
+    elif info.kind == "translation" and info.voice and not all(
+            str(info.voice.get(u, "")).startswith("https://")
+            and re.fullmatch(r"[0-9a-f]{64}", str(info.voice.get(h, "")))
+            for u, h in (("url", "sha256"), ("config_url", "config_sha256"))):
+        info.error = "its voice needs https downloads with their sha256"
     elif info.kind in PACKAGE_KINDS:
         info.error = _package_error(info)
     return info
@@ -268,6 +323,28 @@ def discover(dirs: list[Path] | None = None) -> list[ModuleInfo]:
             if info is not None and info.id not in found:
                 found[info.id] = info
     return list(found.values())
+
+
+def find(module_id: str, dirs: list[Path] | None = None) -> ModuleInfo | None:
+    """The module with this id as discover() finds it, or None."""
+    return next((m for m in discover(dirs) if m.id == module_id), None)
+
+
+def env_zip(var: str) -> Path | None:
+    """The zip the environment variable `var` names (a build to try before it's
+    released), or None."""
+    v = os.environ.get(var, "").strip().strip('"')
+    return Path(v) if v else None
+
+
+def zip_version(path: Path, module_id: str) -> str:
+    """The version in a module zip's <module_id>/module.json, or "?"."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            d = json.loads(z.read(f"{module_id}/module.json").decode("utf-8-sig"))
+        return str(d.get("version", "?"))
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, AttributeError):
+        return "?"
 
 
 class ModuleAPI:
@@ -505,15 +582,57 @@ def uninstall(module_id: str, base: Path | None = None) -> None:
     fine. Raises ModuleError."""
     base = base if base is not None else library.APP_DIR / "modules"
     dest = base / module_id
-    if not dest.exists():
-        return
-    gone = base.parent / f"modules-old-{uuid.uuid4().hex[:8]}"
+    if dest.exists():
+        gone = base.parent / f"modules-old-{uuid.uuid4().hex[:8]}"
+        try:
+            os.rename(dest, gone)
+        except OSError as e:
+            raise ModuleError(_("it couldn't be removed ({error})",
+                                error=errors.plain(e))) from e
+        shutil.rmtree(gone, ignore_errors=True)
+        log.info("removed module %s from %s", module_id, dest)
+    _remove_old_copies(module_id, base)
+
+
+def _remove_old_copies(module_id: str, base: Path) -> None:
+    """An update's old copies of `module_id` left in `base`: found by discover() once
+    the add-on itself was gone, one quietly became the live add-on after Remove."""
     try:
-        os.rename(dest, gone)
-    except OSError as e:
-        raise ModuleError(_("it couldn't be removed ({error})", error=errors.plain(e))) from e
-    shutil.rmtree(gone, ignore_errors=True)
-    log.info("removed module %s from %s", module_id, dest)
+        subs = [d for d in base.iterdir() if d.is_dir()]
+    except OSError:
+        return
+    for d in subs:
+        m = _OLD_COPY.fullmatch(d.name)
+        if m is None or m["id"] != module_id or d.is_symlink():
+            continue
+        try:
+            info = _read(d)
+        except OSError:
+            continue
+        if info is not None and info.id == module_id:
+            shutil.rmtree(d, ignore_errors=True)
+            log.info("removed the old copy %s of module %s", d.name, module_id)
+
+
+def install_fetched(path: Path, module_id: str, kind: str, base: Path | None,
+                    downloads: Path) -> ModuleInfo:
+    """install_zip, then delete the zip if it was downloaded into `downloads` (a
+    local one stays). Raises ModuleError."""
+    try:
+        return install_zip(path, module_id, kind, base)
+    finally:
+        if path.parent == downloads:
+            path.unlink(missing_ok=True)
+
+
+def is_base_copy(info: ModuleInfo, module_id: str, base: Path | None = None) -> bool:
+    """Whether `info` is the copy installed into `base` (default search_dirs()[0]),
+    not one shipped with the app."""
+    base = base if base is not None else search_dirs()[0]
+    try:
+        return info.path.resolve() == (base / module_id).resolve()
+    except OSError:
+        return False
 
 
 def remove_env(info: ModuleInfo) -> None:
@@ -640,28 +759,204 @@ def _kill_tree(p: subprocess.Popen, job) -> None:
 def install(info: ModuleInfo, on_line: Callable[[str], object],
             on_note: Callable[[str], object] | None = None) -> bool:
     """Run the module's "install" steps (see _install), counting how it went for the
-    daily usage count (usage.py: the add-on's name from a fixed list, nothing else)."""
+    daily usage count (usage.py: the add-on's name from a fixed list and, when it
+    failed, why from usage.ADDON_FAILS; nothing else). A first install that failed
+    before its packages were all in takes its half-made environment away again, so the
+    add-on isn't taken for installed (no Install button, the installer skipping it)."""
     from soundboard.core import usage
     repair = info.broken
-    ok = _install(info, on_line, on_note)
-    usage.used(f"addon-{'installed' if ok else 'failed'}-{usage.addon_tag(info.id)}")
-    if ok and repair:
+    fresh = not info.installed      # (a repair too: its old environment goes first)
+    tag = usage.addon_tag(info.id)
+    mark = info.path / INSTALLING
+    if mark.exists():   # the app closed mid-install last time: start that one again clean
+        log.info("module %s: its last install didn't finish; making it again", info.id)
+        shutil.rmtree(info.path / ".venv", ignore_errors=True)
+    try:
+        mark.touch()
+    except OSError as e:
+        log.warning("module %s: can't mark its install as running: %s", info.id, e)
+    try:
+        why = _install(info, on_line, on_note)
+    except Exception as e:
+        usage.used(f"addon-failed-{tag}")
+        usage.used(f"addon-failed-{tag}-other")
+        usage.failed("addon-other", tag, *usage.error_detail(e))   # its type and place
+        raise
+    finally:   # it ended (either way) with the app still running: no longer half made
+        mark.unlink(missing_ok=True)
+    if why:
+        usage.used(f"addon-failed-{tag}")
+        usage.used(f"addon-failed-{tag}-{why}")
+        # only the model download failing: its packages are in, and it gets the
+        # model itself when it starts
+        if fresh and not why.startswith("download") and (info.path / ".venv").exists():
+            log.info("module %s: removing its half-made environment", info.id)
+            shutil.rmtree(info.path / ".venv", ignore_errors=True)
+            if (info.path / ".venv" / "Scripts" / "python.exe").exists():
+                # in use (an antivirus): not taken for installed, and the next try clears it
+                log.warning("module %s: part of its environment couldn't be removed", info.id)
+                try:
+                    mark.touch()
+                except OSError as e:
+                    log.warning("module %s: can't mark its install as unfinished: %s", info.id, e)
+        return False
+    usage.used(f"addon-installed-{tag}")
+    if repair:
         usage.used("addon-repaired")
-    return ok
+    return True
+
+
+def _step_word(step: Sequence[str]) -> str:
+    """Which install step this is, as a fixed word for the count: "venv", "pip", the
+    model "download", else "step"."""
+    for i, a in enumerate(step):
+        if a == "-m" and i + 1 < len(step) and step[i + 1] in ("venv", "pip"):
+            return step[i + 1]
+    return "download" if "--download" in step else "step"
+
+
+# why a failed install step failed, read from the end of what it printed (_output_why):
+# the first of these whose pattern matches, else "other". Counted as these words only
+# (usage.failed "addon-step"), never the output itself.
+OUTPUT_WHY = (
+    ("cert", r"CERTIFICATE_VERIFY_FAILED"),
+    ("ssl", r"SSLError|SSL: "),
+    ("proxy", r"ProxyError|Cannot connect to proxy|Tunnel connection failed|502 Bad Gateway"),
+    ("network", r"ConnectionError|ConnectTimeout|ReadTimeout|Max retries exceeded|"
+                r"Could not fetch URL|getaddrinfo failed|Temporary failure in name resolution|"
+                r"No connection could be made|Read timed out|IncompleteRead|"
+                r"Connection (?:reset|aborted|broken)|trying to locate the file on the Hub"),
+    ("no-match", r"No matching distribution|Could not find a version that satisfies|"
+                 r"ResolutionImpossible|requires a different Python"),
+    ("hash", r"DO NOT MATCH THE HASHES|hash mismatch"),
+    ("disk", r"No space left on device|\[Errno 28\]|WinError 112\b|not enough space"),
+    ("long-path", r"WinError 206\b|filename or extension is too long|Long Path"),
+    ("in-use", r"WinError 32\b|being used by another process"),
+    ("denied", r"WinError 5\b|Access is denied|PermissionError|\[Errno 13\]|Unable to copy"),
+    ("build", r"Failed building wheel|Failed to build|subprocess-exited-with-error|"
+              r"Microsoft Visual C\+\+|metadata-generation-failed"),
+    ("memory", r"MemoryError|out of memory"),
+    ("python", r"No module named|DLL load failed|ImportError"),
+)
+# what the relay itself saw (net.relay_failure): said instead of what a step made of it
+RELAY_WORDS = ("off", "home", "dns", "conn-timeout", "refused", "no-connect")
+OUTPUT_WORDS = (*(w for w, _ in OUTPUT_WHY), *RELAY_WORDS, "silent", "other")
+# worth another go: a connection problem may pass, and a new .exe can be held by a virus
+# scan for a while. Not a certificate, a site that's refused, or a full disk
+RETRY_WHY = frozenset({"ssl", "proxy", "network", "hash", "in-use", "denied",
+                       "dns", "conn-timeout", "refused", "no-connect"})
+
+
+def _output_why(lines: Sequence[str]) -> str:
+    """Why a step failed, as one of OUTPUT_WORDS, from the last lines it printed:
+    "silent" when it printed nothing."""
+    text = "\n".join(lines)
+    if not text.strip():
+        return "silent"
+    for word, pattern in OUTPUT_WHY:
+        if re.search(pattern, text, re.IGNORECASE):
+            return word
+    return "other"
+
+
+def _step_why(lines: Sequence[str], since: float) -> tuple[str, net.RelayFailure | None]:
+    """Why a step that started at `since` (time.monotonic()) failed. A connection the relay
+    couldn't make is known here for sure: pip only says "Cannot connect to proxy" (in
+    Direct mode too) or "No matching distribution", the speech model "502 Bad Gateway"."""
+    why = _output_why(lines)
+    if why in ("proxy", "network", "no-match", "other"):
+        failure = net.relay_failure(FEATURE, since)
+        if failure is not None:
+            return failure.kind, failure
+    return why, None
+
+
+def _why_words(why: str, failure: net.RelayFailure | None) -> str:
+    """What a failed step's reason means, for the user (it goes into "Install failed:
+    {error}. Press it again…", so no full stop), or "" with nothing useful to add."""
+    if failure is not None:
+        if failure.kind in ("off", "home", "proxy"):
+            return failure.text.rstrip(".。")
+        return _("couldn't connect to {host}: check your internet, or set a proxy in "
+                 "Settings > Connection", host=failure.host)
+    if why in ("proxy", "network"):
+        return _("the connection dropped: check your internet")
+    if why in ("cert", "ssl"):
+        return _("the secure connection failed: an antivirus, a firewall or your internet "
+                 "provider may be in the way")
+    if why in ("denied", "in-use"):
+        return _("Windows refused a file: an antivirus may be blocking the add-on's folder")
+    if why == "disk":
+        return _("The disk is full.").rstrip(".。")
+    return ""
+
+
+def _step_failed(info: ModuleInfo, argv: Sequence[str], word: str,
+                 lines: Sequence[str], how: str, why: str):
+    """Log a failed install step with the end of what it printed (the user's log is what
+    a report carries), and count which step and why (_step_why)."""
+    log.warning("install of %s %s at: %s (%s); it printed last:\n%s", info.id, how,
+                argv, why, "\n".join(lines[-15:]) or "(nothing)")
+    from soundboard.core import usage
+    usage.failed("addon-step", usage.addon_tag(info.id), word, why)
+
+
+def _run_step(argv: Sequence[str], cwd: Path,
+              on_line: Callable[[str], object]) -> tuple[int | None, list[str]]:
+    """Run one install step, streaming its output to `on_line`: its exit code (None when
+    it hung and was killed) and the end of what it printed. Raises OSError when it can't
+    be started."""
+    # pip & co. go online through the app's relay as "addons", so the
+    # Connection setting holds and switching add-ons off stops them
+    p = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
+                         env=net.child_env(FEATURE),
+                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         text=True, encoding="utf-8", errors="replace",
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    # a step that hangs (a stuck download, a prompt nobody sees) is killed, with
+    # everything it started: a grandchild still holding the output pipe would
+    # keep the read below waiting for ever
+    job = _job_for(p)
+    timed_out = threading.Event()
+
+    def watchdog():
+        timed_out.set()
+        _kill_tree(p, job)
+
+    last: deque[str] = deque(maxlen=40)   # the end of what it printed, for _step_failed
+    timer = threading.Timer(INSTALL_STEP_TIMEOUT_S, watchdog)
+    timer.daemon = True
+    timer.start()
+    try:
+        assert p.stdout is not None   # stdout=PIPE
+        for line in p.stdout:
+            if line.strip():
+                on_line(line.rstrip())
+                last.append(line.rstrip())
+        p.wait()
+    finally:
+        timer.cancel()
+        if p.poll() is None:
+            _kill_tree(p, job)
+            p.wait()
+        if job is not None:
+            job.close()
+    return None if timed_out.is_set() else p.returncode, list(last)
 
 
 def _install(info: ModuleInfo, on_line: Callable[[str], object],
-             on_note: Callable[[str], object] | None = None) -> bool:
+             on_note: Callable[[str], object] | None = None) -> str:
     """Run the module's "install" steps (module.json), streaming their output to
     `on_line`; getting a Python for it first when the PC has no good one (pyget), whose
     progress goes to `on_note` (our own words, not a step's output) or else `on_line`.
-    Blocking: call from a worker thread. Returns True on success."""
+    Blocking: call from a worker thread. Returns "" on success, else why it didn't
+    work, as one of usage.ADDON_FAILS."""
     if not info.install_steps:
         on_line(_("This add-on has no install steps."))
-        return False
+        return "step"
     if not net.allowed("addons"):
         on_line(net.off_message("addons"))
-        return False
+        return "off"
     from soundboard.online import netlog
     netlog.cause("addons", f"You installed or updated the {netlog.quoted(info.name)} "
                            "add-on")
@@ -673,61 +968,46 @@ def _install(info: ModuleInfo, on_line: Callable[[str], object],
         py = pyget.for_module(info.path, on_note or on_line)
     except pyget.GetError as e:
         on_line(str(e))
-        return False
+        return "python"
     for step in info.install_steps:
-        argv = [info._fill(a, py) for a in step]
-        on_line("> " + " ".join(argv[1:]))
-        try:
-            # pip & co. go online through the app's relay as "addons", so the
-            # Connection setting holds and switching add-ons off stops them
-            p = subprocess.Popen(argv, cwd=info.path, stdout=subprocess.PIPE,
-                                 env=net.child_env("addons"),
-                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                 text=True, encoding="utf-8", errors="replace",
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except OSError as e:
-            on_line(_("couldn't run it: {error}", error=errors.plain(e)))
-            return False
-        # a step that hangs (a stuck download, a prompt nobody sees) is killed, with
-        # everything it started: a grandchild still holding the output pipe would
-        # keep the read below waiting for ever
-        job = _job_for(p)
-        timed_out = threading.Event()
-
-        def watchdog(p=p, timed_out=timed_out, job=job):
-            timed_out.set()
-            _kill_tree(p, job)
-
-        timer = threading.Timer(INSTALL_STEP_TIMEOUT_S, watchdog)
-        timer.daemon = True
-        timer.start()
-        try:
-            assert p.stdout is not None   # stdout=PIPE
-            for line in p.stdout:
-                if line.strip():
-                    on_line(line.rstrip())
-            p.wait()
-        finally:
-            timer.cancel()
-            if p.poll() is None:
-                _kill_tree(p, job)
-                p.wait()
-            if job is not None:
-                job.close()
-        if timed_out.is_set():
-            on_line(ngettext("stopped: it took over {n} minute. Check "
-                             "your internet connection and press it again.",
-                             "stopped: it took over {n} minutes. Check "
-                             "your internet connection and press it again.",
-                             INSTALL_STEP_TIMEOUT_S // 60))
-            log.warning("install of %s timed out at: %s", info.id, argv)
-            return False
-        if p.returncode != 0:
-            on_line(_("failed (exit code {code})", code=p.returncode))
-            log.warning("install of %s failed at: %s", info.id, argv)
-            return False
+        word = _step_word(step)
+        for attempt in range(STEP_TRIES):
+            argv = [info._fill(a, py) for a in step]
+            on_line("> " + " ".join(argv[1:]))
+            since = time.monotonic()
+            try:
+                code, last = _run_step(argv, info.path, on_line)
+            except OSError as e:
+                on_line(_("couldn't run it: {error}", error=errors.plain(e)))
+                return "run"
+            if code is None:
+                on_line(ngettext("stopped: it took over {n} minute. Check "
+                                 "your internet connection and press it again.",
+                                 "stopped: it took over {n} minutes. Check "
+                                 "your internet connection and press it again.",
+                                 INSTALL_STEP_TIMEOUT_S // 60))
+                _step_failed(info, argv, word, last, "timed out", _step_why(last, since)[0])
+                return "download-timeout" if word == "download" else "timeout"
+            if code == 0:
+                break
+            why, failure = _step_why(last, since)
+            if why in RETRY_WHY and attempt + 1 < STEP_TRIES:
+                wait = STEP_RETRY_WAIT_S[min(attempt, len(STEP_RETRY_WAIT_S) - 1)]
+                log.info("install of %s: %s failed (%s); trying again in %s s",
+                         info.id, word, why, wait)
+                on_line(_("trying again in {seconds} seconds…", seconds=wait))
+                time.sleep(wait)
+                continue
+            on_line(_("failed (exit code {code})", code=code))
+            _step_failed(info, argv, word, last, f"failed (exit code {code})", why)
+            if words := _why_words(why, failure):   # the last line is what the toast shows
+                on_line(words)
+            return word
+        if word == "pip":   # before the next step imports what pip brought
+            (info.path / ".venv" / CPP_RUNTIME_DONE).unlink(missing_ok=True)
+            cpp_runtime(info.path / ".venv")
     log.info("installed module %s", info.id)
-    return True
+    return ""
 
 
 if sys.platform != "win32":   # Linux: .venv/bin/python, a python3 that's new enough

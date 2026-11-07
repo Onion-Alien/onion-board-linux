@@ -16,6 +16,11 @@ small hooks and nothing else:
   the module still imports and its portable parts (tables, parsing) still work
 - **bottom**: `from soundboard.linux.<name> import *` replaces the Windows-only
   functions and classes with the Linux ones (each Linux module has an `__all__`)
+- **a module upstream split into parts** (`engine`, `library`, `net`, `appaudio`,
+  `directmic`): the bottom hook is `seat(__name__, <linux module>)` after the module's own
+  `_Parts` line, not a star import: a star import only writes that module's globals, and
+  the parts its code lives in would keep the Windows functions. `seat` sets each name
+  through the module's `__setattr__`, which sets it in every part that has it
 
 Linux code lives in `soundboard/linux/`. A Linux module that needs its Windows
 module looks it up lazily (`_w()`, `_t()`, …): the Windows module star-imports it at

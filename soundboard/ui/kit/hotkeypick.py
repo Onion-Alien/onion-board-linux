@@ -55,6 +55,13 @@ HOTKEY_GROUPS = [
         ("voice_random_hotkey", "__voicerandom__", _("Random voice"),
          _("Turns the voice changer on with a voice picked at random from the ones the "
            "Voice tab shows (your favorites, when Favorites is picked).")),
+        ("say_clip_hotkey", "__sayclip__", _("Say what I copied"),
+         _("Copy some text anywhere (Ctrl+C), press this key, and the computer voice says "
+           "it to others. Longer text is said a line at a time.")),
+        ("say_box_hotkey", "__saybox__", _("Quick-type box"),
+         _("Opens a small box on top of what you're in: type a line and press Enter, and "
+           "the computer voice says it. The box goes and you're back where you were. "
+           "Not over games in exclusive full screen.")),
     ]),
     (_("Turn hotkeys off"), [
         ("hotkeys_off_hotkey", "__hotkeys__", _("All hotkeys off / on"),
@@ -98,9 +105,12 @@ def pretty_key(combo: str) -> str:
 
 
 class HotkeyDialog(QDialog):
-    """Asks for a key combo, or (with `pads`) a hit on a MIDI pad controller."""
+    """Asks for a key combo, or (with `pads`) a hit on a MIDI pad controller, or (with
+    `mouse`) a click of a mouse side button on it. `in_app`: a key only this window
+    reads (a tab's), said as the hint; any key will do, it takes nothing from games."""
 
-    def __init__(self, hotkeys: Hotkeys, parent=None, pads: bool = True):
+    def __init__(self, hotkeys: Hotkeys, parent=None, pads: bool = True, mouse: bool = False,
+                 in_app: str = ""):
         super().__init__(parent)
         fit.watch(self)   # grows to fit its text (ui/kit/fit.py)
         self.setWindowTitle(_("Set hotkey"))
@@ -110,7 +120,10 @@ class HotkeyDialog(QDialog):
         t = QLabel(_("Press the key or combo you want…"))
         t.setStyleSheet("font-size:16px; font-weight:600;")
         lay.addWidget(t)
-        self.hint = QLabel(_("Works globally, even while in-game.  Esc = cancel."))
+        self._mouse = mouse
+        self.hint = QLabel(in_app or (
+            _("…or click a mouse side button (Mouse 4 / 5) in this window. Esc = cancel.")
+            if mouse else _("Works globally, even while in-game.  Esc = cancel.")))
         self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
         self.pads_note = QLabel()
@@ -128,7 +141,7 @@ class HotkeyDialog(QDialog):
         row.addWidget(cancel)
         lay.addLayout(row)
         self._warned_vk = None
-        self._takes_keys = not hotkeys.share   # read before pause() below
+        self._takes_keys = not hotkeys.share and not in_app   # read before pause() below
         self.setMinimumWidth(340)
         hotkeys.pause()   # so pressing an existing hotkey here doesn't trigger it
         if self._midi is not None:
@@ -171,6 +184,15 @@ class HotkeyDialog(QDialog):
         except (RuntimeError, TypeError):
             pass
         midi.capture(False)
+
+    def mousePressEvent(self, e):
+        button = {Qt.MouseButton.XButton1: "mouse 4",
+                  Qt.MouseButton.XButton2: "mouse 5"}.get(e.button())
+        if self._mouse and button and self.result_combo is None:
+            self.result_combo = button
+            self.accept()
+            return
+        super().mousePressEvent(e)
 
     def keyPressEvent(self, e):
         vk = winkeys.event_vk(e)

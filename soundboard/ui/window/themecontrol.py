@@ -104,6 +104,8 @@ class ThemeControl(Controller):
     def set_lite_mode(self, on: bool):
         """Lite mode (ui/settings/lite.py): animations, Bun's and the logo's idle moves and the
         textures off, at once; off again puts them back."""
+        if on:
+            achievements.at_least("lite_on", 1)   # (Zen)
         from soundboard.ui.bun.bunnywidget import BunnyWidget
         mw = self.mw
         if on == lite.on():
@@ -111,7 +113,6 @@ class ThemeControl(Controller):
         mw.set_option("lite_mode", on)
         lite.set_on(on)
         mw.apply_light_voice()   # (Use less CPU follows it, unless picked by hand)
-        mw.devctl.set_lite_block(on)
         BunnyWidget.lite_changed()
         mw.logo.lite_changed()
         mw.netctl._net_follow()   # (the On Air card's Lite mode line)
@@ -126,6 +127,7 @@ class ThemeControl(Controller):
         if textured != theme.textures_on:
             theme.textures_on = textured
             self.apply_theme(mw.cfg.theme)
+        mw.devctl.lite_block_soon()
 
     def suggest_lite(self):
         """A slower PC (lite.slow_pc): lite mode suggested once, in a toast with a
@@ -138,7 +140,7 @@ class ThemeControl(Controller):
         usage.used("lite-suggested")
         mw._save_later()
         mw.toast(_("Onion Board can run lighter on this PC: Lite mode turns off the "
-                   "animations. It's in Settings > Appearance too."), ms=12_000,
+                   "animations. It's in Settings > General too."), ms=12_000,
                  action=(_("Turn on"), lambda: (usage.used("lite-suggested-on"),
                                                 self.set_lite_mode(True))))
 

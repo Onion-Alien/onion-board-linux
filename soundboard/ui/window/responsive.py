@@ -163,16 +163,27 @@ class Fitter:
         # bumped when the steps change or some are tried again: what applied() gave
         # before may not fit any more (FitControl._fit_setup_tab)
         self.changes = 0
+        # steps that help only their own axis (by apply function): never tried for the
+        # other one in fit's diagonal pass
+        self._own_axis: set[int] = set()
+        # the next fit tries every applied step again, grown or not (retry_all)
+        self._retry_all = False
 
-    def add(self, priority: int, axis: str, apply: Callable[[bool], object]):
+    def add(self, priority: int, axis: str, apply: Callable[[bool], object],
+            cross: bool = True):
         self.reset()
         self.changes += 1
+        if not cross:
+            self._own_axis.add(id(apply))
         self.steps.append((priority, axis, apply))
         self.steps.sort(key=lambda s: s[0])   # stable: same priority keeps its order
 
     def extend(self, steps: list[Step]):
-        for s in steps:
-            self.add(*s)
+        """A tab's steps. Its width steps give up width only: a page too tall for the
+        window took the Radio tab's map and buttons in fit's diagonal pass, for no height
+        gained, and at the same size nothing brought them back."""
+        for priority, axis, apply in steps:
+            self.add(priority, axis, apply, cross=axis != "w")
 
     def remove(self, steps: list[Step]):
         """Drop steps (by their apply function), e.g. those of a panel being replaced.
@@ -193,6 +204,14 @@ class Fitter:
                 self.steps[i][2](False)
                 del self._at[i]
         self._known = None
+
+    def retry_all(self):
+        """The next fit tries every applied step again, even at a size no bigger than
+        the one it went at: what else needed the room then (the Voice tab while the
+        window was the mini player) may have shrunk since, and the player bar's name,
+        speed and volume stayed hidden at a size they fit. Not on every fit: undoing
+        and redoing steps on each resize step made them flash."""
+        self._retry_all = True
 
     def reset(self):
         """Undo every step (everything shows again)."""
@@ -288,12 +307,15 @@ class Fitter:
             for i in range(len(self.steps)):
                 if self._fits(size):
                     break
-                if i not in self._at:
+                if i not in self._at and id(self.steps[i][2]) not in self._own_axis:
                     self._apply(i, True)
                     self._at[i] = (dim["w"], dim["h"], True)
                     new.append(i)
             self._give_back(new, size)
-            for axis in ("w", "h"):   # grown: bring back what fits again, last-hidden first
+            # grown: bring back what fits again, last-hidden first. Height first: the mixer
+            # needs the width steps still on to come back, and those given back while it
+            # was hidden left it hidden at a size it fits (back from the mini player)
+            for axis in ("h", "w"):
                 for i in sorted((i for i in self._at if self.steps[i][1] == axis),
                                 reverse=True):
                     if i not in self._at:
@@ -302,8 +324,9 @@ class Fitter:
                     grown = dim[axis] > (w if axis == "w" else h)
                     if cross:   # hidden for the other axis: that one growing counts too
                         grown = grown or (dim["h"] > h if axis == "w" else dim["w"] > w)
-                    if not grown:
-                        continue   # no bigger than when it had to go
+                    # no bigger than when it had to go (unless retry_all() asked)
+                    if not grown and (not self._retry_all or i in new):
+                        continue
                     self._apply(i, False)
                     if self._fits(size):
                         del self._at[i]
@@ -331,6 +354,7 @@ class Fitter:
                     self._apply(i, True)
                     self._at[i] = (max(dim["w"], need.width() - 1),
                                    max(dim["h"], need.height() - 1), cross)
+        self._retry_all = False
         try:
             return self.need()
         finally:

@@ -29,7 +29,7 @@ import time
 import uuid
 import zipfile
 import zlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, fields
 from pathlib import Path, PurePosixPath
@@ -38,9 +38,10 @@ import soundfile as sf
 
 from soundboard import __version__, voicefx
 from soundboard.mic import savedvoices
-from soundboard.sounds import library, videos
+from soundboard.sounds import library, paths, videos
 from soundboard.sounds.library import (AUDIO_EXTS, Config, SoundMeta, clean_fade,
-                                       clean_setting, clean_tags, fits_type)
+                                       clean_setting, clean_tags, clean_volume_line,
+                                       fits_type)
 from soundboard.speech.live import clean_settings as clean_speech_settings
 from soundboard.core import errors
 from soundboard.i18n import _
@@ -84,11 +85,18 @@ LOCAL_SETTINGS = {"version", "sounds", "categories", "category", "main_device", 
                   "stats_started", "stats_steps", "stats_used", "stats_plays", "stats_open_s",
                   "stats_downloads", "stats_launches", "stats_version", "stats_pending",
                   "tips_seen", "tip_day",
-                  "enjoy_days", "enjoy_state", "achievements"}
+                  "achievements",
+                  # this install's own: the store's vote id, the privacy switches, what
+                  # was sent about it, and this PC's Discord as it was
+                  "store_id", "netlog_keep", "app_log", "stats_ffmpeg_failed",
+                  "discord_talk", "discord_restore", "hear_on", "mic_helper",
+                  # keys the app sends to other programs, and who in Twitch chat may make
+                  # it speak or post as you (and what): set here, by hand, never by a file
+                  "ptt_key", "hotkeys_share", "api_stream"}
 # per-sound fields that are written to sound.json (the paths are replaced by names)
 SOUND_FIELDS = ("name", "volume", "hotkey", "mode", "loop", "color", "level_gain",
-                "duration", "fingerprint", "fx", "tags", "fade_in", "fade_out", "hold",
-                "only_them", "delay", "cooldown")
+                "duration", "fingerprint", "fx", "tags", "fade_in", "fade_out", "volume_line",
+                "hold", "only_them", "delay", "cooldown")
 
 
 class BackupError(Exception):
@@ -274,12 +282,18 @@ class Package:
     is_board: bool = False      # has an onionboard.json (else: a sound or a sound pack)
     pack_id: str = ""           # set by keep_pack(): its sounds remember where they came from
     restored: list = field(default_factory=list)   # reset_pack(): sounds already on the board
+    # a free pack's sounds put on the board as they came, before it all landed: sound id
+    # -> its folder here. The import skips them and makes them the pack's own
+    came_first: dict = field(default_factory=dict)
+    free_id: str = ""           # a free pack being added: its id in soundboard.sounds.packs
+    done: Callable[[], object] | None = None   # told once this import has ended, however
 
     @property
     def is_pack(self) -> bool:
         """A sound pack (several sounds, no settings: an exported category, or a zip of
-        sound folders): kept, so it can be reset or removed in one go later."""
-        return self.settings is None and len(self.sounds) >= 2
+        sound folders): kept, so it can be reset or removed in one go later. A free pack
+        is one however few of its sounds came."""
+        return bool(self.free_id) or (self.settings is None and len(self.sounds) >= 2)
 
 
 # What a damaged / unreadable zip can raise while it's opened or read: a bad
@@ -295,6 +309,11 @@ def _unreadable(name: str) -> str:
              name=name)
 
 
+def _files_in(folder: Path) -> list[Path]:
+    """Every file under `folder`, without the entries Windows can't look at."""
+    return [p for p in folder.rglob("*") if paths.readable_file(p)]
+
+
 class _Source:
     """A zip or a folder, seen the same way: names use '/', relative to the root."""
 
@@ -302,8 +321,7 @@ class _Source:
         self.path = path
         self.zip = None
         if path.is_dir():
-            self._names = {p.relative_to(path).as_posix(): p for p in path.rglob("*")
-                           if p.is_file()}
+            self._names = {p.relative_to(path).as_posix(): p for p in _files_in(path)}
         else:
             try:
                 self.zip = zipfile.ZipFile(path)
@@ -606,6 +624,22 @@ def _fill_meta(src: _Source, ps: PackedSound, sid: str, name: str, color: str | 
 _MEASURED = ("level_gain", "duration", "fingerprint")
 
 
+# keys pressed while typing or playing (letters, digits, space, Enter, arrows…): as a
+# global hotkey with no Ctrl / Alt / Win they'd fire, and be lost to every other app
+_TYPING_VKS = {0x08, 0x09, 0x0D, 0x1B, 0x20, 0x25, 0x26, 0x27, 0x28, *range(0x30, 0x3A),
+               *range(0x41, 0x5B), *range(0xBA, 0xC1), *range(0xDB, 0xE0)}
+
+
+def _typing_key(combo: str) -> bool:
+    """`combo` is one other apps use all the time: Ctrl+C, Alt+Tab, Alt+F4, or a typing
+    key with no Ctrl / Alt / Win (Shift alone doesn't count)."""
+    from soundboard.control import winkeys
+    if winkeys.everyday(combo):
+        return True
+    got = winkeys.parse(combo)
+    return got is not None and not got[0] & ~winkeys.MOD_SHIFT and got[1] in _TYPING_VKS
+
+
 def _apply_entry(meta: SoundMeta, entry: dict, color: str | None):
     """The settings a sound.json gives (checked, like the config's) onto `meta`; ones
     it leaves out or gets wrong are the defaults."""
@@ -624,9 +658,14 @@ def _apply_entry(meta: SoundMeta, entry: dict, color: str | None):
         setattr(meta, k, v.copy() if isinstance(v, (dict, list)) else v)
     meta.tags = clean_tags(meta.tags)
     meta.hotkey = library.clean_hotkey(meta.hotkey, meta.name)
+    if meta.hotkey and _typing_key(meta.hotkey):
+        meta.hotkey = ""   # a pack (no prompt) taking a key every app uses: set by hand only
     meta.volume = min(max(meta.volume, 0.0), 2.0)
     meta.level_gain = min(max(meta.level_gain, 0.1), 6.0)
     meta.fade_in, meta.fade_out = clean_fade(meta.fade_in), clean_fade(meta.fade_out)
+    meta.volume_line = clean_volume_line(
+        {"volume_line": meta.volume_line, "fade_levels": entry.get("fade_levels"),
+         "fade_in": meta.fade_in, "fade_out": meta.fade_out})
     meta.delay = library.clean_wait(meta.delay, "delay")
     meta.cooldown = library.clean_wait(meta.cooldown, "cooldown")
     if meta.mode not in library.MODES:
@@ -668,8 +707,7 @@ def _pack_id(src: Path) -> str:
     import zlib
     h = hashlib.sha1()
     if src.is_dir():
-        for p in sorted((p for p in src.rglob("*") if p.is_file()),
-                        key=lambda p: p.relative_to(src).as_posix()):
+        for p in sorted(_files_in(src), key=lambda p: p.relative_to(src).as_posix()):
             crc, size = 0, 0
             with p.open("rb") as stream:
                 while chunk := stream.read(1024 * 1024):
@@ -694,38 +732,66 @@ def _is_free_download(src: Path) -> bool:
             d.resolve() and not PACK_ID_RE.fullmatch(src.stem))
 
 
+def _kept_same(content_id: str) -> str:
+    """The kept pack with this content (_pack_id), under whichever id it's kept; "" if
+    none is: the same pack is one pack however it got here."""
+    d = packs_dir()
+    if (d / f"{content_id}.zip").is_file():
+        return content_id
+    for z in sorted(d.glob("*.zip")):
+        try:
+            if PACK_ID_RE.fullmatch(z.stem) and _pack_id(z) == content_id:
+                return z.stem
+        except _ZIP_ERRORS:
+            log.warning("couldn't read the kept sound pack %s", z.name, exc_info=True)
+    return ""
+
+
 def keep_pack(pkg: Package) -> str:
     """Keep a copy of the sound pack `pkg` and return its id (the same pack imported
     twice gets the same id and is kept once). "" if it couldn't be kept. A free pack's
     download is moved in, not copied (and pkg.path follows it): kept once, not twice."""
     src = Path(pkg.path)
     try:
-        pid = _pack_id(src)
         d = packs_dir()
         d.mkdir(parents=True, exist_ok=True)
+        if src.parent.resolve() == d.resolve() and PACK_ID_RE.fullmatch(src.stem):
+            # a kept pack imported again (its id stays, whatever is in it by now)
+            if not (d / f"{src.stem}.json").is_file():
+                _write_info(src.stem, {"name": src.stem})
+            pkg.pack_id = src.stem
+            return src.stem
+        if _is_free_download(src):
+            # what came can differ from last time (more of its sounds, a new upload):
+            # it's still this one pack, or every sound of it goes on the board again
+            pid = free_pack_id(src.stem)
+            if not _free_infos(src.stem) and not pkg.came_first:
+                # already here from a file of it, imported by hand: that's this pack
+                same = _kept_same(_pack_id(src))
+                pid = same if same and not free_id_of(same) else pid
+            dest = d / f"{pid}.zip"
+            src.replace(dest)
+            pkg.path = dest
+            _write_info(pid, {**_read_info(pid), "name": _free_pack_name(src.stem),
+                              "free": src.stem})
+            pkg.pack_id = pid
+            return pid
+        pid = _pack_id(src)
+        pid = _kept_same(pid) or pid   # (a free pack is kept under an id of its own)
         dest = d / f"{pid}.zip"
         info = d / f"{pid}.json"
-        if src.resolve() == dest.resolve():   # a kept pack imported again (Add again)
-            if not info.is_file():
-                info.write_text(json.dumps({"name": pid}), "utf-8")
-            pkg.pack_id = pid
-            return pid
-        if _is_free_download(src):
-            if dest.is_file():
-                src.unlink()   # kept already: this download is the same pack again
-            else:
-                src.replace(dest)
-            pkg.path = dest
-            info.write_text(json.dumps({"name": _free_pack_name(src.stem),
-                                        "free": src.stem}), "utf-8")
-            pkg.pack_id = pid
-            return pid
         if not dest.is_file():
+            size = (sum(f.stat().st_size for f in _files_in(src))
+                    if src.is_dir() else src.stat().st_size)
+            if size > MAX_TOTAL or size + DISK_SPARE > shutil.disk_usage(d).free:
+                log.warning("not keeping a copy of the sound pack %s: %d bytes", src.name,
+                            size)
+                return ""   # the import itself says why (install's _check_room)
             tmp = dest.with_name(dest.name + ".part")
             try:
                 if src.is_dir():
                     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-                        for p in sorted(p for p in src.rglob("*") if p.is_file()):
+                        for p in sorted(_files_in(src)):
                             _add_file(z, p, p.relative_to(src).as_posix())
                 else:
                     shutil.copyfile(src, tmp)
@@ -733,8 +799,9 @@ def keep_pack(pkg: Package) -> str:
             except BaseException:
                 tmp.unlink(missing_ok=True)
                 raise
-        name = src.stem if not src.is_dir() else src.name
-        info.write_text(json.dumps({"name": name[:60]}), "utf-8")
+        if not free_id_of(pid):   # (a free pack keeps its name, and stays that pack)
+            name = src.stem if not src.is_dir() else src.name
+            info.write_text(json.dumps({"name": name[:60]}), "utf-8")
     except _ZIP_ERRORS:   # OSError, or a zip that changed since it was read
         log.warning("couldn't keep a copy of the sound pack %s", src.name, exc_info=True)
         return ""
@@ -746,17 +813,89 @@ def _free_pack_name(free_id: str) -> str:
     """A free pack's name as the list of packs has it ("Streamer pack"), not its
     file's ("streamer")."""
     from soundboard.sounds import packs as free  # it imports this module
-    return next((p.name for p in free.built_in() if p.id == free_id), free_id)[:60]
+    return (free.name_of(free_id) or free_id)[:60]
+
+
+def _read_info(pid: str) -> dict:
+    """What's noted about a kept pack (packs/<id>.json): {} when nothing can be read."""
+    try:
+        meta = json.loads((packs_dir() / f"{pid}.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _write_info(pid: str, meta: dict):
+    d = packs_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    part = d / f"{pid}.json.part"   # (never half a file, whatever stops it)
+    part.write_text(json.dumps(meta), "utf-8")
+    part.replace(d / f"{pid}.json")
+
+
+def _free_infos(free_id: str) -> list[Path]:
+    """Every packs/<id>.json of the free pack `free_id`, the ones with a zip first."""
+    found = []
+    for j in sorted(packs_dir().glob("*.json")) if packs_dir().is_dir() else []:
+        if _read_info(j.stem).get("free") == free_id:
+            found.append(j)
+    return sorted(found, key=lambda j: not j.with_suffix(".zip").is_file())
+
+
+def free_pack_id(free_id: str) -> str:
+    """The id a free pack's sounds have here (SoundMeta.pack), the same from its first
+    sound on and through every try: the one it's kept under, else one made from its name."""
+    import hashlib
+    found = _free_infos(free_id)
+    return found[0].stem if found else hashlib.sha1(
+        f"free:{free_id}".encode()).hexdigest()[:12]
+
+
+def free_id_of(pid: str) -> str:
+    """Which free pack the kept pack `pid` is; "" for any other."""
+    free = _read_info(pid).get("free")
+    return free if isinstance(free, str) else ""
+
+
+def free_links(free_id: str) -> tuple[list[str], list[str]]:
+    """A free links pack's links that failed on the last try, and those gone for good."""
+    meta = _read_info(free_pack_id(free_id))
+    return ([u for u in meta.get("missing") or [] if isinstance(u, str)],
+            [u for u in meta.get("gone") or [] if isinstance(u, str)])
+
+
+def note_free_links(free_id: str, name: str, missing: list[str], gone: list[str]):
+    """Write down how a free links pack's last try went, for its Add button (and after a
+    restart). Noted before it's kept too: a pack none of whose sounds came has no zip."""
+    pid = free_pack_id(free_id)
+    meta = _read_info(pid)
+    _write_info(pid, {**meta, "name": meta.get("name") or name[:60], "free": free_id,
+                      "missing": missing, "gone": gone})
+
+
+def merge_free_copies() -> dict[str, str]:
+    """Older versions kept a free pack again under a new id whenever what came differed.
+    Keep the fullest copy, stop keeping the others; {each id let go: the id kept}, so
+    their sounds can follow. Run off the UI thread."""
+    moved: dict[str, str] = {}
+    by_free: dict[str, list[str]] = {}
+    for j in sorted(packs_dir().glob("*.json")) if packs_dir().is_dir() else []:
+        free = free_id_of(j.stem)
+        if free and j.with_suffix(".zip").is_file():
+            by_free.setdefault(free, []).append(j.stem)
+    for pids in by_free.values():
+        keep = max(pids, key=lambda p: (packs_dir() / f"{p}.zip").stat().st_size)
+        for pid in pids:
+            if pid != keep:
+                moved[pid] = keep
+                forget_pack(pid)
+    return moved
 
 
 def kept_free_pack(free_id: str) -> Path | None:
     """The kept copy of the free pack `free_id` (soundboard.sounds.packs), if it's kept."""
-    for j in packs_dir().glob("*.json") if packs_dir().is_dir() else []:
-        try:
-            free = json.loads(j.read_text("utf-8")).get("free")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if free == free_id and j.with_suffix(".zip").is_file():
+    for j in _free_infos(free_id):
+        if j.with_suffix(".zip").is_file():
             return j.with_suffix(".zip")
     return None
 
@@ -771,6 +910,10 @@ def drop_duplicate_packs() -> int:
         if not _is_free_download(z):
             continue
         try:
+            if kept_free_pack(z.stem) is not None:   # (kept under its lasting id)
+                z.unlink()
+                gone += 1
+                continue
             pid = _pack_id(z)
             if not (d / f"{pid}.zip").is_file():
                 continue   # downloaded, never imported: Add again reuses it
@@ -815,7 +958,7 @@ def read_pack(pid: str) -> Package:
     if pid not in packs():
         raise BackupError(_("That sound pack isn't kept any more. Import it again."))
     pkg = read(packs_dir() / f"{pid}.zip")
-    pkg.pack_id = pid
+    pkg.pack_id, pkg.free_id = pid, free_id_of(pid)
     return pkg
 
 

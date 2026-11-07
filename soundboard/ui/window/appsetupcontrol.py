@@ -20,6 +20,8 @@ from soundboard.mic import appsetup, destination, profiles, voicesdk
 from soundboard import i18n
 from soundboard.audio import engine as eng
 from soundboard.i18n import _
+from soundboard.ui.kit import theme
+from soundboard.ui.window.alertcontrol import clean_mic_note
 from soundboard.ui.window.controller import Controller
 
 if TYPE_CHECKING:
@@ -45,7 +47,6 @@ class AppSetupControl(Controller):
         self._setup_tracker = appsetup.Tracker()
         self._setup_app: appsetup.Seen | None = None
         self._setup_state = ""        # "offer", "done" or "" (hidden)
-        self._setup_skipped: set[str] = set()   # answered Not now, this run
         self._setup_undo: dict | None = None    # the dest settings before a switch
         self._voice_at = 0.0   # when _poll_voice last ran (see _voice_tick)
 
@@ -67,14 +68,12 @@ class AppSetupControl(Controller):
 
     def _heard_device(self):
         """The recording device(s) whose listeners are the voice chat: the cable's far
-        end, or with straight into my mic, the mic itself (Discord and games record it)
-        and, if there's a cable, its far end too (a voice app still set to the cable)."""
+        end, or with straight into my mic, the mic itself (Discord and games record it)."""
         mw = self.mw
         if mw.cfg.route == "mic":
             if mw.engine.direct_stream() is None:
                 return None
-            cables = [eng.virtual_mic_for(o) for o in eng.virtual_outputs()]
-            return tuple(dict.fromkeys(d for d in (mw.cfg.mic_device, *cables) if d))
+            return (mw.cfg.mic_device,) if mw.cfg.mic_device else ()
         return eng.virtual_mic_for(mw.routectl._main_name())
 
     def _poll_voice(self):
@@ -146,7 +145,7 @@ class AppSetupControl(Controller):
         if not new or not mw.cfg.setup_done:
             return
         d = mw.cfg.dest if isinstance(mw.cfg.dest, dict) else {}
-        act = appsetup.decide(mw.cfg, new, profiles.current(d).key, self._setup_skipped)
+        act = appsetup.decide(mw.cfg, new, profiles.current(d).key)
         if act is None:
             return
         what, app = act
@@ -213,8 +212,8 @@ class AppSetupControl(Controller):
         button for what's left ("" for none). Discord's problems already have the
         urgent bar, so they aren't said twice here."""
         mw = self.mw
-        ok = "<span style='color:#3fb950'>✓</span>"
-        warn = "<span style='color:#d29922'>⚠</span>"
+        ok = f"<span style='color:{theme.status('ok')}'>✓</span>"
+        warn = f"<span style='color:{theme.status('warn')}'>⚠</span>"
         mode = profiles.BY_KEY[app.simple].name
         # (its ✓ is the bar's own icon)
         lines = [_("{ok} {mode} mode on for <b>{name}</b>. Next time it switches by itself.",
@@ -229,8 +228,9 @@ class AppSetupControl(Controller):
                 return lines, ""
             return lines, _("Check Discord")
         if guide == "meeting":
-            lines.append(_("{warn} Its noise removal can wipe out music: set it to keep "
-                           "the original sound.", warn=warn))
+            lines.append(" ".join(filter(None, (
+                _("{warn} Its noise removal can wipe out music: set it to keep the original "
+                  "sound.", warn=warn), clean_mic_note()))))
             return lines, _("Show me how")
         return lines, ""
 
@@ -252,8 +252,12 @@ class AppSetupControl(Controller):
                 self._show_setup("done", app)   # the ticks, as they are now
 
     def _setup_not_now(self):
+        """Not now: this app isn't asked about again (Settings > General can change that)."""
+        mw = self.mw
         if self._setup_app is not None:
-            self._setup_skipped.add(self._setup_app.exe)
+            appsetup.never(mw.cfg, self._setup_app.exe)
+            mw._save_later()
+            mw.app_setup_changed.emit()
         self._hide_setup()
 
     def _setup_x_clicked(self):

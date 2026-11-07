@@ -25,6 +25,7 @@ import io
 import logging
 import shutil
 import tarfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,14 +39,14 @@ from soundboard.i18n import _
 
 log = logging.getLogger(__name__)
 
-VERSION = "15.0.25"
+VERSION = "16.0"
 TARBALL = f"tor-expert-bundle-windows-x86_64-{VERSION}.tar.gz"
 URL = f"https://dist.torproject.org/torbrowser/{VERSION}/{TARBALL}"
 # dist.torproject.org keeps only the latest few versions; once this one is gone from it
 # (404), the Tor Project's archive still has it. The same SHA256 is checked either way.
 ARCHIVE_URL = f"https://archive.torproject.org/tor-package-archive/torbrowser/{VERSION}/{TARBALL}"
 GONE = (404, 410)
-SHA256 = "c1988c701de2f24f7d098d1d6d7f507b58f27740d097f29c246e0524d639b252"
+SHA256 = "2ee123e9167318a3742778ff704e75f01d4780f05a14522d451fe011011077c4"
 MAX_BYTES = 100_000_000       # the tarball is about 22 MB; anything far bigger isn't it
 CHUNK = 256 * 1024
 TIMEOUT_S = 60.0
@@ -92,6 +93,33 @@ def installed(dest: Path | None = None) -> bool:
     except OSError:
         return False
     return ok and all((dest / rel).is_file() for rel in KEEP.values())
+
+
+TIDY_AFTER_S = 600   # an unpack swaps in seconds: older leftovers are a past one's
+
+
+def tidy(dest: Path | None = None) -> None:
+    """Clear what an unpack cut short (the app ended mid-way: End task, a crash, the
+    power) left beside the bin folder: a half-written bin.partial, and bin.old, put
+    back first when the swap stopped before the new copy was in place (else Tor would
+    be gone, and with Connection set to Tor nothing could fetch it again). Only ones
+    older than TIDY_AFTER_S: a fresh one is an unpack still going (--get-tor)."""
+    dest = dest or bin_dir()
+    cutoff = time.time() - TIDY_AFTER_S
+    old = dest.with_name(dest.name + ".old")
+    tmp = dest.with_name(dest.name + ".partial")
+    try:
+        if old.is_dir() and old.stat().st_mtime < cutoff:
+            if not dest.exists():
+                old.rename(dest)
+                log.info("put back the Tor an update had moved aside")
+            else:
+                shutil.rmtree(old, ignore_errors=True)
+        if tmp.is_dir() and tmp.stat().st_mtime < cutoff:
+            log.info("removing a half-unpacked Tor")
+            shutil.rmtree(tmp, ignore_errors=True)
+    except OSError:
+        log.warning("couldn't tidy the tor folder", exc_info=True)
 
 
 def outdated() -> bool:
@@ -208,7 +236,7 @@ def get(progress: Callable[[int, int], None] | None = None,
     if net.mode() == net.TOR and not tor.available():
         raise GetError(_("Connection is set to Tor, but there's no Tor here yet to carry "
                          "the download. Pick Direct or Through a proxy, then Get Tor."))
-    log.info("downloading Tor %s (%s)", VERSION, net.describe())
+    log.info("downloading Tor %s (%s)", VERSION, net.describe(where=False))
     data = download(progress)
     with tor.hold():   # nothing restarts tor.exe from the folder while it's swapped
         if before_unpack:

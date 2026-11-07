@@ -8,20 +8,23 @@ import re
 from collections.abc import Callable
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QSignalBlocker, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QScrollArea, QStyledItemDelegate, QTabWidget,
-                               QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QStyle, QStyledItemDelegate,
+                               QStyleOptionViewItem, QTabWidget, QVBoxLayout, QWidget)
 import shiboken6
 from shiboken6 import isValid as qt_valid
 
 
+from soundboard.ui.window import mouseback
 from soundboard.ui.kit import busy, icons
 from soundboard.ui.bun import onionalien
 from soundboard.ui.kit import theme
+from soundboard.ui.kit.wrapbutton import WrapButton
 from soundboard.core import usage
 from soundboard.i18n import _
+from soundboard.ui.kit.wrapbutton import WrapCheck
 from soundboard.ui.settings import Built, _button_row as _button_row
 from soundboard.ui.settings.help import HelpPage
 from soundboard.ui.settings.audio import AudioPage
@@ -34,8 +37,12 @@ from soundboard.ui.settings.privacy import PrivacyPage
 from soundboard.ui.settings.achievements import AchievementsPage
 from soundboard.ui.settings.addons import AddonsPage
 from soundboard.ui.settings.heading import Heading, _BackArrow, _Mark
+from soundboard.ui.window.railsizes import ICON as RAIL_ICON
 
 log = logging.getLogger(__name__)
+
+# a search moves off the page you're on when another says the words this many times as often
+BUSIER = 3
 
 
 # Settings > About. The note is the author's own words, kept casual on purpose.
@@ -43,7 +50,30 @@ NOTE = _("No ads, no account, no spying, free forever. Found a bug? Tell me. Hav
          "\n\nOnionAlien")
 
 
-class _AdvancedRow(QStyledItemDelegate):
+class _Row(QStyledItemDelegate):
+    """A category row. Narrow, it's an icon with no name: the icon goes in the middle
+    of its highlight (the style put it at the left, with twice the room on its right)."""
+
+    def paint(self, painter: QPainter, option, index):
+        if index.data(Qt.ItemDataRole.DisplayRole):
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        icon = QIcon(opt.icon)   # (a copy: opt.icon is the option's own, blanked next)
+        size = QSize(opt.decorationSize)
+        opt.icon = QIcon()
+        opt.features &= ~QStyleOptionViewItem.ViewItemFeature.HasDecoration
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        box = QStyle.alignedRect(opt.direction, Qt.AlignmentFlag.AlignCenter,
+                                 size, opt.rect)
+        icon.paint(painter, box, Qt.AlignmentFlag.AlignCenter,
+                   QIcon.Mode.Selected if selected else QIcon.Mode.Normal)
+
+
+class _AdvancedRow(_Row):
     """The Show advanced row: a clear gap over it with a thin line across, so the
     everyday pages above read as their own group. Only the row under the gap
     highlights."""
@@ -67,13 +97,17 @@ class _AdvancedRow(QStyledItemDelegate):
 
 class SettingsDialog(QDialog, Built):
     """All settings in one place. `mw` is the MainWindow; changes apply immediately."""
+    CARD_MARGINS = (14, 12, 14, 14)
+
 
     # narrower than this, the categories are icons only and the search box goes over
     # the page (the list and box took 212 px of a 440 px window)
     NARROW_W = 640
     TITLE_COG = 18   # the heading's cog, px
     PAGE_TOP = 18    # the pages start this far down: where a tab's do (its 10 + 8)
-    BACK_PAD = "padding:7px 0px 7px 3px"   # (the arrow is moved by _level_icons)
+    # (the arrow is moved by _level_icons; a click shows no ring round it, Tab still does)
+    BACK_STYLE = ("QPushButton { padding:7px 0px 7px 3px; }"
+                  "QPushButton:pressed { border-color:transparent; }")
 
     # the row between the everyday pages and the rest: Show advanced / Hide advanced.
     # It has an empty page of its own, so a row is still its page's tab index.
@@ -132,7 +166,14 @@ class SettingsDialog(QDialog, Built):
         self.categories.setObjectName("settingscategories")
         self.categories.setAccessibleName(_("Settings categories"))
         self.categories.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # in px, as BAR_SLACK: per item, the range counted rows, so on a short window
+        # (1366 x 768 at 125 %) six pages sat below the list with no scroll bar
+        self.categories.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.categories.setFixedWidth(196)
+        self.categories.setIconSize(QSize(RAIL_ICON, RAIL_ICON))   # as the rail's tabs
+        # the rows came out 1-4 px taller than the room at every window size (the last
+        # row's padding), and a scroll bar showed for that: only for real overflow
+        self.categories.verticalScrollBar().rangeChanged.connect(self._categories_bar)
         self._unbuilt: dict[int, Callable[[], QWidget]] = {}   # tab index -> its page's builder
         self._builders: dict[int, Callable[[], QWidget]] = {}  # every page's (mark_stale)
         self._page_attrs: dict[int, set[str]] = {}   # what each page keeps on the dialog
@@ -166,6 +207,7 @@ class SettingsDialog(QDialog, Built):
         self._adv_row = self._page_keys.index(self.ADVANCED)
         adv = self.categories.item(self._adv_row)
         adv.setFlags(Qt.ItemFlag.ItemIsEnabled)   # a switch, never the page you're on
+        self.categories.setItemDelegate(_Row(self.categories))
         self._adv_delegate = _AdvancedRow(self.categories)
         self.categories.setItemDelegateForRow(self._adv_row, self._adv_delegate)
         self.categories.currentRowChanged.connect(self._row_picked)
@@ -211,6 +253,7 @@ class SettingsDialog(QDialog, Built):
         back.setAccessibleName(_("Back"))
         back.setAutoDefault(False)
         back.clicked.connect(self.accept)
+        mouseback.mark(back)
         # the page's name in the rail's "Onion Board" size, with a cog after it in the
         # theme's colour (decoration, not a button)
         self.page_title = QLabel(_("Settings"))
@@ -222,7 +265,7 @@ class SettingsDialog(QDialog, Built):
         # background and the heading.
         back.setFixedWidth(26)   # (just round the arrow: the heading right after it)
         # 14 px of padding: the controls' height
-        back.setStyleSheet(self.BACK_PAD)
+        back.setStyleSheet(self.BACK_STYLE)
         top = self._top = QHBoxLayout()
         top.setSpacing(2)   # (the heading close after the arrow)
         top.addWidget(back)
@@ -250,6 +293,13 @@ class SettingsDialog(QDialog, Built):
         right.addWidget(self.no_match, 1)
         lay.addLayout(content, 1)
         self._narrow = False
+
+    BAR_SLACK = 8   # px the list may run over before its scroll bar shows
+
+    def _categories_bar(self, _lo: int, hi: int):
+        self.categories.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff if hi <= self.BAR_SLACK
+            else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
     # ------------------------------------------------------------------ advanced
     def _row_picked(self, row: int):
@@ -379,7 +429,7 @@ class SettingsDialog(QDialog, Built):
     def _words_of(card: QWidget) -> str:
         """Every word a card shows, lower-cased: its labels, buttons, boxes and
         dropdown items (tags stripped: some labels are rich text)."""
-        bits = []
+        bits = [card.property("search_words") or ""]
         for w in card.findChildren(QWidget):
             # a painted name (ThemeCard): only text, not a widget kept as `name`
             if isinstance(name := getattr(w, "name", None), str) and name:
@@ -407,10 +457,14 @@ class SettingsDialog(QDialog, Built):
                     self._build_page(i)
             finally:
                 self._searching = False
+        audio_tabs = getattr(self, "audio_tabs", None)
+        if audio_tabs is not None:   # (whichever Audio tab a card is on, it can be found)
+            audio_tabs.search(bool(words))
         first = named = None
         # whole words (at a word's start): the page that says them most, unless the one
-        # you're on says them too ("tor" is inside "history" and "monitor" on General:
-        # it goes to Connection, not the first page with the letters)
+        # you're on says them too, nearly as often ("tor" is inside "history" and
+        # "monitor" on General: it goes to Connection, not the first page with the
+        # letters; "theme", once in Lite mode's words on General, goes to Appearance)
         starts = [re.compile(r"\b" + re.escape(w)) for w in words]
         best, best_n, cur_n = None, 0, 0
         for i in range(self.tabs.count()):
@@ -426,7 +480,8 @@ class SettingsDialog(QDialog, Built):
             page = self._tab_page(i)
             hits = whole = 0
             for card in page.findChildren(QFrame, "setcard"):
-                if card.property("offline_hid"):   # (_offline_hide) as if it weren't there
+                # (_offline_hide; the Mic effect card off the mic route) as if it weren't there
+                if card.property("offline_hid") or card.property("route_hid"):
                     continue
                 said = self._words_of(card) if words else ""
                 match = all(w in title or w in said for w in words)
@@ -460,6 +515,8 @@ class SettingsDialog(QDialog, Built):
             # "hotkey" goes to the Hotkeys page, not the first page that mentions one
             if hits and named is None and words and all(w in title for w in words):
                 named = i
+        if audio_tabs is not None:
+            audio_tabs.searched(bool(words))
         nothing = bool(words) and first is None
         if words:   # the names only, never what was typed (usage.py)
             usage.used("settings-search-nothing" if nothing else "settings-search")
@@ -470,7 +527,7 @@ class SettingsDialog(QDialog, Built):
         on_hidden = self.categories.item(self.tabs.currentIndex()).isHidden()
         if named is not None:
             self.tabs.setCurrentIndex(named)
-        elif best is not None and not cur_n:
+        elif best is not None and cur_n * BUSIER <= best_n:
             self.tabs.setCurrentIndex(best)
         elif words and first is not None and on_hidden:
             self.tabs.setCurrentIndex(first)
@@ -479,7 +536,7 @@ class SettingsDialog(QDialog, Built):
         for i in range(self.categories.count()):
             item = self.categories.item(i)
             name = item.data(Qt.ItemDataRole.UserRole)
-            item.setIcon(icons.icon(name, selected="text_hi"))
+            item.setIcon(icons.icon(name, "muted", selected="text_hi"))   # (as the rail's)
         if getattr(self, "title_cog", None) is not None:
             self._title_cog()
             QTimer.singleShot(0, self.heading._level_with_rail)   # (a new theme: maybe a new font)
@@ -579,15 +636,17 @@ class SettingsDialog(QDialog, Built):
         its cap height), `end` at the far end of it (a status pill), the hint under it."""
         card = QFrame()
         card.setObjectName("setcard")
+        theme.vary_texture(card)
         v = QVBoxLayout(card)
-        v.setContentsMargins(14, 12, 14, 14)
+        v.setContentsMargins(*SettingsDialog.CARD_MARGINS)
         v.setSpacing(8)
         if icon:
             from soundboard.ui.kit.panel import heading_row
             row, t, _marks = heading_row(title, icon, end=end)
             # the title takes the room the row has, so it only wraps when it doesn't
             # fit (sharing it with the row's stretch, it wrapped at half the width)
-            row.setStretch(row.count() - 1, 0)
+            for i in range(2, row.count()):
+                row.setStretch(i, 0)
             row.setStretch(1, 1)
             # one widget, so a page can hide the whole heading (the look box's tabs)
             head = QWidget()
@@ -673,9 +732,10 @@ class SettingsDialog(QDialog, Built):
         if key == "voice" and hasattr(self, "voices_card"):
             self.voices_card.setVisible(on and (self._advanced or not self.voices_card.property(
                 "adv_card")))
+            self.clean_card.setVisible(on)   # (and with both gone, the Voices tab goes)
 
     def _link_button(self, text: str, url: str, icon: str = "") -> QPushButton:
-        btn = QPushButton(text)
+        btn = WrapButton(text)   # a long translation wraps rather than widen the page
         if icon:
             icons.set_icon(btn, icon)
         btn.clicked.connect(lambda: busy.open_url(
@@ -704,10 +764,10 @@ class SettingsDialog(QDialog, Built):
     _data_syncing = False
 
     def _option(self, cv, text: str, hint: str, on: bool, changed, extra=None):
-        """A checkbox with a short label and its explanation underneath (a long label
-        can't wrap, and would make the whole page wider than the window). `extra` (an
-        icon button) sits right after the box's text."""
-        box = QCheckBox(text)
+        """A checkbox with a short label and its explanation underneath (a long
+        translation goes onto two lines). `extra` (an icon button) sits right after the
+        box's text."""
+        box = WrapCheck(text)
         box.setChecked(on)
         box.toggled.connect(changed)
         if extra is None:
@@ -761,7 +821,7 @@ class SettingsDialog(QDialog, Built):
                              "that plays M4A, AAC and video files (through Microsoft's "
                              "winget). Off: install it yourself from ffmpeg.org."),
         "usage_stats": _("Anonymous usage stats once a day, to see what to improve. "
-                         "Never your name, IP address or device info."),
+                         "Never your name or device info."),
         "twitch": _("Only once you click Connect Twitch (Settings > Remote): channel points, "
                     "alerts and chat commands from your channel. Off: never contacts Twitch."),
     }

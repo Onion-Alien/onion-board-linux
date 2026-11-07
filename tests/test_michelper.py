@@ -56,7 +56,17 @@ ADMIN_DIGEST = {3: "89146326524eb7d36f3526e5f7b561046e846aa1ef2afccecba4c37132f4
                26: "819ed89c03f11cb9c066b3a9529062e67e55cf96228875ce8364cbf1cac04181",
                27: "227b9e0bb915510ae86c33c5ab34ac6b4fd30df207998b3c26748c55743a5a09",
                28: "b4dfd79b8e41fc286dc4b56debd3888a55feb95f8d28265b9947608d6465198f",
-               29: "d8dcd2d06b62cb4e3745343abf574be058a9bbdae9477886223dddc989a8797f"}
+               # 29 again when directmic.py was split and its admin part became
+               # micadmin.py: the code was only moved, so installed helpers needn't update
+               29: "efce7b0d8d513100903f17e229d74e37eede59d62a9a6ac7867dcd751f7fe90a",
+               30: "acebab9e7257e67c5c98260264c3c5a28d5b9b7cfaa648cbc18e736c4bae25a4",
+               31: "833eac929852c4838d3869ec238e99f23dc2067746815520de7839ed51e54b85",
+               32: "5fe573c21a645bad90ed641ff87d1686174da445c20b2e5c1179210457ddd33d",
+               33: "764a71a6d5c4dc9e6c69afdf4287b2a18e1bf85580d918d223d57b91dc103c61",
+               34: "ee19b11a3aa9e4975834a8e67181997441592b476a6d5681d7c235dc2b0c2fd4",
+               35: "24568dec9f3b82386c486ad3fbaaa6101b74bca3670c9fa60b95381915418f66",
+               36: "3163f400bbee0a098f42dffde99aef64374c5a08f3d4c82cdc43e06edb6b2f7d",
+               37: "568037aaefe8b59b11e65c36dcd1241a858d038a40a842259c4e16105fcd0ec9"}
 
 
 def _queue():
@@ -204,14 +214,12 @@ def test_a_request_gone_meanwhile_doesnt_stop_the_rest(monkeypatch):
     real = mh.requests_dir()
     _request("a" * 32, f"install {GUID}".encode())
     gone = real / ("b" * 32 + ".req")
+    listed, calls = mh._requests, []
 
-    class Listing:
-        calls = 0
-
-        def glob(self, pattern):
-            Listing.calls += 1
-            return [*real.glob(pattern), gone] if Listing.calls == 1 else real.glob(pattern)
-    monkeypatch.setattr(mh, "requests_dir", Listing)
+    def listing():
+        calls.append(1)
+        return [*listed(), gone] if len(calls) == 1 else listed()
+    monkeypatch.setattr(mh, "_requests", listing)
     ran = []
     assert mh.serve(run=lambda args: ran.append(args) or 0) == 0
     assert ran == [["install", GUID]]
@@ -339,6 +347,65 @@ def test_nothing_left_nothing_to_remove(admin_cli, monkeypatch):
     assert dm.cli(["remove"]) == 0 and admin_cli == []
 
 
+# ------------------------------------------------- switched off in Settings
+
+def test_the_helper_is_on_by_default_and_old_settings_keep_it():
+    from soundboard.sounds.config import Config
+    assert Config().mic_helper is True
+    assert Config.from_raw({}).mic_helper is True   # settings from before the switch
+    assert Config.from_raw({"mic_helper": False}).mic_helper is False
+
+
+def test_switched_off_every_step_asks_windows_and_sets_up_no_helper(monkeypatch):
+    prompted = []
+    monkeypatch.setattr(mh, "ready", lambda *a, **k: pytest.fail("looked for the helper"))
+    monkeypatch.setattr(mh, "ask", lambda *a, **k: pytest.fail("used the helper"))
+    monkeypatch.setattr(dm, "run_elevated",
+                        lambda exe, params, wait_s, **k: prompted.append(params) or 0)
+    monkeypatch.setattr(mh, "_token_sid", lambda: SID)
+    dm.set_helper(False)
+    assert REAL_ELEVATED(["install", GUID]) == 0
+    assert prompted[0].endswith(f"--direct-mic install {GUID} --no-helper")
+    assert mh.will_ask() and mh.will_ask(False)   # the texts say Windows asks
+    assert dm.helper_note() == ""
+
+
+def test_the_admin_copy_sets_up_no_helper_when_told(admin_cli):
+    assert dm.cli(["install", GUID, "--no-helper"]) == 0
+    assert admin_cli == ["install"]
+
+
+def test_switched_on_again_the_next_prompt_puts_it_back(monkeypatch, admin_cli):
+    prompted = []
+    monkeypatch.setattr(mh, "ready", lambda same_dll=True, via="": False)
+    monkeypatch.setattr(dm, "run_elevated",
+                        lambda exe, params, wait_s, **k: prompted.append(params) or 0)
+    monkeypatch.setattr(mh, "_token_sid", lambda: SID)
+    dm.set_helper(False)
+    dm.set_helper(True)
+    assert REAL_ELEVATED(["install", GUID]) == 0
+    assert prompted[0].endswith(f"--direct-mic install {GUID} --for {SID}")
+    assert dm.cli(["install", GUID, "--for", SID]) == 0
+    assert admin_cli == ["install", f"helper for {SID}"]
+    assert "Settings > Audio" in dm.helper_note()
+
+
+def test_removing_the_helper_asks_windows_never_the_helper(monkeypatch):
+    prompted = []
+    monkeypatch.setattr(dm, "_elevated", REAL_ELEVATED)
+    monkeypatch.setattr(mh, "ready", lambda same_dll=True, via="": True)
+    monkeypatch.setattr(mh, "ask", lambda *a, **k: pytest.fail("the helper removed itself"))
+    monkeypatch.setattr(dm, "run_elevated",
+                        lambda exe, params, wait_s, **k: prompted.append(params) or 0)
+    assert dm.remove_helper() == 0
+    assert prompted[0].endswith("--direct-mic remove-helper")
+
+
+def test_the_admin_copy_removes_only_the_helper(admin_cli):
+    assert dm.cli(["remove-helper"]) == 0
+    assert admin_cli == ["helper gone"]
+
+
 def test_any_trace_of_a_helper_is_a_leftover(monkeypatch):
     """A half-done update's folder, or the task with its folder gone (the app folder
     deleted by hand, an older version's uninstall): the uninstaller still clears it."""
@@ -353,12 +420,30 @@ def test_any_trace_of_a_helper_is_a_leftover(monkeypatch):
     assert mh.leftover()
 
 
+def test_a_folder_gone_at_the_next_restart_is_no_leftover(monkeypatch):
+    """The helper removing itself runs from its folder, so that goes at the next
+    restart: the uninstaller's later steps don't ask for admin again over it."""
+    monkeypatch.setattr(mh, "_schtasks", lambda *a, **k: 1)
+    mh.helper_dir().mkdir(parents=True)
+    marked = []
+    monkeypatch.setattr(dm, "_marked", lambda p: p in marked)
+    assert mh.leftover()
+    marked.append(mh.helper_dir())
+    assert not mh.leftover()
+
+
 def test_the_uninstaller_asks_the_helper_for_remove_all(monkeypatch):
     asked = []
     monkeypatch.setattr(dm, "anything_installed", lambda: True)
     monkeypatch.setattr(dm, "_is_admin", lambda: False)
     monkeypatch.setattr(dm, "_elevated", lambda args, wait_s=300.0, **k: asked.append(args) or 0)
+    # it removes itself just after answering: waited for, so the uninstaller's next
+    # steps don't find it and ask for admin again (found on a real PC)
+    there = [True, True]
+    monkeypatch.setattr(mh, "leftover", lambda: bool(there) and there.pop())
+    monkeypatch.setattr(mh.time, "sleep", lambda s: None)
     assert dm.cli(["remove"]) == 0 and asked == [["remove-all"]]
+    assert not there
 
 
 def test_task_xml():
@@ -433,6 +518,17 @@ def test_install_helper_keeps_the_first_user(helper_setup):
     assert (mh.helper_dir() / mh.USERS).read_text().split() == [SID, SID2]
     assert mh.task_sddl([SID, SID2]) in registered["xml"]
     assert calls.count("/create") == 2 and "/delete" not in calls
+
+
+def test_install_helper_takes_its_folder_off_the_restart_list(helper_setup, monkeypatch):
+    """Uninstalled (the helper removing itself, so its files go at the next restart),
+    then installed again before that restart: the same build stays where it is, and
+    must come off Windows' list, or that restart deletes the new helper."""
+    unmarked = []
+    monkeypatch.setattr(dm, "_unmark", lambda paths: unmarked.extend(paths))
+    assert mh.install_helper()
+    dest = mh.helper_dir()
+    assert dest in unmarked and dest / mh.EXE_NAME in unmarked
 
 
 def test_install_helper_repairs_a_build_with_the_same_stamp(helper_setup, monkeypatch):
@@ -548,6 +644,35 @@ def test_a_plain_request_is_read_and_gone():
     req = mh.requests_dir() / f"{'4' * 32}.req"
     req.write_bytes(f"cleanup {GUID}".encode())
     assert mh._take(req) == ["cleanup", GUID] and not req.exists()
+
+
+@pytest.mark.windows   # Windows' junctions
+def test_a_requests_folder_turned_into_a_link_is_never_looked_into(monkeypatch, tmp_path):
+    """The accounts the helper is set up for may write in requests, so they can make the
+    empty folder a junction to a folder of their own (or to \\RPC Control): SYSTEM then
+    deleted whatever the names in there pointed at. The link goes, nothing behind it is
+    read or deleted, and the folder is made again."""
+    import _winapi
+    _queue()
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    (theirs / f"{'5' * 32}.req").write_bytes(b"uninstall")
+    (theirs / "victim.txt").write_text("keep")
+    mh.requests_dir().rmdir()
+    _winapi.CreateJunction(str(theirs), str(mh.requests_dir()))
+    secured = []
+
+    def secure(path, sddl):
+        secured.append(path)
+        os.rmdir(path)   # (the link itself)
+        path.mkdir()
+    monkeypatch.setattr(dm, "_secure_dir", secure)
+    monkeypatch.setattr(mh, "helper_users", lambda: [SID])
+    ran = []
+    assert mh.serve(run=lambda args: ran.append(args) or 0) == 0
+    assert ran == [] and secured == [mh.requests_dir()]
+    assert sorted(p.name for p in theirs.iterdir()) == [f"{'5' * 32}.req", "victim.txt"]
+    assert not dm._is_link(mh.requests_dir())
 
 
 # ---------------------------------------------------------------- heartbeat
@@ -773,11 +898,10 @@ def test_ring_bytes_match_the_layout():
 
 
 def admin_source_digest() -> str:
-    src = (ROOT / "soundboard" / "mic" / "directmic.py").read_text(encoding="utf-8")
-    rule = "# " + "-" * 70 + " "
-    start, end = src.index(rule + "admin part"), src.index(rule + "the app's side")
+    admin = (ROOT / "soundboard" / "mic" / "micadmin.py").read_text(encoding="utf-8")
     helper = (ROOT / "soundboard" / "mic" / "michelper.py").read_text(encoding="utf-8")
-    text = (src[start:end] + helper).replace("\r\n", "\n")
+    safe = (ROOT / "soundboard" / "mic" / "safefs.py").read_text(encoding="utf-8")
+    text = (admin + helper + safe).replace("\r\n", "\n")
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -1142,3 +1266,15 @@ def test_the_prompt_wait_has_a_hard_cap(tmp_path):
     finally:
         stop.set()
     assert time.monotonic() - start < 2
+
+
+@pytest.mark.windows   # Windows' sharing rules
+def test_a_request_still_being_written_is_waited_for_not_refused():
+    """The helper can list a request while the app is still writing it (open): it was
+    refused then. It's waited for, and read once the app has closed it."""
+    _queue()
+    req = mh.requests_dir() / f"{'6' * 32}.req"
+    f = open(req, "wb")
+    f.write(b"cleanup ")
+    threading.Timer(0.3, lambda: (f.write(GUID.encode()), f.close())).start()
+    assert mh._take(req) == ["cleanup", GUID] and not req.exists()

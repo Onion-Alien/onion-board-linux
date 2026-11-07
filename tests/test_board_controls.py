@@ -10,9 +10,10 @@ import pytest
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import (QApplication, QLabel, QPushButton, QStyle,
+from PySide6.QtWidgets import (QApplication, QLabel, QPushButton, QStyle, QWidget,
                                QStyleOptionButton)
 
+from soundboard.ui.kit.plaintext import plain_tip
 from soundboard import voicefx
 
 from soundboard.ui.window import responsive
@@ -498,6 +499,23 @@ def test_stopping_one_of_two_keeps_the_others_chip(window):
     assert list(w._chips) == ["s1"] and not w.playing_row.isHidden()
 
 
+def test_a_chips_stop_sits_midway_between_its_name_and_its_end(window):
+    """The ■ sat well right of the middle: the name's padding and a gap on its left,
+    only the chip's margin on its right."""
+    w = window
+    two_playing(w)
+    w.show()
+    QApplication.processEvents()
+    chip = w._chips["s0"]
+    name = chip.findChild(QPushButton, "chipname")
+    stop = chip.findChild(QPushButton, "chipstop")
+    # 6: the name's left padding
+    words_end = name.x() + 6 + name.fontMetrics().horizontalAdvance(name.text())
+    left = stop.geometry().center().x() - words_end
+    right = chip.width() - stop.geometry().center().x()
+    assert right - 4 <= left <= right, (left, right)
+
+
 def test_a_double_click_on_a_now_playing_chips_stop_stops_only_that_one(window):
     """The row is remade after a ■ and another sound's ■ can slide in under the mouse:
     the double click's second press used to stop that one too."""
@@ -548,6 +566,39 @@ def test_the_strip_says_when_the_mic_is_muted(window):
     assert w._deck_tabs[0].accessibleName() == "Mic muted"
     w.mini_mic.setChecked(True)
     assert w.mic_lbl.text() == "My mic" and w._deck_tabs[0].toolTip() == "My mic"
+
+
+def test_ticking_others_hear_it_moves_nothing_in_the_rail(window, qapp):
+    """Mic muted is wider than My mic: the new width threw away what had given way and fitted
+    the whole window again, so a rail still compact from a smaller window opened out and
+    everything in it moved. Now the words share one width, and nothing is fitted again."""
+    w = window
+    w.tabs.setCurrentIndex(0)   # Sounds
+    w.resize(1700, 900)
+    w.show()
+    qapp.processEvents()
+    fit = w.fitctl._fit
+    step = next(i for i, s in enumerate(fit.steps) if s[2] == w.rail.compact)
+    fit._apply(step, True)   # as a smaller window left it
+    fit._at[step] = (w.width(), w.height(), False)
+    qapp.processEvents()
+
+    def geometry():
+        qapp.processEvents()
+        kids = [w.rail, *w.rail.findChildren(QWidget)]
+        return ([(c.mapTo(w, QPoint(0, 0)), c.size()) for c in kids if c.isVisibleTo(w)],
+                w.mic_lbl.width(), w.chk_mic.mapTo(w, QPoint(0, 0)))
+
+    assert w.chk_mic.isChecked() and w.rail._compact
+    before = geometry()
+    w.chk_mic.setChecked(False)   # the box, the hotkey and the remote all come through here
+    assert w.mic_lbl.text() == "Mic muted" and geometry() == before
+    w.chk_mic.setChecked(True)
+    assert w.mic_lbl.text() == "My mic" and geometry() == before
+    w.mini_mic.setChecked(False)
+    assert w.mic_lbl.text() == "Mic muted" and geometry() == before
+    w.mini_mic.setChecked(True)
+    assert geometry() == before and w.rail._compact
 
 
 def test_muted_with_the_mic_on_the_rail_button_keeps_a_word(window):
@@ -618,7 +669,7 @@ def test_up_next_is_one_chip_whose_list_reaches_every_queued_sound(window, monke
     rows = [r for r in rows if r is not None]
     assert len(rows) == 13
     tenth = rows[9]
-    assert tenth.findChildren(QPushButton)[0].toolTip() == "Boom"   # its whole name
+    assert tenth.findChildren(QPushButton)[0].toolTip() == plain_tip("Boom")   # whole name
     w.playctl.select("s1")
     tenth.findChildren(QPushButton)[-1].click()                    # the 10th's ✕
     assert len(w.playctl._queue) == 12 and w.playctl._queue[9] == "s1"
@@ -633,6 +684,7 @@ def test_up_next_is_one_chip_whose_list_reaches_every_queued_sound(window, monke
 def test_up_next_names_fill_the_room_their_row_gives_them(window, monkeypatch):
     """A long name is cut with "…" once, at the width its row really has: it was cut
     to a width worked out ahead, ~50 px short, a gap before its ▶."""
+    from soundboard.ui.kit.plaintext import plain_tip
     from soundboard.ui.window.upnext import _Name
     w = window
     w.resize(1200, 760)
@@ -657,7 +709,7 @@ def test_up_next_names_fill_the_room_their_row_gives_them(window, monkeypatch):
         assert fm.horizontalAdvance(shown) <= room
         one_more = name.full[:len(shown)] + "…"   # one letter more: wouldn't fit (no gap)
         assert fm.horizontalAdvance(one_more) > room
-        assert name.toolTip() == name.full
+        assert name.toolTip() == plain_tip(name.full)   # web text: never read as markup
 
 
 def test_up_next_list_shrinks_when_sounds_are_taken_out_while_open(window, monkeypatch):
@@ -799,6 +851,25 @@ def test_pad_menu_is_short_grouped_and_shows_the_hotkey(window, monkeypatch):
     assert w.meta("s0").hotkey == ""
 
 
+def test_pad_menu_nests_subcategories_under_their_category(window, monkeypatch):
+    """Hovering a main category opens its subcategories; the top list stays short."""
+    w = window
+    w.cfg.categories = ["Memes", "Plain"]
+    w.cfg.subcategories = {"Memes": ["Fails"]}
+    w.meta("s0").tags = []
+    menu_pick(monkeypatch, ["Categories", "Memes", "Fails"])
+    w.padctl.pad_menu("s0", None)
+    assert {"Memes", "Memes / Fails"} <= set(w.meta("s0").tags)
+    menu_pick(monkeypatch, ["Categories", "Memes", "Memes"])   # the category itself, on top
+    w.padctl.pad_menu("s0", None)
+    assert not {"Memes", "Memes / Fails"} & set(w.meta("s0").tags)
+    asked = []
+    monkeypatch.setattr(w.catctl, "new_subcategory", lambda *a: asked.append(a))
+    menu_pick(monkeypatch, ["Categories", "Memes", "New subcategory"])
+    w.padctl.pad_menu("s0", None)
+    assert asked == [("Memes", "s0")]
+
+
 def test_pad_menu_has_the_sites_entries_only_for_downloads(window, monkeypatch):
     """A sound from YouTube (TikTok, SoundCloud) gets Open on YouTube, Copy link and
     Details under the site's name; any other sound doesn't."""
@@ -832,7 +903,7 @@ def test_pad_menu_has_the_sites_entries_only_for_downloads(window, monkeypatch):
     menu_pick(monkeypatch, ["YouTube", "Details"])
     w.padctl.pad_menu("s0", None)
     [d] = dialogs
-    assert d.btn_open.text() == "Open on YouTube" and d.btn_open.toolTip() == LINK
+    assert d.btn_open.text() == "Open on YouTube" and d.btn_open.toolTip() == plain_tip(LINK)
     d.close()
 
 
@@ -1086,3 +1157,24 @@ def test_live_save_button_only_where_there_is_a_pad(qapp):
         b = SpeedPitchButton(what)
         assert hasattr(b, "save_btn") == has
         b.deleteLater()
+
+
+def test_a_wide_window_shows_the_playing_sounds_whole_name(window):
+    """The first chip says the whole name when the row has room for it (a wide window
+    left most of the row empty beside a name cut at 150 px), is cut again when the
+    window gets narrow, and never raises the window's minimum width."""
+    w = window
+    long = "Hadone - How To Fake Success (Extended Mix) [Official Audio]"
+    w.meta("s0").name = long
+    two_playing(w)
+    name = w._chips["s0"].findChild(QPushButton, "chipname")
+    w.show()
+    w.resize(1700, 900)
+    QApplication.processEvents()
+    w.playctl._fit_chip_name()
+    assert name.text() == long
+    w.resize(600, 900)
+    QApplication.processEvents()
+    w.playctl._fit_chip_name()
+    assert name.text() != long and name.text().endswith("…")
+    assert name.minimumWidth() < name.fontMetrics().horizontalAdvance(long)

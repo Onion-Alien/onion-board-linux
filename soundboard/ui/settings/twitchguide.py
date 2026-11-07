@@ -8,13 +8,13 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QPushButton,
-                               QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QPushButton, QVBoxLayout
 
 from soundboard.control import remote, streamapi
 from soundboard.i18n import _
 from soundboard.ui.kit import busy, fit, icons
 from soundboard.ui.setup.chatguide import _bun, _header, _label, _steps
+from soundboard.ui.setup.wizardkit import scrolled
 
 PROMPT_SOUNDS = 120     # a big library: list this many names, the AI can ask for the rest
 
@@ -92,8 +92,8 @@ on the card.
 - Chat commands (one tick box): viewers type !sound <name>, !random [category] and \
 !sounds (lists them); mods can !stop and !voice <name>; !say <text> is off by default. \
 Onion Board posts its answers in my chat itself.
-- So my stream hears the sounds: Setup → Devices → "Also play on", add a device set \
-to "Clean, for streaming", then add that device in OBS as an Audio Output Capture.
+- So my stream hears the sounds: Setup → Speakers and headphones → "Also play on", add a \
+device set to "Clean, for streaming", then add that device in OBS as an Audio Output Capture.
 - "Disconnect" makes Twitch forget the sign-in.
 
 EXTRAS THE CARD HAS NO SWITCH FOR (Onion Board's local control API)
@@ -176,26 +176,15 @@ class TwitchGuide(QDialog):
               "Onion Board answers in your chat. Each viewer waits 30 seconds between "
               "commands by default, so chat can't spam you. Mods can type <b>!stop</b>."),
             _("<b>Try it.</b> Type <b>!random</b> in your own chat: you hear a sound."),
-            _("<b>Let your stream hear the sounds.</b> Setup → Devices → <b>Also play "
-              "on</b>: add a device set to <b>Clean, for streaming</b>, then add that device "
-              "in OBS: Sources → + → <i>Audio Output Capture</i>."),
+            _("<b>Let your stream hear the sounds.</b> Setup → Speakers and headphones → "
+              "<b>Also play on</b>: add a device set to <b>Clean, for streaming</b>, then add "
+              "that device in OBS: Sources → + → <i>Audio Output Capture</i>."),
             _("<b>Want more?</b> Longer or shorter cooldowns, who may use each command, a "
               "thank-you line read out for 100 bits, a voice for a reward: click <b>Copy AI "
               "prompt</b> and paste it into ChatGPT or Claude. It knows your rewards and "
               "sounds and walks you through it.")))
         steps.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        body = QWidget()
-        bl = QVBoxLayout(body)
-        bl.setContentsMargins(0, 0, 8, 0)
-        bl.addWidget(steps)
-        bl.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidget(body)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setMinimumHeight(300)
-        v.addWidget(scroll, 1)
+        v.addWidget(scrolled(steps), 1)
 
         row = QHBoxLayout()
         row.addStretch(1)

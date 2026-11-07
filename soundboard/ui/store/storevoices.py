@@ -16,7 +16,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
-from soundboard.core import errors, usage
+from soundboard.core import usage
 from soundboard.mic import savedvoices, voicesetups
 from soundboard import voicefx
 from soundboard.online import store, storevoices as sv
@@ -24,6 +24,7 @@ from soundboard.i18n import _
 from soundboard.speech import aivoicelist as avl
 from soundboard.ui.kit import busy, fit, icons
 from soundboard.ui.kit.panel import HoverCard
+from soundboard.ui.store.storeshare import error_text
 from soundboard.ui.store.storetab import SoundRow
 
 if TYPE_CHECKING:
@@ -65,8 +66,8 @@ class VoiceRow(SoundRow):
     """One community voice's card: hear it, vote on it, get it, or report it (a sound's
     card, with its own picture, second line and Get words)."""
 
-    def __init__(self, v: sv.Voice, tab):   # noqa: D107 - not SoundRow's: no sound file
-        HoverCard.__init__(self)
+    def __init__(self, v: sv.Voice, tab, parent=None):   # noqa: D107 - not SoundRow's: no sound file
+        HoverCard.__init__(self, parent)
         self._build(v, tab, meta_line(v), _("Hear it (only you)"), _("Add it to your voices"),
                     _("Report this voice"))
         self.btn_queue.hide()   # (a sample to you: nothing to wait for)
@@ -150,6 +151,7 @@ def _label(text: str) -> QLabel:
 
 class ShareVoiceDialog(QDialog):
     """Share one of your voices: pick it, name it, say what it's for, Share."""
+    KEEP_OPEN = True   # a click outside doesn't close it: it would lose work
     _sent = Signal(str)   # "" when it went, else why not
 
     def __init__(self, install: str, items: list[tuple[str, dict]], parent=None,
@@ -261,8 +263,7 @@ class ShareVoiceDialog(QDialog):
                 sv.share(install, p)
                 busy.emit(self._sent, "")
             except Exception as e:  # noqa: BLE001 - said in the window, never a crash
-                busy.emit(self._sent, str(e) if isinstance(e, store.StoreError)
-                          else errors.plain(e))
+                busy.emit(self._sent, error_text(e))
         threading.Thread(target=run, daemon=True, name="store-share-voice").start()
 
     def _on_sent(self, err: str):

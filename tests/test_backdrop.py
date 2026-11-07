@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from PySide6.QtCore import Qt
 
 from soundboard.mic import savedvoices
 from soundboard import voicefx
@@ -333,7 +334,7 @@ def _voice_panel(monkeypatch):
                       {"voice": "Microsoft Zira Desktop", "rate": 2})
 
 
-def test_effects_sit_on_top_of_the_voice_and_stay_when_you_pick_another(qapp, monkeypatch):
+def test_effects_sit_on_top_of_the_voice_until_you_pick_another(qapp, monkeypatch):
     p = _voice_panel(monkeypatch)
     try:
         fx = p.fx
@@ -345,17 +346,24 @@ def test_effects_sit_on_top_of_the_voice_and_stay_when_you_pick_another(qapp, mo
         assert fx.btn_effects.accessibleName() == "Effects  ·  2"
         assert fx.preset == "Robot"                       # still the voice you picked
         assert fx.btn_tweak.accessibleName() == tweak     # (not counted as the voice's)
-        fx.pick("Deep voice")                             # another voice: they stay
         spec = fx.spec()
-        assert fx.preset == "Deep voice"
         assert spec["effects"]["backdrop"]["on"] and spec["effects"]["backdrop"]["rain"] == 0.6
         assert spec["effects"]["extra_echo"] == {**voicefx.defaults("extra_echo"),
                                                  "on": True, "mix": 0.4}
+        fx.pick("Robot")                                  # the same voice again: they stay
+        assert fx.btn_effects.accessibleName() == "Effects  ·  2"
         assert "robot" not in fx.effects_of("Deep voice")
         # never part of a voice: not in what a sound takes, a setup or a share code
         assert not {"backdrop", "extra_echo"} & set(fx.effects_of("Deep voice"))
         assert not {"backdrop", "extra_echo"} & set(p.current_setup()["effects"])
         assert not {"backdrop", "extra_echo"} & set(savedvoices.shared_effects(spec["effects"]))
+        fx.pick("Deep voice")                             # another voice: they go
+        assert fx.preset == "Deep voice"
+        assert fx.btn_effects.accessibleName() == "Effects"
+        assert not fx.spec()["effects"]["backdrop"]["on"]
+        assert "extra_echo" not in fx.spec()["effects"]
+        fx.set_on_top("rain", 0.6)
+        fx.set_on_top("extra_echo", 0.4)
         fx.set_on_top("rain", None)
         fx.set_on_top("extra_echo", None)
         assert fx.btn_effects.accessibleName() == "Effects"
@@ -372,6 +380,9 @@ def test_the_effects_pop_up_adds_changes_and_takes_off(qapp, monkeypatch):
     try:
         fx = p.fx
         fx.pick("Robot")
+        fx.picked.resize(1400, 80)   # wide enough for every button beside the name
+        fx._fit_picked()             # (hidden: no resize event lays it out)
+        fx.picked_box.activate()
         fx.btn_effects.click()
         pop = fx.effects_pop
         process_events(qapp, lambda: pop.isVisible(), timeout=5)
@@ -402,6 +413,157 @@ def test_the_effects_pop_up_adds_changes_and_takes_off(qapp, monkeypatch):
         process_events(qapp, lambda: fx.dlg.isVisible(), timeout=5)
         assert not pop.isVisible()
         fx.dlg.close()
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_reset_effects_takes_all_of_them_off_and_undo_brings_them_back(qapp, monkeypatch):
+    from soundboard.ui.kit import busy
+    toasts = []
+    monkeypatch.setattr(busy, "toast", lambda _w, text, _kind="", **kw: toasts.append((text, kw)))
+    p = _voice_panel(monkeypatch)
+    try:
+        fx = p.fx
+        fx.pick("Robot")
+        fx.btn_effects.click()
+        pop = fx.effects_pop
+        process_events(qapp, lambda: pop.isVisible(), timeout=5)
+        assert pop.btn_reset.isHidden()                    # nothing on it to reset
+        pop.adds["rain"].click()
+        pop.adds["extra_echo"].click()
+        assert not pop.btn_reset.isHidden() and pop.hint.isHidden()
+        was = fx.spec()["effects"]
+        pop.btn_reset.click()
+        assert fx.effects_count() == 0 and not pop.sliders
+        assert pop.btn_reset.isHidden() and not pop.hint.isHidden()
+        assert fx.preset == "Robot" and fx.btn_power.isChecked()   # the voice stays
+        assert fx.btn_effects.accessibleName() == "Effects"
+        text, kw = toasts.pop()
+        assert text == "Effects reset" and kw["action"][0] == "Undo"
+        kw["action"][1]()
+        assert fx.spec()["effects"]["backdrop"] == was["backdrop"]
+        assert fx.spec()["effects"]["extra_echo"] == was["extra_echo"]
+        assert set(pop.sliders) == {"rain", "extra_echo"}
+        pop.close()
+        fx.reset_effects_undo()
+        fx.reset_effects_undo()                            # nothing left: no second toast
+        assert len(toasts) == 1
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_the_effects_pop_ups_buttons_wrap_when_their_words_are_long(qapp, monkeypatch):
+    """Greek's and Russian's two buttons don't fit side by side in the fixed width."""
+    p = _voice_panel(monkeypatch)
+    try:
+        fx = p.fx
+        fx.pick("Robot")
+        fx.set_on_top("rain", 0.5)
+        fx.open_effects()
+        pop = fx.effects_pop
+        process_events(qapp, lambda: pop.isVisible(), timeout=5)
+        room = pop.width() - pop._v.contentsMargins().left() - pop._v.contentsMargins().right()
+        for b in (pop.btn_reset, pop.btn_advanced):   # too wide to share a line, whatever the font
+            while b.sizeHint().width() < room * 0.55:
+                b.setText(b.text() + " long")
+            assert b.sizeHint().width() < room
+        pop.rebuild()
+        process_events(qapp, lambda: False, timeout=0.1)
+        for b in (pop.btn_reset, pop.btn_advanced):
+            r = b.geometry()
+            assert r.right() < pop.foot.width() and r.bottom() < pop.foot.height(), b.text()
+        assert pop.btn_advanced.y() > pop.btn_reset.y()
+        pop.close()
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_a_bars_effects_button_resets_from_its_right_click(qapp, monkeypatch):
+    from soundboard.ui.voice import voicefxcards
+    shown = []
+
+    class Shown(voicefxcards.QMenu):
+        def exec(self, *_a):
+            shown.append([(a.text(), a.isEnabled()) for a in self.actions()])
+            for a in self.actions():
+                if a.isEnabled():
+                    a.trigger()
+    monkeypatch.setattr(voicefxcards, "QMenu", Shown)
+    p = _voice_panel(monkeypatch)
+    try:
+        fx = p.fx
+        fx.pick("Robot")
+        for bar in (fx, p.ai, p.lang_bar):
+            b = bar.btn_effects
+            assert b.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+            fx.set_on_top("rain", 0.6)
+            b.customContextMenuRequested.emit(b.rect().center())
+            assert shown.pop() == [("Reset effects", True)]
+            assert fx.effects_count() == 0
+            b.customContextMenuRequested.emit(b.rect().center())
+            assert shown.pop() == [("Reset effects", False)]       # nothing on
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_making_your_own_voice_and_a_timed_voice_keep_your_effects(qapp, monkeypatch):
+    """Both go back to your voice afterwards: its effects come back with it."""
+    p = _voice_panel(monkeypatch)
+    try:
+        fx = p.fx
+        fx.pick("Robot")
+        fx.set_on_top("rain", 0.6)
+        fx.begin_make()
+        assert fx.effects_count() == 1
+        fx._end_make()
+        assert fx.preset == "Robot" and fx.effects_count() == 1
+        fx.pick("Chipmunk", keep_effects=True)
+        assert fx.effects_count() == 1
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_another_ai_voice_starts_with_no_effects(qapp, monkeypatch):
+    p = _voice_panel(monkeypatch)
+    try:
+        fx = p.fx
+        fx.set_on_top("rain", 0.6)
+        p._ai_changed({**p.ai.s})                          # the same voice: they stay
+        assert fx.effects_count() == 1
+        p._ai_changed({**p.ai.s, "voice": "another"})
+        assert fx.effects_count() == 0
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_autotune_and_bit_crusher_go_on_top_of_any_voice(qapp, monkeypatch):
+    p = _voice_panel(monkeypatch)
+    try:
+        fx = p.fx
+        fx.pick("Robot")
+        fx.btn_effects.click()
+        pop = fx.effects_pop
+        process_events(qapp, lambda: pop.isVisible(), timeout=5)
+        assert pop.adds["extra_autotune"].text() == "Autotune"
+        assert pop.adds["extra_bitcrush"].text() == "Bit crusher"
+        pop.adds["extra_autotune"].click()
+        pop.adds["extra_bitcrush"].click()
+        assert set(pop.sliders) == {"extra_autotune", "extra_bitcrush"}
+        # added full on: an autotune at 0 would do nothing
+        for key in ("extra_autotune", "extra_bitcrush"):
+            sl = pop.sliders[key].slider
+            assert sl.value() == sl.maximum(), key
+        assert {"extra_autotune", "extra_bitcrush"} <= set(fx.on_top_state()["extras"])
+        fx.pick("Chipmunk")                               # another voice: they go, in the
+        assert not fx.on_top_state()["extras"]            # open pop-up too
+        assert not pop.sliders and "extra_autotune" in pop.adds
+        pop.close()
     finally:
         p.shutdown()
         p.deleteLater()
@@ -462,6 +624,101 @@ def test_the_extras_run_on_the_mic_after_the_voice():
     assert "extra_echo" not in {c.type for c in voicefx.REGISTRY.values() if not c.extra}
 
 
+class _PassSource:
+    """The AI voice in the chain, as a stand-in: hands your voice back as it is."""
+    def process(self, mono, rate):
+        return mono.copy()
+
+    def latency(self):
+        return 0.0
+
+
+def _through(chain, x, block=480):
+    """Mono `x` through the chain's mic path, block by block: the mono out."""
+    st = np.stack([x, x], axis=1)
+    return np.concatenate([chain.process(st[i:i + block], SR)[:, 0]
+                           for i in range(0, len(x) - block + 1, block)])
+
+
+def test_the_effects_play_on_the_ai_voice_with_the_voice_changer_off():
+    """Only an AI voice on: Rain and Echo from the Effects pop-up are heard on it, the
+    voice changer's own voice (Robot) isn't, and with both on they run once."""
+    x = _voice(1.5)
+    effects = {"robot": {"on": True}, "extra_echo": {"on": True, "mix": 0.6},
+               "backdrop": {"on": True, "rain": 1.0}}
+
+    def chain(enabled, effects, src=True):
+        c = voicefx.VoiceChain()
+        c.set_beds(backdrop.Beds({"rain": backdrop.recording("rain")}))
+        c.configure({"enabled": enabled, "effects": effects})
+        c.source = _PassSource() if src else None
+        return c
+
+    ai_only = _through(chain(False, effects), x)
+    assert _rms(ai_only - x[:len(ai_only)]) > 0.005          # rain and echo are heard
+    on_top = {t: v for t, v in effects.items() if t != "robot"}
+    want = _through(chain(True, on_top), x)                # just those two, once each
+    assert np.allclose(ai_only, want, atol=1e-6)            # (no Robot on the AI voice)
+    both = _through(chain(True, effects), x)                 # the voice changer on too
+    assert np.allclose(both, _through(chain(True, effects), x), atol=1e-6)
+    assert not np.allclose(both, want, atol=1e-3)             # its Robot as well
+    off = _through(chain(False, effects, src=False), x)     # nothing on: your voice
+    assert np.array_equal(off, x[:len(off)])
+
+
+def test_the_ai_voice_bar_has_the_same_effects_button(qapp, monkeypatch):
+    """The AI voice's bar opens the same Effects pop-up, both say the same count, and
+    the Background's loops are made for the AI voice with the voice changer off."""
+    p = _voice_panel(monkeypatch)
+    try:
+        fx, ai = p.fx, p.ai
+        assert ai.btn_effects.text() == "Effects"
+        fx.set_on_top("rain", 0.6)
+        fx.set_on_top("extra_echo", 0.4)
+        assert not fx.btn_power.isChecked()                  # the voice changer stays off
+        assert fx.btn_effects.accessibleName() == "Effects  ·  2"
+        assert ai.btn_effects.accessibleName() == fx.btn_effects.accessibleName()
+        ai.btn_effects.click()
+        pop = fx.effects_pop
+        process_events(qapp, lambda: pop.isVisible(), timeout=5)
+        assert pop._under is ai.btn_effects                   # over the AI bar's button
+        pop.removes["extra_echo"].click()
+        assert ai.btn_effects.text() == "Effects  ·  1"
+        pop.close()
+        made = []
+        monkeypatch.setattr(p.backdrop, "update", lambda cfg, load: made.append(cfg))
+        p._update_backdrop(fx.spec())
+        assert made[-1] is None                               # nothing is on: no loops
+        monkeypatch.setattr(ai, "is_on", lambda: True)
+        p._ai_live(True)
+        assert made[-1] and made[-1]["rain"] == 0.6           # the AI voice gets them
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_the_effects_play_on_the_computer_voices_lines():
+    """The computer voice on, the voice changer off: its lines get the Effects (an
+    echo), not the voice changer's Robot; with neither, the line as it is."""
+    from soundboard.speech.live import SpeechController
+    x = _voice(1.0)
+    effects = {"robot": {"on": True}, "extra_echo": {"on": True, "mix": 0.6}}
+    chain = voicefx.VoiceChain()
+    chain.configure({"enabled": False, "effects": effects})
+    ctl = SpeechController(SimpleNamespace(), chain, lambda ev: None, tts=SimpleNamespace())
+    assert ctl._effects(x, SR) is x                     # nothing on: untouched
+    ctl.on_top = True
+    y = ctl._effects(x, SR)
+    want = voicefx.VoiceChain()
+    want.configure({"enabled": True, "effects": {"extra_echo": effects["extra_echo"]}})
+    assert np.allclose(y, want.render(x, SR), atol=1e-6)   # the echo, and only it
+    assert _rms(y - x) > 0.005
+    chain.configure({"enabled": True, "effects": effects})   # the voice changer on too
+    full = voicefx.VoiceChain()
+    full.configure({"enabled": True, "effects": effects})
+    assert np.allclose(ctl._effects(x, SR), full.render(x, SR), atol=1e-6)   # once each
+
+
 def _picked_bar(qapp):
     from PySide6.QtWidgets import QLayout
     from soundboard.ui.voice.voicefxpanel import VoiceFxPanel
@@ -501,14 +758,15 @@ def test_the_voice_bar_puts_its_buttons_under_the_name_when_narrow(qapp):
 
 
 def test_the_voice_bar_buttons_sit_beside_the_name_on_a_wide_bar(qapp):
-    """A wide window leaves the buttons right after the voice's name, not mid-bar."""
+    """A wide window leaves the buttons right after the voice's name (and its kind),
+    not mid-bar."""
     fx, bar = _picked_bar(qapp)
     try:
         bar.resize(2000, 200)
         process_events(qapp, lambda: False, timeout=0.1)
         first = min((b for b in (fx.btn_effects, fx.btn_tweak) if not b.isHidden()),
                     key=lambda b: b.mapTo(bar, b.rect().topLeft()).x())
-        name_end = fx.picked_name.mapTo(bar, fx.picked_name.rect().topRight()).x()
+        name_end = fx.picked_kind.mapTo(bar, fx.picked_kind.rect().topRight()).x()
         assert first.mapTo(bar, first.rect().topLeft()).x() - name_end <= 40
     finally:
         bar.close()

@@ -187,10 +187,36 @@ def test_the_installers_box_imports_on_first_start_with_no_questions(
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: pytest.fail("asked"))
     monkeypatch.setattr(QMessageBox, "exec", lambda box: pytest.fail("asked to keep"))
     w.impctl.import_queued()
-    assert not note.exists()
+    assert note.exists()                    # kept until they're in: closing now resumes
+    w.impctl.import_queued()                # called again meanwhile: not a second import
     assert process_events(qapp, lambda: not w.impctl._pending_imports and len(w.cfg.sounds) == 5)
+    assert process_events(qapp, lambda: not note.exists())
     w.impctl.import_queued()                            # no note: nothing happens
     assert not w.impctl._pending_imports and len(w.cfg.sounds) == 5
+
+
+@pytest.mark.windows   # Windows paths
+def test_closing_halfway_through_the_installers_import_carries_on_next_start(
+        main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
+    """The app closed with only some of the board in: the note is still there, and the
+    next start brings in the rest, without the ones already in twice."""
+    w = main_window
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    _board(tmp_path)
+    note = library.APP_DIR / otherboards.QUEUED_NAME
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("soundpad", encoding="utf-8")
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: 0)
+    w.impctl.import_queued()
+    assert process_events(qapp, lambda: not w.impctl._pending_imports and len(w.cfg.sounds) == 5)
+    # as if it had closed after the first: two never came in, and the note was left
+    del w.cfg.sounds[3:]
+    note.write_text("soundpad", encoding="utf-8")
+    w.impctl.import_queued()
+    assert process_events(qapp, lambda: not w.impctl._pending_imports and not note.exists()
+                          and len(w.cfg.sounds) == 5)
+    fps = [m.fingerprint for m in w.cfg.sounds[2:]]   # the board's three
+    assert len(fps) == len(set(fps))     # none twice
 
 
 @pytest.mark.windows   # Windows paths
@@ -282,6 +308,42 @@ def test_no_keep_box_when_they_imported_it_themselves(
                           and not w.impctl._boards and len(w.cfg.sounds) == 5)
 
 
+def test_two_imports_together_decode_one_at_a_time(
+        main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
+    """The installer's import and the menu's, together: no two sounds are read side by
+    side (long ones lagged the PC), and every sound still comes in once."""
+    import threading
+    import time
+
+    from soundboard.ui.window import importcontrol
+    w = main_window
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    _board(tmp_path)
+    note = library.APP_DIR / otherboards.QUEUED_NAME
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("soundpad", encoding="utf-8")
+    real = importcontrol.import_file
+    lock = threading.Lock()
+    now, most = [0], [0]
+
+    def counted(*a, **k):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        try:
+            time.sleep(0.05)
+            return real(*a, **k)
+        finally:
+            with lock:
+                now[0] -= 1
+    monkeypatch.setattr(importcontrol, "import_file", counted)
+    w.impctl.import_queued()
+    w.impctl.import_other(soundpad.SOURCE)
+    assert process_events(qapp, lambda: not note.exists() and not w.impctl._pending_imports
+                          and not w.impctl._boards and len(w.cfg.sounds) == 5)
+    assert most[0] == 1
+
+
 @pytest.mark.windows   # Windows paths
 def test_the_installers_box_waits_for_the_setup_guide_and_says_where_from(
         main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
@@ -310,7 +372,7 @@ def test_the_installers_box_waits_for_the_setup_guide_and_says_where_from(
 
 
 def test_a_queued_import_with_soundpad_gone_does_nothing(
-        main_window, tmp_path, monkeypatch):  # noqa: F811
+        main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("APPDATA", str(tmp_path))
     note = library.APP_DIR / otherboards.QUEUED_NAME
     note.parent.mkdir(parents=True, exist_ok=True)
@@ -318,10 +380,48 @@ def test_a_queued_import_with_soundpad_gone_does_nothing(
     monkeypatch.setattr("PySide6.QtWidgets.QFileDialog.getOpenFileName",
                         lambda *a, **k: pytest.fail("opened a file picker"))
     main_window.impctl.import_queued()
-    assert not note.exists() and len(main_window.cfg.sounds) == 2
+    assert process_events(qapp, lambda: not note.exists())   # read on a thread
+    assert len(main_window.cfg.sounds) == 2
 
 
 def test_the_installer_offers_it_only_when_soundpad_is_there():
     iss = (Path(__file__).parent.parent / "installer" / "OnionBoard.iss").read_text("utf-8")
     assert "if Preview or HasSoundpad then" in iss
     assert r"Leppsoft\soundlist.spl" in iss and otherboards.QUEUED_NAME in iss
+
+
+@pytest.mark.windows   # Windows paths
+def test_the_import_card_stays_on_the_window_with_a_small_box_in_front(
+        main_window, qapp, tmp_path, monkeypatch):  # noqa: F811
+    """The installer's import running while headphones-or-speakers was up: its card went
+    on the box in front and hid both tiles. It belongs to the window behind."""
+    from PySide6.QtWidgets import QApplication
+
+    from soundboard.ui.kit import toast
+    from soundboard.ui.setup import chatguide
+    w = main_window
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    _board(tmp_path)
+    note = library.APP_DIR / otherboards.QUEUED_NAME
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("soundpad", encoding="utf-8")
+    box = chatguide.HearOnDialog(w)
+    box.open()
+    assert QApplication.activeModalWidget() is box
+    on_window = []
+    real = toast.show
+
+    def seen(*a, **k):
+        t = real(*a, **k)
+        on_window.append(t is not None and t.parent() is w)
+        return t
+    monkeypatch.setattr(toast, "show", seen)
+    from soundboard.ui.kit import busy
+    monkeypatch.setattr(busy.toastmod, "show", seen)
+    w.impctl.import_queued()
+    assert process_events(qapp, lambda: not note.exists() and not w.impctl._pending_imports)
+    assert on_window and all(on_window)   # progress, done, and the "very short" one
+    assert not [c for c in box.findChildren(toast._Toast) if c.isVisible()]
+    assert box.isVisible()                # and it's still waiting for its answer
+    box.reject()
+    box.deleteLater()

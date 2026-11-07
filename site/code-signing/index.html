@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code signing policy | Onion Board</title>
+<meta name="description" content="How Onion Board's Windows releases are built and signed, who can approve a release, and what the app sends over the network.">
+<meta property="og:title" content="Onion Board code signing policy">
+<meta property="og:description" content="How releases are built and signed, who approves them, and what the app sends.">
+<meta property="og:url" content="https://onionalien.com/onionboard/code-signing/">
+<meta property="og:site_name" content="Onion Board">
+<meta property="og:type" content="article">
+<link rel="icon" href="../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" type="image/png" href="../favicon.png" sizes="192x192">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<meta name="theme-color" content="#0f1016">
+<link rel="canonical" href="https://onionalien.com/onionboard/code-signing/">
+<link rel="stylesheet" href="../base.css">
+<link rel="stylesheet" href="../guide.css">
+<script data-goatcounter="https://onionalien.goatcounter.com/count"
+        async src="https://gc.zgo.at/count.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <nav><a href="../">← Onion Board</a></nav>
+
+  <h1>Code signing policy</h1>
+  <p class="lead">How Onion Board's Windows releases are built and signed, who can approve one, and what the app sends over the network.</p>
+
+  <div class="note"><b>Not signed yet.</b> Onion Board has applied for free code signing from SignPath Foundation. Until it's accepted, releases are unsigned, so Windows SmartScreen may warn when you run the installer. This page says how signing will work once it is.</div>
+
+  <h2>Who signs it</h2>
+  <p>Once accepted: free code signing provided by <a href="https://about.signpath.io/">SignPath.io</a>, certificate by <a href="https://signpath.org/">SignPath Foundation</a>.</p>
+  <p>Only Onion Board's own programs are signed: the installer (<code>OnionBoardSetup.exe</code>) and the app inside it. Other projects' files it ships with, such as Python and Qt, aren't signed by this project.</p>
+
+  <h2>How a release is built</h2>
+  <ul>
+    <li>Every release is built by the <a href="https://github.com/Onion-Alien/onion-board/blob/main/.github/workflows/release.yml">release workflow</a> on GitHub Actions, from the <a href="https://github.com/Onion-Alien/onion-board">public source code</a> at that release's tag. Nothing built on a personal PC is signed.</li>
+    <li>The build scripts and the workflow are part of the source, so anyone can see how each file was made.</li>
+    <li>Each signing request is approved by hand by an approver (below) before anything is signed.</li>
+    <li>Every release lists the SHA-256 of its files, so you can check that what you downloaded is what was built.</li>
+  </ul>
+
+  <h2>Team</h2>
+  <table>
+    <tr><th>Role</th><th>Who</th></tr>
+    <tr><td>Committers and reviewers: write the code and review every change from outside the team</td><td style="white-space: nowrap"><a href="https://github.com/Onion-Alien">Onion-Alien</a></td></tr>
+    <tr><td>Approvers: approve each signing request</td><td style="white-space: nowrap"><a href="https://github.com/Onion-Alien">Onion-Alien</a></td></tr>
+  </table>
+  <p>Onion Board has one maintainer. Changes from anyone else come in as pull requests and are reviewed before they're merged. Everyone on the team uses two-factor sign-in for GitHub and SignPath.</p>
+
+  <h2>What it does on your PC</h2>
+  <p>Some features work close to Windows. Here is what each one really does.</p>
+  <ul>
+    <li><b>Mic effect</b> (<i>Straight into my mic</i>): a Windows audio effect (an APO) on the mic you pick, the same kind Equalizer APO uses. Setting it up asks Windows for admin and restarts Windows Audio. The uninstaller removes it and puts every mic's settings back.</li>
+    <li><b>Mic helper:</b> the first time Windows asks for admin, a small helper task is added so it doesn't ask again each time you change mics. The app says so when it asks, and you can turn it off in Settings → Audio (<b>Don't ask for admin each time</b>). The uninstaller removes it.</li>
+    <li><b>Tor</b> (optional): the Tor Project's official build, downloaded only when you ask for it. It carries only Onion Board's own traffic, never the rest of your PC's.</li>
+    <li><b>Hotkeys:</b> Windows' own hotkey and raw input features, no keyboard hook. Key presses are only checked against your hotkeys, never saved or sent. Auto push-to-talk presses only the key you picked, only while your sound plays, and is off until you pick one.</li>
+    <li><b>App audio:</b> playing another app's sound into your mic uses Windows' per-app audio capture, the same feature Discord and OBS use. Nothing is injected into the other app.</li>
+    <li><b>Onion Watch</b> (separate add-on): watches the picture of a window you choose and plays a sound when something shows up. It never reads or changes the game's memory or input. It's a separate download, not part of the signed installer.</li>
+    <li><b>Qt:</b> used under the LGPL-3.0, as separate DLLs in the app folder that you can swap for your own build.</li>
+    <li><b>VB-Cable</b> (optional): a virtual audio cable by VB-Audio, a third-party driver that isn't open source. It's never bundled: the installer downloads it from VB-Audio only if you tick its box.</li>
+  </ul>
+
+  <h2>Privacy</h2>
+  <p>Onion Board only goes online for the things you use that need it, such as searching for and downloading sounds, the radio, update checks and add-ons, plus an anonymous daily count you can switch off (in the installer, or Settings → Privacy &amp; security). The daily count never sends your name or anything about your PC beyond its Windows version and language.</p>
+  <p>What it sends and when, how to turn it off, what it changes on your PC and what the uninstaller removes: <a href="https://github.com/Onion-Alien/onion-board/blob/main/docs/PRIVACY.md">Privacy policy</a>. Every single connection, with the switch for each: <a href="https://github.com/Onion-Alien/onion-board/blob/main/SECURITY.md#what-the-app-does-on-the-network">What the app does on the network</a>. Settings → Connection → <b>Network activity</b> lists each one live while the app runs, and <b>Offline mode</b> stops them all.</p>
+
+  <h2>Onion Watch</h2>
+  <p><a href="https://github.com/Onion-Alien/onion-watch">Onion Watch</a> is covered by this policy too. It is open source under the GNU GPL v3 or later, and its releases are built the same way: by GitHub Actions, from the public source at their tag (<a href="https://github.com/Onion-Alien/onion-watch/blob/main/.github/workflows/release.yml">release workflow</a>).</p>
+  <p><b>What it does on your PC:</b> it watches the game windows or screens you pick for pictures you cut out, and plays a sound. A window is copied with Windows' PrintWindow and a screen with Windows' Desktop Duplication, the same APIs screen recorders and Discord's screen share use. The pictures stay in memory and are never saved or sent. It lists the open windows (titles and program names) so you can pick one. It reads Windows' idle timer (GetLastInputInfo) for alarms that ring until you're back: no keyboard or mouse hook, and it never knows which keys were pressed. It never sends keys, clicks or mouse moves to a game or any other program, never reads or writes another program's memory, and never injects code. It installs for the current user without admin rights, doesn't start with Windows, and adds no services or drivers.</p>
+  <p><b>Online:</b> it only checks GitHub for updates once a day and sends an optional anonymous usage count. Both can be switched off, and the installer shows the count with a box to untick. See its <a href="https://github.com/Onion-Alien/onion-watch/blob/main/docs/PRIVACY.md">privacy page</a>. Uninstalling removes the app and asks whether to delete its settings and pictures too.</p>
+
+  <h2>Onion Pocket (the phone add-on)</h2>
+  <p><a href="https://github.com/Onion-Alien/onion-pocket">Onion Pocket</a> is Onion Board's optional phone remote, built and released from its own public repository under the same GPL v3 or later. It ships as Python source in a zip, not as a program, and Onion Board installs it only when you click <b>Get Onion Pocket</b>, after checking the zip against the SHA-256 GitHub lists for it.</p>
+  <p><b>What it opens on your PC:</b> off by default. When you tick <b>Let phones on this Wi-Fi use it</b>, Onion Board answers on one port (7475 unless you change it) on your home network only: it refuses addresses outside the local network, needs the phone's own key (in the QR code), and doesn't listen on networks Windows calls Public. A phone can only press the buttons listed in the add-on's <a href="https://github.com/Onion-Alien/onion-pocket#readme">README</a> (play sounds, the radio, effects, the voice changer, the mic on or off for others); it can't hear the mic, read files or reach other settings.</p>
+  <p>Windows Firewall gets one inbound rule named <code>OnionPocket</code> (that port, Private networks, local subnet only), and only after a line on the card and Windows' own admin prompt. Removing just the add-on leaves that rule; uninstalling Onion Board removes it (Windows asks for permission first). Nothing is sent to the internet and there is no telemetry.</p>
+
+  <footer>
+    <a href="../">Onion Board</a> ·
+    <a href="https://github.com/Onion-Alien/onion-board">Source code</a> ·
+    <a href="https://github.com/Onion-Alien/onion-board/releases">All versions</a> ·
+    <a href="https://discord.gg/FhKGaWCWHM">Join the Discord</a> ·
+    <a href="https://tally.so/r/rjxjyM">Send feedback</a><br>
+    Onion Board sends an anonymous daily count, which you can switch off. It never sends your name or anything about your PC beyond its Windows version and language. This site counts visits without cookies.
+  </footer>
+</div>
+<script src="../zoom.js" defer></script>
+</body>
+</html>

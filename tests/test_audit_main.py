@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtCore import QEvent, QSize
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
 
-from conftest import own_module, said
+from conftest import loose_look, own_module, said
 from soundboard.audio import appaudio
 from soundboard.core import autostart
 from soundboard.sounds import library
@@ -125,6 +125,51 @@ def test_a_sound_hotkey_takes_the_push_to_talk_key(window):
     assert window.cfg.ptt_key == "" and lost
 
 
+# --------------------------------------------------------------------------- still loading
+
+def test_a_press_while_loading_plays_once_loaded(window, monkeypatch):
+    """A hotkey pressed the moment the board opened did nothing: its sound was still
+    loading, and the press was dropped."""
+    played = []
+    monkeypatch.setattr(window.engine, "play", lambda sid, *a, **k: played.append(sid))
+    window.audio.pop("s0", None)
+    window.playctl.play("s0")
+    assert played == []
+    window.soundctl.on_loaded("s0", np.zeros((100, 2), np.float32), "")
+    assert played == ["s0"]
+    window.soundctl.on_loaded("s0", np.zeros((100, 2), np.float32), "")   # only once
+    assert played == ["s0"]
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_stale_or_stopped_press_doesnt_play_when_loaded(window, monkeypatch, late):
+    played = []
+    monkeypatch.setattr(window.engine, "play", lambda sid, *a, **k: played.append(sid))
+    window.audio.pop("s0", None)
+    window.playctl.play("s0")
+    if late:
+        window.playctl._wanted["s0"] -= playbackcontrol.WANTED_S + 1
+    else:
+        window.playctl.stop_all()
+    window.soundctl.on_loaded("s0", np.zeros((100, 2), np.float32), "")
+    assert played == []
+
+
+def test_api_play_of_a_loading_sound_plays_it_once_loaded(window, monkeypatch):
+    from soundboard.control import remotedispatch
+    played = []
+    monkeypatch.setattr(window.engine, "play", lambda sid, *a, **k: played.append(sid))
+    window.audio.pop("s0", None)
+    code, body = remotedispatch.dispatch(window, "play", {"id": "s0"})
+    assert code == 200 and body["loading"] is True and played == []
+    window.soundctl.on_loaded("s0", np.zeros((100, 2), np.float32), "")
+    assert played == ["s0"]
+    window.audio.pop("s0", None)
+    window.pads["s0"].state, window.pads["s0"].error = "error", "bad file"
+    code, body = remotedispatch.dispatch(window, "play", {"id": "s0"})
+    assert code == 409 and "bad file" in body["error"]
+
+
 # --------------------------------------------------------------------------- preview
 
 def test_plain_preview_drops_a_render_in_flight(window, monkeypatch):
@@ -235,7 +280,7 @@ def test_a_kept_edit_window_shows_the_next_sound_as_a_new_one_would(window, qapp
     d.name.setText("Draft")
     d.vol.setValue(5)
     d.loop.setChecked(True)
-    d.tabs.setCurrentIndex(1)
+    d.more.click()                       # More options open
     d.done(QDialog.Rejected)
     qapp.processEvents()
     m1 = window.meta("s1")
@@ -243,7 +288,7 @@ def test_a_kept_edit_window_shows_the_next_sound_as_a_new_one_would(window, qapp
     assert e is d and e.isVisible() and window.editctl._editors == {"s1": e}
     assert e.meta is m1 and e.name.text() == m1.name and not e.as_copy
     assert e.vol.value() == round(m1.volume * 100) and e.loop.isChecked() == m1.loop
-    assert e.tabs.currentIndex() == 0 and e.effects.fx() == (m1.fx or {})
+    assert e.timing.isHidden() and e.effects.fx() == (m1.fx or {})   # folded again
     e.name.setText("Saved one")
     e.done(QDialog.Accepted)
     qapp.processEvents()
@@ -281,11 +326,10 @@ def test_an_empty_loose_file_stops_the_timer(window):
     library.SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
     (library.SOUNDS_DIR / "empty.wav").write_bytes(b"")
     for _ in range(importcontrol.LOOSE_EMPTY_LOOKS + 2):
-        window.impctl._loose_timer.stop()
-        window.impctl._take_loose()
+        loose_look(window)
     assert not window.impctl._loose_timer.isActive()
     (library.SOUNDS_DIR / "empty.wav").write_bytes(b"RIFF")   # written to: looked at again
-    window.impctl._take_loose()
+    loose_look(window)
     assert window.impctl._loose_timer.isActive()
     window.impctl._loose_timer.stop()
 
@@ -490,3 +534,22 @@ def test_a_search_builds_a_stale_page_afresh_and_keeps_its_hits(window, qapp):
     dlg._apply_search("")
     sc.close_settings()
     qapp.processEvents()
+
+
+def test_a_page_too_tall_for_the_window_leaves_the_radio_map_alone(window, qapp):
+    """A page asking for more height than the window has hid the Radio tab's map, volume,
+    Record and the rest as a last resort. None of them gives any height back, and at the
+    same size nothing brought them back: a big window with no map."""
+    fit, tab = window.fitctl._fit, window.radio
+    tall = QWidget()
+    tall.setMinimumHeight(3000)
+    window.voice.layout().addWidget(tall)
+    tall.show()
+    try:
+        fit.fit(QSize(1800, 700))
+        assert not tab.globe_box.isHidden()
+        wide = {id(fn) for _cost, axis, fn in window._radio_steps if axis == "w"}
+        assert not wide & set(fit.applied())
+    finally:
+        window.voice.layout().removeWidget(tall)
+        tall.deleteLater()

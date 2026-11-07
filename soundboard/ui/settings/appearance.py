@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox,
                                QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from soundboard import i18n
+from soundboard.core import achievements
 from soundboard.ui.kit import theme
 from soundboard.i18n import _
 from soundboard.ui.kit import busy
@@ -144,6 +145,8 @@ class ThemeCard(QPushButton):
         self._tick = QTimer(self)
         self._tick.setInterval(1000 // 24)
         self._tick.timeout.connect(self._step)
+        self._back_key: tuple | None = None   # what _back's picture was drawn for
+        self._back_pix: QPixmap | None = None
 
     def enterEvent(self, e):
         super().enterEvent(e)
@@ -160,13 +163,26 @@ class ThemeCard(QPushButton):
             self._tick.stop()
         self.update()
 
-    def paintEvent(self, e):
-        super().paintEvent(e)   # frame + checked border from the stylesheet
+    def _preview_rect(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(8, 8, -8, -30)
+
+    def _back(self, dpr: float) -> QPixmap:
+        """The preview's window, side panel and pads, as one picture: this card repaints
+        with whatever is around it, and in the setup guide's fade that's every frame, so
+        drawn afresh, the nine cards were most of each frame's time (20 fps on a slower
+        PC). They only change with the theme's colours, the texture and the card's size."""
         t = theme.THEMES[self.name]
-        p = QPainter(self)
+        key = (self.width(), self.height(), dpr, theme.textures_on,
+               t["bg"], t["panel"], t["card"])
+        if self._back_key == key and self._back_pix is not None:
+            return self._back_pix
+        pix = QPixmap(round(self.width() * dpr), round(self.height() * dpr))
+        pix.setDevicePixelRatio(dpr)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
         snap_to_pixels(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(self.rect()).adjusted(8, 8, -8, -30)
+        r = self._preview_rect()
         win = QPainterPath()
         win.addRoundedRect(r, 8, 8)
         p.fillPath(win, QColor(t["bg"]))
@@ -193,9 +209,22 @@ class ThemeCard(QPushButton):
                     p.drawRoundedRect(QRectF(x, y, pw, 28), 5, 5)
             p.setBrush(QColor(col))
             p.drawRoundedRect(QRectF(x + 5, y + 5, 10, 3), 1.5, 1.5)
+        p.end()
+        self._back_key, self._back_pix = key, pix
+        return pix
+
+    def paintEvent(self, e):
+        super().paintEvent(e)   # frame + checked border from the stylesheet
+        t = theme.THEMES[self.name]
+        dpr = self.devicePixelRatioF() or 1.0
+        p = QPainter(self)
+        snap_to_pixels(p)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = self._preview_rect()
+        p.drawPixmap(0, 0, self._back(dpr))
         # Bun on the side panel, standing at its foot: the theme's headphones, outfit
         # and look, so you can see who you'd get
-        bun = _bun(self.name, self.devicePixelRatioF() or 1.0)
+        bun = _bun(self.name, dpr)
         bw, bh = bun.width() / bun.devicePixelRatio(), bun.height() / bun.devicePixelRatio()
         spot = QRectF(r.right() - 3 - bw, r.bottom() - 1 - BUN_H, bw, BUN_H)
         pose = wave_pose(time.monotonic() - self._hello) if self._hello is not None else None
@@ -311,7 +340,7 @@ class AppearancePage(Page):
         look, lv = self._card(_("Look"), icon="image")
         lv.setSpacing(6)
         groups = ((_("Colour"), (self._highlight_card(), self._live_tabs_card())),
-                  (_("Size and speed"), (self._ui_scale_card(), self._lite_card())),
+                  (_("Size"), (self._ui_scale_card(),)),
                   (_("Background"), (self._playing_background_card(),)))
         for i, (name, parts) in enumerate(groups):
             if i:
@@ -361,6 +390,7 @@ class AppearancePage(Page):
         search it is one card; a search lands on the tab with the words."""
         box = QFrame()
         box.setObjectName("setcard")
+        theme.vary_texture(box)
         bv = QVBoxLayout(box)
         bv.setContentsMargins(14, 12, 14, 14)
         bv.setSpacing(10)
@@ -444,19 +474,6 @@ class AppearancePage(Page):
         cv.addLayout(row)
         return card
 
-    def _lite_card(self) -> QFrame:
-        """Lite mode (ui/settings/lite.py): calmer and lighter for slower PCs, applied at once."""
-        on = QCheckBox(_("On"))
-        on.setAccessibleName(_("Lite mode"))
-        on.setChecked(self.mw.cfg.lite_mode)
-        on.toggled.connect(self.mw.themectl.set_lite_mode)
-        card, cv = self._card(_("Lite mode"),
-                              _("For slower PCs: no animations, Bun holds still and the "
-                                "themes are plain. Everything still works."), icon="leaf",
-                              end=(on,))   # (at the end of its heading, like a switch)
-        self.dlg.lite_check = on
-        return card
-
     def _ui_scale_card(self) -> QFrame:
         """Interface size: everything bigger or smaller, on top of Windows' display
         scaling. Qt sizes the app only as it starts (app.ui_scale_startup), so a new
@@ -491,6 +508,8 @@ class AppearancePage(Page):
             restart.setVisible(later)
 
         def picked(i):
+            if i == combo.count() - 1:   # the biggest (Big Picture)
+                achievements.at_least("big_ui", 1)
             self.mw.cfg.ui_scale = combo.itemData(i)
             self.mw._save_later()
             show()
@@ -569,8 +588,8 @@ class AppearancePage(Page):
                 text, button = i18n.in_language(code, lambda: (
                     _("Onion Board shows {name} after a restart.", name=i18n.name_of(code)),
                     _("Restart now")))
-                note.setText("‏" + text if i18n.is_rtl(code) else text)   # (RLM: see
-                # LanguageControl._offer_language)
+                note.setText("‏" + text if i18n.is_rtl(code) else text)   # (RLM: a right-to-left
+                # line starting with a Latin name still reads right to left)
                 restart.setText(button)
                 note.setLayoutDirection(Qt.LayoutDirection.RightToLeft if i18n.is_rtl(code)
                                         else Qt.LayoutDirection.LeftToRight)

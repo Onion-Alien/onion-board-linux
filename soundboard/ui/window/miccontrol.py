@@ -13,19 +13,19 @@ import subprocess
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
-from soundboard.mic import directmic, michelper, micprobe, sonarkeep, voicesdk
+from soundboard.mic import directmic, michelper, micprobe, sonarkeep
 from soundboard.ui.kit import theme
 from soundboard.core import errors, usage
 from soundboard.core.pollthread import PollThread
 from soundboard.online import net
 from soundboard.audio import engine as eng
 from soundboard.i18n import _
-from soundboard.sounds.library import RESOURCE_DIR
 from soundboard.ui.kit import busy, icons, reveal, worker
 from soundboard.ui.window.controller import Controller
+from soundboard.ui.window.routecontrol import MIC_FAILED
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
@@ -33,7 +33,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 HELPER_RETRY_S = 60.0   # a mic helper check that failed is tried again after this long
-MIC_OFFER_MS = 1000   # an older mic part's update is offered this long after the window shows
 # The mic check after a set-up (probe_mic) is only counted for now: how often the probe
 # goes missing on mics nobody here could test (a headset brand's own effect on the mic)
 # decides whether the card's Repair and the cut-off app's toast are switched on.
@@ -43,20 +42,24 @@ PROBE_SHOWS = False
 class MicControl(Controller):
     """The mic effect and the virtual cable of one MainWindow (``mw``)."""
 
-    _mic_offer = None       # the open MicUpdateOffer
     _mic_updating = False   # attach_mic was started from it (its own result messages)
     _autofixing = False     # attach_mic(auto=True): the app's own repair, nobody clicked
     _autofix_err = ""       # that repair failed: the card asks for a click until it works
+    fail_code = ""          # the last set-up failed: its short code, for the report button
     _mic_fail_kind = ""     # the last set-up's directmic.FAIL_KINDS word, for the count
     _autofix_tried = False  # it ran since the mic last worked (once per time it's off)
     _declined = False       # the last set-up's Windows prompt got a No
     _raised = None          # exit code 1: directmic.raised_why() of that set-up
     _fallback = None        # directmic.helper_fallback() of that set-up
     _stuck = ""             # exit code 6: directmic.stuck_why() of that set-up
+    _unstarted = ""         # exit code 8: directmic.unstarted_why() of that set-up
+    _stream_slot = False    # set up in the mic's stream slot: its endpoint slot never ran
     _helper_checking = False
     _helper_failed = False  # the last check raised: the next waits HELPER_RETRY_S
     _helper_check_at = 0.0  # when the last check started (time.monotonic())
-    _mic_offered = False    # shown this start (it comes back next start until updated)
+    _helper_switching = False   # switch_helper(False) is removing it
+    helper_removed = Signal(bool)    # (that job's answer: it's gone)
+    helper_switched = Signal(bool)   # the helper's switch ended up on (True) or off
     _following_effect = False
     _alive_before: frozenset = frozenset()   # other mics with sound before the set-up
     _probe_due = False      # a set-up worked: probe_mic once it's running
@@ -69,6 +72,7 @@ class MicControl(Controller):
         # SteelSeries Sonar's devices, set back after Windows' audio restarts (keep_sonar)
         self.sonar = sonarkeep.SonarKeep(directmic.sonar_devices, directmic.sonar_set_back)
         self.sonar_poll = PollThread("sonar-keep")
+        self.helper_removed.connect(self._helper_removed)
 
     def keep_sonar(self):
         """About once a second: while the mic is SteelSeries Sonar's, its devices are
@@ -89,37 +93,9 @@ class MicControl(Controller):
         return (cfg.route == "mic" and bool(cfg.mic_device) and not mw._attaching
                 and directmic.status(cfg.mic_device) == "outdated")
 
-    def _offer_mic_update(self):
-        """An older mic part (1.9.20 and before sat where raw streams skip it: Discord's
-        Studio, Chrome, Edge) is offered an update a second after the window opens, not
-        left to a button nobody looks for. Windows' admin prompt only comes after
-        *Install update*: never by itself, and never from the tray (showEvent asks again
-        once the window is open). Offered again each start until it's updated: an old
-        part may not reach every app. Setup keeps the button meanwhile."""
-        mw = self.mw
-        if mw._shut_down or self._mic_offer is not None or self._mic_offered:
-            return
-        if not mw.isVisible():
-            return
-        if mw.isMinimized() or QApplication.activeModalWidget() is not None:
-            QTimer.singleShot(MIC_OFFER_MS, mw, self._offer_mic_update)   # once it's free
-            return
-        if not self._mic_update_due():
-            return
-        self._mic_offered = True
-        log.info("offering the newer mic part")
-        from soundboard.ui.setup.micupdate import MicUpdateOffer
-        offer = self._mic_offer = MicUpdateOffer(mw)
-        offer.accepted.connect(self._accept_mic_update)
-        offer.finished.connect(self._mic_offer_closed)
-        offer.popup()
-
-    def _mic_offer_closed(self):
-        self._mic_offer = None
-
     def _accept_mic_update(self):
-        """Install update: the mic, the route or the part may have changed while the
-        offer was up, so check again before Windows is asked."""
+        """Setup's Update now: the mic, the route or the part may have changed since the
+        banner was drawn, so check again before Windows is asked."""
         mw = self.mw
         if not self._mic_update_due():
             cfg = mw.cfg
@@ -176,6 +152,12 @@ class MicControl(Controller):
             mw.toast(msg, kind)
         return ok
 
+    @staticmethod
+    def declined_text() -> str:
+        """The set-up's Windows prompt got a No: said in the card, whatever the route."""
+        return _("You clicked <b>No</b>, so nothing changed. Try again and click "
+                 "<b>Yes</b> when Windows asks.")
+
     def _show_mic_status(self, direct: str, state: str, settling: bool,
                          step: str) -> tuple[str, str | None]:
         """Straight into the mic, on the Setup tab: fills the status box and the pill,
@@ -190,14 +172,14 @@ class MicControl(Controller):
         if michelper.known() is None:
             self._check_helper()   # once, at start: the texts follow its answer
         name = mw.cfg.mic_device or _("your mic")
-        needed_no = _("You clicked <b>No</b>, so nothing changed. Try again and click "
-                      "<b>Yes</b> when Windows asks.")
+        needed_no = self.declined_text()
 
         def needed(reason):   # a No beats every other reason: it's what just happened
             return needed_no if self._declined else reason
 
         if directmic.works(direct):
             self._autofix_tried = False   # working: the next time it's off is fixed again
+        no_mic = not mw.cfg.mic_device
         # (tone, icon, headline, pill, reason, button)
         if mw._attaching and self._autofixing:
             look = ("warn", "reload", _("Fixing your mic…"), _("Fixing…"),
@@ -207,6 +189,15 @@ class MicControl(Controller):
             look = ("warn", "reload", _("Setting up…"), _("Setting up…"), step, None)
         elif state == "missing" and settling:
             look = ("warn", "reload", _("Starting…"), _("Setting up…"), step, None)
+        elif no_mic:
+            # no mic for the sounds to go into, so never the green "they go into your mic"
+            look = (("warn", "mic", _("No mic picked"), _("No mic"), _(
+                "Pick your mic and your sounds go into it."), None) if mw.cb_mic.count() else
+                    ("warn", "mic", _("No mic found"), _("No mic"), _(
+                        "Plug one in. Or restart your PC and install the virtual cable again: "
+                        "it works without a mic.") if mw._cable_gone else _(
+                        "Plug one in, or pick <b>Virtual cable</b> above: it works without "
+                        "a mic."), None))
         elif self.mic_unplugged() and (headset := directmic.sound_only(mw.cfg.mic_device)):
             # a Bluetooth headset still playing with its mic half dropped (AirPods): "is
             # it plugged in?" read as the app being wrong, it was connected
@@ -219,7 +210,7 @@ class MicControl(Controller):
             usage.used("mic-unplugged")   # the card said so (never which mic)
             look = ("warn", "mic", _("Is your headset plugged in?"), _("Unplugged"), _(
                 "Windows can't find <b>{mic}</b> right now. Plug it in, or switch it on if "
-                "it's wireless. No mic at all? Use the <b>virtual cable</b> below: it works "
+                "it's wireless. No mic at all? Pick <b>Virtual cable</b> above: it works "
                 "without one.", mic=html.escape(name)), None)
         elif directmic.needs_repair(direct):
             known = michelper.known()
@@ -251,10 +242,10 @@ class MicControl(Controller):
             look = ("warn", "mic",
                     _("Your sounds aren't in your mic yet") if direct == "missing"
                     else _("Your sounds are on another mic"),
-                    _("1 step left"), needed(
+                    _("1 step left"), needed(directmic.with_helper_note(
                         _("Others hear your voice, but not your sounds. One click adds Onion "
                           "Board's audio driver to this mic, so Discord and games hear your "
-                          "sounds too. Windows asks once: click <b>Yes</b>.") if ask else
+                          "sounds too. Windows asks once: click <b>Yes</b>.")) if ask else
                         _("Others hear your voice, but not your sounds. One click adds Onion "
                           "Board's audio driver to this mic, so Discord and games hear your "
                           "sounds too.")), _("Put my sounds straight into my mic"))
@@ -284,29 +275,7 @@ class MicControl(Controller):
                     else _("Can't reach it"), _("Not working"), needed(step),
                     _("Repair (one click)"))
         tone, icon, headline, pill, reason, button = look
-        if state == "ok" and not mw.cfg.mic_enabled:
-            sub = _("{mic} · not sent, sounds only", mic=name)
-        elif state == "ok" and e.mic_stream is None:
-            sub = _("{mic} · off", mic=name)
-        else:
-            sub = name
-        # the mic itself works (it's open and not unplugged) while the sounds aren't in
-        # it yet: said in its own green row, with its level, above what's missing
-        voice = (tone != "ok" and e.mic_stream is not None and not self.mic_unplugged())
-        reveal.set_shown(mw.mic_voice, voice)   # (folds away once the sounds are in)
-        if voice:
-            mw.mic_voice_sub.setText(name)
-            mw.mic_voice_sub.setToolTip(name)
-            sub = ""   # (named in the row above)
-        mw.mic_sub.setToolTip(sub)
-        mw.mic_line.setText(headline)
-        theme.set_tone(mw.mic_line, tone)
-        mw.mic_sub.setText(sub)
-        mw.card_meter.setVisible(state == "ok" and e.mic_stream is not None)
-        colour = {"ok": "ok_text", "warn": "warn_text", "error": "error_text"}.get(tone, "muted")
-        if (icon, colour) != mw._mic_icon:
-            mw._mic_icon = (icon, colour)
-            icons.set_label_icon(mw.mic_state_icon, icon, colour, size=20)
+        self._set_status(tone, icon, headline)
         mw.mic_pill.setText(pill)
         theme.set_tone(mw.mic_pill, tone)
         if tone == "ok" and mw._mic_tone not in (None, "ok"):
@@ -315,6 +284,21 @@ class MicControl(Controller):
             reveal.flash(mw.mic_status, mw.mic_state_icon)
         mw._mic_tone = tone
         return reason or "", button
+
+    def _set_status(self, tone: str, icon: str, headline: str):
+        """The status box's icon and headline, on every route."""
+        mw = self.mw
+        mw.mic_line.setText(headline)
+        theme.set_tone(mw.mic_line, tone)
+        row = mw.btn_micredo.sizeHint().height()
+        if mw.mic_line.minimumHeight() != row:
+            mw.mic_line.setMinimumHeight(row)
+            mw.mic_icon_col.setContentsMargins(
+                0, max(0, (row - mw.mic_state_icon.height()) // 2), 0, 0)
+        colour = {"ok": "ok_text", "warn": "warn_text", "error": "error_text"}.get(tone, "muted")
+        if (icon, colour) != mw._mic_icon:
+            mw._mic_icon = (icon, colour)
+            icons.set_label_icon(mw.mic_state_icon, icon, colour, size=20)
 
     def _other_mics_alive(self, mic: str) -> frozenset:
         """Before a set-up (on its thread): the other mics with sound now. One of them
@@ -385,7 +369,7 @@ class MicControl(Controller):
         for g in res.dead:
             mw.toast(_("<b>{mic}</b> stopped sending sound after the set-up. Restart the "
                        "app it belongs to and it works again.",
-                       mic=html.escape(names.get(g, g))), "warn", ms=12000, aside=True)
+                       mic=html.escape(names.get(g, g))), "warn", ms=12000)
 
     def _auto_fix(self, direct: str):
         """Windows took the effect off the mic (a driver or Windows update): put it back
@@ -441,6 +425,53 @@ class MicControl(Controller):
         self._helper_checking = False
         mw.statusctl._update_flow()
 
+    def switch_helper(self, on: bool) -> bool:
+        """Settings -> Audio -> Mic effect: "Don't ask for admin each time". On: saved,
+        and the next step Windows asks for anyway sets the helper up again. Off: the
+        helper is removed first (Windows asks once, if it's there), then every step
+        asks; a No leaves it on. helper_switched says how it ended. False (nothing
+        done) while a mic step runs."""
+        mw = self.mw
+        if mw._attaching or self._helper_switching:
+            return False
+        if on:
+            self._helper_set(True)
+            michelper.state.forget()   # (a look again: it may still be there)
+            self._helper_failed = False
+            self._check_helper("switched on")
+            return True
+        self._helper_switching = True
+        log.info("switching the mic helper off")
+
+        def work():
+            if michelper.installed() or michelper.leftover():
+                directmic.remove_helper()
+            return not michelper.installed()
+
+        worker.run(work, self.helper_removed, "mic-helper-remove", error=False, owner=mw)
+        return True
+
+    def _helper_removed(self, gone: bool):
+        mw = self.mw
+        self._helper_switching = False
+        if gone:
+            self._helper_set(False)
+            mw.toast(_("The helper is removed. Windows asks for permission each time now."),
+                     "ok")
+        else:
+            log.info("the mic helper is still there: left on")
+            mw.toast(_("The helper is still there, so nothing changed. Try again and click "
+                       "<b>Yes</b> when Windows asks."), "warn")
+            self.helper_switched.emit(True)
+
+    def _helper_set(self, on: bool):
+        mw = self.mw
+        mw.cfg.mic_helper = on
+        directmic.set_helper(on)
+        mw._save_now()
+        self.helper_switched.emit(on)
+        mw.statusctl._update_flow()   # the texts' "click Yes" follow it
+
     def attach_mic(self, clean: bool = False, auto: bool = False):
         """Put the mic effect on the mic in use (Windows asks for admin once; with the
         mic helper set up, not at all), then send what others hear into it. The admin
@@ -454,12 +485,15 @@ class MicControl(Controller):
         mic = mw.cfg.mic_device
         if not mic:
             if not auto:
-                mw.toast(_("Pick your mic first (Setup tab → Devices)."), "warn", aside=True)
+                mw.toast(_("Pick your mic first (Setup tab → Your mic)."), "warn")
+            mw.statusctl._update_flow()   # (the switch, clicked to Driver, goes back)
             return
         mw._attaching = True
+        mw.routectl._show_route()   # the switch says Driver while it's set up
         self._autofixing = auto
         self._probe_missing = False   # (checked again once this one works)
         self._declined = False   # (whatever happens now is what the card says)
+        self.fail_code = ""
         if auto:
             mw.toast(_("Fixing your mic… (your sound drops for a second)"))
         else:
@@ -499,9 +533,11 @@ class MicControl(Controller):
         # wouldn't stop: which service. From its log (read here, off the UI thread)
         self._raised = directmic.raised_why() if self._mic_fail_kind == "code-1" else None
         self._stuck = directmic.stuck_why() if self._mic_fail_kind == "code-6" else ""
+        self._unstarted = directmic.unstarted_why() if self._mic_fail_kind == "code-8" else ""
         # the helper's run raised and Windows' prompt ran it instead: where the helper's
         # failed, which the prompt's own result doesn't tell
         self._fallback = directmic.helper_fallback()
+        self._stream_slot = not err and any(map(directmic.stream_only, directmic.installed_on()))
         return mic, err
 
     def _mic_attached(self, mic: str, err: str):
@@ -516,6 +552,7 @@ class MicControl(Controller):
         # the mic is silent), so it's set up, not failed
         silent = err == directmic.mic_silent()
         fallback, self._fallback = self._fallback, None
+        stream_slot, self._stream_slot = self._stream_slot, False
         if fallback:
             where, what, num = fallback
             usage.used("mic-effect-helper-fallback")
@@ -538,8 +575,10 @@ class MicControl(Controller):
             kind, self._mic_fail_kind = self._mic_fail_kind or "code-other", ""
             if auto or err != directmic.declined():   # why, as a fixed word (never err)
                 usage.used(f"mic-effect-{'fix-' if auto else ''}failed-{kind}")
+                self.fail_code = f"attach-{kind}"   # (a No isn't the app failing)
             raised, self._raised = self._raised, None
             stuck, self._stuck = self._stuck, ""
+            unstarted, self._unstarted = self._unstarted, ""
             if kind == "code-1" and raised:
                 where, what, num = raised
                 usage.used(f"mic-effect-code-1-at-{where}")
@@ -547,17 +586,18 @@ class MicControl(Controller):
                 usage.used(f"mic-effect-code-1-{num}")
             elif kind == "code-6" and stuck:
                 usage.used(f"mic-effect-code-6-{stuck}")
+            elif kind == "code-8" and unstarted:
+                usage.used(f"mic-effect-code-8-{unstarted}")
             if auto:
                 # the card turns into its one button with the reason (_mic_view)
                 self._autofix_err = err
-                mw.toast(_("Couldn't fix your mic by itself: see the Setup tab."), "warn",
-                         aside=True)
+                mw.toast(_("Couldn't fix your mic by itself: see the Setup tab."), "warn")
             elif err == directmic.declined() and not updating:
                 self._declined = True   # the card says so, with its button to try again
             elif updating and err == directmic.declined():
                 # No to the optional update: the old part keeps working, no box needed
                 mw.toast(_("Update cancelled. Your mic part is still the old one: "
-                             "update it from the Setup tab."), "warn", aside=True)
+                             "update it from the Setup tab."), "warn")
             else:
                 # the route stays on the mic: until it's set up, the cable carries the
                 # sounds meanwhile (_main_name), and the one-click stays on offer
@@ -565,11 +605,15 @@ class MicControl(Controller):
                 # got "Try again" tried again (the same failure) and uninstalled
                 err = _("{error}\n\nTry again any time from the Setup tab.", error=err)
                 mw.tell(_("Couldn't put Onion Board on your mic"), err, "error",
-                        action=(_("Use the cable"), mw.btn_usecable.click), aside=True)
+                        action=(_("Use the cable"), mw.routectl.use_cable),
+                        key=MIC_FAILED)
         else:
             log.info("on the mic now: %s", mic)
+            mw.unsay(MIC_FAILED)   # (an earlier try's error is over)
             usage.used("mic-effect-updated" if updating else
                        "mic-effect-fixed" if auto else "mic-effect-on")
+            if stream_slot:
+                usage.used("mic-effect-stream-slot")
             if mic != mw.cfg.mic_device:
                 # the picked mic was gone: set up on Windows' default one instead
                 mw.cfg.mic_device = mic
@@ -577,12 +621,11 @@ class MicControl(Controller):
                 mw.devctl._reopen_devices()
                 mw.toast(_("Windows doesn't know your picked mic any more, so Onion Board "
                            "went on {mic} (Windows' default mic) instead.",
-                           mic=html.escape(mic)), "warn", aside=True)
+                           mic=html.escape(mic)), "warn")
             if silent:
                 usage.used("mic-silent-after-setup")
                 mw.toast(_("Your sounds are in your mic, but your mic sends no sound itself "
-                           "right now. Is your headset switched off or muted?"), "warn",
-                         aside=True)
+                           "right now. Is your headset switched off or muted?"), "warn")
             # Windows takes a few seconds to load it: "starting…" meanwhile, then a
             # redraw when the wait is over (it works by then, or Repair comes back)
             mw._settle_until = time.monotonic() + mw.SETTLE_S
@@ -601,25 +644,6 @@ class MicControl(Controller):
         mw.routectl._show_route()
         mw.statusctl._update_status()
 
-    def _cable_tip(self):
-        """Once: straight into the mic works, and a voice app is still set to the
-        cable's far end. It still hears you (the cable gets the same), but its normal
-        mic is the simpler setting."""
-        mw = self.mw
-        c = mw.cfg
-        watch = getattr(mw, "_cable_watch", None)   # (not made yet while starting up)
-        if c.cable_tip_done or mw.engine.tap is None or watch is None:
-            return
-        far = eng.virtual_mic_for(mw.engine.tap_name)
-        apps = set(voicesdk.VOICE_APPS.values())
-        heard = [h for h in watch.poll(far) if h in apps]
-        if heard:
-            c.cable_tip_done = True
-            mw._save_now()
-            mw.toast(_("{value} still uses the virtual cable as its mic. It still hears you, "
-                         "but you can set its input back to your normal mic: your sounds are in "
-                         "it now.", value=heard[0][1]))
-
     def _ask_mic_effect(self, action: str):
         """The status box's Reinstall / Remove: Settings' audio recovery, on this mic,
         after the same are-you-sure box."""
@@ -636,16 +660,8 @@ class MicControl(Controller):
         audiorecovery.ask(mw, action, [audiorecovery.explanation(
             action, mw.cfg.mic_device or None)], go_on)
 
-    def _pick_send_device(self):
-        """Setup tab -> Another device: Devices' "Send my sounds to", opened."""
-        mw = self.mw
-        mw.setup_page.ensureWidgetVisible(mw.cb_route)
-        mw.cb_route.setFocus()
-        mw.cb_route.showPopup()
-
     def _pick_mic(self):
-        """Your mic -> Change mic: Devices' "My mic", opened (the effect follows the mic
-        picked there)."""
+        """Your mic -> Pick my mic: the card's mic box, opened."""
         mw = self.mw
         mw.setup_page.ensureWidgetVisible(mw.cb_mic)
         mw.cb_mic.setFocus()
@@ -656,10 +672,10 @@ class MicControl(Controller):
         it up first if it isn't installed)."""
         mw = self.mw
         if mw._cable_gone:
-            # removed this session: Windows still lists it until a restart, but it won't
-            # open (sending into it lost the mic until it was set up again)
-            mw.toast(_("The virtual cable was removed. Restart your PC before you "
-                         "install it again."), "warn")
+            # removed, and the PC hasn't restarted: Windows still lists it, but nothing
+            # goes into it (_main_name). The card says what it's waiting for, and has the
+            # button; the switch stays where it was clicked
+            mw.routectl.set_route("cable")
             return
         if eng.virtual_outputs():
             mw.routectl.set_route("cable")
@@ -723,10 +739,12 @@ class MicControl(Controller):
         mw.devctl._device_job(plan, opened)
 
     def _spare_cable(self) -> bool:
-        """Straight into the mic, and VB-Cable still installed: it's only the fallback
-        now, so the Setup tab offers to remove it."""
+        """VB-Cable still installed, so the Setup tab can offer to remove it (straight
+        into the mic it's only the fallback now)."""
         mw = self.mw
-        if mw._cable_gone or not eng.virtual_outputs():
+        # (Voicemeeter's devices count as virtual outputs, but they aren't what it removes;
+        # its setup program stays behind after VB-Cable is gone)
+        if mw._cable_gone or all("voicemeeter" in n.lower() for n in eng.virtual_outputs()):
             return False
         if mw._vb_setup is None:      # shown once it's known (_cable_setup_found)
             self._ask_cable_setup()
@@ -749,14 +767,15 @@ class MicControl(Controller):
             mw._vb_setup = found
             mw.statusctl._update_flow()
 
-    def remove_cable(self):
-        """Setup tab → Remove the virtual cable: VB-Audio's uninstaller, as admin (it
-        waits for Windows' prompt, so it runs on a thread)."""
+    def remove_cable(self, btn: QPushButton | bool = False):
+        """Setup tab → Remove the virtual cable (`btn`: the button pressed, the tile's
+        by default): VB-Audio's uninstaller, as admin (it waits for Windows' prompt, so
+        it runs on a thread)."""
         mw = self.mw
-        if busy.is_busy(mw.btn_rmcable):
+        if busy.is_busy(mw.btn_rmcable_on):
             return
         from soundboard.mic import cableremove
-        self._rmcable_release = busy.hold(mw.btn_rmcable,
+        self._rmcable_release = busy.hold(btn or mw.btn_rmcable_on,
                                           _("Removing… click Yes when Windows asks"))
         worker.run(lambda: cableremove.remove() or "", mw.cable_removed, "cable-remove",
                    error=lambda e: errors.plain(e) or type(e).__name__, owner=mw)
@@ -770,7 +789,10 @@ class MicControl(Controller):
             return
         self._rmcable_release()
         mw._cable_gone = True   # stop sending into it now (Windows lists it till a restart)
-        mw.routectl._apply_send_outputs()
+        if mw.cfg.route == "cable":   # removed from under the sounds: on to the mic
+            mw.routectl.use_mic()
+        else:
+            mw.routectl._apply_send_outputs()
         mw.toast(_("✓ The virtual cable is removed. Restart your PC to finish: until then "
                      "Windows still lists “CABLE Input” / “CABLE Output”."), "ok")
         mw.statusctl._update_status()
@@ -795,33 +817,35 @@ class MicControl(Controller):
         return now - since > mw.DIRECT_GRACE_S
 
     def install_cable(self):
+        """The guide's cable step, installing it: quietly, with its checklist (no
+        console, no VB-Audio window to click through). Opened once the click that asked
+        for it is done (it can come from a closing pop-up)."""
         mw = self.mw
+        if mw._cable_gone:   # (the card says to restart first: this wouldn't work yet)
+            mw.statusctl._update_flow()
+            return
         if not net.allowed("setup_downloads"):   # its download can't go through the app
             mw.toast(html.escape(net.off_message("setup_downloads")), "warn")
             return
-        script = RESOURCE_DIR / "install-vbcable.ps1"
-        if not script.exists():
-            mw.tell(_("Installer missing"), _("Can't find {name}.", name=script.name),
-                      "error")
+        QTimer.singleShot(0, lambda: mw.run_setup(install_cable=True))
+
+    def restart_pc(self):
+        """The Your mic card's Restart button, while the cable waits for that."""
+        mw = self.mw
+        if QMessageBox.question(mw, _("Restart now?"),
+                                _("Your PC will restart in a few seconds. Save anything you "
+                                  "have open first.")) != QMessageBox.StandardButton.Yes:
             return
+        mw._save_now()
         try:
-            subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                              "-File", str(script)],
-                             creationflags=subprocess.CREATE_NEW_CONSOLE)
+            subprocess.Popen(["shutdown", "/r", "/t", "5"],
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+            busy.hold(mw.btn_restart_pc, _("Restarting in a few seconds…"))
         except OSError as e:
-            log.warning("couldn't start the cable installer", exc_info=True)
-            mw.tell(
-                _("Couldn't start the installer"),
-                _("Windows wouldn't run PowerShell ({e}).\n\nYou can install VB-Cable by hand: "
-                  "download it from vb-audio.com, unzip it, right-click VBCABLE_Setup_x64.exe → "
-                  "Run as administrator → Install Driver.", e=errors.plain(e)), "error")
-            return
-        QMessageBox.information(
-            mw, _("Installing the virtual cable"),
-            _("A window opened that downloads VB-Cable (free) from the official VB-Audio "
-              "site.\n\nWindows will ask for permission, click Yes, then click “Install "
-              "Driver”.\n\nWhen it's done, click “I've installed it, check again”. If it "
-              "doesn't show up, restart your PC."))
+            mw.toast(_("<span style='color:{colour}'>Couldn't restart the PC ({error}).</span> "
+                       "Restart it from the Start menu (Power → Restart); Onion Board will pick "
+                       "up here afterwards.", colour=theme.status("warn"),
+                       error=html.escape(errors.plain(e))), "warn")
 
     def open_windows_mic(self):
         mw = self.mw

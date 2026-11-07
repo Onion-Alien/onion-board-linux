@@ -37,6 +37,7 @@ TICK_LITE_MS = 1000 // 15   # lite mode (ui/settings/lite.py): on screen and bus
 TICK_LITE_QUIET_MS = 200    # ...and quiet (the mic meters still follow, 5 times a second)
 LEVEL_FALL = 0.88     # what the levels keep a tick (at 24 a second: as fast a fall as 0.9 at 30)
 LEVEL_QUIET = 0.003  # a level below this (-50 dB) shows as nothing on the meters
+LEVEL_VOICE = 0.02   # the mic above this (-34 dB) is a voice, not the room: full pace
 RADIO_LAG = 0.1      # seconds between the radio's audio arriving and it being heard
 
 
@@ -49,8 +50,6 @@ class TickControl(Controller):
         self._tick_busy = True            # something moves with the tick (see _busy)
         self._pads_lit: set[str] = set()  # pads showing a sound (see _tick_visuals)
         self._sounds_live = False         # the Sounds tab's live dot is shown
-        self._talk_until = 0.0            # "hearing you" indicator holds until this time
-        self._talk_shown: bool | None = None
         self.groove = Groove()            # what plays, for the mascots on screen (_dance)
         self._tray_since: float | None = None   # hidden or minimised then (_give_back)
         self._given_back = False          # ...and memory was given back since
@@ -80,19 +79,20 @@ class TickControl(Controller):
 
     def _busy(self, playing) -> bool:
         """Something on screen moves with the tick: a sound playing (not paused), the
-        radio, a meter or the mic level still showing. In lite mode the mic alone
-        doesn't count: its meters follow at the quiet pace (most mics hear the room
-        above LEVEL_QUIET, which kept the tick at full pace for as long as the window
-        was open)."""
+        radio, a meter or the mic level still showing. The mic only counts while it
+        hears a voice (LEVEL_VOICE): most mics hear the room above LEVEL_QUIET, which
+        kept the tick at full pace for as long as the window was open; the room's
+        meters follow at the quiet pace. In lite mode the mic doesn't count at all."""
         mw = self.mw
         e = mw.engine
         if (any(not paused for _p, paused in playing.values())
                 or mw.radio.is_active() or bool(e.aux)):
             return True
+        if e.level_play > LEVEL_QUIET:
+            return True
         if lite.on():   # (what others hear is the mic too, with nothing playing)
-            return e.level_play > LEVEL_QUIET
-        return max(e.level_play, e.level_main,
-                   e.level_mic if e.mic_stream is not None else 0.0) > LEVEL_QUIET
+            return False
+        return max(e.level_main, e.level_mic if e.mic_stream is not None else 0.0) > LEVEL_VOICE
 
     def _set_tick_rate(self, *__):
         mw = self.mw
@@ -230,10 +230,15 @@ class TickControl(Controller):
         on_air = e.sending and (e.any_playing() or e.radio_on_air()
                                 or e.aux_on_air())
         want = mw.cfg.ptt_key if (mw.cfg.ptt_key and on_air) else None
+        if mw._ptt_held:
+            if winkeys.ptt_held() != mw._ptt_held:
+                mw._ptt_held = None   # let go while this thread was stuck: pressed again
+            else:
+                winkeys.ptt_alive()
         if want != mw._ptt_held:
             if not mw.hkctl._release_ptt():
                 return   # still held: try the key-up again next tick
-            if want and winkeys.press(want):
+            if want and winkeys.ptt_down(want):
                 mw._ptt_held = want
 
     def _heard_level(self) -> float:
@@ -293,12 +298,3 @@ class TickControl(Controller):
         mw.mic_meter.set_level(e.level_mic if e.mic_stream else 0.0)
         if mw.card_meter.isVisible():
             mw.card_meter.set_level(e.level_mic if e.mic_stream else 0.0)
-        if mw.voice_meter.isVisible():
-            mw.voice_meter.set_level(e.level_mic if e.mic_stream else 0.0)
-        talking = e.mic_stream is not None and e.level_mic > 0.05
-        if talking:
-            self._talk_until = now + 0.8
-        talking = now < self._talk_until
-        if talking != self._talk_shown:
-            self._talk_shown = talking
-            mw.statusctl._update_flow(talking)

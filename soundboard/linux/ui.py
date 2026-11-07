@@ -373,8 +373,8 @@ def patch_setup_wizard(cls):
     cls.install_cable = install_cable
     # Windows' RunOnce entry that reopens the guide after the cable's restart: no
     # restart here, and no registry
-    from soundboard.ui.setup import setupwizard
-    setupwizard.resume_after_restart = lambda on: None
+    from soundboard.ui.setup import cablestep
+    cablestep.resume_after_restart = lambda on: None
 
 
 def _hide_option(box):

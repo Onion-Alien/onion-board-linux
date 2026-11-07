@@ -4,6 +4,7 @@ web link shows where it came from."""
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QDialog, QFileDialog, QLabel
 
+from soundboard.ui.kit.plaintext import plain_tip
 from soundboard.sounds import library, thumbs
 from soundboard.ui.sounds.dialogs import EditDialog
 from test_mainwindow import window  # noqa: F401  (the real MainWindow fixture)
@@ -17,11 +18,15 @@ def _dialog(w, sid="s0"):
     return EditDialog(w.meta(sid), w.hotkeys, lambda *a: None, w)
 
 
-def test_the_cards_are_look_playing_and_timing(window):  # noqa: F811
+def test_the_cards_are_look_playing_trim_speed_effects_and_timing(window):  # noqa: F811
+    """Simple is one page: the few things people change, the rest in Advanced."""
     d = _dialog(window)
-    heads = [lab.text() for lab in d.tabs.widget(0).findChildren(QLabel)
+    heads = [lab.text() for lab in d.simple.widget().findChildren(QLabel)
              if lab.objectName() == "section"]
-    assert heads == ["Look", "Playback", "Timing"]
+    assert heads == ["Look", "Playback", "Trim", "Speed & loudness", "Effects", "Timing"]
+    assert d.timing.isHidden()                  # behind More options
+    d.more.click()
+    assert not d.timing.isHidden()
     assert d.btn_source is None              # a sound from a file: no "From" line
     assert not d.btn_pic_clear.isVisibleTo(d)   # no picture: nothing to remove
     d.deleteLater()
@@ -84,7 +89,7 @@ def test_a_downloaded_sound_says_where_it_came_from(window, monkeypatch):  # noq
     shown = []
     monkeypatch.setattr(sourcedialog.SourceDialog, "show", lambda self: shown.append(self))
     d.btn_source.click()
-    assert len(shown) == 1 and shown[0].btn_open.toolTip() == SRC["link"]
+    assert len(shown) == 1 and shown[0].btn_open.toolTip() == plain_tip(SRC["link"])
     d.deleteLater()
 
 

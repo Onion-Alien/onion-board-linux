@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable
 
 import numpy as np
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
@@ -19,6 +19,7 @@ from soundboard.sounds import library
 from soundboard.audio.engine import SR
 from soundboard.sounds.library import MAX_SECONDS
 from soundboard.audio.recorder import BothTake, MicTake
+from soundboard.ui.bun import bunacts
 from soundboard.ui.kit import fit, icons
 from soundboard.ui.kit.panel import hint_label
 from soundboard.ui.sounds.trim import TrimPanel
@@ -61,10 +62,11 @@ def quiet_bounds(data: np.ndarray) -> tuple[int, int]:
 class RecordDialog(QDialog):
     """`voice_on()`: the voice changer is changing the mic right now. `names()`: the
     sounds' names (for "Recording N"). `save(data, name)` adds the pad and returns
-    whether it could. `open_devices()` shows Setup → Devices. `playing_name()`: the
+    whether it could. `open_devices()` shows Setup. `playing_name()`: the
     name of what's playing now ("" for nothing), for a recording of it, and
     `playing_picture()` its pad's picture file ("" for none): a recording of a pad
     gets its picture, passed as save()'s third argument."""
+    KEEP_OPEN = True   # a click outside doesn't close it: it would lose work
     last_source = "mic"   # what the window offers first: the last one used
 
     def __init__(self, engine, voice_on: Callable[[], bool], names: Callable[[], list],
@@ -89,14 +91,9 @@ class RecordDialog(QDialog):
         lay.setContentsMargins(24, 22, 24, 20)
         lay.setSpacing(16)
         heading = QHBoxLayout()
-        mark = QPushButton()
-        mark.setObjectName("recordmark")
-        mark.setFixedSize(44, 44)
-        mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        mark.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        icons.set_icon(mark, "wave", "accent", size=24)
-        mark.setIconSize(QSize(24, 24))
-        heading.addWidget(mark)
+        heading.setSpacing(2)   # (his widget has room round him already)
+        self.bun = bunacts.ActBunny(bunacts.MIC, prop="mic")   # Bun at the mic
+        heading.addWidget(self.bun)
         title = QLabel(_("Record a sound"))
         title.setObjectName("recordtitle")
         heading.addWidget(title, 1)
@@ -113,7 +110,7 @@ class RecordDialog(QDialog):
         self.problem_text.setWordWrap(True)
         self.problem_text.setProperty("tone", "error")
         pr.addWidget(self.problem_text, 1)
-        self.btn_devices = QPushButton(_("Setup → Devices"))
+        self.btn_devices = QPushButton(_("Setup"))
         self.btn_devices.setObjectName("small")
         self.btn_devices.setToolTip(_("Pick the mic to record with"))
         self.btn_devices.clicked.connect(self._to_devices)
@@ -130,7 +127,7 @@ class RecordDialog(QDialog):
         self.opt_play = QRadioButton(_("What's playing"))
         self.opt_play.setToolTip(_("Your sounds, a web search result or the radio as you "
                                    "hear them (not your mic): press Record, then play it, "
-                                   "or record a song that's already playing"))
+                                   "or record something that's already playing"))
         self.opt_both = QRadioButton(_("Both"))
         self.opt_both.setToolTip(_("Your voice and what's playing together, as one sound. "
                                    "What's playing goes down while you talk, so your voice "
@@ -251,15 +248,15 @@ class RecordDialog(QDialog):
         ("" when it can)."""
         e = self.engine
         if (self.from_playing() or self.from_both()) and not e.active_outputs():
-            return _("No audio device is open. Pick one in Setup → Devices.")
+            return _("No audio device is open. Pick one in Setup → Speakers and headphones.")
         if self.from_playing():
             return ""
         if not e.names.get("mic"):
-            return _("No mic is picked. Pick one in Setup → Devices.")
+            return _("No mic is picked. Pick one in Setup → Your mic.")
         if e.mic_stream is None:
             err = e.errors_snapshot().get("mic")
             return _("Your mic can't open: {error}", error=err) if err else \
-                _("Your mic can't open right now. Check it in Setup → Devices.")
+                _("Your mic can't open right now. Check it in Setup → Your mic.")
         return ""
 
     def _show_state(self):
@@ -309,6 +306,7 @@ class RecordDialog(QDialog):
         self._quiet_s = 0.0
         self._taken_name = self._playing_name() if playing else ""
         self._taken_pic = self._playing_picture() if playing else ""
+        self.bun.set_act(bunacts.RECORDING)
         self.status.setText(_("Recording what's playing… play a sound, a search result or "
                               "the radio now, then click Stop.") if playing else
                             _("Recording your voice and what's playing… talk, play a sound, "
@@ -321,6 +319,8 @@ class RecordDialog(QDialog):
         take, self.take = self.take, None
         if take is None:
             return
+        self.bun.set_act(bunacts.MIC)
+        self.bun.set_level(0.0)
         data = take.stop()
         if (take.playing or take.both) and len(data) and not np.any(data):   # silence
             data = data[:0]
@@ -328,7 +328,7 @@ class RecordDialog(QDialog):
             self.status.setText(_("Nothing was recorded: nothing played while it recorded.")
                                 if take.playing else
                                 _("Nothing was recorded: your mic sent no sound. Check it "
-                                  "in Setup → Devices."))
+                                  "in Setup → Your mic."))
             self._show_state()
             return
         self.data = data
@@ -356,11 +356,12 @@ class RecordDialog(QDialog):
     def _tick(self):
         take = self.take
         e = self.engine
-        self.meter.set_level(e.level_play if self.from_playing() else
-                             max(e.level_play, e.level_mic) if self.from_both() else
-                             e.level_mic)
+        level = (e.level_play if self.from_playing() else
+                 max(e.level_play, e.level_mic) if self.from_both() else e.level_mic)
+        self.meter.set_level(level)
         if take is None:
             return
+        self.bun.set_level(min(1.0, level * 1.6))   # he talks along: his mouth, mostly
         if take.playing and not self._taken_name:
             self._taken_name = self._playing_name()   # started after Record was pressed
             self._taken_pic = self._playing_picture()
@@ -375,9 +376,9 @@ class RecordDialog(QDialog):
         self._quiet_s = 0.0 if got else self._quiet_s + PUMP_MS / 1000
         if self._quiet_s >= NO_SOUND_S:
             self.status.setText(_("Nothing is coming from the audio device. Check it in "
-                                  "Setup → Devices.") if take.playing else
+                                  "Setup → Speakers and headphones.") if take.playing else
                                 _("Nothing is coming from your mic. Check it in Setup → "
-                                  "Devices."))
+                                  "Your mic."))
 
     # ------------------------------------------------------------------ the take
     def kept(self) -> np.ndarray:

@@ -60,10 +60,12 @@ class LinkBar(QFrame):
     failed = Signal(str, str)         # (url, kind): it ended in an error, just before its done
     progress = Signal(str, object)    # (url, 0..1 downloaded, or -1/stage while it's converted)
     link_changed = Signal(str)        # the search box's link ("" when it has none now)
+    links_changed = Signal(list)      # the search box's links, when several were pasted
     download_started = Signal(str, str, str, float)  # (url, title, kind, seconds)
     queue_updated = Signal(list)      # the picks waiting their turn: [{url, title, kind}]
     up_next_changed = Signal(list)    # downloaded Plays waiting for the one playing: [title]
     queued = Signal(str, str)         # (url, "add" | "play"): a pick now waits its turn
+    already_have = Signal(str)        # an Add's fingerprint: it's in the library already
 
     def __init__(self, engine, cfg, color_for, known_for):
         """`color_for()` gives the next pad colour, `known_for()` {fingerprint: name}
@@ -72,6 +74,7 @@ class LinkBar(QFrame):
         self.engine, self.cfg = engine, cfg
         self._color_for, self._known_for = color_for, known_for
         self.url = ""
+        self.many: list[str] = []     # several links pasted at once (ytdl.as_links)
         self.title = ""
         self._secs = 0.0
         self._text = ""               # the search box's text last seen
@@ -96,6 +99,7 @@ class LinkBar(QFrame):
         # another link was playing: they wait their turn instead of cutting it off
         self._up_next: list[tuple] = []
         self._now = ""                # a link whose Play plays over the one playing (play_now)
+        self._now_solo = False        # ...as a pad's press does: the board's sounds stop
         self.playing_url = ""         # the link the player last started
         # is one of the board's own songs playing? (MainWindow sets it): a Play waits
         # for it too, it never plays over it
@@ -151,6 +155,12 @@ class LinkBar(QFrame):
         if text == self._text:
             return
         self._text = text
+        many = ytdl.as_links(text)
+        if many != self.many:
+            self.many = many
+            for u in many:
+                self._via[u] = "link"
+            self.links_changed.emit(many)
         url = ytdl.as_link(text)
         if url == self.url:
             return
@@ -272,15 +282,24 @@ class LinkBar(QFrame):
         self._start("play")
         return True
 
-    def play_now(self) -> bool:
+    def play_now(self, solo: bool = False) -> bool:
         """Play it now: over a link that's playing, not after it (Play once queues). A
-        download already running for another link finishes first, then this one's goes."""
+        download already running for another link finishes first, then this one's goes.
+        `solo`: it plays as a pad's press does (the Community tab), stopping the sounds
+        playing, as a pad's press stops a link."""
         if not self.url:
             return False
-        self._now = self.url
+        self._now, self._now_solo = self.url, solo
         ok = self.play_once()
         self.move_to_front(self.url)
         return ok
+
+    def play_audio(self, data, gain: float, title: str, url: str, now: bool) -> bool:
+        """Audio got elsewhere (a Community upload, `url` its key), played the way a
+        Community link's Play (`now`: play_now(solo=True)) or Play next (play_once) is."""
+        if now:
+            self._now, self._now_solo = url, True
+        return self._play(data, gain, title, url)
 
     def _queue_same(self, kind: str):
         """Add and Play on the link that's downloading: the other one runs after it."""
@@ -444,8 +463,8 @@ class LinkBar(QFrame):
         gain = gain if self.cfg.level_volumes else 1.0
         url = url or self.url
         if url == self._now:   # (play_now) it takes the player's place at once
-            self._now = ""
-            return self._start_playing(data, gain, title, url)
+            solo, self._now, self._now_solo = self._now_solo, "", False
+            return self._start_playing(data, gain, title, url, solo)
         if self._in_player() or self._up_next or self.board_busy():
             # another link or one of your sounds is playing (or paused): never play over
             # it, play this after it
@@ -508,8 +527,9 @@ class LinkBar(QFrame):
             del self._up_next[i]
         self.up_next_changed.emit(self.up_next())
 
-    def _start_playing(self, data, gain: float, title: str, url: str) -> bool:
-        v = self.engine.play(PLAY_ID, data, gain, mode="restart")
+    def _start_playing(self, data, gain: float, title: str, url: str,
+                       solo: bool = False) -> bool:
+        v = self.engine.play(PLAY_ID, data, gain, mode="solo" if solo else "restart")
         if v is None:
             busy.toast(self, html.escape(_("No audio device is open, pick one in Setup.")),
                        "warn")
@@ -532,6 +552,7 @@ class LinkBar(QFrame):
         path = got[1] if got else None
         title = ""
         keep = False
+        dup = False
         try:
             if path is None:
                 emit("progress", url, "parsing")
@@ -558,7 +579,8 @@ class LinkBar(QFrame):
                 return
             fp = fingerprint(str(path))
             if fp and fp in known:
-                emit("dup", url, None)   # counted apart from a failed download
+                emit("dup", url, fp)   # counted apart from a failed download
+                dup = True
                 raise ytdl.DownloadError(_("It's already in your Sounds as “{name}”.",
                                            name=known[fp]))
             # named after the video, in a folder for the site: YouTube/<title>.flac
@@ -598,11 +620,14 @@ class LinkBar(QFrame):
                 _("Couldn't play it: {error}", error=e))))
         except Exception as e:  # noqa: BLE001 - shown in the bar, logged
             log.warning("link %s failed for %s: %s", kind, url, e)
-            emit("why", url, errors.download_reason(e))   # for the usage count only
+            why = errors.download_reason(e)
+            emit("why", url, why)   # for the usage count only
+            if why == "other" and not dup:   # what's known of it, never its words
+                usage.failed("dl-other", *usage.error_detail(e))
             # a bot check or rate limit is about the user's address, not yt-dlp; with
             # auto-update on, download_audio() already tried a newer one
             fixable = (isinstance(e, ytdl.FetchError) and not auto_update
-                       and not getattr(e, "proxy", False)
+                       and why != "disk-full" and not getattr(e, "proxy", False)
                        and net.allowed(ytdl.UPDATE_FEATURE)
                        and not ytdl.blocked_by_site(f"{e} {getattr(e, 'raw', '')}"))
             hint = _(" A newer downloader may fix this.") if fixable else ""
@@ -648,6 +673,8 @@ class LinkBar(QFrame):
             return
         if kind == "dup":
             self._dups.add(url)
+            if payload:
+                self.already_have.emit(payload)   # the board shows where it is
             return
         if kind == "why":
             self._why[url] = payload

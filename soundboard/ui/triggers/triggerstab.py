@@ -29,13 +29,12 @@ from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QBoxLayout, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
                                QPushButton, QVBoxLayout, QWidget)
 
-from soundboard.addons import modules, watchaddon
+from soundboard.addons import addonmarks, modules, watchaddon
 from soundboard.online import net, netlog
 from soundboard.ui.kit import theme
 from soundboard.core import updates, usage
 from soundboard.i18n import _, ngettext
 from soundboard.ui.voice import art
-from soundboard.ui.settings import lite
 from soundboard.ui.kit import busy, icons
 from soundboard.style.owl import OwlWidget
 from soundboard.ui.kit.panel import Flow, HoverCard, ShownStack, hint_label
@@ -241,7 +240,7 @@ class TriggersTab(QWidget):
         # (no dancing to what's playing: he sleeps in his bed until clicked, then
         # idles until the tab's left)
         self.hoot = OwlWidget(HOOT_PX, HOOT_BEGS, HOOT_JOY, left=side, right=side,
-                              rest_after_s=lite.rest_s(HOOT_REST_S), sleeps=True)
+                              rest_after_s=HOOT_REST_S, sleeps=True)
         self.hoot.clicked.connect(lambda: (usage.used("hoot-talk"),
                                            self.btn_get.setFocus(Qt.FocusReason.OtherFocusReason)))
         row.addWidget(self.hoot, 0, Qt.AlignmentFlag.AlignCenter)
@@ -264,6 +263,7 @@ class TriggersTab(QWidget):
         h = QHBoxLayout(self.update_bar)
         h.setContentsMargins(0, 8, 0, 0)
         self.update_text = hint_label("")
+        self.update_text.setTextFormat(Qt.TextFormat.PlainText)   # release notes: GitHub's text
         h.addWidget(self.update_text, 1)
         self.btn_update = QPushButton(_("Update"))
         self.btn_update.setObjectName("primary")
@@ -487,7 +487,8 @@ class TriggersTab(QWidget):
             except Exception as e:  # noqa: BLE001 - offline, 404, bad zip…
                 log.info("getting Onion Watch failed: %s", e)
                 busy.emit(self._finished, None, watchaddon.friendly(e), update)
-        threading.Thread(target=run, daemon=True, name="onion-watch").start()
+        threading.Thread(target=addonmarks.marked(addonmarks.WATCH, run), daemon=True,
+                         name="onion-watch").start()
 
     def cancel(self):
         self._cancel = True

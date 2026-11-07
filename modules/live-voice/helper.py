@@ -17,6 +17,9 @@ its audio, then {"type": "clip_end", "id"}: it's cut up the same way, and each l
 comes back with when it starts ({"type": "clip_line", "id", "at", "text"}), then
 {"type": "clip_done", "id"}.
 
+A typed line (the Say bar) comes as {"type": "text", "text"}: it skips the hearing,
+is translated like a heard one and comes back as a "final" line.
+
 Runs in its own Python environment (install.bat makes it) so the ~100 MB of
 speech-recognition libraries never touch the app itself.
 """
@@ -42,6 +45,12 @@ log = logging.getLogger("live-voice")
 # plain downloads, written to the cache as they come (fetch_model's progress counts
 # them); Xet's put a model there only once it's whole
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+# Hugging Face gives up on a read after 10 s, which a slow proxy or Tor (the app's
+# Connection setting) can take on a 150 MB model: a minute, and DOWNLOAD_TRIES
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "60")
+DOWNLOAD_TRIES = 3                 # the install's model download; it carries on from
+DOWNLOAD_WAIT_S = (5, 15)          # what it got (huggingface_hub keeps the part)
 
 RATE = protocol.AUDIO_RATE
 FRAME = RATE * 30 // 1000          # 30 ms analysis frames
@@ -156,19 +165,63 @@ def have_model(name: str) -> bool:
         return False
 
 
+class DownloadFailed(Exception):
+    """The speech model isn't on this PC and downloading it failed (no internet, a
+    dropped connection)."""
+
+
+def model_folder(name: str) -> str:
+    """The model's folder in the Hugging Face cache (there or not)."""
+    from faster_whisper.utils import _MODELS
+    from huggingface_hub import constants
+    repo = _MODELS.get(name, name)
+    return os.path.join(constants.HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
+
+
+STALE_PART_S = 300      # a part that hasn't grown for this long isn't being written
+
+
+def clean_parts(name: str) -> int:
+    """Delete what a download cut short by End task, a crash or a power cut left
+    behind: huggingface_hub names each try's part `<file>.<random>.incomplete` and
+    never picks one up again, so they'd sit there for good (up to the model's size,
+    and fetch_model's progress would count them). A part still being written is
+    open (Windows won't delete it) or recent: kept. Returns how many went."""
+    try:
+        blobs = os.path.join(model_folder(name), "blobs")
+        names = os.listdir(blobs)
+    except (ImportError, OSError):     # not installed (the download says so), no parts
+        return 0
+    gone = 0
+    for f in names:
+        # <file>.<random>.incomplete only: an older huggingface_hub's <file>.incomplete
+        # is carried on from, so it stays
+        if not re.fullmatch(r"[^.]+\.[0-9a-f]{8}\.incomplete", f):
+            continue
+        path = os.path.join(blobs, f)
+        try:
+            if time.time() - os.path.getmtime(path) > STALE_PART_S:
+                os.remove(path)
+                gone += 1
+        except OSError:
+            pass
+    if gone:
+        log.info("removed %d unfinished speech model download part(s)", gone)
+    return gone
+
+
 def fetch_model(name: str, progress) -> str:
     """The speech model's folder, downloaded first when it isn't on this PC yet;
     `progress(done, total)` (bytes) every half second meanwhile. The download's own
     progress bars belong to huggingface_hub (unpinned, they change), so this counts
     the model's cache folder instead: its files and the parts still coming in."""
-    from faster_whisper.utils import _MODELS, download_model
+    from faster_whisper.utils import download_model
     try:
         return download_model(name, local_files_only=True)
     except Exception:  # noqa: BLE001  (not there yet, or not whole)
         pass
-    from huggingface_hub import constants
-    repo = _MODELS.get(name, name)
-    folder = os.path.join(constants.HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
+    folder = model_folder(name)
+    clean_parts(name)
     total = MODEL_BYTES.get(name, 0)
     stop = threading.Event()
 
@@ -188,6 +241,11 @@ def fetch_model(name: str, progress) -> str:
     t.start()
     try:
         return download_model(name)
+    except (ValueError, ImportError):   # not a model name, not fully installed
+        raise
+    except Exception as e:  # noqa: BLE001 - no internet, a dropped connection
+        log.warning("speech model download failed: %s", e)
+        raise DownloadFailed(str(e)) from e
     finally:
         stop.set()
         t.join()
@@ -266,6 +324,33 @@ class Link:
             pass
 
 
+def download(name: str) -> int:
+    """The install's step: the speech model downloaded (tried again when the connection
+    drops) and loaded once to check it. Returns the exit code."""
+    print(f"Downloading the speech model {name} (about 150 MB)...", flush=True)
+    from faster_whisper import WhisperModel
+    from faster_whisper.utils import download_model
+    clean_parts(name)
+    for attempt in range(DOWNLOAD_TRIES):
+        try:
+            folder = download_model(name)
+            break
+        except ValueError:            # not a model name: trying again won't help
+            raise
+        except Exception as e:  # noqa: BLE001 - a dropped connection, a server error
+            log.warning("speech model download failed: %s", e)
+            if attempt + 1 == DOWNLOAD_TRIES:
+                print(f"Couldn't download the speech model ({e}). Check your internet "
+                      "connection and press Install again.", flush=True)
+                return 1
+            wait = DOWNLOAD_WAIT_S[min(attempt, len(DOWNLOAD_WAIT_S) - 1)]
+            print(f"The download stopped ({e}); trying again in {wait} s...", flush=True)
+            time.sleep(wait)
+    WhisperModel(folder, device="cpu", compute_type="int8")
+    print("Speech model ready.", flush=True)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int)
@@ -287,11 +372,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.download:
-        print(f"Downloading the speech model {args.download} (about 150 MB)...", flush=True)
-        from faster_whisper import WhisperModel
-        WhisperModel(args.download, device="cpu", compute_type="int8")
-        print("Speech model ready.", flush=True)
-        return 0
+        return download(args.download)
     if args.port is None or not args.token:
         ap.error("--port and --token are required (Onion Board starts this; don't run it "
                  "by hand)")
@@ -337,6 +418,10 @@ def main(argv=None) -> int:
             return
         except Exception as e:  # noqa: BLE001
             log.exception("model load failed")
+            if isinstance(e, DownloadFailed) and os.environ.get("HF_HUB_OFFLINE") != "1":
+                fail(f"couldn't download the speech model {args.model}. Check your "
+                     "internet connection, then Start again")
+                return
             if os.environ.get("HF_HUB_OFFLINE") == "1":   # the app's voices switch is off
                 fail(f"the speech model {args.model} isn't downloaded, and downloading "
                      "voices and speech models is switched off in Settings > Privacy & "
@@ -362,17 +447,22 @@ def main(argv=None) -> int:
         ready.set()
         link.send(type="ready")
 
-        def hear(audio: np.ndarray) -> tuple[str, str] | None:
-            """(what to say, what was said when it was translated, else "")."""
+        def hear(audio: np.ndarray | str) -> tuple[str, str] | None:
+            """(what to say, what was said when it was translated, else ""). A str is a
+            typed line: nothing to hear, only to translate."""
             t0 = time.monotonic()
-            try:
-                text = t(audio)
-            except Exception as e:  # noqa: BLE001
-                log.exception("transcription failed")
-                link.send(type="error", text=f"transcription failed: {e}")
-                return None
-            log.info("%.1fs of speech -> %r in %.2fs", len(audio) / RATE, text,
-                     time.monotonic() - t0)
+            if isinstance(audio, str):
+                text = audio
+            else:
+                try:
+                    text = t(audio)
+                except Exception as e:  # noqa: BLE001
+                    log.exception("transcription failed")
+                    link.send(type="error", text=f"transcription failed: {e}")
+                    return None
+                # never the words: this log is a file on disk, kept with the app log off
+                log.info("%.1fs of speech -> %d characters in %.2fs", len(audio) / RATE,
+                         len(text or ""), time.monotonic() - t0)
             if not text or tr is None:
                 return (text, "") if text else None
             t0 = time.monotonic()
@@ -382,11 +472,14 @@ def main(argv=None) -> int:
                 log.exception("translation failed")
                 link.send(type="error", text=f"translation failed: {e}")
                 return None
-            log.info("  translated -> %r in %.2fs", said, time.monotonic() - t0)
+            log.info("  translated -> %d characters in %.2fs", len(said or ""),
+                     time.monotonic() - t0)
             return (said, text) if said else None
 
         while (audio := work.get()) is not None:
-            if isinstance(audio, tuple):   # a whole clip: ("clip", id, its utterances)
+            if isinstance(audio, tuple) and audio[0] == "text":   # ("text", a typed line)
+                audio = audio[1]
+            elif isinstance(audio, tuple):   # a whole clip: ("clip", id, its utterances)
                 _kind, cid, segs = audio
                 for i, (at, utt) in enumerate(segs):
                     got = hear(utt)
@@ -422,7 +515,9 @@ def main(argv=None) -> int:
             t = obj.get("type")
             if t == "quit":
                 break
-            if t == "clip":
+            if t == "text" and str(obj.get("text") or "").strip():
+                work.put(("text", str(obj["text"]).strip()))   # waits its turn
+            elif t == "clip":
                 clip, clip_id = [], obj.get("id")
             elif t == "clip_end" and clip is not None:
                 x = np.concatenate(clip) if clip else np.zeros(0, np.float32)

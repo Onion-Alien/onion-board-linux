@@ -8,760 +8,58 @@ Play plays one once and Add adds it as a
 pad; both hand the page to the link bar (ui/sounds/linkbar.py), which downloads just its
 audio. Sites without a search (Instagram, X…) work by pasting a link into the
 search box instead.
+
+A hit's card is ytcard.py (its words: ytlabels.py), the loading view ytwaiting.py.
 """
 from __future__ import annotations
 
 import html
 import logging
-import math
-import random
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, QUrl, Qt, Signal
-from PySide6.QtGui import (QAction, QActionGroup, QColor, QIcon, QImage, QPainter,
-                           QPainterPath, QPixmap, QTextLayout)
+from PySide6.QtCore import QUrl, Qt, Signal
+from PySide6.QtGui import QAction, QActionGroup, QImage, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
-from PySide6.QtWidgets import (QBoxLayout, QFrame, QHBoxLayout, QLabel, QMenu,
-                               QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea,
+                               QSizePolicy, QVBoxLayout, QWidget)
 
-from soundboard.core import jobprogress, usage
+from soundboard.core import achievements, usage
 from soundboard.online import quality
-from soundboard.ui.kit import theme
 from soundboard.online import net, netlog, ytdl
-from soundboard.ui.bun.bunny import H as BUN_H
-from soundboard.ui.bun.bunny import W as BUN_W
-from soundboard.ui.kit import busy, icons
-from soundboard.ui.bun.bunnywidget import BunnyWidget
-from soundboard.style.owl import H as OWL_H
-from soundboard.style.owl import W as OWL_W
-from soundboard.style.owl import OwlWidget
-from soundboard.ui.kit.panel import CardGrid, Flow, HoverCard, RoundedFrame
+from soundboard.ui.window import mouseback
+from soundboard.ui.kit import busy, icons, theme
+from soundboard.ui.kit.panel import CardGrid, Flow, RoundedFrame
 from soundboard.ui.window.responsive import FitWidth
-from soundboard.ui.kit.widgets import LoadingBar, fmt_time, paint_now_playing
 from soundboard.core import errors
 from soundboard.i18n import _, ngettext
-from soundboard.ui.kit.pixels import snap_to_pixels
-from soundboard.ui.settings import lite
+from soundboard.ui.sounds.ytcard import ResultRow
+from soundboard.ui.sounds.ytwaiting import BackHome, SearchingView
+# (callers import these from here too)
+from soundboard.ui.sounds.ytcard import THUMB_H, THUMB_W, Thumb  # noqa: F401
+from soundboard.ui.sounds.ytlabels import (ClampLabel, StatsLabel, _count, fmt_count,  # noqa: F401
+                                           plain_tip, stats_text)
+from soundboard.ui.sounds.ytwaiting import _BusyOwl  # noqa: F401
 
 log = logging.getLogger(__name__)
 
-THUMB_W, THUMB_H = 128, 72   # the pictures' shape (16:9); they fill the card's width
 CARD_MIN_W = 210             # results are cards, as many across as fit at this width
 LINK_CARD_MAX_W = 820        # a pasted link's card: picture beside the words, this wide at most
+LINK_LOOKUPS = 4   # pasted links looked up at once (show_links)
+PLAYLIST_NAME_MAX = 32   # a pasted playlist's name over its cards, in characters
+KIND_BTN_H = 22          # Videos / Playlists: with the toggle's edge, as tall as Back
 PAGE = 20          # hits per search, and per Show more
 THUMB_TIMEOUT_MS = 15_000     # a picture with no bytes arriving for this long is dropped
 THUMB_MAX_BYTES = 5_000_000   # a thumbnail is ~100 kB; a page's og:image can be anything
 _decoder: ThreadPoolExecutor | None = None   # thumbnails are decoded here, not on the UI thread
 MAX_RESULTS = 200  # Show more stops here: more cards would only cost memory and scrolling
 TIPS = {"youtube": _("Search YouTube"),
-        "ytmusic": _("Search YouTube Music: songs, the official versions"),
+        "ytmusic": _("Search YouTube Music"),
         "soundcloud": _("Search SoundCloud"),
         "tiktok": _("Find TikTok sounds (TikTok's own search needs an account, so this "
                     "looks for them on YouTube, where they get reposted)"),
         "myinstants": _("Search Myinstants: short meme sound buttons")}
-
-
-def fmt_count(n: int) -> str:
-    """1234 -> "1.2K", 4553746 -> "4.6M" (YouTube's way of rounding)."""
-    for size, unit in ((1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")):
-        if n >= size:
-            v = n / size
-            return (f"{v:.1f}".rstrip("0").rstrip(".") if v < 10 else f"{v:.0f}") + unit
-    return str(n)
-
-
-def _count(kind: str, n: int, shown: str) -> str:
-    """"1.2K views": `n` picks the word's form, `shown` is the number as written."""
-    if kind == "views":
-        return ngettext("{count} view", "{count} views", n, count=shown)
-    if kind == "likes":
-        return ngettext("{count} like", "{count} likes", n, count=shown)
-    return ngettext("{count} comment", "{count} comments", n, count=shown)
-
-
-def stats_text(r: ytdl.Result) -> tuple[str, str]:
-    """(the card's line, its tooltip) for a hit's views, likes and comments, as its
-    search entry gave them: nothing for what it didn't say. No video page is fetched
-    for more (a look-up per hit is scraping, and the kind that gets you bot-checked)."""
-    parts, tip = [], []
-    for n, kind in ((r.views, "views"), (r.likes, "likes"), (r.comments, "comments")):
-        if n is not None:
-            parts.append(_count(kind, n, fmt_count(n)))
-            tip.append(_count(kind, n, f"{n:,}"))
-    return " · ".join(parts), ", ".join(tip)
-
-
-class _BusyOwl(OwlWidget):
-    """Hoot on the job: bright-eyed and tufts up instead of moping, scanning left and
-    right for your sound, no dozing or begging."""
-
-    def __init__(self, height: int, parent=None):
-        super().__init__(height, lines=(), joy=(), parent=parent, left=0, right=0)
-        self._next_act = math.inf
-        self.setToolTip("")
-
-    def busy(self) -> bool:
-        return True   # always scanning: never the slow idle frames
-
-    def base_pose(self) -> dict:
-        d = super().base_pose()   # (the springy layer goes on top: tufts trail his turns)
-        d["sad"] = 0.0
-        if lite.on():   # (lite mode: a still picture, eyes on the results)
-            d["look_y"] = 0.25
-            return d
-        scan = math.sin(self.t * 1.6)
-        d["tufts"] = -8 + 3 * math.sin(self.t * 1.1)
-        d["look"] = 0.8 * scan                       # scanning the results,
-        d["rot"] += 2.5 * scan                       # leaning into each look
-        d["look_y"] = 0.25
-        return d
-
-
-class SearchingView(QWidget):
-    """What the results area shows while a search runs: a mascot (Bun with his
-    headphones on, or Hoot keeping watch; a coin toss each time) over a loading bar
-    and the "Searching ... for ..." line, all centred. Laid out by hand so it never
-    asks the window for room: the mascot shrinks with the space and goes when
-    there's too little, then the bar, leaving just the line."""
-
-    MASCOTS = ("bunny", "owl")
-    BIG, SMALL = 130, 44       # mascot heights, px
-    GAP = 12
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.kind = ""
-        self.mascot: QWidget | None = None
-        self._rng = random.Random()
-        self.bar = LoadingBar(self)
-        self.label = QLabel(self)
-        self.label.setTextFormat(Qt.TextFormat.RichText)
-        self.label.setWordWrap(True)
-        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.hide()
-
-    def sizeHint(self) -> QSize:
-        return QSize(320, 220)
-
-    def minimumSizeHint(self) -> QSize:
-        return QSize(0, self.label.sizeHint().height())
-
-    def start(self, text: str):
-        """Show `text` (rich text) under a freshly picked mascot and start the bar."""
-        self.label.setText(text)
-        kind = self._rng.choice(self.MASCOTS)
-        if kind != self.kind or self.mascot is None:
-            if self.mascot is not None:
-                self.mascot.hide()
-                self.mascot.deleteLater()
-            self.mascot = self._make(kind)
-            self.kind = kind
-        self.bar.start()
-        self.show()
-        self._place()
-
-    def stop(self):
-        self.bar.stop()
-        self.hide()            # the mascot's own timer stops with it
-
-    def running(self) -> bool:
-        return self.bar.running()
-
-    def _make(self, kind: str) -> QWidget:
-        if kind == "owl":
-            m = _BusyOwl(self.BIG, parent=self)
-        else:
-            m = BunnyWidget("headphones", height=self.BIG, pad=22, parent=self)
-        return m
-
-    def _fit_mascot(self, h: int) -> QSize:
-        """Draw the mascot `h` px tall; returns the box it then needs."""
-        m = self.mascot
-        if isinstance(m, OwlWidget):
-            m.owl_h, m.top = h, round(h * 0.34)
-            return QSize(round(h * OWL_W / OWL_H) + 8, h + m.top + 8)
-        assert isinstance(m, BunnyWidget)   # _make makes an owl or a bunny
-        m.bun_h, m.pad = h, round(h * 0.22)
-        return QSize(round(h * BUN_W / BUN_H) + 2 * m.pad + 20, h + 2 * m.pad)
-
-    def resizeEvent(self, ev):
-        super().resizeEvent(ev)
-        self._place()
-
-    def _place(self):
-        w, h, gap = self.width(), self.height(), self.GAP
-        tw = max(40, min(w - 24, 460))
-        th = self.label.heightForWidth(tw)
-        th = th if th > 0 else self.label.sizeHint().height()
-        bw = max(0, min(260, w - 48))
-        show_bar = bw >= 60 and h >= th + gap + 6
-        need = th + (gap + 6 if show_bar else 0)
-        room = h - need - gap               # what's left above for the mascot
-        box = QSize()
-        if self.mascot is not None:
-            # biggest that fits (its box is about 1.5x its height), or none at all
-            mh = min(self.BIG, int(room / 1.5))
-            if mh >= self.SMALL:
-                box = self._fit_mascot(mh)
-                if box.width() > w - 8 or box.height() > room:
-                    box = QSize()
-            self.mascot.setVisible(not box.isEmpty())
-        total = need + (box.height() + gap if not box.isEmpty() else 0)
-        y = max(0, (h - total) // 2)
-        if self.mascot is not None and not box.isEmpty():
-            self.mascot.setGeometry((w - box.width()) // 2, y, box.width(), box.height())
-            y += box.height() + gap
-        self.bar.setVisible(show_bar)
-        if show_bar:
-            self.bar.setGeometry((w - bw) // 2, y, bw, 6)
-            y += 6 + gap
-        self.label.setGeometry((w - tw) // 2, y, tw, th)
-
-
-class Thumb(QWidget):
-    """A result's picture: fills the card's width at 16:9 with rounded corners, a
-    wave icon until the picture arrives."""
-
-    def __init__(self):
-        super().__init__()
-        self._pm: QPixmap | None = None
-        self._scaled: QPixmap | None = None   # _pm at this size: not scaled per paint
-        self.now = ""   # "playing" / "paused" while it's the one in the player
-        self.progress_stage = ""
-        self.progress_frac = 0.0
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        policy = self.sizePolicy()
-        policy.setHeightForWidth(True)
-        self.setSizePolicy(policy)
-
-    def hasHeightForWidth(self) -> bool:
-        return True
-
-    def heightForWidth(self, w: int) -> int:
-        return round(w * THUMB_H / THUMB_W)
-
-    def sizeHint(self) -> QSize:
-        return QSize(THUMB_W, THUMB_H)
-
-    def minimumSizeHint(self) -> QSize:
-        return QSize(THUMB_W, THUMB_H)
-
-    def set_pixmap(self, pm: QPixmap):
-        self._pm, self._scaled = pm, None
-        self.update()
-
-    def has_picture(self) -> bool:
-        return self._pm is not None
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        snap_to_pixels(p)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        w, h = self.width(), self.height()
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(0, 0, w, h), 8, 8)
-        p.setClipPath(path)
-        if self._pm is None:
-            p.fillPath(path, QColor(128, 128, 128, 40))   # reads on light and dark
-            # the theme's colour now (it was fixed when the card was made), centred by
-            # its size on screen, not its pixel count (off-centre on a scaled screen)
-            icons.icon("wave", "muted").paint(p, QRect((w - 32) // 2, (h - 32) // 2, 32, 32))
-        else:
-            # scaled to the screen's real pixels, so it isn't stretched (soft) at 125 %
-            dpr = self.devicePixelRatioF()
-            pw, ph = round(w * dpr), round(h * dpr)
-            pm = self._scaled
-            if pm is None or pm.devicePixelRatio() != dpr or not (
-                    pm.width() >= pw and pm.height() >= ph and
-                    (pm.width() == pw or pm.height() == ph)):
-                pm = self._scaled = self._pm.scaled(pw, ph,
-                                                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                                    Qt.TransformationMode.SmoothTransformation)
-                pm.setDevicePixelRatio(dpr)
-            size = pm.deviceIndependentSize()
-            p.drawPixmap(QPointF((w - size.width()) / 2, (h - size.height()) / 2), pm)
-        if self.now:
-            self._paint_now(p, w, h)
-        elif self.progress_stage:
-            self._paint_progress(p, w, h)
-        p.end()
-
-    def _paint_progress(self, p: QPainter, w: int, h: int):
-        """Overlay while downloading / parsing / processing / queued."""
-        p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, 110))
-        stage = self.progress_stage
-        if stage == "parsing":
-            word = _("Parsing…")
-        elif stage == "processing":
-            word = _("Processing…")
-        elif stage == "queued":
-            word = _("Queued")
-        else:
-            word = f"{self.progress_frac * 100:.0f}%"
-
-        f = p.font()
-        f.setBold(True)
-        f.setPointSizeF(9)
-        p.setFont(f)
-        pill_w = p.fontMetrics().horizontalAdvance(word) + 20
-        pill = QRectF((w - pill_w) / 2, (h - 22) / 2, pill_w, 22)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(theme.T["accent"]))
-        p.drawRoundedRect(pill, 11, 11)
-        p.setPen(QColor(theme.T["on_accent"]))
-        p.drawText(pill, Qt.AlignmentFlag.AlignCenter, word)
-
-        if stage not in ("downloading", "processing"):
-            return   # nothing measured yet: no line that would look stuck
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 120))
-        p.drawRect(QRectF(0, h - 4, w, 4))
-        fill_w = w * self.progress_frac   # one bar for the whole job (jobprogress)
-        p.setBrush(QColor(theme.T["accent"]))
-        p.drawRect(QRectF(0, h - 4, max(4.0, fill_w), 4))
-
-    def set_progress(self, stage: str, frac: float):
-        changed = (stage != self.progress_stage
-                   or abs(frac - self.progress_frac) > 0.01)
-        self.progress_stage = stage
-        self.progress_frac = frac
-        if changed:
-            self.update()
-
-    def _paint_now(self, p: QPainter, w: int, h: int):
-        """The one in the player: the picture dims and a big equalizer (bouncing, or
-        still while paused) with "Playing" / "Paused" sits on it."""
-        p.fillRect(QRectF(0, 0, w, h), QColor(0, 0, 0, 120))
-        paused = self.now == "paused"
-        eq = min(44.0, h * 0.42)
-        box = QRectF((w - eq) / 2, h / 2 - eq * 0.75, eq, eq)
-        if paused:   # a pause sign: still bars read as dots
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#ffffff"))
-            bw = eq * 0.24
-            for x in (box.center().x() - bw * 1.4, box.center().x() + bw * 0.4):
-                p.drawRoundedRect(QRectF(x, box.top() + eq * 0.1, bw, eq * 0.8), 3, 3)
-        else:
-            paint_now_playing(p, box, QColor("#ffffff"))
-        f = p.font()
-        f.setBold(True)
-        f.setPointSizeF(9)
-        p.setFont(f)
-        word = _("Paused") if paused else _("Playing")
-        pill_w = p.fontMetrics().horizontalAdvance(word) + 18
-        pill = QRectF((w - pill_w) / 2, h / 2 + eq * 0.35, pill_w, 20)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(theme.T["accent"]))
-        p.drawRoundedRect(pill, 10, 10)
-        p.setPen(QColor(theme.T["on_accent"]))
-        p.drawText(pill, Qt.AlignmentFlag.AlignCenter, word)
-
-    def set_now(self, now: str):
-        changed, self.now = now != self.now, now
-        if changed or now == "playing":
-            self.update()   # bouncing bars: every tick while it plays
-
-
-def plain_tip(text: str) -> str:
-    """`text` as a tooltip that shows exactly what it says: a tooltip reads anything
-    that looks like HTML as HTML, and titles come from the web and the store."""
-    return f"<p>{html.escape(text)}</p>" if text else ""
-
-
-class ClampLabel(QLabel):
-    """Text (bold by default) wrapped onto at most `lines` lines, the last ending in "…" when it
-    doesn't fit (the full text in the tooltip). Always that tall, so cards in a row
-    line up."""
-
-    def __init__(self, text: str, lines: int = 2, bold: bool = True):
-        super().__init__()
-        self.full, self.lines = text, lines
-        self._wrap: tuple = (None, [])   # (key, lines) from _wrapped()
-        f = self.font()
-        f.setBold(bold)
-        self.setFont(f)
-        self.setToolTip(plain_tip(text))
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self._fit()
-
-    def set_full(self, text: str, tip: str = ""):
-        self.full = text
-        self.setToolTip(plain_tip(tip or text))
-        self.update()
-
-    def _fit(self):
-        self.setFixedHeight(self.fontMetrics().lineSpacing() * self.lines + 2)
-
-    def changeEvent(self, e):
-        # the theme's font comes with its style sheet, after __init__ (and changes with
-        # the theme): sized by the font it had then, the last line lost its descenders
-        super().changeEvent(e)
-        if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
-            self._fit()
-
-    def _wrapped(self) -> list[tuple[str, float]]:
-        """The lines to draw and their tops. Kept by (text, width, font): a page of
-        cards repaints on every hover and scroll, and wrapping is the slow part."""
-        key = (self.full, self.width(), self.font().key(), self.lines)
-        if self._wrap[0] == key:
-            return self._wrap[1]
-        fm = self.fontMetrics()
-        layout = QTextLayout(self.full, self.font())
-        layout.beginLayout()
-        y, shown = 0.0, []
-        while len(shown) < self.lines:
-            line = layout.createLine()
-            if not line.isValid():
-                break
-            line.setLineWidth(self.width())
-            shown.append((line.textStart(), line.textLength(), y))
-            y += fm.lineSpacing()
-        layout.endLayout()
-        out = []
-        for i, (start, length, ly) in enumerate(shown):
-            text = self.full[start:start + length].rstrip()
-            if i == len(shown) - 1 and start + length < len(self.full):
-                text = fm.elidedText(self.full[start:], Qt.TextElideMode.ElideRight, self.width())
-            out.append((text, ly))
-        self._wrap = (key, out)
-        return out
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        snap_to_pixels(p)
-        p.setPen(self.palette().color(self.foregroundRole()))
-        p.setFont(self.font())
-        ascent = self.fontMetrics().ascent()
-        for text, ly in self._wrapped():
-            p.drawText(QPointF(0, ly + ascent), text)
-        p.end()
-
-
-class StatsLabel(ClampLabel):
-    """Compact metadata with the same painted symbols as the app's controls."""
-
-    def __init__(self):
-        super().__init__("", lines=1, bold=False)
-        self.fields = []
-
-    def set_stats(self, result):
-        self.fields = [(icon, fmt_count(n))
-                       for n, icon in ((result.views, "triggers"), (result.likes, "like"),
-                                       (result.comments, "speech"))
-                       if n is not None]
-        text, tip = stats_text(result)
-        self.set_full(text, tip)
-        self.setAccessibleName(text)
-        self.setVisible(bool(text))
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        snap_to_pixels(p)
-        p.setFont(self.font())
-        p.setPen(QColor(theme.T["muted"]))
-        fm = self.fontMetrics()
-        side = max(12, min(16, fm.height()))
-        x = 0
-        for icon, text in self.fields:
-            room = self.width() - x - side - 5
-            if room < fm.horizontalAdvance("…"):
-                break
-            icons.icon(icon, "muted").paint(p, x, (self.height() - side) // 2, side, side)
-            x += side + 5
-            shown = fm.elidedText(text, Qt.TextElideMode.ElideRight, room)
-            p.drawText(QPointF(x, (self.height() - fm.height()) / 2 + fm.ascent()), shown)
-            x += fm.horizontalAdvance(shown) + 14
-        p.end()
-
-
-class ResultRow(HoverCard):
-    """One hit as a card: picture, title, channel and length, Play and Add. `wide`: a
-    pasted link's one card, picture beside the words (stacked when there's no room)."""
-    play = Signal(object)
-    add = Signal(object)
-    WIDE_MIN_W = 560      # narrower than this, a wide card stacks like the others
-    WIDE_THUMB_W = 340
-    WIDE_STACKED_THUMB_H = 190
-
-    def __init__(self, r: ytdl.Result, wide: bool = False):
-        super().__init__()
-        self.result = r
-        self.wide = wide
-        self._side: bool | None = None   # a wide card: picture beside the words (resizeEvent)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setProperty("own_space", True)   # Space plays / pauses this one (spacekey.py)
-        self.setAccessibleName(r.title)
-        self.thumb = Thumb()
-        self.title = ClampLabel(r.title)
-        if wide:   # the style sheet sets the font: a setFont() would be undone
-            self.title.setStyleSheet("font-size:12.5pt; font-weight:700;")
-        # channel names come from YouTube: painted as plain text
-        self.sub = ClampLabel(" · ".join(x for x in (r.channel, fmt_time(r.seconds)
-                                                       if r.seconds else "") if x),
-                              lines=1, bold=False)
-        self.sub.setObjectName("muted")
-        self.stats = StatsLabel()
-        self.stats.setObjectName("muted")
-        self.btn_play = QPushButton(_("Play"))
-        self.btn_play.setObjectName("cardplay")
-        self.btn_play.setToolTip(_("Download its audio and play it once (it isn't kept)"))
-        icons.set_icon(self.btn_play, "play", "on_accent", size=14)
-        self.btn_play.clicked.connect(lambda: self.play.emit(self.result))
-        self.btn_add = QPushButton(_("Add"))
-        self.btn_add.setObjectName("cardadd")
-        self.btn_add.setToolTip(_("Download its audio and add it to your sounds"))
-        icons.set_icon(self.btn_add, "plus", "text_hi", size=14)
-        self.btn_add.clicked.connect(lambda: self.add.emit(self.result))
-        for b in (self.btn_play, self.btn_add):
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            if wide:   # as wide as their words (and the download's), not the whole card
-                b.setMinimumWidth(140)
-                b.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-            else:
-                b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.fill = -1.0        # the download's 0..1 (or -1: none), shown in its button
-        self._job = jobprogress.JobProgress()   # every step of it on that one bar
-        self._tip = ""          # its words: the buttons' tooltip while it downloads
-
-        self.text_box = QVBoxLayout()
-        self.text_box.setSpacing(6)
-        for w in (self.title, self.sub, self.stats):
-            self.text_box.addWidget(w)
-        self.text_box.addStretch(1)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
-        buttons.addWidget(self.btn_play)
-        buttons.addWidget(self.btn_add)
-        if wide:
-            buttons.addStretch(1)
-        self.text_box.addLayout(buttons)
-        box = QBoxLayout(QBoxLayout.Direction.TopToBottom, self)
-        box.setContentsMargins(10, 10, 10, 10) if wide else box.setContentsMargins(8, 8, 8, 8)
-        box.setSpacing(14 if wide else 8)
-        box.addWidget(self.thumb)
-        box.addLayout(self.text_box, 1)
-        # set_stats shows the label when metadata exists. Adopt it first so each
-        # search result cannot flash a tiny standalone window on the desktop.
-        self.stats.set_stats(r)
-        self._style()
-        self._release = {}      # "play" / "add" -> busy.hold's release while it's fetched
-        self._added = False
-        self.now = ""           # "playing" / "paused": it's the one in the player
-        self.setProperty("playing", False)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(_("Double-click to play"))
-
-    def _style(self):
-        """The card's two buttons: Play the filled accent, Add a quiet outline; the
-        one downloading fills with the accent as it goes; Added goes quiet."""
-        T = theme.T
-        base = "border-radius:9px; padding:8px 12px; font-weight:600;"
-        edge = theme.mix(T["card"], T["accent"], 0.5)
-        styles = {
-            "play": (f"QPushButton {{ {base} background:{theme.accent_fill()};"
-                     f" {theme.accent_edge()} color:{T['on_accent']}; }}"
-                     f"QPushButton:hover {{ background:{theme.accent_fill(hover=True)}; }}"
-                     f"QPushButton:pressed {{ background:{T['accent']}; }}"),
-            "add": (f"QPushButton {{ {base} background:transparent;"
-                    f" border:1px solid {T['accent']}; color:{T['text_hi']}; }}"
-                    f"QPushButton:hover {{ background:{T['btn_hover']}; }}"
-                    f"QPushButton:pressed {{ background:{T['btn_press']}; }}"),
-        }
-        focus = f"QPushButton:focus {{ border:1px solid {T['text_hi']}; }}"
-        # waiting for another card's download: greyed, like any busy button
-        waiting = (f"QPushButton[busy=\"true\"] {{ background:{T['btn']}; border:1px solid"
-                   f" {T['border']}; color:{T['muted']}; }}")
-        styles = {k: v + waiting for k, v in styles.items()}
-        added = (f"QPushButton {{ {base} background:transparent; border:1px solid "
-                 f"{T['live_border']}; color:{T['live_text']}; }}")
-        for kind, b in (("play", self.btn_play), ("add", self.btn_add)):
-            css = added if kind == "add" and self._added_shown() else styles[kind]
-            if kind in getattr(self, "_release", {}):
-                if self.fill >= 0:
-                    # the download fills it from the left: accent over the card colour
-                    f = min(max(self.fill, 0.0), 1.0)
-                    on, off = T["accent"], theme.mix(T["card"], T["accent"], 0.12)
-                    grad = (f"qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {on}, "
-                            f"stop:{f:.3f} {on}, stop:{min(f + 0.001, 1):.3f} {off}, stop:1 {off})")
-                    css = (f"QPushButton {{ {base} background:{grad}; border:1px solid {edge};"
-                           f" color:{T['text_hi']}; }}")
-                else:
-                    tint_bg = theme.mix(T["card"], T["accent"], 0.28)
-                    css = (f"QPushButton {{ {base} background:{tint_bg}; border:1px solid {edge};"
-                           f" color:{T['live_text']}; }}")
-            css += focus
-            if b.styleSheet() != css:
-                b.setStyleSheet(css)
-
-    def _added_shown(self) -> bool:
-        return getattr(self, "_added", False)
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        if self.wide:   # beside each other when there's room, stacked when not
-            side = self.width() >= self.WIDE_MIN_W
-            if side != self._side:
-                self._side = side
-                lay = self.layout()
-                assert isinstance(lay, QBoxLayout)   # made in __init__
-                lay.setDirection(QBoxLayout.Direction.LeftToRight if side
-                                 else QBoxLayout.Direction.TopToBottom)
-                if side:
-                    self.thumb.setFixedWidth(self.WIDE_THUMB_W)
-                    self.thumb.setMaximumHeight(16777215)
-                else:   # a narrow window: the buttons stay in sight (the picture is cropped)
-                    self.thumb.setMinimumWidth(0)
-                    self.thumb.setMaximumWidth(16777215)
-                    self.thumb.setMaximumHeight(self.WIDE_STACKED_THUMB_H)
-
-    def hasHeightForWidth(self) -> bool:
-        return True
-
-    def heightForWidth(self, w: int) -> int:
-        lay = self.layout()
-        return lay.heightForWidth(w) if lay is not None else -1
-
-    def mouseDoubleClickEvent(self, e):
-        if not busy.is_busy(self.btn_play):
-            self.play.emit(self.result)
-        super().mouseDoubleClickEvent(e)
-
-    def keyPressEvent(self, e):
-        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            if not busy.is_busy(self.btn_play):
-                self.play.emit(self.result)
-            e.accept()
-            return
-        super().keyPressEvent(e)
-
-    def _btn(self, kind: str) -> QPushButton:
-        return self.btn_add if kind == "add" else self.btn_play
-
-    def set_now(self, now: str):
-        """"playing" / "paused" while it's the one in the player, "" when it isn't:
-        the picture shows it, the card is outlined and Play becomes Pause / Resume."""
-        self.thumb.set_now(now)
-        if now == self.now:
-            return
-        self.now = now
-        self.setProperty("playing", bool(now))
-        self.style().unpolish(self)
-        self.style().polish(self)
-        if "play" not in self._release:   # not while its button shows the download
-            self.btn_play.setText({"playing": _("Pause"), "paused": _("Resume")}.get(
-                now, _("Play")))
-            icons.set_icon(self.btn_play, "pause" if now == "playing" else "play",
-                           "on_accent", size=14)
-        self.btn_play.setToolTip(_("Pause it") if now == "playing" else
-                                 _("Carry on playing it") if now == "paused" else
-                                 _("Download its audio and play it once (it isn't kept)"))
-
-    def set_busy(self, kind: str):
-        """Its audio is being fetched: that button shows how far, filling up as it
-        downloads, and takes no clicks until set_done."""
-        if kind in self._release or (kind == "add" and self._added):
-            return
-        btn = self._btn(kind)
-        if not self._release:
-            self.stage = "parsing"
-            self.fill = 0.0
-            self._job.reset()
-            self._tip = _("Parsing video…")
-            self.thumb.set_progress("parsing", 0.0)
-        text = (_("Processing…") if self.stage == "processing" else
-                (_("Adding… {pct:.0f}%", pct=self.fill * 100) if kind == "add" else
-                 _("Loading… {pct:.0f}%", pct=self.fill * 100))
-                if self.fill > 0 else _("Parsing…"))
-        self._release[kind] = busy.hold(btn, text)
-        btn.setToolTip(self._tip)
-        self._style()
-
-    def set_queued(self, kind: str):
-        """This card waits for another download to finish first."""
-        if kind == "add" and self._added:
-            return
-        btn = self._btn(kind)
-        self.stage = "queued"
-        self.fill = -0.5
-        self._tip = _("Queued: waiting for current download to finish…")
-        if kind in self._release:   # already held busy by the click (mark): relabel it
-            btn.setText(_("Queued"))
-        else:
-            self._release[kind] = busy.hold(btn, _("Queued"))
-        btn.setToolTip(self._tip)
-        self.thumb.set_progress("queued", 0.0)
-        self._style()
-
-    def set_progress(self, frac):
-        """0..1 of its audio downloaded, 'parsing', or below 0 / 'processing' while converted."""
-        if not self._release:
-            return
-        # each step continues the last one's bar: it never fills up and starts again
-        value = self._job.update(frac)
-        if self._job.stage == "parsing":
-            self.stage = "parsing"
-            self.fill = value or -0.5
-            self._tip = _("Parsing video…")
-            self.thumb.set_progress("parsing", 0.0)
-            for kind in self._release:
-                btn = self._btn(kind)
-                btn.setText(_("Parsing…"))
-                btn.setToolTip(self._tip)
-        elif self._job.stage == "processing":
-            self.stage = "processing"
-            self._tip = _("Processing audio…")
-            self.fill = value
-            self.thumb.set_progress("processing", value)
-            for kind in self._release:
-                btn = self._btn(kind)
-                btn.setText(_("Processing…"))
-                btn.setToolTip(self._tip)
-        elif self._job.stage == "downloading":
-            self.stage = "downloading"
-            self.fill = value
-            pct = self.fill * 100
-            self._tip = _("Downloading audio · {value:.0f}%", value=pct)
-            self.thumb.set_progress("downloading", self.fill)
-            for kind in self._release:
-                word = _("Adding…") if kind == "add" else _("Loading…")
-                btn = self._btn(kind)
-                btn.setText(f"{word} {pct:.0f}%")
-                btn.setToolTip(self._tip)
-        self._style()
-
-    def set_done(self, kind: str, ok: bool):
-        self.stage = ""
-        self.thumb.set_progress("", 0.0)
-        release = self._release.pop(kind, None)
-        if not self._release:
-            self.fill = -1.0
-        if release is None:
-            self._style()
-            return
-        if kind == "add" and ok:
-            release()
-            self._added = True
-            self.btn_add.setIcon(QIcon())          # not "+ ✓ Added"
-            self.btn_add.setText(_("✓ Added"))     # added once is enough
-            self.btn_add.setToolTip(_("It's in your sounds now"))
-            busy.set_busy(self.btn_add, True)
-        else:
-            release(None if ok else (_("Didn't add") if kind == "add" else _("Didn't play")))
-            if kind == "play" and self.now:   # it started before the button let go
-                now, self.now = self.now, ""
-                self.set_now(now)
-        if kind == "add" and not ok:
-            self.btn_add.setToolTip(_("Download its audio and add it to your sounds"))
-        elif kind == "play":
-            now, self.now = self.now, None   # its tooltip again, for what it's doing now
-            self.set_now(now or "")   # (only None inside this call)
-        self._style()
-
-    def set_thumb(self, pm: QPixmap):
-        self.thumb.set_pixmap(pm)
 
 
 def _cap_thumb(reply, got: int, total: int) -> None:
@@ -779,31 +77,47 @@ def _thumb_decoder() -> ThreadPoolExecutor:
     return _decoder
 
 
-class BackHome(QPushButton):
-    """The results' Back button: red, with a soft red glow around its border, so the
-    way out is easy to spot. The glow is painted in the button's own margin (the
-    sheet's `margin:` for #backhome is GLOW px), so no parent clips it."""
+class KindToggle(QFrame):
+    """YouTube's videos or its playlists: two buttons beside Back, the one shown lit
+    (the same look as the cards / list switch)."""
+    changed = Signal(str)   # "videos" or "playlists"
 
-    GLOW = 5     # px of glow around the box: must match the sheet's margin
-    RADIUS = 8   # the box's border-radius in the sheet
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("viewtoggle")
+        h = QHBoxLayout(self)
+        h.setContentsMargins(3, 3, 3, 3)
+        h.setSpacing(2)
+        self.buttons: dict[str, QPushButton] = {}
+        for key, icon, word, tip in (
+                ("videos", "play", _("Videos"), _("Show videos")),
+                ("playlists", "list", _("Playlists"), _("Show playlists: open one to add "
+                                                       "its videos"))):
+            b = QPushButton(word)
+            b.setObjectName("viewbtn")
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            icons.set_icon(b, icon, "muted", "on_accent", size=14)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda __=False, k=key: self.changed.emit(k))
+            h.addWidget(b)
+            self.buttons[key] = b
+        self.buttons["videos"].setChecked(True)
+        self.retheme()
 
-    def __init__(self, text: str, parent=None):
-        super().__init__(text, parent)
-        self.setObjectName("backhome")
+    def kind(self) -> str:
+        return "playlists" if self.buttons["playlists"].isChecked() else "videos"
 
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        c = QColor(theme.tokens().get("danger_text", "red"))
-        box = QRectF(self.rect()).adjusted(self.GLOW, self.GLOW, -self.GLOW, -self.GLOW)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for i in range(1, self.GLOW + 1):   # rings fading out from the border
-            c.setAlphaF(0.85 * (1 - i / (self.GLOW + 1)) ** 1.5)
-            p.setPen(c)
-            r = box.adjusted(-i + 0.5, -i + 0.5, i - 0.5, i - 0.5)
-            p.drawRoundedRect(r, self.RADIUS + i, self.RADIUS + i)
-        p.end()
-        super().paintEvent(e)
+    def retheme(self):
+        """Words as well as an icon: the lit one's in the accent's text colour."""
+        T = theme.T
+        # its own height: the app's sheet sets the toggle buttons' min-height to 0
+        css = (f"QPushButton {{ padding:0 12px; min-height:{KIND_BTN_H}px;"
+               f" max-height:{KIND_BTN_H}px; color:{T['muted']}; font-weight:600; }}"
+               f"QPushButton:checked {{ color:{T['on_accent']}; }}")
+        for b in self.buttons.values():
+            b.setStyleSheet(css)
 
 
 class SearchResults(RoundedFrame):
@@ -813,30 +127,38 @@ class SearchResults(RoundedFrame):
     re-run it there; source_changed(key) says which one it is now."""
     play = Signal(object)
     add = Signal(object)
+    add_all = Signal(list)   # several pasted links' cards: Add all (their results)
     closed = Signal()
     thumb_ready = Signal(str, object)
     source_changed = Signal(str)
-    trend_asked = Signal()   # *Trending on Myinstants* picked in the search button's menu
     _done = Signal(int, object, str)   # worker -> UI: (search number, results, error)
     _thumb_decoded = Signal(int, str, object)   # worker -> UI: (search number, url, QImage)
+    _listed = Signal(str, object, str)   # worker -> UI: (playlist url, its videos, error)
 
     def __init__(self):
         super().__init__()
         self.query = ""
         self.link = ""          # a pasted link shown as its own card (show_link), not a search
-        self.trending = False   # Myinstants' trending sounds (show_trending), not a search
         self.source = "youtube"
         self._gen = 0
         self.failed = False   # the last search came back with an error (firsttour.py)
         self._why = ""        # why it failed, for the usage count (usage.DL_FAILS)
-        self._running: tuple[str, str] | None = None   # (query, site) still being searched
+        self._why_more: list[str] = []   # ...and what's known of it (usage.failure_detail)
+        # (query, site, playlists?) still being searched
+        self._running: tuple[str, str, bool] | None = None
+        self._searched_lists = False   # the last search was for playlists
         self._asked = PAGE      # hits asked for so far (Show more asks for the next PAGE)
         self._rows: list[ResultRow] = []
+        self.links: list[str] = []   # several links pasted at once (show_links)
+        self.playlist = None         # a pasted playlist (ytdl.Playlist): its videos' cards
+        self._links_failed = 0       # ...of which this many couldn't be looked up
         self._fetching: dict[str, set[str]] = {}   # url -> {"play", "add"} downloading
         # thumbnails, one network manager per site switch (Settings > Privacy & security)
         self._nams: dict[str, QNetworkAccessManager] = {}
         self._done.connect(self._on_done)
         self._thumb_decoded.connect(self._on_thumb_decoded)
+        self._listed.connect(self._on_listed)
+        self._listing: dict[str, Any] = {}   # playlist url -> its Add all's busy.hold release
 
         v = QVBoxLayout(self)
         v.setContentsMargins(12, 12, 12, 12)   # Back sits as far in from the top as the side
@@ -849,14 +171,29 @@ class SearchResults(RoundedFrame):
         back.setAccessibleName(_("Back to my sounds"))
         back.setCursor(Qt.CursorShape.PointingHandCursor)
         icons.set_icon(back, "back", "danger_text", size=18)
-        back.clicked.connect(self.close_results)
+        back.clicked.connect(self._back)
+        mouseback.mark(back)
         head.addWidget(back)
-        # what the cards are when no search words say it: "Trending on Myinstants"
+        # a YouTube search: its videos or its playlists (a playlist's card opens it)
+        self.kind_toggle = KindToggle()
+        self.kind_toggle.changed.connect(self._set_kind)
+        self.kind_toggle.hide()
+        head.addWidget(self.kind_toggle)
+        self._opened_from = ""   # the search a playlist was opened from: Back goes there
+        # what the cards are when no search words say it: "5 links"
         self.heading = QLabel()
         self.heading.setObjectName("section")
         self.heading.setProperty("head", True)   # no space above: in line with Back
         self.heading.hide()
         head.addWidget(self.heading)
+        # several pasted links: all of them to the download queue in one click
+        self.add_all_btn = QPushButton()
+        self.add_all_btn.setObjectName("primary")
+        self.add_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        icons.set_icon(self.add_all_btn, "plus", "on_accent", size=16)
+        self.add_all_btn.clicked.connect(self._add_all)
+        self.add_all_btn.hide()
+        head.addWidget(self.add_all_btn)
         self.site_actions: dict[str, QAction] = {}
         group = QActionGroup(self)
         group.setExclusive(True)
@@ -868,11 +205,6 @@ class SearchResults(RoundedFrame):
             a.triggered.connect(lambda _c=False, k=key: self.set_source(k))
             group.addAction(a)
             self.site_actions[key] = a
-        # the search button's menu, under the sites: Myinstants' trending sounds, no
-        # words needed (show_trending)
-        self.trend_action = QAction(_("Trending on Myinstants"), self)
-        icons.set_icon(self.trend_action, "myinstants", "accent", "accent")
-        self.trend_action.triggered.connect(lambda: self.trend_asked.emit())
         v.addWidget(header)
         # "No results", "Can't use this link…", "Couldn't search…": in the middle of the
         # results area, where "Searching…" was, not in a corner under Back
@@ -949,13 +281,6 @@ class SearchResults(RoundedFrame):
             a.setEnabled(ok)
             a.setToolTip(TIPS.get(key, f"Search {ytdl.SOURCES[key][0]}") if ok
                          else net.off_message(ytdl.site_feature(key)))
-        ok = ytdl.site_allowed("myinstants")
-        self.trend_action.setEnabled(ok)
-        self.trend_action.setToolTip(_("The meme sounds people play most on Myinstants "
-                                       "right now") if ok else
-                                     net.off_message(ytdl.site_feature("myinstants")))
-        if self.trending and not ok and not self.isHidden():
-            self.close_results()
         if not ytdl.site_allowed(self.source):
             on = [k for k in self.site_actions if ytdl.site_allowed(k)]
             if on:
@@ -983,25 +308,106 @@ class SearchResults(RoundedFrame):
             self.source_changed.emit(key)
             if self.query and not self.isHidden() and not self.link:
                 self.search(self.query)
+            self._sync_kind()
+
+    def _playlists(self) -> bool:
+        """Is the search for YouTube's playlists (the switch beside Back)?"""
+        return self.source == "youtube" and self.kind_toggle.kind() == "playlists"
+
+    def _sync_kind(self):
+        """The Videos / Playlists switch shows over a YouTube search's results only."""
+        self.kind_toggle.setVisible(self.source == "youtube" and bool(self.query)
+                                    and not (self.link or self.links))
+
+    def _set_kind(self, kind: str):
+        """Videos or Playlists clicked: the same words searched again for those."""
+        if (kind == "playlists") == self._searched_lists:
+            return   # the one already shown (or on its way)
+        usage.used(f"search-{kind}")
+        if self.query and not self.link and not self.links:
+            self.search(self.query)
+
+    def open_playlist(self, r):
+        """A playlist's card opened: its videos as cards, with Add all; Back comes back
+        to the playlists found."""
+        q = self.query
+        if self.show_link(r.url):
+            self._opened_from = q
+
+    def _back(self):
+        """Back: out of a playlist opened from a search, to that search; else home."""
+        q, self._opened_from = self._opened_from, ""
+        if q and self.link:
+            self.search(q)
+        else:
+            self.close_results()
+
+    def _row_add(self, r):
+        """A card's Add: a playlist's (Add all) lists its videos, then queues them all;
+        a video's adds it."""
+        if r.source != ytdl.PLAYLIST:
+            self.add.emit(r)
+            return
+        row = next((x for x in self._rows if x.result is r), None)
+        if row is None or r.url in self._listing:
+            return   # its videos are being listed already
+        self._listing[r.url] = busy.hold(row.btn_add, _("Loading…"))
+        netlog.cause(ytdl.FEATURE, "You clicked Add all on a playlist: listing its videos")
+        threading.Thread(target=self._work_list, args=(r.url,), daemon=True,
+                         name="playlist-lookup").start()
+
+    def _work_list(self, url: str):
+        try:
+            found = ytdl.lookup_all(url)
+            hits = list(found) if isinstance(found, ytdl.Playlist) else [found]
+            busy.emit(self._listed, url, hits, "")
+        except Exception as e:  # noqa: BLE001 - said in a toast
+            log.info("playlist look-up failed for %s: %s", url, e)
+            busy.emit(self._listed, url, [], errors.html(e, where="Listing a playlist"))
+
+    def _on_listed(self, url: str, hits: list, err: str):
+        """A playlist card's Add all, listed: every video to the download queue (the
+        same as Add all over its opened cards). Its card may be gone by now (another
+        search): the videos are queued all the same, it was the user's click."""
+        release = self._listing.pop(url, None)
+        row = next((x for x in self._rows if x.result.url == url), None)
+        if row is not None and release is not None:
+            release(_("Didn't add") if err else None)
+        if err:
+            busy.toast(self.window(), _("Couldn't add that playlist: {error}", error=err),
+                       "error", 8000)
+            return
+        self.add_all.emit(hits)
+        if row is not None:
+            row.set_queued_all(len(hits))
+
+    def _row_play(self, r):
+        """A card's Play: a playlist's (Open) shows its videos, a video's plays it."""
+        if r.source == ytdl.PLAYLIST:
+            self.open_playlist(r)
+        else:
+            self.play.emit(r)
 
     def fill_site_menu(self, menu: QMenu):
         """The search button's menu: one line per site, the one searched ticked."""
         menu.setToolTipsVisible(True)
         menu.addActions(list(self.site_actions.values()))
-        menu.addSeparator()
-        menu.addAction(self.trend_action)
 
     def search(self, query: str, direct: bool = False) -> bool:
         query = " ".join(query.split())
         if not query or not ytdl.site_allowed(self.source):
             return False
-        if not direct and self._running == (query, self.source) and not self.isHidden():
+        lists = self._playlists()
+        if not direct and self._running == (query, self.source, lists) and not self.isHidden():
             return True   # Enter spammed: the same search is still on its way
-        self._running = (query, self.source)
+        achievements.bump("searches")   # (Search Engine)
+        self._running = (query, self.source, lists)
+        self._searched_lists = lists
+        self._opened_from = ""
         self.failed = False
+        self._set_links([])
         self.query = query
         self.link = ""
-        self._set_trending(False)
         self._gen += 1
         self._clear()
         self._asked = PAGE
@@ -1016,7 +422,8 @@ class SearchResults(RoundedFrame):
         self.show()
         self.direct_btn.hide()
         threading.Thread(target=self._work, args=(self._gen, query, self.source, direct),
-                         daemon=True, name="web-search").start()
+                         kwargs={"playlists": lists}, daemon=True, name="web-search").start()
+        self._sync_kind()
         return True
 
     def show_link(self, url: str, direct: bool = False) -> bool:
@@ -1027,10 +434,12 @@ class SearchResults(RoundedFrame):
         if url == self.link and not direct and not self.isHidden() and (
                 self._rows or self.loading.running()):
             return True   # already showing (Enter after the paste looked it up)
+        if url != self.link:   # (Try again keeps the way Back to its search)
+            self._opened_from = ""
         self.query = self.link = url
         self._running = None
+        self._set_links([])
         self.failed = False
-        self._set_trending(False)
         self._gen += 1
         self._clear()
         netlog.cause(ytdl.FEATURE, "You pasted a link: looking up its name, picture and "
@@ -1043,46 +452,90 @@ class SearchResults(RoundedFrame):
         self.direct_btn.hide()
         threading.Thread(target=self._work_link, args=(self._gen, url, direct),
                          daemon=True, name="link-lookup").start()
+        self._sync_kind()
         return True
 
-    def show_trending(self, direct: bool = False) -> bool:
-        """Myinstants' trending sounds as cards, to play or add like search hits (the
-        search box's words, if any, stay as they are). False when Myinstants is
-        switched off."""
-        if not ytdl.site_allowed("myinstants"):
+    def show_links(self, urls: list[str], direct: bool = False) -> bool:
+        """Several pasted links: each looked up (nothing downloaded) and shown as a card
+        like a search hit, with Add all over them."""
+        urls = [u for u in urls if ytdl.site_allowed(u)]
+        if not urls:
             return False
-        usage.used("search-trending")
-        if (not direct and self.trending and not self.isHidden()
-                and (self._rows or self.loading.running())):
-            return True   # picked again while it shows (or is still on its way)
-        self.query = self.link = ""
+        if urls == self.links and not direct and not self.isHidden() and (
+                self._rows or self.loading.running()):
+            return True   # already showing
+        self.query, self.link = " ".join(urls), ""
         self._running = None
         self.failed = False
-        self._set_trending(True)
+        self._set_links(urls)
         self._gen += 1
         self._clear()
-        self._asked = PAGE
-        netlog.cause(ytdl.FEATURE, "You opened Trending on Myinstants"
-                     + (" (without Tor)" if direct else ""))
-        text = _("Loading what's trending on Myinstants…")
+        netlog.cause(ytdl.FEATURE, f"You pasted {len(urls)} links: looking up their names, "
+                                   "pictures and lengths" + (" (without Tor)" if direct else ""))
+        text = ngettext("Looking up {n} link…", "Looking up {n} links…", len(urls))
         self.title.setText(text)
         self._loading(True, text)
         self.show()
         self.direct_btn.hide()
-        threading.Thread(target=self._work, args=(self._gen, None, "myinstants", direct),
-                         daemon=True, name="web-search").start()
+        threading.Thread(target=self._work_links, args=(self._gen, list(urls), direct),
+                         daemon=True, name="links-lookup").start()
+        self._opened_from = ""
+        self._sync_kind()
         return True
 
-    def _set_trending(self, on: bool):
-        self.trending = on
-        self.heading.setText(_("Trending on Myinstants") if on else "")
-        self.heading.setVisible(on)
+    def _set_links(self, urls: list[str]):
+        """Several links' mode (urls) or not ([]): its heading and Add all."""
+        self.links = list(urls)
+        self._links_failed = 0
+        self.playlist = None
+        if not urls:
+            self.add_all_btn.hide()
+            self.heading.hide()
+
+    def _to_add(self) -> list:
+        """The pasted links' cards Add all would still add: not added, not on their way."""
+        return [r for r in self._rows if not r._added
+                and "add" not in self._fetching.get(r.result.url, ())]
+
+    def _links_heading(self):
+        """"5 links", and Add all with how many it still adds (none: it goes)."""
+        n = len(self._rows)
+        pl = self.playlist
+        if pl is None:
+            text = ngettext("{n} link", "{n} links", n)
+        elif pl.total > n:   # only the first MAX_LINKS are listed
+            text = ngettext("{n} of {total} video", "{n} of {total} videos", pl.total,
+                            n=n, total=pl.total)
+        else:
+            text = ngettext("{n} video", "{n} videos", n)
+        if pl is not None and pl.title:   # a long name cut short: the count stays in view
+            name = pl.title if len(pl.title) <= PLAYLIST_NAME_MAX else (
+                pl.title[:PLAYLIST_NAME_MAX - 1].rstrip() + "…")
+            text = f"{name}  ·  {text}"
+        if self._links_failed:
+            text += "  ·  " + ngettext("{n} couldn't be used", "{n} couldn't be used",
+                                       self._links_failed)
+        self.heading.setText(text)
+        self.heading.show()
+        n = len(self._to_add())
+        self.add_all_btn.setText(_("Add all ({n})", n=n))
+        if not n and self.add_all_btn.hasFocus():
+            self.btn_back.setFocus()   # (not lost with the button)
+        self.add_all_btn.setVisible(n > 0)
+
+    def _add_all(self):
+        """Add all: every card's sound not added yet to the download queue
+        (searchcontrol.add_all); clicked again, only what's left."""
+        results = [r.result for r in self._to_add()]
+        if results:
+            self.add_all.emit(results)
+        self._links_heading()
 
     def _without_tor(self):
-        if self.trending:
-            self.show_trending(direct=True)
-        elif self.link:
+        if self.link:   # (a playlist's too: its videos are self.links)
             self.show_link(self.link, direct=True)
+        elif self.links:
+            self.show_links(self.links, direct=True)
         else:
             self.search(self.query, direct=True)
 
@@ -1092,7 +545,9 @@ class SearchResults(RoundedFrame):
         self._loading(False)
         self._clear()
         self.link = ""
-        self._set_trending(False)
+        self._set_links([])
+        self._opened_from = ""
+        self.kind_toggle.hide()
         self.hide()
         self.closed.emit()
 
@@ -1114,7 +569,7 @@ class SearchResults(RoundedFrame):
         self.message.show()
 
     def _fail(self, title: str, err: str):
-        """The search (or the trending list, or a link) didn't work: the red card in the
+        """The search (or a link) didn't work: the red card in the
         middle of the results area, Try again runs it once more. The site being down
         isn't something closing the app fixes: no advice to (`errors.site_side`)."""
         self.title.hide()
@@ -1122,19 +577,22 @@ class SearchResults(RoundedFrame):
         if down:
             usage.used("search-site-down")
         usage.used("search-failed")
-        usage.used(f"search-failed-why-{self._why or 'other'}")   # the kind only
-        self._why = ""
+        why = self._why or "other"
+        usage.used(f"search-failed-why-{why}")   # the kind only
+        if why in ("other", "timeout"):
+            usage.failed(f"search-{why}", *self._why_more)
+        self._why, self._why_more = "", []
         self.oops.show_problem(title, err, self.try_again, fixable=not down)
         self.oops.show()
         self.scroll_area.hide()
         self.message.show()
 
     def try_again(self):
-        """The same search (trending list, link) once more, the same way."""
-        if self.trending:
-            self.show_trending()
-        elif self.link:
+        """The same search (link) once more, the same way."""
+        if self.link:
             self.show_link(self.link)
+        elif self.links:
+            self.show_links(self.links)
         else:
             self.search(self.query)
 
@@ -1152,6 +610,8 @@ class SearchResults(RoundedFrame):
                     r.set_busy(kind)
                 else:
                     r.set_done(kind, ok)
+        if self.links and kind == "add":   # Add all counts what's left
+            self._links_heading()
 
     def show_now(self, url: str, now: str):
         """The player has `url` loaded ("playing" / "paused"), or nothing from here
@@ -1197,57 +657,85 @@ class SearchResults(RoundedFrame):
 
     def retheme(self):
         """A theme switch with results open: the cards' own colours follow it."""
+        self.kind_toggle.retheme()
         for r in self._rows:
             r._style()
             r.thumb.update()
 
     def _more(self):
         """Show more: the next PAGE hits of the same search, added under the cards."""
-        if self._more_release is not None or not (self.query or self.trending) or self.link:
+        if (self._more_release is not None or not self.query or self.link
+                or self.links):
             return
         start, self._asked = self._asked + 1, min(self._asked + PAGE, MAX_RESULTS)
         self._more_release = busy.hold(self.more_btn, _("Loading…"))
-        netlog.cause(ytdl.FEATURE, "You asked for more trending Myinstants sounds"
-                     if self.trending else f"You asked for more {self.site} results for "
-                                           f"{netlog.quoted(self.query)}")
-        query = None if self.trending else self.query
-        threading.Thread(target=self._work, args=(self._gen, query, self.source),
-                         kwargs={"start": start, "count": self._asked},
+        netlog.cause(ytdl.FEATURE, f"You asked for more {self.site} results for "
+                                   f"{netlog.quoted(self.query)}")
+        threading.Thread(target=self._work, args=(self._gen, self.query, self.source),
+                         kwargs={"start": start, "count": self._asked,
+                                 "playlists": self._playlists()},
                          daemon=True, name="web-search-more").start()
 
-    def _work(self, gen: int, query: str | None, source: str, direct: bool = False,
-              start: int = 1, count: int = PAGE):
-        """One page of hits for `query` on `source`; query None: Myinstants' trending."""
-        if query is None:
-            source = "myinstants"
+    def _work(self, gen: int, query: str, source: str, direct: bool = False,
+              start: int = 1, count: int = PAGE, playlists: bool = False):
+        """One page of hits for `query` on `source`."""
         try:
             # the user's "without Tor" click
             more: dict[str, Any] = {"direct": True} if direct else {}
             if start > 1:   # Show more (fakes in tests take the first page's arguments)
                 more.update(start=start, count=count)
-            hits = (ytdl.trending(**more) if query is None
-                    else ytdl.search(query, source=source, **more))
+            if playlists:   # (fakes in tests take no such argument)
+                more["playlists"] = True
+            hits = ytdl.search(query, source=source, **more)
             busy.emit(self._done, gen, hits, "")
         except ytdl.TorBlocked as e:   # offered without Tor, never done unasked
             log.info("%s search turned away over Tor", source)
             busy.emit(self._done, gen, "blocked", html.escape(str(e)))
         except Exception as e:  # noqa: BLE001 - shown in the panel
             log.info("%s search failed for %r: %s", source, query, e)
-            self._why = errors.download_reason(e)   # from yt-dlp's own words
+            self._failed_why(e)
             # rich text: the plain words, and a "Report it" link when it's one for us
             busy.emit(self._done, gen, [], errors.html(e, where=f"Searching {source}"))
 
+    def _failed_why(self, e: BaseException):
+        """Why a search or link look-up failed, from yt-dlp's own words, for the usage
+        count (_fail)."""
+        self._why = errors.download_reason(e)
+        self._why_more = usage.failure_detail(self._why, e)
+
     def _work_link(self, gen: int, url: str, direct: bool):
         try:
-            found = ytdl.lookup(url, **({"direct": True} if direct else {}))
-            busy.emit(self._done, gen, [found], "")
+            found = ytdl.lookup_all(url, **({"direct": True} if direct else {}))
+            busy.emit(self._done, gen, found if isinstance(found, ytdl.Playlist) else [found], "")
         except ytdl.TorBlocked as e:
             log.info("link look-up turned away over Tor")
             busy.emit(self._done, gen, "blocked", html.escape(str(e)))
         except Exception as e:  # noqa: BLE001 - shown in the panel
             log.info("link look-up failed for %s: %s", url, e)
-            self._why = errors.download_reason(e)
+            self._failed_why(e)
             busy.emit(self._done, gen, [], errors.html(e, where="Looking up a link"))
+
+    def _work_links(self, gen: int, urls: list[str], direct: bool):
+        """Each pasted link looked up, a few at a time; the ones that work, in the
+        order they were pasted (the others counted: _links_failed)."""
+        def one(url):
+            try:
+                return ytdl.lookup(url, **({"direct": True} if direct else {}))
+            except ytdl.TorBlocked:
+                return "blocked"
+            except Exception as e:  # noqa: BLE001 - counted, the rest still show
+                log.info("link look-up failed for %s: %s", url, e)
+                self._failed_why(e)
+                return None
+        with ThreadPoolExecutor(max_workers=LINK_LOOKUPS, thread_name_prefix="links") as pool:
+            found = list(pool.map(one, urls))
+        ok = [f for f in found if f is not None and f != "blocked"]
+        if not ok and "blocked" in found:
+            busy.emit(self._done, gen, "blocked", html.escape(_("Tor was turned away.")))
+            return
+        self._links_failed = len(found) - len(ok)
+        busy.emit(self._done, gen, ok, "" if ok else html.escape(
+            _("None of these links could be looked up.")))
 
     def _on_done(self, gen: int, results, err: str):
         if gen != self._gen:
@@ -1269,31 +757,37 @@ class SearchResults(RoundedFrame):
         q = html.escape(self.query)
         self.failed = bool(err)
         if err:
-            if self.link:   # err: rich text
+            if self.links:
+                self._fail(_("Can't use these links"), err)
+            elif self.link:   # err: rich text
                 self._fail(_("Can't use this link"), err)
                 busy.toast(self.window(), _("Can't use this link: {error}", error=err),
                            "error", 8000)   # not only in the panel
-            elif self.trending:
-                self._fail(_("Couldn't load what's trending on Myinstants"), err)
             else:
                 self._fail(_("Couldn't search {site}", site=self.site), err)  # from _work
             self.direct_btn.setVisible(results == "blocked")
             return
         if not results:
-            self._say(_("Nothing is trending on Myinstants right now.") if self.trending
-                      else _("No {site} results for <b>{q}</b>.", site=self.site, q=q))
+            self._say(_("No {site} results for <b>{q}</b>.", site=self.site, q=q))
             return
+        if isinstance(results, ytdl.Playlist):   # a pasted playlist: a card per video
+            self._set_links([r.url for r in results])
+            self.playlist = results
         # the cards say it all; the message is for "no results" / errors
         self._add_rows(results, gen)
+        if self.links:
+            self._links_heading()
         # a full first page: there may be more of them
-        self.more_btn.setVisible(not self.link and len(results) >= PAGE // 2)
+        self.more_btn.setVisible(not self.link and not self.links
+                                 and len(results) >= PAGE // 2)
 
     def _add_rows(self, results, gen: int):
         for r in results:
-            row = ResultRow(r, wide=bool(self.link))
-            row.play.connect(self.play)
-            row.add.connect(self.add)
-            if self.link:   # one video: one big card, not a grid of one
+            one = bool(self.link) and not self.links   # not a playlist's
+            row = ResultRow(r, wide=one)
+            row.play.connect(self._row_play)
+            row.add.connect(self._row_add)
+            if one:   # one video: one big card, not a grid of one
                 row.setMaximumWidth(LINK_CARD_MAX_W)
                 self.link_row.insertWidget(0, row, 10)   # all of it, up to the cap
             else:

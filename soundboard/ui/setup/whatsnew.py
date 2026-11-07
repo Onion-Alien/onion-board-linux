@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPushButton
 from soundboard import __version__
 from soundboard.ui.kit import theme
 from soundboard.core import feedback, updates
+from soundboard.ui.bun import bunacts
 from soundboard.ui.kit import fit
 from soundboard.ui.kit.panel import hint_label, icon_label
 from soundboard.i18n import _
@@ -36,6 +37,61 @@ def recent() -> tuple[Note, ...]:
     release (tests/test_whats_new.py checks this version has one): what a player
     notices, in their words, never the fixes only a log would show."""
     return (
+        Note("2.8.2", _("Test voice, a simpler Setup and a lighter Radio"), (
+            ("voice", _("Test voice"),
+             _("In Edit voice: hear it in your headphones. Nobody else hears your mic until "
+               "you stop.")),
+            ("check", _("Setup is simpler"),
+             _("Your mic and how your sounds get in are one card now, and the guide is "
+               "shorter.")),
+            ("play", _("Radio is lighter"),
+             _("It no longer keeps a slower PC busy once a station has zoomed the map in.")),
+        )),
+        Note("2.8.1", _("AI voices on new PCs, and a volume line"), (
+            ("check", _("AI voices and languages on a new PC"),
+             _("They install and start even when Windows hasn't got Microsoft's C++ "
+               "runtime.")),
+            ("shield", _("Your PC's sound stays out of calls"),
+             _("If Windows switches your sound to the virtual cable, it's put back, and "
+               "Apps sends nothing until you click Send.")),
+            ("voice", _("Edit voice for AI voices"),
+             _("Every voice changer effect works on an AI voice, and each AI voice keeps "
+               "its own.")),
+            ("play", _("A volume line in Edit sound"),
+             _("Click the line to add a point, drag the points and curve the slope between "
+               "two.")),
+        )),
+        Note("2.8.0", _("New voices, Edit sound Advanced and free sound packs"), (
+            ("voice", _("New voices"),
+             _("Cat, Dog, Farm, Kazoo, Drum kit, 8-bit and more, plus twelve new AI voices. "
+               "Every voice you turn on gets its own bar with pause and ✕.")),
+            ("play", _("Edit sound: Advanced"),
+             _("A big waveform, Undo and Redo, your own presets, and splices you can mark, "
+               "play and turn into new pads. Changes play at once on a playing sound.")),
+            ("sounds", _("Free sound packs"),
+             _("Search the packs, preview them, and add meme, gaming, TV, anime and "
+               "sports sounds.")),
+            ("mic", _("Tips point to Clean mic"),
+             _("Where Onion Board says to switch off an app's noise suppression, it now "
+               "points to Clean mic on the Voice tab: it takes the noise out of your mic "
+               "before your sounds are mixed in.")),
+            ("check", _("Fix Discord turns on Clean mic"),
+             _("It switches Discord's noise suppression off and Clean mic on, so your "
+               "voice stays clean and your sounds get through.")),
+        )),
+        Note("2.7.3", _("Mic settings, new presets and new games with Bun"), (
+            ("mic", _("Mic settings for Clean mic"),
+             _("The cog next to Clean mic on the Voice tab: input volume, noise suppression "
+               "and presets like Loud room. It cuts out desk bumps and low hum too.")),
+            ("play", _("A Volume slider in Live controls"),
+             _("It goes up to 400 %. New presets too: Nightcore, Slowed + reverb, Bass "
+               "boosted, Chipmunk and more.")),
+            ("sounds", _("Finds a sound you already have"),
+             _("Add a sound that's on your board already and it jumps to it, ringed in "
+               "yellow.")),
+            ("bun", _("Three new games with Bun"),
+             _("Dodgeball, Home run and Whack-a-Bun. He gets quicker as you score.")),
+        )),
         Note("2.7.0", _("Twitch, Stream Deck and achievements"), (
             ("play", _("Connect Twitch"),
              _("Channel points, cheers, raids and chat commands play your sounds. No bot "
@@ -328,6 +384,12 @@ def unseen(seen: str) -> list[Note]:
             if updates.newer(n.version, seen or "0") and not updates.newer(n.version)]
 
 
+def current() -> Note:
+    """This version's note: the newest one not past it (the next release's note may land
+    before its bump), for the header's version."""
+    return next(n for n in notes() if not updates.newer(n.version))
+
+
 def _heading(text: str) -> QLabel:
     lbl = QLabel(text)
     lbl.setStyleSheet("font-size: 15pt; font-weight: 600;")   # the theme sets fonts in QSS
@@ -356,7 +418,12 @@ class WhatsNewDialog(QDialog):
             shown.append(note)
             rows += len(note.items)
         notes = shown
-        lay.addWidget(_heading(notes[0].headline))
+        head = QHBoxLayout()
+        head.setSpacing(2)   # (his widget has room round him already)
+        self.bun = bunacts.ActBunny(bunacts.GIFT)   # Bun unwrapping a present
+        head.addWidget(self.bun)
+        head.addWidget(_heading(notes[0].headline), 1)
+        lay.addLayout(head)
         lay.addWidget(hint_label(
             _("Updated to Onion Board {version}. Here's what's new.", version=__version__)
             if updated else _("What's new in Onion Board {version}.", version=__version__)))

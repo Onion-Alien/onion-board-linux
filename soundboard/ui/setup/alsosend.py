@@ -16,13 +16,14 @@ from soundboard.audio import engine as eng
 from soundboard.ui.kit import icons
 from soundboard.ui.kit.panel import VolumeControl, icon_label
 from soundboard.ui.kit.wheelguard import no_wheel
+from soundboard.ui.kit.wrapbutton import WrapButton
 from soundboard.i18n import _
 
 LABEL = _("Also play on")
 # outputs only: people read "Also send to" (its old name) as "into another mic"
 TIP = _("Plays a copy of what others hear on more devices: Voicemeeter, a device OBS "
-        "captures, a second cable, speakers... Mics aren't listed here: Send my sounds to "
-        "puts your sounds into your mic.")
+        "captures, a second cable, speakers... Mics aren't listed here: pick your mic under "
+        "Your mic.")
 CALL, STREAM = "call", "stream"
 KINDS = ((CALL, _("Same as the call"),
           _("Exactly what others in the call hear, shaped for voice chat")),
@@ -40,12 +41,13 @@ class AlsoSendRows:
     def __init__(self, mw, grid: QGridLayout, row: int, icons_col: bool):
         self.mw, self.grid, self.row, self.icons_col = mw, grid, row, icons_col
         self.widgets = []
-        self.add = QPushButton(_("Add a device"))
+        self.add = WrapButton(_("Add a device"))   # (two lines in a narrow window)
         icons.set_icon(self.add, "plus")
         self.add.setToolTip(TIP)
         self.add.clicked.connect(self._add)
         self.boxes: list[QComboBox] = []   # the device boxes, row by row
         self.kinds: list[QComboBox] = []   # ...and what each one gets
+        self.minuses: list[QPushButton] = []
         self.stream_vol: VolumeControl | None = None
         self.stream_voice: QCheckBox | None = None
         self._shown = None   # what the rows were built for (_state)
@@ -80,8 +82,7 @@ class AlsoSendRows:
 
     def free(self, keep: str | None = None) -> list[str]:
         """Outputs a row can pick: not the headphones, not what already gets it (the
-        picked device, the cable alongside the mic) and not another row's (`keep`: this
-        row's own stays)."""
+        picked device) and not another row's (`keep`: this row's own stays)."""
         mw, c = self.mw, self.mw.cfg
         taken = [t for t in mw.routectl.sending_to() if t != keep]
         used = [n for n in (*c.also_send, c.obs_device) if n and n != keep]
@@ -103,14 +104,15 @@ class AlsoSendRows:
 
     def _place(self, r: int, label: QWidget, icon: bool, field: QWidget,
                minus: QWidget | None = None):
-        """One grid row: (icon,) label, the field, (−)."""
+        """One grid row: (icon,) label, the field (under the box above it), (−, beside
+        it; none: the field takes both columns)."""
         first = 1 if self.icons_col else 0
         row = [label]
         if self.icons_col:
             row.insert(0, icon_label("live") if icon else QLabel())
         for col, w in enumerate(row):
             self.grid.addWidget(w, r, col)
-        self.grid.addWidget(field, r, first + 1)
+        self.grid.addWidget(field, r, first + 1, 1, 1 if minus is not None else 2)
         row.append(field)
         if minus is not None:
             # its own size at the left: this column takes the card's spare width
@@ -131,7 +133,7 @@ class AlsoSendRows:
             self.grid.removeWidget(w)
             w.hide()   # (gone at once, not when the deletion comes round)
             w.deleteLater()
-        self.widgets, self.boxes, self.kinds = [], [], []
+        self.widgets, self.boxes, self.kinds, self.minuses = [], [], [], []
         self.stream_vol = self.stream_voice = None
         c = self.mw.cfg
         off = c.route == "off"   # sending to nobody: only the clean one goes anywhere
@@ -167,11 +169,11 @@ class AlsoSendRows:
             what.setAccessibleName(_("What {name} gets", name=name))
             what.activated.connect(lambda _i, name=name, what=what: self.mw.routectl.set_send_kind(
                 name, what.currentData() == STREAM))
-            field = QWidget()
-            h = QHBoxLayout(field)
+            # under the box, not beside it: three across pushed Settings wider than a
+            # 1024 px window, cutting off the kind, the − and the text above
+            rest = QWidget()
+            h = QHBoxLayout(rest)
             h.setContentsMargins(0, 0, 0, 0)
-            h.setSpacing(6)
-            h.addWidget(box)
             h.addWidget(what)
             h.addStretch(1)
             minus = QPushButton("−")
@@ -180,9 +182,13 @@ class AlsoSendRows:
             minus.setAccessibleName(_("Remove {name}", name=name))
             minus.clicked.connect(lambda _c=False, i=i, kind=kind: self._remove(i, kind))
             label = QLabel(LABEL if i == 0 else "")
+            label.setProperty("keepline", True)   # (wrapped with room to spare)
             label.setToolTip(TIP)
             label.setBuddy(box)
-            self._place(r, label, i == 0, field, minus)
+            self._place(r, label, i == 0, box, minus)
+            self.minuses.append(minus)
+            r += 1
+            self._place(r, QLabel(), False, rest)
             self.boxes.append(box)
             self.kinds.append(what)
             r += 1
@@ -208,8 +214,10 @@ class AlsoSendRows:
                 self._place(r, QLabel(), False, extra)
                 self.stream_vol, self.stream_voice = vol, voice
                 r += 1
+        can_add = bool(self.free()) and not (off and c.obs_device)
         if not self.boxes:   # no rows yet: the label goes by the + button
             label = QLabel(LABEL)
+            label.setProperty("keepline", True)   # (wrapped with room to spare)
             label.setToolTip(TIP)
             label.setBuddy(self.add)
             row = [label]
@@ -217,9 +225,11 @@ class AlsoSendRows:
                 row.insert(0, icon_label("live"))
             for col, w in enumerate(row):
                 self.grid.addWidget(w, r, col)
+                if not can_add:   # no device to add (one output): no lone label
+                    w.hide()   # (never show(): a widget not placed yet pops up alone)
             self.widgets += row
         self.grid.addWidget(self.add, r, first + 1, Qt.AlignmentFlag.AlignLeft)
-        self.add.setVisible(bool(self.free()) and not (off and c.obs_device))
+        self.add.setVisible(can_add)
 
 
 def build(mw, grid: QGridLayout, row: int, icons_col: bool) -> AlsoSendRows:

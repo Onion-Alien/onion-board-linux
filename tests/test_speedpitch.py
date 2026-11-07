@@ -320,11 +320,11 @@ def test_live_controls_count_opening_and_what_changed_by_name(qapp, what, monkey
         assert usage._used == {f"live-opened-{what}"}
         b.pitch.set_value(5)
         b.set_fx({"bass": 6, "reverb": 0.4})
-        b.fx_presets["Canyon"].click()
+        b.fx_presets["Underwater"].click()
         b.set_redline(True)
         b.reset()
-        assert {f"live-changed-{what}", "live-pitch", "live-fx-reverb", "live-fx-echo",
-                "live-preset-canyon", "live-redline", "live-reset"} <= usage._used
+        assert {f"live-changed-{what}", "live-pitch", "live-fx-reverb", "live-fx-muffle",
+                "live-preset-underwater", "live-redline", "live-reset"} <= usage._used
         assert usage._used <= set(usage.FEATURES)
     finally:
         b.pop.close()
@@ -361,3 +361,48 @@ def test_live_header_buttons_fit_their_words_on_the_screen_they_open_on(qapp):
     finally:
         button.pop.close()
         button.deleteLater()
+
+
+@pytest.mark.parametrize("what", ["sounds", "radio"])
+def test_live_volume_is_sent_kept_by_presets_and_reset(qapp, what):
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+
+    button = SpeedPitchButton(what)
+    sent = []
+    button.fx_changed.connect(sent.append)
+    try:
+        assert button.volume.isVisibleTo(button.pop)
+        button.volume.set_value(200)
+        button.volume.changed.emit()
+        assert sent[-1] == {"volume": 200.0}
+        button.fx_presets["Bass boosted"].click()
+        assert sent[-1] == {"volume": 200.0, "bass": 12.0}
+        assert button.preset_on("Bass boosted")
+        button.fx_presets["Bass boosted"].click()   # undone: the volume stays
+        assert sent[-1] == {"volume": 200.0}
+        button.reset()
+        assert sent[-1] == {} and button.volume.value() == 100
+    finally:
+        button.pop.close()
+        button.deleteLater()
+
+
+def test_the_pitch_the_speed_adds_is_said_under_pitch(qapp):
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+
+    button = SpeedPitchButton("sounds")
+    try:
+        assert button.pitch_note.isHidden()           # keep pitch on, 1x
+        button.fx_presets["Nightcore"].click()        # 1.3x, keep pitch off
+        assert not button.pitch_note.isHidden()
+        assert button.pitch_note.text().startswith("+4.5 st")
+        button.set_values(1.3, 2, False)
+        assert "+6.5 st" in button.pitch_note.text()
+        button.set_values(1.3, 2, True)                # kept: the speed adds nothing
+        assert button.pitch_note.isHidden()
+    finally:
+        button.pop.close()
+        button.deleteLater()
+    stream = SpeedPitchButton("radio")
+    assert stream.pitch_note.isHidden()
+    stream.deleteLater()

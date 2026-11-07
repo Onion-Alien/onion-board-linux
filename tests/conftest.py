@@ -196,6 +196,8 @@ def pytest_configure(config):
                             "DLLs or processes); skipped on Linux and macOS")
     config.addinivalue_line("markers", "fonts: loads Windows' own fonts into Qt, which "
                             "changes every later test's text in that process: run last")
+    config.addinivalue_line("markers", "real_network_kind: asks Windows what kind of "
+                            "network an address is on (others get a Private one)")
     config.addinivalue_line("markers", "host: runs the real mic effect in its test or fuzz "
                             "host (CI's mic-effect job builds them and runs these, one at a "
                             "time: side by side they miss real time)")
@@ -276,6 +278,26 @@ def _memory_never_full(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _a_private_network(request, monkeypatch):
+    """Onion Pocket's server refuses a network Windows can't name, and 127.0.0.1 (where
+    the tests run it) is on none: a Private one, unless a test says otherwise."""
+    if request.node.get_closest_marker("real_network_kind"):
+        return
+    from soundboard.online import netcategory
+    monkeypatch.setattr(netcategory, "category", lambda ip: netcategory.PRIVATE)
+
+
+@pytest.fixture(autouse=True)
+def _no_ptt_key_left_held():
+    """A test that held auto push-to-talk's key (with press / release stood in for)
+    leaves nothing for winkeys' watch to let go of later with the real SendInput."""
+    yield
+    winkeys = sys.modules.get("soundboard.control.winkeys")
+    if winkeys is not None:
+        winkeys._ptt["combo"] = None
+
+
+@pytest.fixture(autouse=True)
 def _splash_act_back_after():
     """splash.show() picks this launch's act at random, now and then a rare one with a
     taller card: a test that showed the splash puts the act before back, or the splash
@@ -333,6 +355,16 @@ def unsay(w):
         t.dismiss()
 
 
+def windows_cant_read(monkeypatch, name):
+    """Files called `name` raise what a link Windows can't follow does (WinError 1920)."""
+    for check in ("is_file", "is_dir", "exists"):
+        def raising(self, *a, _real=getattr(Path, check), **k):
+            if self.name == name:
+                raise OSError(22, "The file cannot be accessed by the system", str(self), 1920)
+            return _real(self, *a, **k)
+        monkeypatch.setattr(Path, check, raising)
+
+
 def process_events(app, until, timeout=8.0, step=0.02):
     """Spin the Qt event loop until `until()` is true (or the timeout passes)."""
     import time
@@ -350,6 +382,18 @@ def devices_done(win, timeout=8.0):
     from PySide6.QtWidgets import QApplication
     assert process_events(QApplication.instance(), lambda: not win.devctl._dev_waiting
                           and not win.engine.devices.busy, timeout)
+
+
+def loose_look(win, timeout=8.0):
+    """One look at the sounds folder's loose files (ImportControl._take_loose), back
+    from the thread that lists the folder. Its timer is stopped first, so it's this
+    look and not one the timer starts."""
+    from PySide6.QtWidgets import QApplication
+    ctl, app = win.impctl, QApplication.instance()
+    ctl._loose_timer.stop()
+    assert process_events(app, lambda: not ctl._loose_looking, timeout)   # one going
+    ctl._take_loose()
+    assert process_events(app, lambda: not ctl._loose_looking, timeout)
 
 
 @pytest.fixture
@@ -455,6 +499,7 @@ def _never_touch_the_real_mic(monkeypatch, tmp_path):
                         michelper.HelperState({True: False, False: False}, "test"))
     monkeypatch.setattr(michelper, "queue_dir", lambda: tmp_path / "guard" / "MicHelper")
     monkeypatch.setattr(michelper, "_schtasks", no_task)
+    monkeypatch.setattr(directmic, "helper_on", True)   # (Settings switches it: set_helper)
     directmic.forget_status()
 
 
@@ -532,6 +577,15 @@ def _never_update_for_real(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _never_update_ai_voices_by_itself(monkeypatch):
+    """A downloaded language's voice updates AI voices by itself (a real pip install
+    into the add-on's folder). Tests that make every add-on look installed would start
+    one for real: here it never starts. Its own test fakes the panel's update_for."""
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
+    monkeypatch.setattr(AiVoicePanel, "update_for", lambda self, note: False)
+
+
+@pytest.fixture(autouse=True)
 def _never_use_the_real_store(monkeypatch):
     """No test reaches the real sound store (it has a daily allowance, and whether it was
     up decided some tests): a call to it gets an empty store at once, never the network.
@@ -554,6 +608,18 @@ def _never_use_the_real_store(monkeypatch):
                          b'"more": false, "total": 0}')
         return real(req, *a, **k)
     monkeypatch.setattr(net, "urlopen", urlopen)
+
+
+@pytest.fixture(autouse=True)
+def _no_animal_call_downloads(monkeypatch):
+    """Picking Cat or Dog downloads their recorded calls (voicefx.critters): never in a
+    test, which hands it the calls it wants instead. They count as in (a picked voice
+    goes on at once, playing its made-up stand-in) unless the test waits for them
+    (test_voice_download_first.py)."""
+    from soundboard.voicefx import critters
+    monkeypatch.setattr(critters, "fetch", lambda kind: None)
+    monkeypatch.setattr(critters, "_calls", {})
+    monkeypatch.setattr(critters, "state", lambda kinds: critters.READY)
 
 
 @pytest.fixture(autouse=True)
@@ -634,6 +700,13 @@ def _never_touch_real_autostart(monkeypatch):
     that exercise autostart put their own fake winreg in."""
     from soundboard.core import autostart
     monkeypatch.setattr(autostart, "winreg", None)
+
+
+@pytest.fixture(autouse=True)
+def _never_touch_real_mictest(monkeypatch):
+    """The setup guide saves its mic test's result in the real HKCU on closing."""
+    from soundboard.mic import mictest
+    monkeypatch.setattr(mictest, "winreg", None)
 
 
 def own_module(monkeypatch, module, name: str, **fakes):
@@ -851,16 +924,6 @@ def _ffmpeg_works(monkeypatch):
     monkeypatch.setattr(ffmpegget, "_own_copy", no)
     monkeypatch.setattr(ffmpegget, "_winget", no)
     monkeypatch.setattr(ffmpegget, "_download_once", no)
-
-
-@pytest.fixture(autouse=True)
-def _no_tab_tours(monkeypatch, request):
-    """A tab's first-visit how-to (ui/setup/tabtours.py) dims the window and holds its clicks:
-    only the tests that set TAB_TOURS = True in their module get them."""
-    if getattr(request.module, "TAB_TOURS", False):
-        return
-    from soundboard.ui.setup import tabtours
-    monkeypatch.setattr(tabtours, "maybe_start", lambda win: None)
 
 
 from platform_hooks import *  # noqa: E402,F401,F403 - Windows-only tests, Linux guards

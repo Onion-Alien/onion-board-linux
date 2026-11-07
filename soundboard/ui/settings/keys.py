@@ -131,8 +131,10 @@ class KeysPage(Page):
                           or (_("Off") if attr == "ptt_key" else _("Click to set")))
 
     def _capture(self, attr):
-        # auto push-to-talk presses the key itself: that can't be a MIDI pad
-        d = HotkeyDialog(self.mw.hotkeys, self.dlg, pads=attr != "ptt_key")
+        # auto push-to-talk presses the key itself: that can't be a MIDI pad, but it can
+        # be a mouse side button (games and Discord take those for push-to-talk)
+        d = HotkeyDialog(self.mw.hotkeys, self.dlg, pads=attr != "ptt_key",
+                         mouse=attr == "ptt_key")
         if d.exec() and d.result_combo:
             self._set_hk(attr, d.result_combo)
         else:
@@ -155,11 +157,9 @@ class KeysPage(Page):
         test.setToolTip(_("Opens it now, the same as the hotkey: pick a sound with its keys or a "
                           "click. Esc, this button or the hotkey closes it"))
         test.clicked.connect(lambda: self.mw.overlay.open_by_click())
-        row = QHBoxLayout()   # beside how the key works: two lines, not three
-        row.setSpacing(8)
+        row = _button_row()   # beside how the key works: two lines, not three
         row.addWidget(self._ov_combo("mode", ovl.MODES, s.mode, _("Open it")))
         row.addWidget(test)   # as wide as its words (it ran to the card's edge)
-        row.addStretch(1)
         cv.addLayout(row)
         v.addWidget(card)
 

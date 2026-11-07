@@ -1,12 +1,14 @@
 """The Discord / game guides, the Discord check's plumbing (with a fake Discord
 capture) and the cable-format fix on the Setup tab. Offscreen, fake devices."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from soundboard.audio import appaudio
 from soundboard.mic import cableformat
 from soundboard.sim import chatcheck
-from soundboard.ui.setup import chatguide, setupwizard
+from soundboard.ui.setup import chatguide, steamguide
 from tests import test_setupwizard as _sw
 from tests.conftest import process_events
 
@@ -57,7 +59,7 @@ def test_game_guide_and_freeing(wizard, monkeypatch):
     assert all(app in text for app in ("Zoom", "Teams", "browser", "Who's listening"))
     g.setParent(None)
     for cls in (chatguide.DiscordGuide, chatguide.GameGuide, chatguide.MeetingGuide,
-                setupwizard.SteamGuide):
+                steamguide.SteamGuide):
         monkeypatch.setattr(cls, "exec", lambda self: 0)
     for which in ("discord", "game", "meeting", "steam"):
         wiz.show_guide(which)
@@ -312,17 +314,37 @@ def test_guide_cheers_with_what_changed_once_discord_is_fixed(wizard, monkeypatc
 class _Setup:
     """discordtalk stood in: what set_up finds, and what was asked of it."""
 
-    def __init__(self, monkeypatch, first, then=None):
+    def __init__(self, monkeypatch, first, then=None, hear="headphones"):
+        """`hear`: the answer picked when headphones-or-speakers is asked ("" picks
+        neither and continues, None cancels)."""
         from soundboard.mic import discordtalk
         from soundboard.ui.kit import busy
         self.calls, self.closed, self.opened, self.fixed, self.toasts = [], [], [], [], []
         self.untoasted: list[str] = []
+        self.headphones: list[bool] = []
+        self.echo: list[bool] = []
+        self.asked_hear: list[int] = []
         answers = [first, then or first]
 
         def set_up(saved, root, on_mic, **k):
             self.calls.append(saved)
+            self.headphones.append(k.get("headphones"))
             return dict(answers[min(len(self.calls) - 1, 1)])
+
+        def set_echo(headphones, root, **k):
+            self.echo.append(headphones)
+            return dict(answers[min(len(self.echo) - 1, 1)])
+
+        def ask(box):
+            self.asked_hear.append(1)
+            if hear is None:
+                return chatguide.QDialog.DialogCode.Rejected
+            if hear:
+                box.tiles.tiles[hear].setChecked(True)
+            return chatguide.QDialog.DialogCode.Accepted
         monkeypatch.setattr(discordtalk, "set_up", set_up)
+        monkeypatch.setattr(discordtalk, "set_echo", set_echo)
+        monkeypatch.setattr(chatguide.HearOnDialog, "exec", ask)
         monkeypatch.setattr(discordtalk, "installed", lambda: True)
         monkeypatch.setattr(discordtalk, "close_clients",
                             lambda dirs: self.closed.append(list(dirs)) or True)
@@ -348,6 +370,7 @@ def _sound():
 
 def _run(qapp, monkeypatch, wiz_window, first, then=None, close=True):
     w = wiz_window
+    monkeypatch.setattr(w.cfg, "hear_on", "headphones")
     fake = _Setup(monkeypatch, first, then)
     asked = []
     monkeypatch.setattr(chatguide.DiscordSetUp, "_ask_to_close",
@@ -400,12 +423,122 @@ def test_an_already_right_discord_just_says_so(qapp, wizard, monkeypatch):
     assert any("already set up" in t for t in fake.toasts)
 
 
+DONE = {"done": [("Discord", _talking(), _sound())], "running": [], "failed": [], "talk": {}}
+
+
+def _set_up(qapp, w):
+    done = []
+    chatguide.set_up_discord(w, then=lambda: done.append(1))
+    assert process_events(qapp, lambda: done, timeout=5)
+
+
+def test_set_up_asks_headphones_or_speakers_once(qapp, wizard, monkeypatch):
+    """Never asked: Bun asks before he sets Discord up; the answer is kept, decides echo
+    cancellation, and isn't asked again."""
+    w, _wiz = wizard
+    monkeypatch.setattr(w.cfg, "hear_on", "")
+    fake = _Setup(monkeypatch, DONE, hear="headphones")
+    _set_up(qapp, w)
+    assert fake.asked_hear == [1] and w.cfg.hear_on == "headphones"
+    assert fake.headphones == [True]
+    _set_up(qapp, w)
+    assert fake.asked_hear == [1] and fake.headphones == [True, True]
+
+
+def test_speakers_keep_echo_cancellation(qapp, wizard, monkeypatch):
+    w, _wiz = wizard
+    monkeypatch.setattr(w.cfg, "hear_on", "")
+    fake = _Setup(monkeypatch, DONE, hear="speakers")
+    _set_up(qapp, w)
+    assert w.cfg.hear_on == "speakers" and fake.headphones == [False]
+
+
+def test_continue_without_an_answer_is_speakers_and_asks_again(qapp, wizard, monkeypatch):
+    w, _wiz = wizard
+    monkeypatch.setattr(w.cfg, "hear_on", "")
+    fake = _Setup(monkeypatch, DONE, hear="")
+    _set_up(qapp, w)
+    assert fake.headphones == [False] and w.cfg.hear_on == ""
+    _set_up(qapp, w)
+    assert fake.asked_hear == [1, 1]
+
+
+def test_cancel_on_the_question_sets_nothing_up(qapp, wizard, monkeypatch):
+    w, _wiz = wizard
+    monkeypatch.setattr(w.cfg, "hear_on", "")
+    fake = _Setup(monkeypatch, DONE, hear=None)
+    _set_up(qapp, w)   # `then` still runs: what comes next isn't left hanging
+    assert fake.calls == [] and w.cfg.hear_on == ""
+    assert getattr(w, "_discord_setup", None) is None   # can be asked again
+
+
+def test_the_question_dialog_looks_right(qapp, wizard):
+    w, _wiz = wizard
+    box = chatguide.HearOnDialog(w)
+    assert set(box.tiles.tiles) == {"headphones", "speakers"}
+    assert box.answer() == ""   # neither picked until they click one
+    assert all(t.toolTip() for t in box.tiles.tiles.values())
+    box.tiles.tiles["speakers"].click()   # one click answers it
+    assert box.result() == chatguide.QDialog.DialogCode.Accepted
+    assert box.answer() == "speakers"
+    box.deleteLater()
+
+
+def test_only_a_real_answer_closes_the_question(qapp, wizard):
+    """A stray Space answered "headphones" (the tile had the keyboard from the start) and
+    Enter pressed Continue, so the box went before it could be read."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from soundboard.ui.kit import modals
+    w, _wiz = wizard
+    box = chatguide.HearOnDialog(w)
+    box.show()
+    qapp.processEvents()
+    assert not modals.closes_on_click_outside(box)
+    for key in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        QTest.keyClick(qapp.focusWidget() or box, key)
+        qapp.processEvents()
+        assert box.isVisible() and box.answer() == ""
+    tile = box.tiles.tiles["headphones"]
+    tile.setFocus(Qt.FocusReason.TabFocusReason)   # still works by keyboard: Tab to it
+    QTest.keyClick(tile, Qt.Key.Key_Space)
+    assert box.result() == chatguide.QDialog.DialogCode.Accepted
+    assert box.answer() == "headphones"
+    box.deleteLater()
+
+
+def test_the_close_discord_question_stays_when_clicked_outside(qapp, wizard, monkeypatch):
+    from soundboard.ui.kit import modals
+    w, _wiz = wizard
+    setup = chatguide.DiscordSetUp(w)
+    box, _yes = setup.close_box()
+    assert not modals.closes_on_click_outside(box)
+    box.deleteLater()
+    setup.deleteLater()
+
+
+def test_changing_it_later_changes_only_echo_cancellation(qapp, wizard, monkeypatch):
+    """Settings: headphones or speakers changed, echo cancellation follows (set_echo);
+    the rest of the set-up (its box, Clean mic) doesn't run again."""
+    w, _wiz = wizard
+    monkeypatch.setattr(w.cfg, "hear_on", "speakers")
+    fake = _Setup(monkeypatch, DONE)
+    done = []
+    monkeypatch.setattr(w.cfg, "hear_on", "headphones")
+    chatguide.DiscordSetUp(w, echo_only=True, then=lambda: done.append(1)).start()
+    assert process_events(qapp, lambda: done, timeout=5)
+    assert fake.echo == [True] and fake.calls == [] and fake.fixed == [] and not fake.asked_hear
+    assert any("echo cancellation is off" in t for t in fake.toasts)
+
+
 def test_a_failed_set_up_falls_back_to_the_guide(qapp, wizard, monkeypatch):
     w, _wiz = wizard
     shown = []
     monkeypatch.setattr(chatguide, "show_guide", lambda which, *a: shown.append(which))
     fake = _Setup(monkeypatch, {"done": [], "running": [], "failed": ["Discord"],
                                 "talk": {}})
+    monkeypatch.setattr(w.cfg, "hear_on", "headphones")
     chatguide.set_up_discord(w, then=lambda: shown.append("then"))
     assert process_events(qapp, lambda: shown, timeout=5)
     assert shown == ["discord"] and fake.fixed == []   # the guide, not then on top
@@ -416,3 +549,99 @@ def test_the_discord_guide_offers_to_do_it(wizard):
     g = chatguide.DiscordGuide(wiz, w, "CABLE Output")
     assert g.btn_auto.text() == "Set it up for me" and g.btn_auto.toolTip()
     g.done(0)
+
+
+# ---------------------------------------------------------- Clean mic takes over
+
+class _Clean:
+    """The Voice tab's Clean mic stood in: ok (in this copy), and its switch."""
+
+    def __init__(self, on=False, ok=True):
+        self.on, self.ok, self.asked = on, ok, []
+
+    def is_on(self):
+        return self.on
+
+    def set_on(self, on):
+        self.asked.append(on)
+        self.on = on
+
+
+def _boxes(monkeypatch):
+    """Each DiscordFixed shown: (its Clean mic words or None, its Open Clean mic button)."""
+    shown = []
+    monkeypatch.setattr(chatguide.DiscordFixed, "exec", lambda box: shown.append(
+        (box.clean.text() if box.clean else None,
+         box.btn_clean.text() if box.btn_clean else None)) or 0)
+    return shown
+
+
+def _set_up_with(qapp, monkeypatch, w, voice):
+    """Bun sets Discord up with this Voice tab stood in (put back before the window
+    closes: closing it shuts the real one down)."""
+    done = []
+    with monkeypatch.context() as m:
+        m.setattr(w, "voice", voice, raising=False)
+        chatguide.set_up_discord(w, then=lambda: done.append(1))
+        assert process_events(qapp, lambda: done, timeout=5)
+
+
+def test_setting_discord_up_turns_clean_mic_on_in_its_place(qapp, wizard, monkeypatch):
+    """Bun turns Discord's noise filter off: Clean mic goes on instead, and the box says
+    so with a button to it (to turn it off again there)."""
+    w, _wiz = wizard
+    clean = _Clean()
+    fake = _Setup(monkeypatch, {"done": [("Discord", _talking(), _sound())],
+                                "running": [], "failed": [], "talk": {}})
+    shown = _boxes(monkeypatch)
+    _set_up_with(qapp, monkeypatch, w, SimpleNamespace(clean=clean))
+    assert clean.asked == [True] and clean.on
+    words, button = shown[0]
+    assert "Bun turned on" in words and "Clean mic" in words
+    assert button == "Open Clean mic"
+    assert fake.calls
+
+
+@pytest.mark.parametrize("make, noisy, says", [
+    (lambda: _Clean(on=True), True, "is on"),     # already on: left alone
+    (_Clean, False, "Turn on"),                   # Discord's filter was off already
+    (lambda: _Clean(ok=False), True, None),       # no Clean mic in this copy
+    (lambda: None, True, None),                   # the Voice tab switched off
+])
+def test_clean_mic_is_left_alone_when_it_should_be(qapp, wizard, monkeypatch, make,
+                                                   noisy, says):
+    w, _wiz = wizard
+    clean, before = make(), _talking() if noisy else _sound()
+    voice = SimpleNamespace(clean=clean) if clean is not None else SimpleNamespace()
+    _Setup(monkeypatch, {"done": [("Discord", before, _sound())], "running": [],
+                         "failed": [], "talk": {}})
+    shown = _boxes(monkeypatch)
+    _set_up_with(qapp, monkeypatch, w, voice)
+    if clean is not None:
+        assert clean.asked == []
+    words, button = shown[0]
+    if says is None:
+        assert words is None and button is None
+    else:
+        assert says in words and button is not None
+
+
+def test_open_clean_mic_shows_its_card_on_the_voice_tab(monkeypatch):
+    opened, current = [], []
+    mw = SimpleNamespace(tabctl=SimpleNamespace(tab_on=lambda key: key == "voice"),
+                         tabs=SimpleNamespace(setCurrentWidget=current.append),
+                         voice=SimpleNamespace(_open_card=opened.append))
+    monkeypatch.setattr(chatguide.usage, "used", lambda key: None)
+    chatguide.open_clean_mic(mw)
+    assert current == [mw.voice] and opened == ["clean"]
+    mw.tabctl = SimpleNamespace(tab_on=lambda key: False)   # the tab off: nowhere to go
+    chatguide.open_clean_mic(mw)
+    assert opened == ["clean"]
+
+
+def test_the_guides_say_clean_mic_is_on_or_how_to_turn_it_on():
+    on = SimpleNamespace(voice=SimpleNamespace(clean=_Clean(on=True)))
+    assert "is on" in chatguide.clean_mic_tip(on)
+    assert "Turn on" in chatguide.clean_mic_tip(None)
+    assert "Turn on" in chatguide.clean_mic_tip(SimpleNamespace(voice=SimpleNamespace(
+        clean=_Clean())))

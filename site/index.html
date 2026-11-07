@@ -4,16 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Onion Board: free soundboard for Discord and games (Windows)</title>
-<meta name="description" content="Free Windows soundboard: play sounds into Discord and games through your mic. In-game hotkeys, an overlay, effects, a voice changer, text-to-speech, instant replay, and screen triggers that play a sound when something shows up, like YOU DIED.">
+<meta name="description" content="Free Windows soundboard: play sounds into Discord and games through your mic. In-game hotkeys, an overlay, effects, a voice changer, mic noise removal, text-to-speech, instant replay, and screen triggers that play a sound when something shows up, like YOU DIED.">
 <meta property="og:title" content="Onion Board: free soundboard for Discord and games">
 <meta property="og:description" content="Play sounds through your mic in Discord and games. Voice changer, text-to-speech, and screen triggers that play a sound when you die.">
-<meta property="og:image" content="https://onion-alien.github.io/onion-board/screenshots/sounds.png?v=52563ccb">
+<meta property="og:image" content="https://onionalien.com/onionboard/screenshots/sounds.png?v=961bc464">
 <meta property="og:image:width" content="2100">
-<meta property="og:image:height" content="1281">
+<meta property="og:image:height" content="1311">
 <meta property="og:image:alt" content="Onion Board, the free Windows soundboard: sound pads with in-game hotkeys">
-<meta name="twitter:image" content="https://onion-alien.github.io/onion-board/screenshots/sounds.png?v=52563ccb">
+<meta name="twitter:image" content="https://onionalien.com/onionboard/screenshots/sounds.png?v=961bc464">
 <meta name="twitter:image:alt" content="Onion Board, the free Windows soundboard: sound pads with in-game hotkeys">
-<meta property="og:url" content="https://onion-alien.github.io/onion-board/">
+<meta property="og:url" content="https://onionalien.com/onionboard/">
 <meta property="og:site_name" content="Onion Board">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
@@ -21,28 +21,29 @@
 <link rel="icon" type="image/png" href="favicon.png" sizes="192x192">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#0b0b12">
-<link rel="canonical" href="https://onion-alien.github.io/onion-board/">
+<link rel="canonical" href="https://onionalien.com/onionboard/">
 <script type="application/ld+json">
 {"@context": "https://schema.org", "@type": "SoftwareApplication",
  "name": "Onion Board", "alternateName": "OnionBoard",
  "applicationCategory": "MultimediaApplication", "operatingSystem": "Windows 10, Windows 11",
  "description": "Free Windows soundboard: play sounds into Discord and games through your mic, with a voice changer, text-to-speech, in-game hotkeys and screen triggers.",
- "url": "https://onion-alien.github.io/onion-board/",
+ "url": "https://onionalien.com/onionboard/",
  "downloadUrl": "https://github.com/Onion-Alien/onion-board/releases/latest/download/OnionBoardSetup.exe",
- "image": "https://onion-alien.github.io/onion-board/screenshots/sounds.png?v=52563ccb",
- "screenshot": ["https://onion-alien.github.io/onion-board/screenshots/sounds.png?v=52563ccb",
-  "https://onion-alien.github.io/onion-board/screenshots/voice.png?v=29e78344",
-  "https://onion-alien.github.io/onion-board/screenshots/triggers.png?v=3389b572",
-  "https://onion-alien.github.io/onion-board/screenshots/apps.png?v=2229b7e5",
-  "https://onion-alien.github.io/onion-board/screenshots/setup.png?v=a01ddaa5"],
+ "image": "https://onionalien.com/onionboard/screenshots/sounds.png?v=961bc464",
+ "screenshot": ["https://onionalien.com/onionboard/screenshots/sounds.png?v=961bc464",
+  "https://onionalien.com/onionboard/screenshots/voice.png?v=138601ea",
+  "https://onionalien.com/onionboard/screenshots/triggers.png?v=96f4c464",
+  "https://onionalien.com/onionboard/screenshots/apps.png?v=b80d8587",
+  "https://onionalien.com/onionboard/screenshots/setup.png?v=5336ef62"],
  "author": {"@type": "Organization", "name": "Onion Alien", "url": "https://github.com/Onion-Alien"},
  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
 </script>
+<link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="home.css">
 <script>
   document.documentElement.classList.add("js");
   // Open on the app the link asks for (#watch), before anything paints.
-  if (/^#watch/.test(location.hash)) document.documentElement.dataset.product = "watch";
+  if (/^#watch/.test(location.hash) || /^\/onionwatch\//.test(location.pathname)) document.documentElement.dataset.product = "watch";
   // The look they picked last time (home.js keeps it): its colours before anything paints.
   try {
     var look = JSON.parse(localStorage.getItem("onion-site-look") || "null");
@@ -120,7 +121,7 @@
 
 <header class="top" id="top">
   <div class="wrap">
-    <a class="brand" href="#" aria-label="Back to the top" data-watch-icon="screenshots/watch/icon.png?v=d84623f4">
+    <a class="brand" href="#" aria-label="Back to the top" data-watch-icon="screenshots/watch/icon.png?v=60d4d419">
       <!-- Bun's face (or Hoot): the site's own drawings, so they wear the look picked -->
       <svg class="logo" data-logo="board" viewBox="0 -12 100 106" aria-hidden="true"><g class="ears"><use href="#bun-ears-l"/><use href="#bun-ears-r"/></g><use href="#bun-fit-head"/><use href="#bun-head"/><use href="#bun-phones"/><use href="#bun-fit-over"/><use href="#bun-eyes-0"/><use href="#bun-eyes-1"/><use href="#bun-brows"/><use href="#bun-cheeks"/><use href="#bun-nose"/><use href="#bun-mouth"/><use href="#bun-noseline"/><use href="#bun-fit-face"/></svg>
       <svg class="logo" data-logo="watch" viewBox="-6 -10 112 140" aria-hidden="true" hidden><use href="#hoot-icon"/></svg><span data-name>Onion Board</span>
@@ -140,15 +141,17 @@
           <b>See the apps in</b>
 <!-- themes -->
         <button type="button" aria-pressed="false" data-theme="dark"><i style="--s1:#7859f7;--s2:#ff4d8d;--s0:#0f0f11"></i>Dark</button>
-        <button type="button" aria-pressed="false" data-theme="halloween" data-v="dc2ef5b1" data-vars="--bg:#100b13;--bg2:#19111d;--a1:#ff7518;--a2:#a259ff;--link:#ff8838;--tex:url(screenshots/themes/halloween/texture.png?v=abeac250);--tex-size:320px"><i style="--s1:#ff7518;--s2:#a259ff;--s0:#100b13"></i>Halloween</button>
-        <button type="button" aria-pressed="false" data-theme="blood-moon" data-v="c60b0bda" data-vars="--bg:#120a0b;--bg2:#1b0f11;--a1:#d91f35;--a2:#ff8a3d;--link:#ec8a95;--tex:url(screenshots/themes/blood-moon/texture.png?v=57459227);--tex-size:96px"><i style="--s1:#d91f35;--s2:#ff8a3d;--s0:#120a0b"></i>Blood Moon</button>
-        <button type="button" aria-pressed="false" data-theme="synthwave" data-v="443297eb" data-vars="--bg:#1a0b2e;--bg2:#240f3d;--a1:#e5155a;--a2:#36f9f6;--link:#f396b5;--tex:url(screenshots/themes/synthwave/texture.png?v=138a85ea);--tex-size:24px"><i style="--s1:#e5155a;--s2:#36f9f6;--s0:#1a0b2e"></i>Synthwave</button>
-        <button type="button" aria-pressed="false" data-theme="hacker" data-v="6320f4d3" data-vars="--bg:#020a04;--bg2:#051208;--a1:#00ff41;--a2:#00c8ff;--link:#00ff41;--tex:url(screenshots/themes/hacker/texture.png?v=f45e773e);--tex-size:3px"><i style="--s1:#00ff41;--s2:#00c8ff;--s0:#020a04"></i>Hacker</button>
-        <button type="button" aria-pressed="false" data-theme="ocean" data-v="b6414e50" data-vars="--bg:#0c131d;--bg2:#111a27;--a1:#1fb6ff;--a2:#7c5cff;--link:#2ab9ff;--tex:url(screenshots/themes/ocean/texture.png?v=6560a60b);--tex-size:32px"><i style="--s1:#1fb6ff;--s2:#7c5cff;--s0:#0c131d"></i>Ocean</button>
-        <button type="button" aria-pressed="false" data-theme="light" data-v="16aacadc" data-vars="--bg:#110f20;--bg2:#181627;--a1:#6a4cff;--a2:#ff3d7f;--link:#9e8bff"><i style="--s1:#6a4cff;--s2:#ff3d7f;--s0:#f4f4f6"></i>Light</button>
+        <button type="button" aria-pressed="false" data-theme="halloween" data-v="68e33e77" data-vars="--bg:#100b13;--bg2:#19111d;--a1:#ff7518;--a2:#a259ff;--link:#ff8838;--tex:url(screenshots/themes/halloween/texture.png?v=abeac250);--tex-size:320px"><i style="--s1:#ff7518;--s2:#a259ff;--s0:#100b13"></i>Halloween</button>
+        <button type="button" aria-pressed="false" data-theme="blood-moon" data-v="941dd889" data-vars="--bg:#120a0b;--bg2:#1b0f11;--a1:#d91f35;--a2:#ff8a3d;--link:#ec8a95;--tex:url(screenshots/themes/blood-moon/texture.png?v=57459227);--tex-size:96px"><i style="--s1:#d91f35;--s2:#ff8a3d;--s0:#120a0b"></i>Blood Moon</button>
+        <button type="button" aria-pressed="false" data-theme="synthwave" data-v="b65aad21" data-vars="--bg:#1a0b2e;--bg2:#240f3d;--a1:#e5155a;--a2:#36f9f6;--link:#f396b5;--tex:url(screenshots/themes/synthwave/texture.png?v=138a85ea);--tex-size:24px"><i style="--s1:#e5155a;--s2:#36f9f6;--s0:#1a0b2e"></i>Synthwave</button>
+        <button type="button" aria-pressed="false" data-theme="hacker" data-v="6ccde60c" data-vars="--bg:#020a04;--bg2:#051208;--a1:#00ff41;--a2:#00c8ff;--link:#00ff41;--tex:url(screenshots/themes/hacker/texture.png?v=f45e773e);--tex-size:3px"><i style="--s1:#00ff41;--s2:#00c8ff;--s0:#020a04"></i>Hacker</button>
+        <button type="button" aria-pressed="false" data-theme="ocean" data-v="afeda948" data-vars="--bg:#0c131d;--bg2:#111a27;--a1:#1fb6ff;--a2:#7c5cff;--link:#2ab9ff;--tex:url(screenshots/themes/ocean/texture.png?v=6560a60b);--tex-size:32px"><i style="--s1:#1fb6ff;--s2:#7c5cff;--s0:#0c131d"></i>Ocean</button>
+        <button type="button" aria-pressed="false" data-theme="light" data-v="7496700c" data-vars="--bg:#110f20;--bg2:#181627;--a1:#6a4cff;--a2:#ff3d7f;--link:#9e8bff"><i style="--s1:#6a4cff;--s2:#ff3d7f;--s0:#f4f4f6"></i>Light</button>
 <!-- /themes -->
         </div>
       </div>
+      <a class="icon-btn gh" href="https://github.com/Onion-Alien/onion-board" aria-label="Onion Board on GitHub" title="Onion Board on GitHub" data-goatcounter-click="github-home-nav">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.5a10.5 10.5 0 0 0-3.3 20.5c.5 0 .7-.2.7-.5v-1.9c-2.9.6-3.5-1.2-3.5-1.2-.5-1.2-1.2-1.6-1.2-1.6-1-.6 0-.6 0-.6 1 .1 1.6 1.1 1.6 1.1.9 1.6 2.5 1.1 3.1.9.1-.7.4-1.1.7-1.4-2.3-.3-4.8-1.2-4.8-5.2 0-1.1.4-2.1 1.1-2.8-.1-.3-.5-1.3.1-2.8 0 0 .9-.3 2.9 1.1a10 10 0 0 1 5.2 0c2-1.4 2.9-1.1 2.9-1.1.6 1.5.2 2.5.1 2.8.7.7 1.1 1.7 1.1 2.8 0 4-2.5 4.9-4.8 5.2.4.3.7 1 .7 1.9v2.9c0 .3.2.6.7.5A10.5 10.5 0 0 0 12 1.5Z"/></svg></a>
       <a class="icon-btn discord" href="https://discord.gg/FhKGaWCWHM" aria-label="Join our Discord" title="Join our Discord" data-goatcounter-click="discord-home-nav">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.3 5.3A17 17 0 0 0 15 4l-.5 1.1a15.6 15.6 0 0 0-5 0L9 4a17 17 0 0 0-4.3 1.3C2 9.4 1.2 13.4 1.6 17.3A17.2 17.2 0 0 0 6.9 20l1.1-1.8c-.6-.2-1.2-.5-1.7-.9l.4-.3a12.2 12.2 0 0 0 10.6 0l.4.3c-.5.4-1.1.7-1.7.9l1.1 1.8a17.1 17.1 0 0 0 5.3-2.7c.5-4.5-.8-8.5-3.1-12ZM8.7 14.9c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Zm6.6 0c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Z"/></svg></a>
       <button class="icon-btn" id="mute" type="button" aria-pressed="false" aria-label="Sound on: click to mute the page" title="Sound on">🔊</button>
@@ -174,10 +177,13 @@
         </div>
         <div class="meta">
     <!-- release -->
-    <p class="small">Version 2.7.1 · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off<br>
-      <a href="https://www.virustotal.com/gui/file/115cf941bde6815ce626c7fb7acae3eefefb07bf4c49a2c2f2e8b8684e15c662">VirusTotal: 67 of 67 clean</a> ·
-      <a href="https://github.com/Onion-Alien/onion-board/releases/latest">what's new</a></p>
+    <p class="small">Version 2.8.2 · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off<br>
+      <a href="https://www.virustotal.com/gui/file/b6588ee06469812eaab537485adb46b3f9c4775e38ef9eb678fbc1f8d4c8e6a6">VirusTotal: 65 of 65 clean</a> ·
+      <a href="https://github.com/Onion-Alien/onion-board/releases/latest">what's new</a>&nbsp;·
+      <a class="gh-star" href="https://github.com/Onion-Alien/onion-board" data-goatcounter-click="github-home-star">★ Star on GitHub</a></p>
     <!-- /release -->
+    <p class="small">Code signing: free certificate from SignPath Foundation (applied for; until then, Windows may warn) ·
+      <a href="code-signing/">code signing policy</a></p>
         </div>
       </div>
 
@@ -219,16 +225,43 @@
     <section class="sec" id="board-look">
       <h2 class="rv">Your sounds as <em>pads</em></h2>
       <p class="sub rv">Click one, or hit its hotkey mid-game.</p>
-      <div class="showcase" data-demo="board" data-v="2"><div class="frame">
-        <img src="screenshots/sounds.png?v=52563ccb" width="2100" height="1281" alt="Onion Board's sound pads">
+      <div class="showcase" data-demo="board" data-v="3"><div class="frame">
+        <img src="screenshots/sounds.png?v=961bc464" width="2100" height="1311" alt="Onion Board's sound pads">
       </div></div>
+    </section>
+
+    <section class="sec">
+      <h2 class="rv">No <em>virtual cable</em></h2>
+      <p class="sub rv">Fewer steps from your sounds to your friends.</p>
+      <div class="vs">
+        <div class="way rv">
+          <h3>The usual way</h3>
+          <ol class="route">
+            <li class="node">🔊 A soundboard</li>
+            <li class="node">📥 Install a virtual cable</li>
+            <li class="node">⚙️ Switch your mic to the cable in Discord and each game</li>
+            <li class="node">💬 Discord · games</li>
+          </ol>
+        </div>
+        <div class="way ours rv">
+          <h3>Onion Board</h3>
+          <ol class="route">
+            <li class="node">🔊 Your sounds + 🎤 your mic</li>
+            <li class="node hot">🐰 One click: Bun sets it up</li>
+            <li class="node">💬 Discord · games, on your normal mic</li>
+          </ol>
+          <p class="way-foot">No virtual cable. Windows asks for permission once.</p>
+        </div>
+      </div>
+      <p class="vs-note rv">Some other soundboards, like Soundpad, can play into your mic directly too.
+        <a href="soundboard-without-virtual-cable/">How it works</a></p>
     </section>
 
     <section class="sec">
       <h2 class="rv">What's in <em>the app</em></h2>
       <div class="bento">
-        <div class="tile w rv"><div class="ico">🎤</div><h3>No virtual cable</h3>
-          <p>Sounds go straight into the mic you already use in Discord and games, with your voice or without it.</p>
+        <div class="tile w rv"><div class="ico">🎤</div><h3>Your voice, or just the sounds</h3>
+          <p>Sounds go into the mic you already use in Discord and games. Untick <b>Others hear it</b> and they hear only the sounds.</p>
           <div class="viz cable" aria-hidden="true"><span class="node">🔊 Your sounds</span><span class="flow"><i></i><i></i></span><span class="node hot">🎤 Your mic</span><span class="flow"><i></i><i></i></span><span class="node">💬 Discord · games</span></div></div>
         <div class="tile w rv"><div class="ico">🔎</div><h3>One-click sounds</h3>
           <p>Search YouTube, SoundCloud and Myinstants in the app and add a sound in one click. Or drag in files.</p>
@@ -240,11 +273,14 @@
           <p>Coming from Soundpad, Resanance, Soundux or EXP Soundboard? Your sounds and hotkeys come with you in one click.</p></div>
         <div class="tile rv"><div class="ico">🎛️</div><h3>Effects on any sound</h3>
           <p>Trim, speed, pitch, bass boost. One-click Deep fried and Nightcore. Live on the radio and shared programs too.</p></div>
-        <div class="tile w rv"><div class="ico">🤖</div><h3>Voice changer and TTS</h3>
-          <p>Change your voice live, or type and a computer voice says it, in 33 languages. Optional AI voices: 12 characters, or blend your own.</p>
+        <div class="tile rv"><div class="ico">🤖</div><h3>Voice changer and TTS</h3>
+          <p>Change your voice live, or type and a computer voice says it, in 30 languages. Optional AI voices: 12 characters, or blend your own.</p>
           <div class="viz wave" aria-hidden="true"><i style="animation-delay:-.1s"></i><i style="animation-delay:-.5s"></i><i style="animation-delay:-.3s"></i><i style="animation-delay:-.8s"></i><i style="animation-delay:-.2s"></i><i style="animation-delay:-.6s"></i><i style="animation-delay:-.9s"></i><i style="animation-delay:-.4s"></i><i style="animation-delay:-.7s"></i><i style="animation-delay:-.15s"></i><i style="animation-delay:-.55s"></i><i style="animation-delay:-.35s"></i><i style="animation-delay:-.85s"></i><i style="animation-delay:-.25s"></i><i style="animation-delay:-.65s"></i><i style="animation-delay:-.45s"></i><i style="animation-delay:-.75s"></i><i style="animation-delay:-.05s"></i></div></div>
-        <div class="tile w rv"><div class="ico">✅</div><h3>Checks Discord for you</h3>
-          <p>Spots the Discord settings that would cut your sounds out and shows how to fix them.</p>
+        <div class="tile rv"><div class="ico">🧹</div><h3>Clean mic</h3>
+          <p>Takes fans, keyboards and room noise out of your voice, before your sounds are mixed in, so they come through whole.</p>
+          <div class="viz checks" aria-hidden="true"><span style="--d:0s">Fans and hum: gone</span><span style="--d:.4s">Keyboard clicks: gone</span><span style="--d:.8s">Your sounds: untouched</span></div></div>
+        <div class="tile rv"><div class="ico">✅</div><h3>Checks Discord for you</h3>
+          <p>Spots the Discord settings that would cut your sounds out and shows how to fix them. Clean mic does the noise removal instead.</p>
           <div class="viz checks" aria-hidden="true"><span style="--d:0s">Input profile: Custom</span><span style="--d:.4s">Noise suppression: None</span><span style="--d:.8s">Echo cancellation: off</span></div></div>
         <div class="tile rv"><div class="ico">🎙️</div><h3>Record a sound</h3>
           <p>With your mic, or a bit of whatever is playing: a pad, a search result, the radio.</p></div>
@@ -264,10 +300,10 @@
     <section class="sec">
       <h2 class="rv">The <em>other tabs</em></h2>
       <div class="shots">
-        <figure class="rv"><img src="screenshots/voice.png?v=29e78344" alt="Onion Board: the Voice tab" loading="lazy"><figcaption><b>Voice</b>Voice changer and text-to-speech</figcaption></figure>
-        <figure class="rv"><img src="screenshots/triggers.png?v=3389b572" alt="Onion Board: the Triggers tab" loading="lazy"><figcaption><b>Triggers</b>A sound when something shows up in your game</figcaption></figure>
-        <figure class="rv"><img src="screenshots/apps.png?v=2229b7e5" alt="Onion Board: the Apps tab" loading="lazy"><figcaption><b>Apps</b>Send one program's sound to your friends</figcaption></figure>
-        <figure class="rv"><img src="screenshots/setup.png?v=a01ddaa5" alt="Onion Board: the Setup tab" loading="lazy"><figcaption><b>Setup</b>Setup shows at a glance whether they can hear you</figcaption></figure>
+        <figure class="rv"><img src="screenshots/voice.png?v=138601ea" alt="Onion Board: the Voice tab" loading="lazy"><figcaption><b>Voice</b>Voice changer and text-to-speech</figcaption></figure>
+        <figure class="rv"><img src="screenshots/triggers.png?v=96f4c464" alt="Onion Board: the Triggers tab" loading="lazy"><figcaption><b>Triggers</b>A sound when something shows up in your game</figcaption></figure>
+        <figure class="rv"><img src="screenshots/apps.png?v=b80d8587" alt="Onion Board: the Apps tab" loading="lazy"><figcaption><b>Apps</b>Send one program's sound to your friends</figcaption></figure>
+        <figure class="rv"><img src="screenshots/setup.png?v=5336ef62" alt="Onion Board: the Setup tab" loading="lazy"><figcaption><b>Setup</b>Setup shows at a glance whether they can hear you</figcaption></figure>
       </div>
     </section>
 
@@ -276,7 +312,7 @@
       <ol class="steps">
         <li class="rv"><h3>Download it</h3><a href="https://github.com/Onion-Alien/onion-board/releases/latest/download/OnionBoardSetup.exe" data-goatcounter-click="download-home-steps">Download <code>OnionBoardSetup.exe</code></a> and run it.</li>
         <li class="rv"><h3>Meet Bun</h3>Bun the bunny asks which mic and headphones you use and sets the rest up.</li>
-        <li class="rv"><h3>Into your mic</h3>Click <b>Put my sounds straight into my mic</b> (Windows asks once). Discord and games keep
+        <li class="rv"><h3>Into your mic</h3>Click <b>Install driver</b> (Windows asks once). Discord and games keep
           your normal mic, so there's nothing to pick there. Onion Board warns you if a Discord setting is in the way
           (<a href="#discord-settings" data-open>what to set</a>).</li>
       </ol>
@@ -288,9 +324,10 @@
         <details id="discord-settings"><summary>What do I set in Discord?</summary><div><p>Set <b>Input Profile</b> to
           <b>Custom</b>, <b>Noise Suppression</b> to <b>None</b> and turn <b>Echo Cancellation</b> off, so it
           doesn't filter your sounds out (not Studio: on your mic, Studio skips Onion Board). Onion Board
-          warns you if one of them is in the way.
-          Already use Voicemeeter, a mixer or OBS? Pick it under
-          <b>Send my sounds to</b> instead, or add it under <b>Also play on</b>.</p></div></details>
+          warns you if one of them is in the way. To still keep fans and keyboards out of your voice, switch on
+          <b>Clean mic</b> on the <b>Voice</b> tab: it cleans your voice before your sounds are added, so they
+          aren't touched. Already use Voicemeeter, a mixer or OBS? Add it under
+          <b>Also play on</b>.</p></div></details>
         <details><summary>Why does Windows warn me?</summary><div><p>The app isn't code-signed yet (a certificate costs money
           every year), so Windows doesn't know it. Click <b>More info → Run anyway</b> (or <b>⋯ → Keep</b>
           in Edge / Chrome). Every release is scanned on VirusTotal (the link is at the top).</p></div></details>
@@ -342,7 +379,9 @@
           <a class="ghost" href="https://github.com/Onion-Alien/onion-watch">Source code</a>
         </div>
         <div class="meta"><p class="small" id="watch-meta">Windows 10 / 11 · free, no account, no internet needed<br>
-          <a href="https://github.com/Onion-Alien/onion-watch/releases/latest">what's new</a></p></div>
+          <a href="https://github.com/Onion-Alien/onion-watch/releases/latest">what's new</a></p>
+          <p class="small">Code signing: free certificate from SignPath Foundation (applied for; until then, Windows may warn) ·
+            <a href="code-signing/">code signing policy</a></p></div>
       </div>
 
       <div class="stage">
@@ -478,7 +517,7 @@
       <h2 class="rv">Onion Watch <em>at work</em></h2>
       <p class="sub rv">Pick your game's window, cut out the thing to watch for, choose a sound.</p>
       <div class="showcase"><div class="frame">
-        <img src="screenshots/watch/main.png?v=dd02b221" width="900" height="820" alt="Onion Watch watching a game, one trigger open" loading="lazy">
+        <img src="screenshots/watch/main.png?v=ab1bf824" width="900" height="820" alt="Onion Watch watching a game, one trigger open" loading="lazy">
       </div></div>
     </section>
 
@@ -500,7 +539,7 @@
         <figure class="rv"><img src="screenshots/watch/window-picker.png?v=11bc8ea6" alt="Picking the windows to watch" loading="lazy"><figcaption><b>Windows</b>Pick the windows, or every copy of a game</figcaption></figure>
         <figure class="rv"><img src="screenshots/watch/cut-picture.png?v=3f96fee0" alt="Cutting a picture out of the game" loading="lazy"><figcaption><b>Cut picture</b>Cut out the thing to watch for</figcaption></figure>
         <figure class="rv"><img src="screenshots/watch/health-bar.png?v=396ea8e8" alt="Picking a health bar and its colour" loading="lazy"><figcaption><b>Health bar</b>Or point it at a health bar</figcaption></figure>
-        <figure class="rv"><img src="screenshots/watch/categories.png?v=99279afd" alt="Categories and profiles" loading="lazy"><figcaption><b>Categories</b>Hundreds of triggers in categories and profiles</figcaption></figure>
+        <figure class="rv"><img src="screenshots/watch/categories.png?v=41cbf3ba" alt="Categories and profiles" loading="lazy"><figcaption><b>Categories</b>Hundreds of triggers in categories and profiles</figcaption></figure>
       </div>
     </section>
 
@@ -534,7 +573,7 @@
           black (some anti-cheats do that), watch the screen the game is on instead.</p></div></details>
         <details><summary>What leaves my PC?</summary><div><p>What it sees on your screen never leaves your PC. The app sends only
           anonymous daily usage stats (its version, which features are used, crash counts and a random ID; never your
-          name, IP address or device info), and you can switch them off.</p></div></details>
+          name or device info), and you can switch them off.</p></div></details>
         <details><summary>Can I read the code?</summary><div><p>Yes, all of it. The full source is <a href="https://github.com/Onion-Alien/onion-watch">on GitHub</a>.</p></div></details>
       </div>
     </section>
@@ -568,20 +607,23 @@
       <a href="https://tally.so/r/rjxjyM">Send feedback</a>
       <a href="https://github.com/Onion-Alien/onion-board/issues">Report a problem</a>
       <a href="mailto:onionboard.contact@proton.me">Copyright and takedowns</a>
+      <a href="code-signing/">Code signing policy</a>
       <a href="https://github.com/Onion-Alien/onion-watch">Onion Watch source code</a>
     </nav>
     <div class="guides">
+      <a href="best-free-soundboards/">Best free soundboards for Windows</a>
       <a href="discord-soundboard/">Play sounds through your mic in Discord</a>
       <a href="free-soundpad-alternative/">Free Soundpad and Voicemod alternative</a>
       <a href="soundboard-without-virtual-cable/">Soundboard without a virtual cable</a>
       <a href="voicemod-alternative/">Free Voicemod alternative</a>
       <a href="resanance-alternative/">Resanance alternative</a>
       <a href="exp-soundboard-alternative/">EXP Soundboard alternative</a>
+      <a href="game-voice-chat-soundboard/">Soundboard for game voice chat</a>
       <a href="play-sounds-through-mic/">Play sounds through your mic</a>
       <a href="discord-text-to-speech-voice-chat/">Text-to-speech in voice chat</a>
       <a href="zoom-google-meet-soundboard/">Soundboard for Zoom and Meet</a>
     </div>
-    <p>Onion Board sends an anonymous daily count, which you can switch off. It never sends your IP address, your name, or anything about your PC beyond its Windows version. This site counts visits without cookies.</p>
+    <p>Onion Board sends an anonymous daily count, which you can switch off. It never sends your name or anything about your PC beyond its Windows version and language. This site counts visits without cookies.</p>
   </div>
 </footer>
 

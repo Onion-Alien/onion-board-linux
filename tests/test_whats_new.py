@@ -5,6 +5,7 @@ import json
 import pytest
 
 from soundboard import __version__
+from soundboard.core import updates
 from soundboard.sounds import library
 from soundboard.online import net
 from soundboard.sounds.library import Config
@@ -13,9 +14,12 @@ from test_mainwindow import window as main_window  # noqa: F401 - the real windo
 
 
 @pytest.fixture
-def window(main_window):  # noqa: F811
+def window(main_window, monkeypatch):  # noqa: F811
     main_window.cfg.setup_done = True
     main_window.show()
+    # What's new comes as a toast: these tests press its button at once
+    monkeypatch.setattr(main_window, "toast",
+                        lambda text, *a, action=None, **k: action and action[1]())
     return main_window
 
 
@@ -42,13 +46,13 @@ def test_an_upgraded_config_sees_it_once_and_its_button_opens_the_newest_page(wi
     opened = []
     monkeypatch.setattr(window.setctl, "open_settings", lambda page="privacy": opened.append(page))
     window.cfg.whats_new_seen = ""   # as loaded from an older version's config
-    shown.press = "hotkeys"
+    newest = whatsnew.unseen("")[0]   # (a next release's note waits)
+    shown.press = newest.page   # a note without a Settings page has only Close
     window.updctl.after_update()
-    newest = whatsnew.notes()[0]
     assert len(shown) == 1 and newest.headline in shown[0]
     assert all(title in shown[0] for __, title, __ in newest.items)
     assert not any("Privacy & security" in t for t in shown[0])   # years back: left out
-    assert opened == [newest.page]   # the newest note with a Settings page
+    assert opened == ([newest.page] if newest.page else [])
     assert window.cfg.whats_new_seen == __version__
     window.updctl.after_update()   # the next start: nothing new
     assert len(shown) == 1
@@ -66,6 +70,21 @@ def test_after_an_update_it_replaces_the_plain_updated_note(window, shown, monke
     assert boxes == [] and window.cfg.update_pending == ""
 
 
+def test_an_update_shows_a_toast_and_no_window_until_its_button(main_window, shown,  # noqa: F811
+                                                                monkeypatch):
+    main_window.cfg.setup_done = True
+    main_window.show()
+    toasts = []
+    monkeypatch.setattr(main_window, "toast", lambda text, *a, action=None, **k:
+                        toasts.append((text, action)))
+    main_window.cfg.whats_new_seen = ""
+    main_window.updctl.after_update()
+    assert shown == [] and len(toasts) == 1 and __version__ in toasts[0][0]
+    assert main_window.cfg.whats_new_seen == __version__   # once
+    toasts[0][1][1]()   # its What's new button
+    assert len(shown) == 1
+
+
 def test_old_configs_have_seen_nothing_and_first_starts_everything(app_dir):
     raw = Config().to_raw()
     del raw["whats_new_seen"]
@@ -81,11 +100,29 @@ def test_notes_for_a_version_after_this_one_wait(monkeypatch):
     assert future not in whatsnew.unseen("")
 
 
+def test_the_header_version_shows_this_versions_note_not_the_next_ones(window, shown,
+                                                                      monkeypatch):
+    """A next release's note that landed before its bump stays out of the header's
+    "What's new in <this version>" (it showed 2.7.4's note under 2.7.3)."""
+    future = whatsnew.Note("99.0.0", "Later", (("shield", "Not yet", "y"),))
+    real = whatsnew.recent
+    monkeypatch.setattr(whatsnew, "recent", lambda: (future,) + real())
+    this = whatsnew.current()
+    assert this.version == __version__
+    window.updctl.show_whats_new()
+    assert len(shown) == 1 and this.headline in shown[0]
+    assert "Later" not in shown[0] and "Not yet" not in shown[0]
+
+
 def test_this_version_has_its_notes():
     """The header's version and the window after an update show this release, not one
-    from months ago: every x.y release gets a note (patch releases may share it)."""
-    newest = whatsnew.notes()[0]
-    assert newest.version.split(".")[:2] == __version__.split(".")[:2]
+    from months ago: every release, patch releases too, gets its own note. A 2.7.3 that
+    reused 2.7.0's note showed Twitch and Stream Deck under "What's new in 2.7.3".
+    The next release's note may land before its bump (unseen() keeps it back till then)."""
+    assert any(n.version == __version__ for n in whatsnew.notes()), (
+        f"no What's new note for {__version__}: add one to ui/setup/whatsnew.py recent()")
+    assert not any(updates.newer(n.version) for n in whatsnew.notes()[1:]), (
+        "only the newest note may be for a version after this one")
     assert [n.version for n in whatsnew.notes()] == sorted(
         (n.version for n in whatsnew.notes()),
         key=lambda v: tuple(int(x) for x in v.split(".")), reverse=True)

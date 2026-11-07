@@ -32,8 +32,11 @@ from soundboard.ui.kit.hotkeypick import pretty_key
 from soundboard.ui.apps import clipeditor
 from soundboard.ui.window import responsive
 from soundboard.ui.sounds import sourcedialog
+from soundboard.ui.sounds.padbatch import fill_category_items
 from soundboard.ui.kit import icons
+from soundboard.ui.kit.plaintext import plain_tip
 from soundboard.ui.window.controller import Controller
+from soundboard.ui.kit.pad import Pad
 from soundboard.ui.kit.panel import icon_label, steady_number
 
 if TYPE_CHECKING:
@@ -82,6 +85,7 @@ class PadControl(Controller):
         if how not in library.PAD_SORTS or how == mw.cfg.pad_sort:
             return
         mw.cfg.pad_sort = how
+        Pad.drag_to_reorder = how == "custom"
         self._label_view()
         mw._save_now()
         mw._rebuild_pads()
@@ -180,8 +184,9 @@ class PadControl(Controller):
             return
         m.volume = round(min(2.0, max(0.0, m.volume + 0.05 * steps)), 2)
         mw.engine.set_gain(sid, mw.gain_for(m))
-        QToolTip.showText(QCursor.pos(), _("{name}: {pct}%", name=m.name,
-                                           pct=round(m.volume * 100)), mw.pads.get(sid))
+        QToolTip.showText(QCursor.pos(), plain_tip(_("{name}: {pct}%", name=m.name,
+                                                     pct=round(m.volume * 100))),
+                          mw.pads.get(sid))
         if not mw.playctl._count_save.isActive():
             mw.playctl._count_save.start()
 
@@ -221,24 +226,17 @@ class PadControl(Controller):
             a_hk = add(("keyboard",), _("Set hotkey"), _("A key or combo that plays it, even "
                                                           "in-game"))
         cats = menu.addMenu(icons.icon("tag"), _("Categories"))
-        cat_acts = {}
-        for c in mw.cfg.categories:
-            a = cats.addAction(icons.icon("tag", checked_color="accent"), c.replace("&", "&&"))
-            a.setCheckable(True)
-            a.setChecked(c in m.tags)
-            cat_acts[a] = c
-            for sub in mw.cfg.subcategories.get(c, []):   # indented under it
-                tag = library.sub_tag(c, sub)
-                a = cats.addAction(icons.icon("tag", checked_color="accent"),
-                                   "      " + sub.replace("&", "&&"))
-                a.setCheckable(True)
-                a.setChecked(tag in m.tags)
-                cat_acts[a] = tag
+        cat_acts, cat_menus = fill_category_items(cats, mw.cfg, lambda tag: tag in m.tags)
+        cat_subs = {}
+        for c, sm in cat_menus.items():   # a new one starts where the others are
+            sm.addSeparator()
+            cat_subs[sm.addAction(icons.icon("plus"), _("New subcategory"))] = c
         if cat_acts:
             cats.addSeparator()
         a_newcat = cats.addAction(icons.icon("plus"), _("New category"))
-        cat_subs = {cats.addAction(icons.icon("plus"), _("New subcategory in {cat}", cat=c)): c
-                    for c in mw.cfg.categories if c in m.tags}
+        cat_subs.update({cats.addAction(icons.icon("plus"),
+                                        _("New subcategory in {cat}", cat=c)): c
+                         for c in mw.cfg.categories if c in m.tags and c not in cat_menus})
         menu.addSeparator()
         a_dup = add(("copy",), _("Duplicate"), _("A second pad with the same sound, to give "
                                                  "its own effects or hotkey"))
@@ -253,9 +251,10 @@ class PadControl(Controller):
             a_src_info = add(("info",), _("Details"), _("Channel, upload date, length, views"),
                              sm)
             # the Store tab can take its link (only the link: whoever adds it downloads it)
-            from soundboard.online import store
+            from soundboard.online import net, store
             from soundboard.ui.store.storetab import StoreTab
-            if isinstance(mw.store, StoreTab) and store.link_ok(src["link"]):
+            if (isinstance(mw.store, StoreTab) and not net.offline()
+                    and store.link_ok(src["link"])):
                 a_src_share = add(("store",), _("Share to the store"),
                                   _("Share this link in the Community tab"), sm)
         a_show = add(("folder",), _("Open file location"))

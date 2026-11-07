@@ -7,7 +7,8 @@ import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QScrollArea, QWidget
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QLabel, QPushButton, QScrollArea,
+                               QWidget)
 
 from conftest import process_events
 from soundboard.online import net
@@ -81,7 +82,8 @@ def test_each_page_opens_by_name_and_holds_its_cards(window):  # noqa: F811
     where = {"privacy": ("What goes online", "Sounds and radio", "Voices",
                          "Updates and add-ons", "Setup downloads", "Network information"),
              "connection": ("Connection", "Network activity"),
-             "audio": ("Devices", "Your mic", "Who's listening", "Audio buffering"),
+             "audio": ("Speakers and headphones", "Send my mic", "Who's listening",
+                       "Audio buffering"),
              "hotkeys": ("Hotkey sounds",),
              "general": ("Window", "Running in the background", "Backup"),
              "help": ("Add-ons",),
@@ -95,6 +97,27 @@ def test_each_page_opens_by_name_and_holds_its_cards(window):  # noqa: F811
         d.close()
     d = SettingsDialog(window, "nonsense")
     assert d.tabs.currentIndex() == 0
+    d.close()
+
+
+def test_speakers_card_has_the_same_name_in_setup_and_settings(window):  # noqa: F811
+    """Both copies of the output card say what's in it, and Settings doesn't have two
+    cards called Your mic."""
+    setup = [lb.text() for lb in window.dev_card.findChildren(QLabel)]
+    d = SettingsDialog(window, "audio")
+    settings = [lb.text() for lb in d.tabs.currentWidget().widget().findChildren(QLabel)]
+    for shown in (setup, settings):
+        assert {"Speakers and headphones", "Play on"} <= set(shown)
+        assert not {"Devices", "Output (Speaker)"} & set(shown)
+    assert "Send my mic" in settings
+    assert settings.count("Your mic") <= 1
+    also = next(lb for lb in d.findChildren(QLabel) if lb.text() == "Also play on")
+    assert not also.wordWrap()   # (it went onto two lines in a narrow window)
+    for word in ("devices", "output"):   # its old name still finds it
+        d._apply_search(word)
+        assert "speakers and headphones" in d._words_of(d.dev_combos[0][0].parent())
+        assert not d.dev_combos[0][0].parent().property("search_hid")
+    d._apply_search("")
     d.close()
 
 
@@ -150,19 +173,17 @@ def test_closing_settings_before_the_updates_page_is_built_warns_nothing(window)
     assert not [w for w in caught if "disconnect" in str(w.message)]
 
 
-def test_audio_page_picks_input_and_output_through_the_window(window, monkeypatch):  # noqa: F811
-    window.routectl._fill_combo(window.cb_mic, ["Mic A", "Headset Mic"], "Mic A")
+def test_audio_page_picks_the_output_through_the_window(window, monkeypatch):  # noqa: F811
     window.routectl._fill_combo(window.cb_mon, ["Speakers", "Headset"], "Speakers")
     picked = []
     monkeypatch.setattr(window.routectl, "on_device",
                         lambda cb, attr: picked.append((attr, cb.currentData())))
     d = SettingsDialog(window, "audio")
-    mic, mon = d.dev_combos[0][0], d.dev_combos[1][0]
-    assert [mic.itemText(i) for i in range(mic.count())] == ["(none)", "Mic A", "Headset Mic"]
+    assert [src for _cb, src in d.dev_combos] == [window.cb_mon]   # (the mic: Your mic, above)
+    mon = d.dev_combos[0][0]
     assert mon.currentText() == "Speakers"
-    mic.activated.emit(2)
     mon.activated.emit(2)
-    assert picked == [("mic_device", "Headset Mic"), ("mon_device", "Headset")]
+    assert picked == [("mon_device", "Headset")]
     assert window.cb_mon.currentText() == "Headset"   # the Setup tab follows
     d.close()
 
@@ -171,20 +192,20 @@ def test_the_device_boxes_are_filled_again_only_when_the_devices_change(window):
     """Each pick (and each time Settings opened) emptied and filled every device box:
     each shrank for a frame and the row beside it slid across and back. The same
     devices leave a box as it is; a new one fills it again."""
-    window.routectl._fill_combo(window.cb_mic, ["Mic A", "Headset Mic"], "Mic A")
+    window.routectl._fill_combo(window.cb_mon, ["Out A", "Headset"], "Out A")
     d = SettingsDialog(window, "audio")
-    mic = d.dev_combos[0][0]
+    mon = d.dev_combos[0][0]
     emptied = []
-    mic.model().rowsRemoved.connect(lambda *_: emptied.append(1))
+    mon.model().rowsRemoved.connect(lambda *_: emptied.append(1))
     d.audio._sync_devices()
-    window.cb_mic.setCurrentIndex(2)
+    window.cb_mon.setCurrentIndex(2)
     d.audio._sync_devices()
-    assert not emptied and mic.currentText() == "Headset Mic"
-    window.routectl._fill_combo(window.cb_mic, ["Mic A", "Headset Mic", "USB Mic"], "USB Mic")
+    assert not emptied and mon.currentText() == "Headset"
+    window.routectl._fill_combo(window.cb_mon, ["Out A", "Headset", "USB Out"], "USB Out")
     d.audio._sync_devices()
-    items = [mic.itemText(i) for i in range(mic.count())]
-    assert emptied and items == ["(none)", "Mic A", "Headset Mic", "USB Mic"]
-    assert mic.currentText() == "USB Mic"
+    items = [mon.itemText(i) for i in range(mon.count())]
+    assert emptied and items == ["(none)", "Out A", "Headset", "USB Out"]
+    assert mon.currentText() == "USB Out"
     d.close()
 
 
@@ -501,7 +522,7 @@ def test_live_tabs_is_a_tab_of_the_look_box_tint_or_dot(window, qapp):  # noqa: 
 
 
 def test_look_tab_in_three_groups_with_switches_by_their_titles(window, qapp):  # noqa: F811
-    """The Look tab reads as three small groups (Colour, Size and speed, Background), each
+    """The Look tab reads as three small groups (Colour, Size, Background), each
     a soft box, not five headings in one long list; on/off and the size dropdown sit at
     the end of their setting's heading line."""
     d = SettingsDialog(window, "appearance")
@@ -512,15 +533,34 @@ def test_look_tab_in_three_groups_with_switches_by_their_titles(window, qapp):  
     def titles(box):
         return [t.text() for t in box.findChildren(QLabel, "section")]
     assert titles(boxes[0]) == ["Highlight colour", "Live tabs"]
-    assert titles(boxes[1]) == ["Interface size", "Lite mode"]
+    assert titles(boxes[1]) == ["Interface size"]
     assert titles(boxes[2]) == ["Playing sound background"]
-    assert [len(b.findChildren(QFrame, "lookrule")) for b in boxes] == [1, 1, 0]
+    assert [len(b.findChildren(QFrame, "lookrule")) for b in boxes] == [1, 0, 0]
     labels = [b.parentWidget().findChild(QLabel, "hint").text() for b in boxes]
-    assert labels == ["Colour", "Size and speed", "Background"]
-    for control, title in ((d.lite_check, "Lite mode"), (d.ui_scale_combo, "Interface size"),
+    assert labels == ["Colour", "Size", "Background"]
+    for control, title in ((d.ui_scale_combo, "Interface size"),
                            (d.playing_background_check, "Playing sound background")):
         head = control.parentWidget()   # the heading widget: icon, title, then the control
         assert head.findChild(QLabel, "section").text() == title
+    d.close()
+
+
+def test_lite_mode_is_on_general_under_window(window, qapp):  # noqa: F811
+    """Lite mode is an option of its own Speed card on General, right under Window
+    (it was at the end of Appearance's second tab, where people didn't find it)."""
+    d = SettingsDialog(window, "general")
+    card = d.lite_check.parentWidget()
+    while card.objectName() != "setcard":
+        card = card.parentWidget()
+    page = card.parentWidget().layout()
+    cards = [page.itemAt(i).widget() for i in range(page.count()) if page.itemAt(i).widget()]
+    titles = [c.findChild(QLabel, "section").text() for c in cards[:2]]
+    assert titles == ["Window", "Speed"] and cards[1] is card
+    assert d.lite_check.text() == "Lite mode" and not d.lite_check.isChecked()
+    d.lite_check.click()
+    assert window.cfg.lite_mode is True
+    d.lite_check.click()
+    assert window.cfg.lite_mode is False
     d.close()
 
 
@@ -680,7 +720,7 @@ def test_language_comes_first_on_appearance_and_opens_the_picker(window, monkeyp
     assert window.cfg.language == "de" and not restarts   # saved, no surprise restart
     assert btn.text().startswith("Deutsch")
     # what happens next, in the language picked
-    assert d.lang_note.text() == "Onion Board zeigt nach einem Neustart Deutsch an."
+    assert d.lang_note.text() == "Onion Board zeigt nach einem Neustart Deutsch."
     assert d.lang_restart.text() == "Jetzt neu starten" and d.lang_restart.isVisibleTo(d)
     d.lang_restart.click()
     assert restarts == [1]
@@ -753,6 +793,19 @@ def test_search_hides_cards_and_pages_without_the_word(window, qapp):  # noqa: F
         assert _rows_back(d)
         d._apply_search("no such words here")
         assert all(d.categories.item(i).isHidden() for i in range(d.categories.count()))
+    finally:
+        d.close()
+
+
+def test_search_for_cpu_finds_lite_mode(window, qapp):  # noqa: F811
+    """People looking for a CPU setting search "CPU": Lite mode is that one."""
+    d = SettingsDialog(window, "privacy", lazy=True)
+    try:
+        d._apply_search("cpu")
+        assert d._page_keys[d.tabs.currentIndex()] == "general"
+        page = d.tabs.currentWidget().widget()
+        assert any(not c.isHidden() and "lite mode" in d._words_of(c)
+                   for c in page.findChildren(QFrame, "setcard"))
     finally:
         d.close()
 
@@ -961,6 +1014,21 @@ def test_settings_title_close_after_the_back_arrow(window, qapp, width, directio
     assert not d.isVisible()
 
 
+def test_back_arrow_shows_no_ring_while_clicked(window, qapp):  # noqa: F811
+    """Holding the mouse on the arrow only darkens it; the ring is the Tab key's."""
+    d = _open_in_window(window, qapp, "audio", 1180, 720)
+    b = d.back_btn
+    QTest.mouseMove(b, b.rect().center())
+    QTest.mousePress(b, Qt.LeftButton, pos=b.rect().center())
+    qapp.processEvents()
+    img = b.grab().toImage()
+    k = img.devicePixelRatio()
+    edge = img.pixelColor(int(b.width() / 2 * k), 0)
+    inside = img.pixelColor(int(b.width() / 2 * k), int(3 * k))
+    b.setDown(False)
+    assert abs(edge.green() - inside.green()) <= 12   # (no bright line along the edge)
+
+
 def test_pages_start_where_a_tabs_do(window, qapp):  # noqa: F811
     """The first card on every page starts where a tab's page does (the body's 10 px
     plus 8), whatever the heading beside it does."""
@@ -1023,7 +1091,8 @@ def test_live_tabs_choices_side_by_side_like_connection(window, qapp):  # noqa: 
 def test_settings_cards_line_up(window, qapp):  # noqa: F811
     """An option's explanation sits under its box's text (General's one-click one
     sat at the card's edge); the overlay's Open overlay and Auto-hide choice are as wide
-    as their words, right after what they belong to; the ducking label keeps one line."""
+    as their words, right after what they belong to; the ducking label keeps one line
+    while there's room."""
     from PySide6.QtWidgets import QComboBox, QPushButton
     d = SettingsDialog(window, "general")
     hint = next(lb for lb in d.findChildren(QLabel)
@@ -1038,10 +1107,13 @@ def test_settings_cards_line_up(window, qapp):  # noqa: F811
     auto = d.ov_toggle_only[1]
     assert isinstance(auto, QComboBox) and auto.width() <= auto.sizeHint().width() + 2
     d.show_page("audio")
-    qapp.processEvents()
+    d.audio_tabs.open_tab("listening")
+    for _ in range(5):
+        qapp.processEvents()
     duck = next(lb for lb in d.findChildren(QLabel)
                 if lb.text() == "While I talk, lower my sounds:")
-    assert not duck.wordWrap()
+    assert duck.width() >= duck.fontMetrics().horizontalAdvance(duck.text())
+    assert duck.height() == duck.heightForWidth(duck.sizeHint().width())
     d.close()
 
 
@@ -1310,3 +1382,60 @@ def test_expert_audio_cards_wait_for_show_advanced(window, qapp):  # noqa: F811
         assert d._advanced and all(not c.isHidden() for c in cards) and more[0].isHidden()
     finally:
         d.done(0)
+
+
+def test_narrow_rail_icons_sit_in_the_middle_of_their_highlight(window, qapp):  # noqa: F811
+    """Narrow, a category is an icon with no name: the icon is drawn in the middle of
+    its row (the style put it at the left, twice the room on its right)."""
+    from PySide6.QtGui import QIcon, QImage, QPixmap
+
+    d = _open_in_window(window, qapp, "general", width=560)
+    try:
+        cats = d.categories
+        assert cats.width() == 48 and not cats.item(0).text()
+        red = QPixmap(20, 20)
+        red.fill(QColor("red"))
+        cats.item(0).setIcon(QIcon(red))
+        rect = cats.visualItemRect(cats.item(0))
+        img = cats.viewport().grab(rect).toImage().convertToFormat(QImage.Format.Format_RGB32)
+        xs = [x for x in range(img.width()) for y in range(img.height())
+              if img.pixelColor(x, y).red() > 200 and img.pixelColor(x, y).green() < 60]
+        assert xs
+        assert abs(min(xs) - (img.width() - 1 - max(xs))) <= 2
+    finally:
+        d.close()
+
+
+def test_the_category_list_looks_like_the_rails_tabs(window):  # noqa: F811
+    """Settings' list drew bigger, brighter icons and words than the main rail's tabs,
+    a sub-menu louder than the menu: same icon size and weight now, muted till picked."""
+    from PySide6.QtGui import QFontInfo
+    from PySide6.QtWidgets import QToolButton
+
+    from soundboard.ui.window.railsizes import ICON
+    d = window.setctl.open_settings("audio")
+    cats = d.categories
+    tab = next(b for b in window.findChildren(QToolButton) if b.objectName() == "railtab")
+    assert cats.iconSize().width() == tab.iconSize().width() == ICON
+    assert cats.font().weight() == tab.font().weight()
+    assert QFontInfo(cats.font()).pixelSize() == QFontInfo(tab.font()).pixelSize()
+
+
+def test_send_my_mic_box_follows_every_other_way_of_changing_it(window, qapp):  # noqa: F811
+    """Settings' box and the bottom strip's Others hear it are one setting: changing it
+    anywhere shows in both, so they can't disagree. It used to go one way only."""
+    window.chk_mic.setChecked(False)   # as saved by an older version: what the box starts on
+    window.setctl.open_settings("audio")
+    qapp.processEvents()
+    d = window.setctl._settings_dlg
+    send = next(b for b in d.findChildren(QCheckBox) if b.text() == "Send my mic to others")
+    assert not send.isChecked()
+    window.chk_mic.click()   # the bottom strip
+    assert send.isChecked() and window.cfg.mic_enabled
+    window.chk_mic.click()
+    assert not send.isChecked() and not window.cfg.mic_enabled
+    window.mini_mic.click()   # the mini player sets the strip's box with its signals blocked
+    assert send.isChecked() and window.chk_mic.isChecked() and window.cfg.mic_enabled
+    send.click()              # and from here, as before
+    assert not window.chk_mic.isChecked() and not window.mini_mic.isChecked()
+    assert not window.cfg.mic_enabled and not window.engine.mic_enabled
