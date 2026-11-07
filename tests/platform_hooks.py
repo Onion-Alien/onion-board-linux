@@ -225,6 +225,22 @@ WINDOWS_ONLY = {
         "OnionBoardSetup.exe under the old repo name",
     "tests/test_trim_updates_autostart.py::test_latest_takes_the_checksum_from_the_notes_without_a_digest":
         "OnionBoardSetup.exe (Linux: tests/test_linux_updates.py)",
+    "tests/test_addon_cpp_runtime.py::test_each_compiled_package_gets_the_runtime_once":
+        "Microsoft's C++ runtime for .pyd files; Linux add-ons don't use it",
+    "tests/test_addon_cpp_runtime.py::test_a_pip_step_gives_the_runtime_before_the_next_step":
+        "Microsoft's C++ runtime for .pyd files; Linux add-ons don't use it",
+    "tests/test_addon_cpp_runtime.py::test_starting_an_older_install_gives_it_the_runtime":
+        "Microsoft's C++ runtime for .pyd files; Linux add-ons don't use it",
+    "tests/test_addon_install_fails.py::test_a_64_bit_pc_python_with_pip_is_used":
+        "the Windows Python check (Linux: linux/modules.py's base_python)",
+    "tests/test_addon_install_fails.py::test_an_install_cut_off_by_the_app_closing_isnt_taken_for_installed":
+        r".venv\Scripts\python.exe (Linux: tests/test_linux_modules.py)",
+    "tests/test_addon_install_fails.py::test_a_failed_update_keeps_the_working_environment":
+        r".venv\Scripts\python.exe (Linux: tests/test_linux_modules.py)",
+    "tests/test_addon_install_fails.py::test_only_the_speech_model_failing_keeps_the_environment":
+        r".venv\Scripts\python.exe (Linux: tests/test_linux_modules.py)",
+    "tests/test_pyget.py::test_an_install_clears_what_a_cut_short_download_left":
+        "a Python download cut short: Linux never downloads one (linux/pyget.py)",
     "tests/test_speech.py::test_service_command_uses_the_modules_own_python":
         ".venv\\Scripts\\python.exe (Linux: tests/test_linux_modules.py)",
     "tests/test_aivoice.py::test_card_lists_the_voices_once_installed":

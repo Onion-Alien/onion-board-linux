@@ -4894,5 +4894,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "插好麥克風後，前往<b>設定 → 音訊</b>並按<b>安裝驅動程式</b>。沒有它，你的音效傳不到 Discord 或遊戲裡。",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "之後換了新麥克風或耳機？為它再做一次：驅動程式一次只能裝在一支麥克風上。",
   "Effects reset": "效果已重設",
-  "On top of your voice, until you pick another voice.": "疊加在你的聲音上，直到你選擇其他聲音。"
+  "On top of your voice, until you pick another voice.": "疊加在你的聲音上，直到你選擇其他聲音。",
+  "Install the ffmpeg package from your distribution, then press this again.": "請從你的發行版安裝 ffmpeg 套件，然後再按一次。"
 }

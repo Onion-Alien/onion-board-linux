@@ -4894,5 +4894,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "マイクをつないだら、<b>設定 → オーディオ</b> を開いて <b>ドライバーをインストール</b> を押してください。これがないと、サウンドは Discord やゲームに届きません。",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "あとで新しいマイクやヘッドセットを使う？そのマイクでももう一度やってください。ドライバーは一度に1つのマイクでしか動作しません。",
   "Effects reset": "エフェクトをリセットしました",
-  "On top of your voice, until you pick another voice.": "別のボイスを選ぶまで、声に重ねられます。"
+  "On top of your voice, until you pick another voice.": "別のボイスを選ぶまで、声に重ねられます。",
+  "Install the ffmpeg package from your distribution, then press this again.": "お使いのディストリビューションから ffmpeg パッケージをインストールして、もう一度押してください。"
 }

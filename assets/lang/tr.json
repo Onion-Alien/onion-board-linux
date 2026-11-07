@@ -4988,5 +4988,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "Mikrofonunuz takılıyken <b>Ayarlar → Ses</b>'e gidin ve <b>Sürücüyü kur</b>'a basın. O olmadan sesleriniz Discord'a ya da oyunlara ulaşmaz.",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Daha sonra yeni bir mikrofon ya da kulaklık mı? Onun için de tekrar yapın: sürücü aynı anda tek bir mikrofonda çalışır.",
   "Effects reset": "Efektler sıfırlandı",
-  "On top of your voice, until you pick another voice.": "Başka bir ses seçene kadar sesinin üzerinde."
+  "On top of your voice, until you pick another voice.": "Başka bir ses seçene kadar sesinin üzerinde.",
+  "Install the ffmpeg package from your distribution, then press this again.": "Dağıtımınızdan ffmpeg paketini kurun, sonra buna yeniden basın."
 }

@@ -4894,5 +4894,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "เมื่อเสียบไมค์แล้ว ไปที่ <b>การตั้งค่า → เสียง</b> แล้วกด <b>ติดตั้งไดรเวอร์</b> ถ้าไม่ทำ เสียงของคุณจะไม่ไปถึง Discord หรือเกม",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "มีไมค์หรือเฮดเซ็ตใหม่ทีหลังใช่ไหม ทำอีกครั้งสำหรับตัวนั้น: ไดรเวอร์ใช้ได้ครั้งละหนึ่งไมค์เท่านั้น",
   "Effects reset": "รีเซ็ตเอฟเฟกต์แล้ว",
-  "On top of your voice, until you pick another voice.": "ซ้อนบนเสียงของคุณ จนกว่าคุณจะเลือกเสียงอื่น"
+  "On top of your voice, until you pick another voice.": "ซ้อนบนเสียงของคุณ จนกว่าคุณจะเลือกเสียงอื่น",
+  "Install the ffmpeg package from your distribution, then press this again.": "ติดตั้งแพ็กเกจ ffmpeg จากดิสโทรของคุณ แล้วกดตรงนี้อีกครั้ง"
 }

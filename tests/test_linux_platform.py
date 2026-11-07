@@ -400,3 +400,75 @@ def test_the_bundled_quickjs_is_the_linux_build(tmp_path, monkeypatch):
     assert jsengine.bundled_qjs() is None
     (tmp_path / "qjs").write_bytes(b"\x7fELF")
     assert jsengine.bundled_qjs() == tmp_path / "qjs"
+
+
+# ------------------------------------------------------------------ after upstream's split
+def test_the_relay_of_a_restarted_copy_isnt_kept_as_the_users_own(monkeypatch):
+    from soundboard.online import net, netrelay
+    for k in (*net.ENV_KEYS, *(k.upper() for k in net.ENV_KEYS)):
+        monkeypatch.setenv(k, "")
+        monkeypatch.delenv(k)
+    monkeypatch.setenv(net.RELAY_MARK, "http://old-relay:1")
+    monkeypatch.setenv("http_proxy", "http://old-relay:1")
+    monkeypatch.setenv("HTTP_PROXY", "http://old-relay:1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://users-own:1")
+    monkeypatch.setattr(net, "_env_saved", None)
+    net._set_env()
+    assert netrelay._set_env is net._set_env is sys.modules["soundboard.linux.net"]._set_env
+    assert os.environ[net.RELAY_MARK] == net.relay_url("radio")
+    own = net.own_env()
+    assert "http_proxy" not in own and "HTTP_PROXY" not in own
+    assert own.get("HTTPS_PROXY") == "http://users-own:1" and net.RELAY_MARK not in own
+
+
+def test_the_parts_of_net_and_library_have_the_linux_functions():
+    from soundboard.linux import library as linux_library, net as linux_net
+    from soundboard.online import netrelay
+    from soundboard.sounds import files, library
+    assert netrelay.child_env is linux_net.child_env and netrelay._set_env is linux_net._set_env
+    assert files.recycle is library.recycle is linux_library.recycle
+
+
+def test_a_folder_goes_to_the_trash_as_the_uninstaller_asks(tmp_path, monkeypatch):
+    from soundboard.sounds import files
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    d = tmp_path / "sounds"
+    d.mkdir()
+    (d / "a.wav").write_bytes(b"x")
+    assert files.recycle(d, warn_if_permanent=True) and not d.exists()
+
+
+def test_tors_download_is_the_linux_bundle_of_upstreams_version():
+    """A new upstream Tor needs its Linux hash here (sha256sums-signed-build.txt of that
+    release): a stale one failed every download."""
+    from soundboard.linux import torget as linux_torget
+    from soundboard.online import torget
+    assert linux_torget.SHA256_FOR == torget.VERSION
+    for url in (torget.URL, torget.ARCHIVE_URL):
+        assert url.endswith(f"/{torget.VERSION}/tor-expert-bundle-linux-x86_64-"
+                            f"{torget.VERSION}.tar.gz")
+    assert not any(".exe" in k for k in torget.KEEP)
+
+
+def test_getting_ffmpeg_never_downloads_the_windows_build(monkeypatch):
+    from soundboard.online import ffmpegget, net
+    monkeypatch.setattr(ffmpegget, "check", lambda: ffmpegget.Health(ffmpegget.MISSING))
+    monkeypatch.setattr(ffmpegget, "why_not", lambda: "")
+    monkeypatch.setattr(ffmpegget, "winget", lambda: None)
+    monkeypatch.setattr(net, "urlopen", lambda *a, **k: pytest.fail("went online"))
+    with pytest.raises(ffmpegget.GetError, match="your distribution") as e:
+        ffmpegget.fix()
+    assert not ffmpegget.worth_retrying(e.value)   # no quiet tries again
+
+
+def test_a_voice_for_a_language_among_some(monkeypatch):
+    from soundboard.linux.tts import EspeakTTS
+    t = EspeakTTS()
+    t.voices = ["eSpeak A", "eSpeak B", "eSpeak C", "piper:de"]
+    t.voice_langs = {"eSpeak A": "en-US", "eSpeak B": "de", "eSpeak C": "pt-BR",
+                     "piper:de": "de-DE"}
+    assert t.voice_for("de") == "eSpeak B"
+    assert t.voice_for("pt-BR") == "eSpeak C" and t.voice_for("pt") == "eSpeak C"
+    assert t.voice_for("de", "piper:de") == "piper:de"
+    assert t.voice_for("de", "piper:de", among=["eSpeak A", "eSpeak B"]) == "eSpeak B"
+    assert t.voice_for("de", among=["eSpeak A"]) == ""

@@ -5082,5 +5082,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "Gdy mikrofon będzie podłączony, przejdź do <b>Ustawienia → Audio</b> i naciśnij <b>Zainstaluj sterownik</b>. Bez tego twoje dźwięki nie dotrą do Discorda ani gier.",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Nowy mikrofon albo słuchawki później? Zrób to jeszcze raz dla nich: sterownik działa naraz tylko na jednym mikrofonie.",
   "Effects reset": "Efekty zresetowane",
-  "On top of your voice, until you pick another voice.": "Na twoim głosie, dopóki nie wybierzesz innego głosu."
+  "On top of your voice, until you pick another voice.": "Na twoim głosie, dopóki nie wybierzesz innego głosu.",
+  "Install the ffmpeg package from your distribution, then press this again.": "Zainstaluj pakiet ffmpeg ze swojej dystrybucji, a potem naciśnij to jeszcze raz."
 }

@@ -4988,5 +4988,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "Όταν συνδέσεις το μικρόφωνό σου, πήγαινε στις <b>Ρυθμίσεις → Ήχος</b> και πάτα <b>Εγκατάσταση οδηγού</b>. Χωρίς αυτό, οι ήχοι σου δεν θα φτάνουν στο Discord ή στα παιχνίδια.",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Νέο μικρόφωνο ή headset αργότερα; Κάν' το ξανά γι' αυτό: ο οδηγός λειτουργεί σε ένα μικρόφωνο κάθε φορά.",
   "Effects reset": "Έγινε επαναφορά των εφέ",
-  "On top of your voice, until you pick another voice.": "Πάνω από τη φωνή σου, μέχρι να διαλέξεις άλλη φωνή."
+  "On top of your voice, until you pick another voice.": "Πάνω από τη φωνή σου, μέχρι να διαλέξεις άλλη φωνή.",
+  "Install the ffmpeg package from your distribution, then press this again.": "Εγκατάστησε το πακέτο ffmpeg από τη διανομή σου και πάτησε ξανά εδώ."
 }

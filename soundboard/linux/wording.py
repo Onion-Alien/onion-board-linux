@@ -136,6 +136,20 @@ PHRASES: list[tuple[str, str]] = [
     # add-ons (linux/modules.py, linux/pyget.py): the distribution's python3, the
     # install.sh fallback
     ("install.bat", "install.sh"),
+    # FFmpeg comes from the distribution (linux/ffmpegget.py)
+    ("Through Windows' winget, or else FFmpeg's own download (about 100 MB). "
+     "You can switch this off in Settings → Privacy & security.",
+     "Looking for FFmpeg on this computer."),
+    ("M4A, AAC and video files need FFmpeg. It's a free download of about 100 MB.",
+     "M4A, AAC and video files need FFmpeg. Install the ffmpeg package from your "
+     "distribution."),
+    ("Download FFmpeg (about 110 MB) so M4A, AAC and video files play and videos can be saved",
+     "Check for FFmpeg, which M4A, AAC and video files need, and saving videos"),
+    ("It came from winget or another program: that updates it, not the app.",
+     "It came from your distribution or another program: that updates it, not the app."),
+    ("Low data mode is on, so it wasn't downloaded by itself (about 110 MB).",
+     "Install the ffmpeg package from your distribution."),
+    ("Windows won't start it", "it won't start"),
     # hotkeys (settings.pretty_key): the Windows key is Super on Linux
     ("Windows+", "Super+"),
     ("Shift or Windows if you like", "Shift or Super if you like"),

@@ -4894,5 +4894,6 @@
   "When your mic is plugged in, go to <b>Settings → Audio</b> and press <b>Install driver</b>. Without it, your sounds won't go through to Discord or games.": "Apabila mikrofon anda dipasang, pergi ke <b>Tetapan → Audio</b> dan tekan <b>Pasang pemacu</b>. Tanpanya, bunyi anda tidak akan sampai ke Discord atau permainan.",
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Mikrofon atau set kepala baharu nanti? Buat sekali lagi untuknya: pemacu berfungsi pada satu mikrofon pada satu masa.",
   "Effects reset": "Kesan ditetapkan semula",
-  "On top of your voice, until you pick another voice.": "Di atas suara anda, sehingga anda memilih suara lain."
+  "On top of your voice, until you pick another voice.": "Di atas suara anda, sehingga anda memilih suara lain.",
+  "Install the ffmpeg package from your distribution, then press this again.": "Pasang pakej ffmpeg daripada distribusi anda, kemudian tekan ini sekali lagi."
 }

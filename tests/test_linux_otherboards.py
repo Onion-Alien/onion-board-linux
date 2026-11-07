@@ -148,3 +148,39 @@ def test_exp_board_from_javas_preferences_file(home):
     assert expboard.default_board() == board
     board.unlink()
     assert expboard.default_board() is None
+
+
+# ------------------------------------------------------------------ never looks at a server
+@pytest.mark.parametrize("file", [
+    "/net/attacker.example/s/a.mp3", "/smb/attacker.example/s/a.mp3",
+    "/usr/../net/attacker.example/s/a.mp3", r"Z:\net\attacker.example\s\a.mp3",
+    r"\\attacker.example\s\a.mp3", r"\\?\UNC\attacker.example\s\a.mp3",
+    "//attacker.example/s/a.mp3"])
+def test_a_board_naming_a_server_never_makes_this_computer_connect(tmp_path, monkeypatch, file):
+    """/net/<host> and /smb/<host> are autofs's: a look there connects to that host."""
+    from soundboard import otherboards
+    from soundboard.otherboards import expboard
+    looked = []
+    real = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: looked.append(str(self)) or real(self))
+    board = tmp_path / "board.json"
+    board.write_text(json.dumps({"soundboardEntries": [
+        {"file": file, "activationKeysNumbers": []}]}))
+    (row,) = expboard.read(board)
+    assert not row.exists and not any("attacker" in x for x in looked)
+    assert otherboards.importable([row])[0] == []
+
+
+def test_a_file_on_this_computer_is_still_found_in_every_spelling(tmp_path):
+    from soundboard import otherboards
+    from soundboard.otherboards import expboard
+    f = tmp_path / "net" / "mine.wav"   # (a folder called net elsewhere is fine)
+    f.parent.mkdir()
+    f.write_bytes(b"x")
+    assert otherboards.on_this_pc(f) and otherboards.usable(f)
+    board = tmp_path / "board.json"
+    board.write_text(json.dumps({"soundboardEntries": [
+        {"file": str(f), "activationKeysNumbers": []},
+        {"file": "Z:" + str(f).replace("/", "\\"), "activationKeysNumbers": []}]}))
+    rows = expboard.read(board)
+    assert [e.exists for e in rows] == [True, True] and rows[1].path == str(f)
