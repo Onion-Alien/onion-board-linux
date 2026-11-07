@@ -176,6 +176,8 @@ NOT_ON_LINUX = {
         "the mic helper's switch, hidden on Linux (linux/ui.py)",
     ("soundboard/ui/window/setupbuild.py", "Uninstalls VB-Cable"): "VB-Cable's removal",
     ("soundboard/win/systools.py", "C:\\Windows"): "a path, Windows' own tools",
+    ("soundboard/ui/window/ffmpegcontrol.py", "Through Windows' winget"):
+        "FFmpeg's download: never on Linux (linux/ui.py patch_ffmpeg)",
     # Windows-only parts
     ("soundboard/core/cleanup.py", ""): "OnionBoardCleanup.exe, a Windows tool",
     ("soundboard/mic/michelper.py", ""): "the mic effect's admin helper",

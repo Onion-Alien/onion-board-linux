@@ -4989,5 +4989,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Нов микрофон или слушалки по-късно? Направи го пак за тях: драйверът работи само на един микрофон наведнъж.",
   "Effects reset": "Ефектите са нулирани",
   "On top of your voice, until you pick another voice.": "Върху гласа ти, докато не избереш друг глас.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Инсталирайте пакета ffmpeg от вашата дистрибуция и натиснете тук отново."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Инсталирайте ffmpeg от приложението за софтуер или пакетния мениджър на вашата дистрибуция и натиснете Провери пак.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Инсталиран е, но не тръгва ({error}), затова M4A, AAC и видео файлове не свирят. Инсталирайте ffmpeg наново от приложението за софтуер или пакетния мениджър на вашата дистрибуция и натиснете Провери пак.",
+  "M4A, AAC and video files need FFmpeg.": "За файловете M4A, AAC и видео трябва FFmpeg.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A, AAC и видео файлове свирят и видеа могат да се запазват. Вашата дистрибуция поддържа FFmpeg обновен."
 }

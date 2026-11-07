@@ -274,6 +274,60 @@ def patch_main_window(cls):
     patch_speech_panel(SpeechPanel)
     from soundboard.ui.sounds.overlay import OverlayWindow
     patch_overlay(OverlayWindow)
+    from soundboard.ui.window.ffmpegcontrol import FfmpegControl
+    patch_ffmpeg(FfmpegControl)
+
+
+def patch_ffmpeg(cls):
+    """FFmpeg comes from the distribution (linux/ffmpegget.py): nothing to get, whatever
+    the network or the download switch say. The bar says what to install, and its button
+    looks again. No try by itself at each start (a "Getting FFmpeg" flash, then a toast)."""
+    from soundboard.i18n import _
+    from soundboard.linux import ffmpegget as lffmpeg
+    from soundboard.online import ffmpegget
+    from soundboard.ui.kit import busy, worker
+    orig_show_bar = cls.show_bar
+    orig_on_answer = cls.on_answer
+
+    def fix_clicked(self, btn, force: bool = False):
+        if self.checking or busy.is_busy(btn):
+            return
+        self.checking = True
+        self._asked = busy.hold(btn, _("Checking…"))
+        worker.run(lambda: (ffmpegget.check(), None), self.mw.bridge.ffmpeg, "ffmpeg-check",
+                   error=(None, None), owner=self.mw)
+
+    def on_answer(self, h, err):
+        orig_on_answer(self, h, err)
+        release = getattr(self, "_asked", None)
+        if release is None:
+            return
+        self._asked = None
+        release(None)
+        if h is not None and h.state == ffmpegget.OK:
+            self.not_now = False
+            self.mw.toast(html.escape(_("FFmpeg works now (version {version}).",
+                                        version=h.version) if h.version
+                                      else _("FFmpeg works now.")), "ok")
+        else:
+            self.mw.toast(html.escape(lffmpeg.install_words()), "warn", 8000)
+
+    def show_bar(self):
+        orig_show_bar(self)
+        h = self.health
+        if not self.bar.isHidden() and h is not None:
+            self.bar.set_text(_("FFmpeg is missing, so M4A, AAC and video files won't play and "
+                                "videos can't be saved.") if h.state == ffmpegget.MISSING else
+                              _("FFmpeg won't start ({error}), so M4A, AAC and video files "
+                                "won't play and videos can't be saved.",
+                                error=h.why or _("no reason given")),
+                              lffmpeg.install_words())
+            self.fix_btn.setText(_("Check again"))
+
+    cls.may_get = lambda self: False
+    cls.fix_clicked = fix_clicked
+    cls.on_answer = on_answer
+    cls.show_bar = show_bar
 
 
 def patch_overlay(cls):
@@ -448,11 +502,45 @@ def patch_settings(cls):
 
     def _switches_card(self, *a, **k):
         card = orig_switches(self, *a, **k)
-        if (box := self.dlg.net_boxes.get("setup_downloads")) is not None:
-            _hide_option(box)
+        for key in ("setup_downloads", "ffmpeg_download"):   # (both from the system or made here)
+            if (box := self.dlg.net_boxes.get(key)) is not None:
+                _hide_option(box)
         return card
 
     PrivacyPage._switches_card = _switches_card
+    orig_ffmpeg_sync = PrivacyPage._ffmpeg_sync
+
+    def _ffmpeg_sync(self):
+        """Updates' FFmpeg row: it comes from the distribution, so what to install, and
+        a button that looks again; upstream's offers a download."""
+        orig_ffmpeg_sync(self)
+        button = getattr(self.dlg, "btn_ffmpeg", None)
+        if button is None:
+            return
+        from soundboard.i18n import _
+        from soundboard.linux import ffmpegget as lffmpeg
+        from soundboard.online import ffmpegget
+        from soundboard.ui.kit import busy, icons
+        h = ffmpegget.last()
+        if h is None:
+            note = ""   # (being checked: the answer comes back here)
+        elif h.state == ffmpegget.OK:
+            note = _("M4A, AAC and video files play, and videos can be saved. Your distribution "
+                     "keeps FFmpeg up to date.")
+        elif h.state == ffmpegget.MISSING:
+            note = " ".join((_("M4A, AAC and video files need FFmpeg."), lffmpeg.install_words()))
+        else:
+            note = _("It's installed but won't start ({error}), so M4A, AAC and video files "
+                     "won't play. Install ffmpeg again from your distribution's software app "
+                     "or package manager, then press Check again.",
+                     error=h.why or _("no reason given"))
+        self.dlg.ff_note.setText(note)
+        if not busy.is_busy(button):
+            button.setText(_("Check again"))
+            button.setToolTip("")
+            icons.set_icon(button, "reload")
+
+    PrivacyPage._ffmpeg_sync = _ffmpeg_sync
     cls = AddonsPage
     orig_addons = cls._addons_card
 

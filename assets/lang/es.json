@@ -4989,5 +4989,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "¿Micro o cascos nuevos más adelante? Hazlo otra vez para ese: el driver funciona en un micro a la vez.",
   "Effects reset": "Efectos restablecidos",
   "On top of your voice, until you pick another voice.": "Sobre tu voz, hasta que elijas otra voz.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Instala el paquete ffmpeg de tu distribución y vuelve a pulsar aquí."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Instala ffmpeg desde la aplicación de software o el gestor de paquetes de tu distribución y pulsa Comprobar otra vez.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Está instalado pero no arranca ({error}), así que los archivos M4A, AAC y de vídeo no suenan. Vuelve a instalar ffmpeg desde la aplicación de software o el gestor de paquetes de tu distribución y pulsa Comprobar otra vez.",
+  "M4A, AAC and video files need FFmpeg.": "Los archivos M4A, AAC y de vídeo necesitan FFmpeg.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "Los archivos M4A, AAC y de vídeo suenan y se pueden guardar vídeos. Tu distribución mantiene FFmpeg actualizado."
 }

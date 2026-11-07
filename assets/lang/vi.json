@@ -4895,5 +4895,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Sau này có mic hoặc tai nghe mới? Làm lại cho cái đó: mỗi lúc driver chỉ chạy trên một mic.",
   "Effects reset": "Đã đặt lại hiệu ứng",
   "On top of your voice, until you pick another voice.": "Phủ lên giọng của bạn, cho đến khi bạn chọn giọng khác.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Hãy cài gói ffmpeg từ bản phân phối của bạn, rồi nhấn lại vào đây."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Hãy cài ffmpeg từ ứng dụng phần mềm hoặc trình quản lý gói của bản phân phối, rồi nhấn Kiểm tra lại.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Đã cài nhưng không chạy ({error}), nên tệp M4A, AAC và video không phát được. Hãy cài lại ffmpeg từ ứng dụng phần mềm hoặc trình quản lý gói của bản phân phối, rồi nhấn Kiểm tra lại.",
+  "M4A, AAC and video files need FFmpeg.": "Tệp M4A, AAC và video cần FFmpeg.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "Tệp M4A, AAC và video phát được và lưu được video. Bản phân phối của bạn giữ FFmpeg luôn mới."
 }

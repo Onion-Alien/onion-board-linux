@@ -4895,5 +4895,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "มีไมค์หรือเฮดเซ็ตใหม่ทีหลังใช่ไหม ทำอีกครั้งสำหรับตัวนั้น: ไดรเวอร์ใช้ได้ครั้งละหนึ่งไมค์เท่านั้น",
   "Effects reset": "รีเซ็ตเอฟเฟกต์แล้ว",
   "On top of your voice, until you pick another voice.": "ซ้อนบนเสียงของคุณ จนกว่าคุณจะเลือกเสียงอื่น",
-  "Install the ffmpeg package from your distribution, then press this again.": "ติดตั้งแพ็กเกจ ffmpeg จากดิสโทรของคุณ แล้วกดตรงนี้อีกครั้ง"
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "ติดตั้ง ffmpeg จากแอปซอฟต์แวร์หรือตัวจัดการแพ็กเกจของดิสโทรของคุณ แล้วกด ตรวจสอบอีกครั้ง",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "ติดตั้งไว้แล้วแต่เปิดไม่ขึ้น ({error}) ไฟล์ M4A, AAC และวิดีโอจึงเล่นไม่ได้ ติดตั้ง ffmpeg ใหม่จากแอปซอฟต์แวร์หรือตัวจัดการแพ็กเกจของดิสโทรของคุณ แล้วกด ตรวจสอบอีกครั้ง",
+  "M4A, AAC and video files need FFmpeg.": "ไฟล์ M4A, AAC และวิดีโอต้องใช้ FFmpeg",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "ไฟล์ M4A, AAC และวิดีโอเล่นได้ และบันทึกวิดีโอได้ ดิสโทรของคุณจะอัปเดต FFmpeg ให้"
 }

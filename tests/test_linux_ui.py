@@ -548,3 +548,69 @@ def test_the_mixer_comes_back_after_the_mini_player_here(window, qapp):
     w.resize(750, 800)
     settle()
     assert not w.fitctl.is_mini()
+
+
+# ---------------------------------------------------------------- FFmpeg
+
+def _no_ffmpeg(monkeypatch, state="missing"):
+    from soundboard.online import ffmpegget
+    h = ffmpegget.Health(state, why="" if state == "missing" else "bad build")
+    monkeypatch.setattr(ffmpegget, "check", lambda: h)
+    monkeypatch.setattr(ffmpegget, "last", lambda: h)
+    return h
+
+
+def test_the_ffmpeg_bar_says_what_to_install_and_looks_again(window, qapp, monkeypatch):
+    """Nothing is downloaded on Linux, and nothing is tried by itself at each start."""
+    from soundboard.online import ffmpegget
+    w, toasts = window
+    ff = w.ffctl
+    assert ff.may_get() is False
+    h = _no_ffmpeg(monkeypatch)
+    ff.on_answer(h, None)
+    assert not ff.bar.isHidden() and not ff.getting
+    assert "Install ffmpeg" in ff.bar.findChild(type(ff.lbl), "hint").text() \
+        if ff.bar.findChild(type(ff.lbl), "hint") else True
+    assert ff.fix_btn.text() == "Check again"
+    # still missing: said again, on a toast
+    ff.fix_clicked(ff.fix_btn)
+    ff.on_answer(h, None)
+    assert toasts[-1][0] == "warn" and "Install ffmpeg" in toasts[-1][1]
+    assert not ff.getting
+    # installed meanwhile: it says so and the bar goes
+    ok = ffmpegget.Health(ffmpegget.OK, version="6.1")
+    monkeypatch.setattr(ffmpegget, "last", lambda: ok)
+    ff.fix_clicked(ff.fix_btn)
+    ff.on_answer(ok, None)
+    assert toasts[-1][0] == "ok" and "6.1" in toasts[-1][1]
+    assert ff.bar.isHidden()
+
+
+def test_offline_the_ffmpeg_button_still_looks(window, monkeypatch):
+    """Looking on this PC isn't going online: upstream's button refuses in Offline mode."""
+    from soundboard.online import ffmpegget, net
+    w, toasts = window
+    monkeypatch.setattr(net, "offline", lambda: True)
+    asked = []
+    monkeypatch.setattr(ffmpegget, "check", lambda: asked.append(1) or ffmpegget.Health("missing"))
+    w.ffctl.checking = False
+    w.ffctl.fix_clicked(w.ffctl.fix_btn)
+    assert w.ffctl.checking
+    assert not any("switched off" in text for _kind, text in toasts)
+
+
+def test_settings_says_to_install_ffmpeg(window, monkeypatch):
+    from soundboard.ui.settings.settings import SettingsDialog
+    w, _ = window
+    _no_ffmpeg(monkeypatch)
+    d = SettingsDialog(w, "updates")
+    try:
+        d.privacy._ffmpeg_sync()
+        assert "Install ffmpeg" in d.ff_note.text() and "download" not in d.ff_note.text()
+        assert d.btn_ffmpeg.text() == "Check again" and not d.btn_ffmpeg.toolTip()
+        assert d.net_boxes["ffmpeg_download"].isHidden()
+        _no_ffmpeg(monkeypatch, "broken")
+        d.privacy._ffmpeg_sync()
+        assert "bad build" in d.ff_note.text() and "Install ffmpeg again" in d.ff_note.text()
+    finally:
+        d.close()

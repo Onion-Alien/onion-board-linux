@@ -4989,5 +4989,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Később új mikrofon vagy headset? Csináld meg újra arra is: a hangillesztő egyszerre csak egy mikrofonon működik.",
   "Effects reset": "Effektek alaphelyzetben",
   "On top of your voice, until you pick another voice.": "A hangod fölött, amíg másik hangot nem választasz.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Telepítsd az ffmpeg csomagot a disztribúciódból, majd nyomd meg ezt újra."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Telepítsd az ffmpeg-et a disztribúciód szoftveralkalmazásából vagy csomagkezelőjéből, majd nyomd meg az Újra ellenőrzés gombot.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Telepítve van, de nem indul el ({error}), ezért az M4A-, AAC- és videofájlok nem szólnak. Telepítsd újra az ffmpeg-et a disztribúciód szoftveralkalmazásából vagy csomagkezelőjéből, majd nyomd meg az Újra ellenőrzés gombot.",
+  "M4A, AAC and video files need FFmpeg.": "Az M4A-, AAC- és videófájlokhoz FFmpeg kell.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "Az M4A-, AAC- és videofájlok szólnak, és videót is lehet menteni. Az FFmpeg-et a disztribúciód tartja naprakészen."
 }

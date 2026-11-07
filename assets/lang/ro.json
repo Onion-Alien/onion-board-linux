@@ -5083,5 +5083,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Microfon sau căști noi mai târziu? Fă-o din nou pentru acela: driverul merge pe un singur microfon odată.",
   "Effects reset": "Efectele au fost resetate",
   "On top of your voice, until you pick another voice.": "Peste vocea ta, până alegi altă voce.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Instalează pachetul ffmpeg din distribuția ta, apoi apasă din nou aici."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Instalează ffmpeg din aplicația de software sau managerul de pachete al distribuției tale, apoi apasă Verifică din nou.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "E instalat, dar nu pornește ({error}), așa că fișierele M4A, AAC și video nu merg. Instalează din nou ffmpeg din aplicația de software sau managerul de pachete al distribuției tale, apoi apasă Verifică din nou.",
+  "M4A, AAC and video files need FFmpeg.": "Fișierele M4A, AAC și video au nevoie de FFmpeg.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "Fișierele M4A, AAC și video merg și videoclipurile pot fi salvate. Distribuția ta ține FFmpeg la zi."
 }

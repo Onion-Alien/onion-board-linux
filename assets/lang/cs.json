@@ -5083,5 +5083,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Později nový mikrofon nebo headset? Udělej to znovu i pro něj: ovladač funguje vždy jen na jednom mikrofonu.",
   "Effects reset": "Efekty resetovány",
   "On top of your voice, until you pick another voice.": "Přes tvůj hlas, dokud nevybereš jiný hlas.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Nainstalujte balíček ffmpeg ze své distribuce a pak to stiskněte znovu."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Nainstalujte ffmpeg z aplikace pro software nebo správce balíčků své distribuce a stiskněte Zkontrolovat znovu.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Je nainstalovaný, ale nespustí se ({error}), takže soubory M4A, AAC a videa nehrají. Nainstalujte ffmpeg znovu z aplikace pro software nebo správce balíčků své distribuce a stiskněte Zkontrolovat znovu.",
+  "M4A, AAC and video files need FFmpeg.": "Soubory M4A, AAC a videa potřebují FFmpeg.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "Soubory M4A, AAC a videa hrají a videa jde ukládat. FFmpeg aktualizuje vaše distribuce."
 }

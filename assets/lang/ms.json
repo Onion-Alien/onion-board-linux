@@ -4895,5 +4895,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Mikrofon atau set kepala baharu nanti? Buat sekali lagi untuknya: pemacu berfungsi pada satu mikrofon pada satu masa.",
   "Effects reset": "Kesan ditetapkan semula",
   "On top of your voice, until you pick another voice.": "Di atas suara anda, sehingga anda memilih suara lain.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Pasang pakej ffmpeg daripada distribusi anda, kemudian tekan ini sekali lagi."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Pasang ffmpeg daripada aplikasi perisian atau pengurus pakej distribusi anda, kemudian tekan Semak lagi.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Ia dipasang tetapi tidak mahu bermula ({error}), jadi fail M4A, AAC dan video tidak dapat dimainkan. Pasang semula ffmpeg daripada aplikasi perisian atau pengurus pakej distribusi anda, kemudian tekan Semak lagi.",
+  "M4A, AAC and video files need FFmpeg.": "Fail M4A, AAC dan video memerlukan FFmpeg.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "Fail M4A, AAC dan video dapat dimainkan dan video dapat disimpan. Distribusi anda mengemas kini FFmpeg."
 }

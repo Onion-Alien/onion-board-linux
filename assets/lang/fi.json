@@ -4989,5 +4989,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "Uusi mikrofoni tai kuulokkeet myöhemmin? Tee se uudelleen sille: ohjain toimii yhdessä mikrofonissa kerrallaan.",
   "Effects reset": "Efektit nollattu",
   "On top of your voice, until you pick another voice.": "Äänesi päällä, kunnes valitset toisen äänen.",
-  "Install the ffmpeg package from your distribution, then press this again.": "Asenna ffmpeg-paketti jakelustasi ja paina tätä sitten uudelleen."
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "Asenna ffmpeg jakelusi ohjelmistosovelluksesta tai paketinhallinnasta ja paina Tarkista uudelleen.",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "Se on asennettu, mutta ei käynnisty ({error}), joten M4A-, AAC- ja videotiedostot eivät soi. Asenna ffmpeg uudelleen jakelusi ohjelmistosovelluksesta tai paketinhallinnasta ja paina Tarkista uudelleen.",
+  "M4A, AAC and video files need FFmpeg.": "M4A-, AAC- ja videotiedostot tarvitsevat FFmpegin.",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A-, AAC- ja videotiedostot soivat ja videoita voi tallentaa. Jakelusi pitää FFmpegin ajan tasalla."
 }

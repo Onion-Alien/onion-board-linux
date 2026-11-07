@@ -4895,5 +4895,8 @@
   "New mic or headset later? Do it again for that one: the driver works on one mic at a time.": "之後換了新麥克風或耳機？為它再做一次：驅動程式一次只能裝在一支麥克風上。",
   "Effects reset": "效果已重設",
   "On top of your voice, until you pick another voice.": "疊加在你的聲音上，直到你選擇其他聲音。",
-  "Install the ffmpeg package from your distribution, then press this again.": "請從你的發行版安裝 ffmpeg 套件，然後再按一次。"
+  "Install ffmpeg from your distribution's software app or package manager, then press Check again.": "請從你的發行版的軟體應用程式或套件管理員安裝 ffmpeg，然後按「再檢查一次」。",
+  "It's installed but won't start ({error}), so M4A, AAC and video files won't play. Install ffmpeg again from your distribution's software app or package manager, then press Check again.": "已安裝但無法啟動（{error}），所以 M4A、AAC 和影片檔無法播放。請從你的發行版的軟體應用程式或套件管理員重新安裝 ffmpeg，然後按「再檢查一次」。",
+  "M4A, AAC and video files need FFmpeg.": "M4A、AAC 和影片檔需要 FFmpeg。",
+  "M4A, AAC and video files play, and videos can be saved. Your distribution keeps FFmpeg up to date.": "M4A、AAC 和影片檔可以播放，也可以儲存影片。FFmpeg 由你的發行版負責更新。"
 }
