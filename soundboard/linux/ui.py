@@ -381,6 +381,10 @@ def patch_setup_wizard(cls):
     if not hasattr(cablestep, "resume_after_restart"):
         raise AttributeError("linux/ui.py replaces cablestep.resume_after_restart: gone upstream?")
     cablestep.resume_after_restart = lambda on: None
+    # the guide's Discord check looks for Discord by its program's name: no .exe here
+    from soundboard.ui.setup import chatguide
+    chatguide.DISCORD_EXES = (*chatguide.DISCORD_EXES, "discord", "discordptb", "discordcanary",
+                              "discorddevelopment")
 
 
 def _bad_colour() -> str:

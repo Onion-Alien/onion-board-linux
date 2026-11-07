@@ -30,6 +30,21 @@ if sys.platform != "win32":
     REAL["start_install"] = _updates.start_install   # conftest's guard replaces it
 
 WINDOWS_ONLY = {
+    **{f"tests/test_hangwatch.py::{name}": "Windows' Sleep and its per-thread CPU times "
+       "(off Windows hangwatch has none: cpu_times gives {})" for name in (
+        "test_a_freeze_nobody_used_the_cpu_in_says_so",
+        "test_a_freeze_with_a_thread_on_the_cpu_doesnt_say_no_cpu")},
+    **{f"tests/test_setupwizard.py::{name}": "VB-Cable's installer (Linux makes its cable: "
+       "tests/test_linux_ui.py)" for name in (
+        "test_install_cable_guide_installs_quietly",
+        "test_setup_tab_install_opens_the_guide_installing")},
+    "tests/test_bunnywidget.py::test_every_theme_throws_its_own_things":
+        "the thrown letters' ink, measured with Windows' fonts (Linux's thinner one draws them)",
+    "tests/test_remote_addons.py::test_never_on_a_network_windows_calls_public":
+        "Windows' network types (soundboard/online/netcategory.py: none off Windows)",
+    "tests/test_remote_addons.py::test_a_flood_of_connections_cant_pile_up_threads":
+        "Windows resets a connection closed with its request unread; Linux delivers the 503 "
+        "first (tests/test_linux_remote.py)",
     **{f"tests/test_winkeys.py::{name}": "Windows' raw input and its watched keys "
        "(Linux: X11 grabs, tests/test_linux_keys.py)" for name in (
         "test_a_shared_key_fires_once_while_held",

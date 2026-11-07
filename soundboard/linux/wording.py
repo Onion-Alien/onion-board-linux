@@ -423,6 +423,8 @@ def install() -> None:
     _wrap(QTabWidget, "setTabText", (1,))
     _wrap(QTabWidget, "setTabToolTip", (1,))
     _wrap(QMessageBox, "__init__", (1, 2))   # (icon, title, text, …)
+    from soundboard.ui.kit.wrapbutton import _Wraps
+    _wrap(_Wraps, "setText")   # (WrapButton, WrapCheck: their own setText keeps the words)
     _wrap(QSystemTrayIcon, "showMessage", (0, 1))
     _wrap(QSystemTrayIcon, "setToolTip")
     for name in ("information", "warning", "question", "critical"):
