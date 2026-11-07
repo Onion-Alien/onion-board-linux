@@ -264,6 +264,10 @@ def patch_main_window(cls):
     cls._shut_down = False
     # ...and it never asks for attention (triggers brought over from Windows)
     _swap(cls, "_nudge_triggers", lambda self, index: None)
+    # ...and + More tabs doesn't offer it
+    from soundboard.ui.window.tabcontrol import TabControl
+    orig_more_tabs = TabControl._more_tab_keys
+    TabControl._more_tab_keys = lambda self: [k for k in orig_more_tabs(self) if k != "triggers"]
     _swap(MicControl, "install_cable", install_cable)
     _swap(MicControl, "open_windows_mic", open_windows_mic)
     from soundboard.ui.voice.voicepanel import SpeechPanel
@@ -381,6 +385,9 @@ def patch_setup_wizard(cls):
     if not hasattr(cablestep, "resume_after_restart"):
         raise AttributeError("linux/ui.py replaces cablestep.resume_after_restart: gone upstream?")
     cablestep.resume_after_restart = lambda on: None
+    # the guide's "Your tabs" switches: no Triggers (hidden: patch_main_window)
+    from soundboard.ui.setup import lookstep
+    lookstep.OPTIONAL_TABS = tuple(k for k in lookstep.OPTIONAL_TABS if k != "triggers")
     # the guide's Discord check looks for Discord by its program's name: no .exe here
     from soundboard.ui.setup import chatguide
     chatguide.DISCORD_EXES = (*chatguide.DISCORD_EXES, "discord", "discordptb", "discordcanary",
@@ -421,6 +428,14 @@ def patch_settings(cls):
     from soundboard.ui.settings.keys import KeysPage
     from soundboard.ui.settings.privacy import PrivacyPage
     from soundboard.ui.setup.audiorecovery import RecoveryCard
+    orig_tabs = cls._tabs
+
+    def _tabs(self):   # Tabs: no switch for Triggers (hidden: patch_main_window)
+        w = orig_tabs(self)
+        _hide_option(self.tab_boxes["triggers"])
+        return w
+
+    cls._tabs = _tabs
     orig_card_init = RecoveryCard.__init__
 
     def card_init(self, *a, **k):

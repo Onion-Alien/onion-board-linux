@@ -261,6 +261,11 @@ PHRASES: list[tuple[str, str]] = [
      "nothing to download.",
      "make the virtual cable (one click, nothing to download), or pick <b>Onion Board "
      "Mic</b> above."),
+    # (an app set to the user's mic by name doesn't hear the sounds here)
+    ("Discord and games hear your sounds through the mic they already use. Nothing to pick "
+     "anywhere.", "Discord and games on Default hear your sounds. Nothing to pick there."),
+    # Settings: there's no installer
+    ("release pages) and the installer's own downloads.", "release pages)."),
     # the setup guide's other devices
     ("Send your sounds to Voicemeeter or another virtual device, or to nobody.",
      "Send your sounds to another virtual device, or to nobody."),

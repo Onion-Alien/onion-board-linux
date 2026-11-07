@@ -40,6 +40,9 @@ WINDOWS_ONLY = {
         "test_setup_tab_install_opens_the_guide_installing")},
     "tests/test_bunnywidget.py::test_every_theme_throws_its_own_things":
         "the thrown letters' ink, measured with Windows' fonts (Linux's thinner one draws them)",
+    "tests/test_livesize.py::test_the_mixer_comes_back_after_the_mini_player":
+        "440 px only turns mini with Windows' fonts (Linux's window fits it: 421 px; "
+        "tests/test_linux_ui.py goes to 400)",
     "tests/test_remote_addons.py::test_never_on_a_network_windows_calls_public":
         "Windows' network types (soundboard/online/netcategory.py: none off Windows)",
     "tests/test_remote_addons.py::test_a_flood_of_connections_cant_pile_up_threads":

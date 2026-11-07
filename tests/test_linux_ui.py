@@ -498,3 +498,50 @@ def test_the_mic_route_is_never_called_a_driver(window):
     w, _ = window
     assert w.seg_mic.text() == "Onion Board Mic"
     assert "real mic" not in w.seg_mic.toolTip()
+
+
+def test_triggers_is_never_offered(window):
+    """The tab is hidden until Onion Watch runs here: no switch, no + More tabs, no guide."""
+    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.ui.setup import setupwizard
+    w, _ = window
+    assert "triggers" not in w.tabctl._more_tab_keys()
+    assert "radio" in w.tabctl._more_tab_keys()
+    d = SettingsDialog(w, "tabs")
+    try:
+        assert d.tab_boxes["triggers"].isHidden() and not d.tab_boxes["radio"].isHidden()
+    finally:
+        d.close()
+    wiz = setupwizard.SetupWizard(w)
+    try:
+        assert "triggers" not in wiz.tab_buttons and "radio" in wiz.tab_buttons
+    finally:
+        wiz.done(0)
+        wiz.deleteLater()
+
+
+def test_the_guides_discord_check_knows_discords_linux_name():
+    from soundboard.ui.setup import chatguide, setupwizard  # noqa: F401 - its hook adds them
+    assert "discord" in chatguide.DISCORD_EXES and "discord.exe" in chatguide.DISCORD_EXES
+
+
+def test_the_mixer_comes_back_after_the_mini_player_here(window, qapp):
+    """test_livesize.py's, narrower: Linux's fonts let the whole window fit at its 440 px."""
+    import time
+    w, _ = window
+
+    def settle():
+        end = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            qapp.processEvents()
+    w.show()
+    w.tabs.setCurrentWidget(w.apps)
+    w.resize(750, 800)
+    settle()
+    assert not w.fitctl.is_mini()
+    w.resize(400, 800)
+    settle()
+    assert w.fitctl.is_mini()
+    w.resize(750, 800)
+    settle()
+    assert not w.fitctl.is_mini()
