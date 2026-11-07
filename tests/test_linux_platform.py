@@ -451,7 +451,10 @@ def test_tors_download_is_the_linux_bundle_of_upstreams_version():
 
 
 def test_getting_ffmpeg_never_downloads_the_windows_build(monkeypatch):
+    from soundboard.linux import ffmpegget as linux_ffmpegget
     from soundboard.online import ffmpegget, net
+    # (conftest stubs it for every other test)
+    monkeypatch.setattr(ffmpegget, "_own_copy", linux_ffmpegget._own_copy)
     monkeypatch.setattr(ffmpegget, "check", lambda: ffmpegget.Health(ffmpegget.MISSING))
     monkeypatch.setattr(ffmpegget, "why_not", lambda: "")
     monkeypatch.setattr(ffmpegget, "winget", lambda: None)

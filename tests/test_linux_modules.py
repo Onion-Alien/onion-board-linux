@@ -310,3 +310,41 @@ def test_the_ai_voice_preview_runs_the_environments_own_python(tmp_path):
     from soundboard.speech import aipreview
     info = _info(_service(tmp_path / "mods" / "s"))
     assert aipreview._venv_python(info) == info.path / ".venv" / "bin" / "python"
+
+
+def test_install_repairs_a_broken_environment(tmp_path, online):
+    info = _info(_service(tmp_path / "mods" / "s"))
+    env = info.path / ".venv"
+    _python(env)
+    (env / "old.txt").write_text("x")
+    _cfg(env, tmp_path / "gone")
+    _steps(info, (sys.executable, "-c", MAKE.format(env=str(env))))
+    assert modules.install(info, print)
+    assert not (env / "old.txt").exists() and info.installed
+
+
+def test_the_voice_card_offers_repair_for_a_broken_addon(qapp, tmp_path):
+    from soundboard.speech.aivoice import AiVoiceController
+    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
+    from soundboard.voicefx import VoiceChain
+    info = _info(_service(tmp_path / "mods" / "ai-voices"))
+    info.id = "ai-voices"
+    _python(info.path / ".venv")
+    _cfg(info.path / ".venv", tmp_path / "gone")
+    p = AiVoicePanel(AiVoiceController(VoiceChain(), lambda e: None), {}, [info])
+    try:
+        assert not p.b_install.isHidden() and p.b_install.text() == "Repair"
+    finally:
+        p.deleteLater()
+
+
+def test_ai_voices_with_its_piper_can_read_the_language_voices(tmp_path):
+    """bin/python's layout: lib/python3.x/site-packages."""
+    from soundboard.speech import piper
+    info = _info(_service(tmp_path / "mods" / "ai-voices"))
+    (info.path / "reader.py").write_text("")
+    _python(info.path / ".venv")
+    assert not piper.can_read(info)
+    (info.path / ".venv" / "lib" / "python3.12" / "site-packages" / "piper").mkdir(parents=True)
+    assert piper.can_read(info)
+

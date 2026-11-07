@@ -239,6 +239,16 @@ WINDOWS_ONLY = {
         r".venv\Scripts\python.exe (Linux: tests/test_linux_modules.py)",
     "tests/test_addon_install_fails.py::test_only_the_speech_model_failing_keeps_the_environment":
         r".venv\Scripts\python.exe (Linux: tests/test_linux_modules.py)",
+    "tests/test_pyget.py::test_install_repairs_a_broken_environment":
+        r".venv\Scripts\python.exe (Linux: tests/test_linux_modules.py)",
+    "tests/test_pyget.py::test_the_voice_cards_offer_repair_for_a_broken_addon":
+        r".venv\Scripts\python.exe (Linux: tests/test_linux_modules.py)",
+    "tests/test_voicepanel.py::test_a_language_voice_updates_ai_voices_by_itself":
+        r".venv\Scripts\python.exe (Linux: tests/test_linux_modules.py)",
+    "tests/test_voicepanel.py::test_languages_say_when_ai_voices_is_missing_or_too_old":
+        r".venv\Scripts\python.exe (Linux: tests/test_linux_modules.py)",
+    "tests/test_voicepanel.py::test_a_language_without_its_own_voice_needs_a_windows_voice":
+        "Windows' voice install (Linux: tests/test_linux_wording.py)",
     "tests/test_pyget.py::test_an_install_clears_what_a_cut_short_download_left":
         "a Python download cut short: Linux never downloads one (linux/pyget.py)",
     "tests/test_speech.py::test_service_command_uses_the_modules_own_python":

@@ -167,7 +167,9 @@ def test_a_board_naming_a_server_never_makes_this_computer_connect(tmp_path, mon
     board.write_text(json.dumps({"soundboardEntries": [
         {"file": file, "activationKeysNumbers": []}]}))
     (row,) = expboard.read(board)
-    assert not row.exists and not any("attacker" in x for x in looked)
+    # (Z:\net\x as written is only a file name in the current folder: nothing to connect to)
+    assert not row.exists
+    assert not [x for x in looked if "attacker" in x and not x.startswith("Z:")]
     assert otherboards.importable([row])[0] == []
 
 
