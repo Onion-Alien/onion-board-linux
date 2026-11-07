@@ -24,48 +24,48 @@ the number move: new work found means the number can go down, and that's fine.
 | Id | Item | Weight | Status |
 |---|---|---|---|
 | hotkeys-x11 | Global hotkeys on X11 / XWayland (grabs, key-up, hold-to-play) | 4 | done |
-| hotkeys-kde | Wayland hotkeys via the portal on KDE Plasma | 3 | done |
-| hotkeys-gnome | Wayland hotkeys via the portal on GNOME 48+ (Fedora 44 Workstation, GNOME 50, from source: the app id GNOME takes, its dialog, F9 held / let go with the app, a terminal and an X11 window in front) | 2 | done |
-| hotkeys-xwayland | Hotkeys on a normal Wayland login (DISPLAY set too): the portal, not X11 grabs that see no keys there (GNOME 50: F9 never reached them); Wayland with no portal falls back to X11 grabs and says they only work with an X11 window in front | 2 | done |
+| hotkeys-kde | Wayland hotkeys via the portal on KDE Plasma | 3 | half |
+| hotkeys-gnome | Wayland hotkeys via the portal on GNOME 48+ (Fedora 44 Workstation, GNOME 50, from source: the app id GNOME takes, its dialog, F9 held / let go with the app, a terminal and an X11 window in front) | 2 | half |
+| hotkeys-xwayland | Hotkeys on a normal Wayland login (DISPLAY set too): the portal, not X11 grabs that see no keys there (GNOME 50: F9 never reached them); Wayland with no portal falls back to X11 grabs and says they only work with an X11 window in front | 2 | half |
 | hotkeys-other | Wayland with no GlobalShortcuts portal (Sway / wlroots, GNOME before 48): a clear message on what to do (Fedora 44 Sway from source: the status line and Settings → Hotkeys say keys only work with an X11 window in front and point at the remote control; F9 played and let go with an X11 window in front, nothing with a Wayland one; Hyprland's portal not checked, no live ISO) | 2 | done |
-| audio-core | Audio devices and streams on PipeWire and PulseAudio (pulse / pipewire device, unplug watchdog) | 6 | done |
-| audio-fedora | Stock Fedora sound (no "pulse" device, 40 ms floor) | 2 | done |
-| dropouts | No drop-outs at "low" with the whole app running | 4 | done |
-| cable | Virtual cable made by the app (pactl, made at every login) | 3 | done |
-| cable-guide | Setup guide's "Make the virtual cable" clicked through on Fedora (CI AppImage 62a2b4e, fresh profile: *Use the virtual cable instead* made it in one click, the sink + source + drop-in there, a pad clicked reached the cable's far end at peak 0.71, the cable kept after a restart) | 1 | done |
-| setup-guide | Setup guide and every page checked on a real desktop | 2 | done |
-| apps-tab | Apps tab and instant replay (PipeWire) | 2 | done |
+| audio-core | Audio devices and streams on PipeWire and PulseAudio (pulse / pipewire device, unplug watchdog) | 6 | half |
+| audio-fedora | Stock Fedora sound (no "pulse" device, 40 ms floor) | 2 | half |
+| dropouts | No drop-outs at "low" with the whole app running | 4 | half |
+| cable | Virtual cable made by the app (pactl, made at every login) | 3 | half |
+| cable-guide | Setup guide's "Make the virtual cable" clicked through on Fedora (CI AppImage 62a2b4e, fresh profile: *Use the virtual cable instead* made it in one click, the sink + source + drop-in there, a pad clicked reached the cable's far end at peak 0.71, the cable kept after a restart) | 1 | half |
+| setup-guide | Setup guide and every page checked on a real desktop | 2 | half |
+| apps-tab | Apps tab and instant replay (PipeWire) | 2 | half |
 | midi | MIDI pads (ALSA raw MIDI) | 1 | done |
 | autostart | Start at login (XDG autostart) | 1 | done |
 | single-copy | One copy at a time (flock lock) | 1 | done |
 | data-trash | Data folder and removed sounds to the Trash | 1 | done |
 | net-tor | Proxy relay and Tor | 2 | done |
 | tts | Text-to-speech (eSpeak NG) and the Voice tab's languages | 2 | done |
-| voice-fedora | Voice tab on Fedora (Female voice, Hear my voice, delay label) | 1 | done |
+| voice-fedora | Voice tab on Fedora (Female voice, Hear my voice, delay label) | 1 | half |
 | custom-voices | Custom voices (Piper for Linux) | 1 | done |
-| addons | Add-ons (live voice environment, notices) | 2 | done |
-| ai-voices | AI voices add-on installed and run on a real Linux desktop | 1 | done |
+| addons | Add-ons (live voice environment, notices) | 2 | half |
+| ai-voices | AI voices add-on installed and run on a real Linux desktop | 1 | half |
 | import | Import from other soundboards (Soundux, EXP, Wine prefixes) | 1 | done |
 | overlay-x11 | Overlay screen choice and preview click-through on X11 | 1 | done |
-| overlay-wayland | Overlay preview click-through on native Wayland (Fedora 44 Plasma, CI AppImage 62a2b4e: a click on the preview opened the dropdown under it) | 1 | done |
+| overlay-wayland | Overlay preview click-through on native Wayland (Fedora 44 Plasma, CI AppImage 62a2b4e: a click on the preview opened the dropdown under it) | 1 | half |
 | voice-suggest | Voice engine suggestion from the window in front | 1 | done |
-| listeners | Who's listening: the program recording the cable / Onion Board Mic (PipeWire's links; Fedora: stand-in Firefox then Discord switched Voice chat to the browser then Discord shaping, on both routes; a recorder on the raw mic doesn't count) | 2 | done |
-| wording | No Windows wording on screen (table + test) | 2 | done |
+| listeners | Who's listening: the program recording the cable / Onion Board Mic (PipeWire's links; Fedora: stand-in Firefox then Discord switched Voice chat to the browser then Discord shaping, on both routes; a recorder on the raw mic doesn't count) | 2 | half |
+| wording | No Windows wording on screen (table + test) | 2 | half |
 | packaging | AppImage build (own PortAudio, prune, licences, self-test) | 6 | done |
 | appimage-window | The AppImage's window draws on newer distros (the user's C++ runtime, so Mesa loads) | 1 | done |
 | dropouts-window | No drop-outs at "low" with the window drawing (Fedora VM, software OpenGL: after the voice-gaps fix the CI AppImage had 6-8 in 3 min while clicking through every tab every 3 s, ~1 in 2 min from source; the 1-5 at every start came from the window's first show holding Python's lock: the outputs now open 0.8 s after the window, 0 in 4 starts from source (was 1-2 each); 3 min clicking every tab every 3 s from source after it: main 3 / mon 1, none at start, 3 of them in one 280 ms stall with no thread holding the lock (the VM); a real PC still to check) | 2 | half |
-| voice-gaps | The voice reaches what others hear without gaps on PipeWire (the mic's cushion covers the sound server's quantum; was ~10-40 gaps a minute, window or not) | 1 | done |
-| ci-appimage-fedora | Newest CI AppImage tested on Fedora (cable test, hotkeys) | 1 | done |
+| voice-gaps | The voice reaches what others hear without gaps on PipeWire (the mic's cushion covers the sound server's quantum; was ~10-40 gaps a minute, window or not) | 1 | half |
+| ci-appimage-fedora | Newest CI AppImage tested on Fedora (cable test, hotkeys) | 1 | open |
 | certs | HTTPS in a built copy on every distro (Fedora's certificates) | 1 | done |
-| self-update | Self-update from an AppImage | 2 | done |
+| self-update | Self-update from an AppImage | 2 | half |
 | real-release | A real release: AppImage attached, link works, update from it (v0.10 published 2026-10-23: the AppImage attached, `releases/latest/download/...` works; updating from it isn't possible yet: the self-update reads the Windows repo's releases until launch) | 2 | half |
-| tests | Upstream suite + Linux tests green on Linux, 4 workers | 4 | done |
-| ci | CI: Linux and Windows workflows green | 2 | done |
+| tests | Upstream suite + Linux tests green on Linux, 4 workers | 4 | half |
+| ci | CI: Linux and Windows workflows green | 2 | half |
 | ci-win-abort | Windows CI native abort in test_radio (cause found) | 1 | open |
 | pocket | Onion Pocket installs and works on Linux | 1 | half |
 | discord | A real Discord call: Linux app's cable → Windows listener | 3 | open |
 | usb-headset | Real USB headset unplugged / replugged on PipeWire: a Logitech G733 (USB wireless) passed into the Fedora 44 KDE VM (VirtualBox USB), the app's headphones on it, unplugged mid-sound (VBoxManage usbdetach): "mon device was unplugged" ~2 s later, the app kept running; plugged back: "came back", reopened on it ~5 s later and played again (2026-10-08, AppImage 4fe8a13) | 2 | done |
-| distros | Checked on more than one real distro: Fedora 44 (KDE, GNOME, Sway) and Ubuntu 26.04 desktop with the AppImage; Arch not checked (optional) | 2 | done |
+| distros | Checked on more than one real distro: Fedora 44 (KDE, GNOME, Sway) and Ubuntu 26.04 desktop with the AppImage; Arch not checked (optional) | 2 | half |
 | ubuntu-pactl | Stock Ubuntu 26.04 desktop: no pactl there, so the app listed no speakers or mics; the AppImage ships pactl. Checked 2026-10-08 with a CI-style AppImage (linux.yml's appimage job rerun by hand in an Ubuntu 22.04 WSL box: GitHub's Actions budget had run out; ALSA PortAudio, prune + self-test passed) on stock Ubuntu 26.04 (no pactl, curl or espeak-ng): devices listed, Straight into my mic heard on Default at 0.71, kill -9 puts the real mic back, the cable made in one click and a sound through it at 0.71, the pactl watcher gone after kill -9 | 2 | done |
 | guide-closed-crash | Found on Ubuntu: the setup guide closed early, then "Put my sounds straight into my mic" on the Setup tab raised "C++ object already deleted" (a crash report): the guide's mic_attached hook outlived it (upstream code, Windows too); fixed, tests/test_setupwizard.py | 1 | done |
 | hotkeys-gnome-dialog | Found on Ubuntu 26.04 (GNOME 50): GNOME's "allow these shortcuts?" dialog opened under the app's window (asked ~1 s after start, before the window and guide showed), unseen, so no hotkeys after the first start; now asked 1.5 s after the window is built (portal.may_bind): the dialog on top, Add binds 3 of 3, F9 held plays and stops with the app and a terminal in front | 1 | done |
@@ -77,16 +77,21 @@ the number move: new work found means the number can go down, and that's fine.
 | upstream-192 | 1.9.2 merged (docs sweep, What's new 1.9.3); README's "On Linux" tells the mic route | 1 | done |
 | usage-linux | Usage count on Linux: told apart (/app/linux/<version>, events end in /linux), on unless switched off (no installer box) | 1 | done |
 | direct-mic-design | Straight into my mic on Linux: designed (virtual default mic, holder) | 1 | done |
-| direct-mic | Straight into my mic on Linux: Onion Board Mic as the default input, fed the send mix | 5 | done |
-| direct-mic-safe | The user's own mic back as the default on quit, route change, crash, kill -9 | 2 | done |
-| direct-mic-fedora | Direct mic on Fedora: Default hears pads + mic, the meter never the pads, kill -9 safe | 2 | done |
-| direct-mic-appimage | Direct mic in the CI AppImage on Fedora: frozen pactl + holder, kill -9 safe, 0 drop-outs on the mic route with the window | 1 | done |
+| direct-mic | Straight into my mic on Linux: Onion Board Mic as the default input, fed the send mix | 5 | half |
+| direct-mic-safe | The user's own mic back as the default on quit, route change, crash, kill -9 | 2 | half |
+| direct-mic-fedora | Direct mic on Fedora: Default hears pads + mic, the meter never the pads, kill -9 safe | 2 | half |
+| direct-mic-appimage | Direct mic in the CI AppImage on Fedora: frozen pactl + holder, kill -9 safe, 0 drop-outs on the mic route with the window | 1 | open |
 | upstream-263 | 2.6.3 merged: the README's Linux download and *On Linux* answer kept, the hotkey dialog reads Linux keys again | 1 | done |
 | upstream-folders | upstream main after 2.6.3 merged (feature folders, the main window's controllers, Settings' pages): the Linux hooks, tests and build scripts follow; found + fixed: the mic route's one click crashed, outputs opened past the sound server, the usage count failed every send, add-ons wanted a Python downloaded for Windows, the hotkey dialog crashed, 13 rewordings matched nothing | 3 | half |
 | suite-after-folders | The whole suite green on Linux after the folder merge (4 workers) | 2 | done |
 | appimage-after-folders | An AppImage built from the merge (build-linux.sh caught up: translations, voice backgrounds, curl_cffi, QuickJS for YouTube) and run on a real desktop: mic route, cable, hotkeys, an add-on install. Built in an Ubuntu 22.04 build box; on Ubuntu 26.04 (WSL, offscreen) its self-test passes and a fresh start runs clean; a real desktop still to check | 2 | half |
 | build-distro | The Ubuntu 22.04 build distro made again: an Ubuntu 22.04 box (as root), the CI appimage job's packages, Python 3.13 from uv, appimagetool | 1 | done |
 | upstream-271 | 2.7.1 merged (upstream main after the folders: Sonar, the mic probe, achievements' score); two Windows uninstall tests skipped, the download helper's socket test folder and the radio tour's test with no network; whole suite green in parts | 1 | done |
+| upstream-282 | 2.8.2 merged (1093 upstream commits): every module imports, the hooks moved onto the split modules, whole suite run in parts. The rows set back to half or open by this merge worked before it, but their code changed and they haven't been run on a real desktop since | 1 | done |
+| ffmpeg-distro | FFmpeg is the distribution's: no download, the bar and Settings say to install it and look again, Updates says who keeps it current, in every language (tests and offscreen only) | 1 | half |
+| wording-languages | Non-English screens still show upstream's Windows words (the wording table is English-only): the same rewording in every language | 4 | open |
+| clean-mic | Clean mic on Linux (RNNoise and DeepFilterNet's Linux builds): the card says it isn't there for now | 2 | open |
+| appimage-282 | An AppImage built from the 2.8.2 merge and run on a real desktop: mic route, cable, hotkeys, an add-on install, FFmpeg's bar | 2 | half |
 
 ## After launch (not counted)
 
