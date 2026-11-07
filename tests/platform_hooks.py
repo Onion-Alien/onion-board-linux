@@ -47,6 +47,32 @@ WINDOWS_ONLY = {
         "the guide's Triggers switch: never offered on Linux (tests/test_linux_ui.py)",
     "tests/test_tab_switches.py::test_more_tabs_lists_the_switched_off_ones_and_adds_one":
         "+ More tabs' Triggers: never offered on Linux (tests/test_linux_ui.py)",
+    **{f"tests/test_ffmpegcheck.py::{name}": "FFmpeg's download and its tries (Linux installs "
+       "it from the distribution: tests/test_linux_ui.py)" for name in (
+        "test_a_dropped_connection_is_tried_again_quietly",
+        "test_a_failed_fix_says_why_and_fix_it_tries_again",
+        "test_back_online_tries_again_at_once",
+        "test_failed_get_then_retry_counts_recovery",
+        "test_fix_it_during_a_wait_goes_at_once",
+        "test_fix_it_offline_says_so_and_downloads_nothing",
+        "test_fix_it_switches_a_switched_off_download_back_on",
+        "test_missing_or_broken_ffmpeg_is_got_by_itself[broken]",
+        "test_missing_or_broken_ffmpeg_is_got_by_itself[missing]",
+        "test_not_got_by_itself_when_the_user_said_no[low-data]",
+        "test_not_got_by_itself_when_the_user_said_no[offline]",
+        "test_not_got_by_itself_when_the_user_said_no[switch]",
+        "test_the_bar_shows_once_the_tries_again_are_used_up",
+        "test_what_waiting_cant_fix_isnt_tried_again[off]",
+        "test_what_waiting_cant_fix_isnt_tried_again[own-err-112]",
+        "test_what_waiting_cant_fix_isnt_tried_again[own-http-404]",
+        "test_what_waiting_cant_fix_isnt_tried_again[own-still-err-193]",
+        "test_what_waiting_cant_fix_isnt_tried_again[own-too-big]")},
+    **{f"tests/test_quality.py::{name}": "Settings' FFmpeg row offers a download on Windows "
+       "(Linux: what to install, tests/test_linux_ui.py)" for name in (
+        "test_settings_always_shows_ffmpeg_and_what_to_do",
+        "test_settings_follows_the_download_and_a_fix",
+        "test_settings_says_why_it_wasnt_got_but_still_offers_it",
+        "test_updates_shows_ffmpeg_working_when_opened_first")},
     "tests/test_remote_addons.py::test_never_on_a_network_windows_calls_public":
         "Windows' network types (soundboard/online/netcategory.py: none off Windows)",
     "tests/test_remote_addons.py::test_a_flood_of_connections_cant_pile_up_threads":

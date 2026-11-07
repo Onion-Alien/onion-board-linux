@@ -569,8 +569,7 @@ def test_the_ffmpeg_bar_says_what_to_install_and_looks_again(window, qapp, monke
     h = _no_ffmpeg(monkeypatch)
     ff.on_answer(h, None)
     assert not ff.bar.isHidden() and not ff.getting
-    assert "Install ffmpeg" in ff.bar.findChild(type(ff.lbl), "hint").text() \
-        if ff.bar.findChild(type(ff.lbl), "hint") else True
+    assert "Install ffmpeg" in ff.lbl.text()
     assert ff.fix_btn.text() == "Check again"
     # still missing: said again, on a toast
     ff.fix_clicked(ff.fix_btn)
