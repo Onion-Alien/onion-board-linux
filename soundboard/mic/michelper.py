@@ -993,3 +993,7 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+
+
+if sys.platform != "win32":   # Linux: no mic helper, no admin step
+    from soundboard.linux.michelper import *  # noqa: E402,F403

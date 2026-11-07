@@ -27,7 +27,8 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 __all__ = ["supported", "list_apps", "recording_apps", "default_output_name", "process_path",
-           "is_running", "root_pid", "running", "PeakWatcher", "AppCapture", "_process_table"]
+           "process_started", "is_running", "root_pid", "running", "PeakWatcher", "AppCapture",
+           "_process_table"]
 
 SR = 48000
 RESCAN_S = 1.0
@@ -50,18 +51,34 @@ def supported() -> tuple[bool, str]:
 
 
 # ------------------------------------------------------------------ processes
-def process_path(pid: int) -> str:
+def process_path(pid: int, exe: str = "") -> str:
+    """(`exe`: upstream's check on a cached path; this one reads /proc every time.)"""
     try:
         return os.readlink(f"/proc/{pid}/exe")
     except OSError:
         return ""
 
 
-def is_running(pid: int) -> bool:
+def process_started(pid: int) -> int | None:
+    """When the process started (clock ticks since the PC did), None if it's gone. With
+    the pid it names one process for good: a reused pid starts at another time."""
     try:
         with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
-            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except (OSError, IndexError):
+            return int(f.read().rsplit(")", 1)[1].split()[19])   # (field 22, starttime)
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def is_running(pid: int, started: int | None = None) -> bool:
+    """False once the process has exited or, with `started` (process_started), once its
+    pid belongs to a newer process."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        if fields[0] == "Z":
+            return False
+        return started is None or int(fields[19]) == started
+    except (OSError, IndexError, ValueError):
         return False
 
 
@@ -176,14 +193,22 @@ def stream_nodes(dump: list | None = None) -> list[dict]:
     return out
 
 
-def list_apps(strict: bool = False) -> list:
+def list_apps(strict: bool = False, alive: dict[int, str] | None = None,
+              meters: dict | None = None) -> list:
     """Every program with a playback stream, this process left out, grouped by
-    process tree (App.pid is the tree's root). `strict` is upstream's (raise rather
-    than read a failed listing as "nothing plays"): pw-dump failing gives no nodes."""
+    process tree (App.pid is the tree's root). `strict`: pw-dump failing raises ComError
+    rather than reading as "nothing plays" (which would stop every capture and drop the
+    rows). `alive` is filled with every running process, as running() gives. `meters`
+    is Windows' level meters: none here (see the module's note)."""
     App = _a().App
     me = os.getpid()
     apps: dict[int, object] = {}
-    nodes = [n for n in stream_nodes()
+    if alive is not None:
+        alive.update(running())
+    dump = pw_dump() if strict else None
+    if strict and not dump:   # (a working PipeWire always lists its core and clients)
+        raise _a().ComError(0, "pw-dump gave nothing")
+    nodes = [n for n in stream_nodes(dump)
              if n["pid"] and n["pid"] != me and not _in_tree(n["pid"], me)]
     table = _process_table(n["pid"] for n in nodes)
     for n in nodes:
@@ -198,10 +223,11 @@ def list_apps(strict: bool = False) -> list:
     return sorted(apps.values(), key=lambda a: (not a.active, a.name.lower()))
 
 
-def recording_apps(device: str, dump: list | None = None) -> list:
+def recording_apps(device: str, mine: bool = False, dump: list | None = None) -> list:
     """The programs recording the recording device named `device` (its description,
     as the device lists show it: "Onion Board Cable Output", "Onion Board Mic"), this
-    process left out: who hears what the board sends (Discord, a game, a browser).
+    process left out unless `mine`: who hears what the board sends (Discord, a game, a
+    browser).
     PipeWire links each recording stream ("Stream/Input/Audio") to the source it
     records, whatever the program asked for ("Default" too). A Wine / Proton
     program is named by its Windows .exe, so Listeners can look in the game's folder
@@ -242,7 +268,7 @@ def recording_apps(device: str, dump: list | None = None) -> list:
         except (TypeError, ValueError):
             pid = 0
         p = {**c, **p}
-        if pid and pid != me and not _in_tree(pid, me):
+        if pid and (mine or (pid != me and not _in_tree(pid, me))):
             found.append((pid, p))
     from soundboard.linux.voicesdk import _is_system, exe_of
     App = _a().App
@@ -265,8 +291,7 @@ def recording_apps(device: str, dump: list | None = None) -> list:
 
 def default_output_name() -> str | None:
     from soundboard.linux import audio
-    audio.refresh()
-    return audio.default_device_name("output")
+    return audio.default_now("output")
 
 
 class PeakWatcher:

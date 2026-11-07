@@ -92,6 +92,15 @@ WINDOWS_ONLY = {
         "test_set_up_saves_how_you_talk_then_clears_what_chops_sounds",
         "test_sound_mode_is_put_back_to_discords_defaults",
         "test_studio_is_left_for_custom",
+        "test_put_back_turns_on_what_discord_had_never_written",
+        "test_set_up_keeps_echo_cancellation_on_speakers",
+        "test_set_up_on_speakers_turns_echo_cancellation_back_on",
+        "test_set_echo_changes_only_echo_cancellation",
+        "test_a_write_keeps_only_the_voice_settings",
+        "test_the_kept_voice_settings_put_discord_back",
+        "test_only_a_few_recent_voice_settings_are_kept",
+        "test_old_copies_of_discords_files_are_removed",
+        "test_the_uninstaller_puts_discord_back_at_once",
     )},
     **{f"tests/test_mainwindow.py::{name}": "measured with Windows' fonts (with Linux's "
        "narrower one it all fits: nothing stacks, wraps or hides)" for name in (
@@ -259,7 +268,42 @@ WINDOWS_ONLY = {
         ("test_engine_reports_a_missing_effect", "the effect's ring file"),
         ("test_who_is_listening_looks_at_the_mic_itself",
          "the user's mic carries the sounds only on Windows (Linux watches Onion Board "
-         "Mic: tests/test_linux_listeners.py)"))},
+         "Mic: tests/test_linux_listeners.py)"),
+        ("test_deleting_an_empty_effect_key_reaches_windows", "the mic's effect slots (registry)"),
+        ("test_windows_says_how_its_audio_services_are", "Windows' service manager"),
+        ("test_a_stop_that_wont_take_is_retried_then_reported",
+         "the admin step restarting Windows' audio service"),
+        ("test_a_step_that_stopped_says_what_to_do",
+         "the admin step's exit codes (Linux has no admin step: install says why itself)"),
+        ("test_a_held_old_copy_goes_at_the_next_restart",
+         "Windows' list of files to delete at the next restart (the effect's old DLL)"),
+        ("test_a_mic_already_silent_before_gets_no_extra_restarts",
+         "the admin step restarting Windows' audio service"),
+        ("test_a_mic_with_its_own_stream_effect_gets_it_back_after_a_failed_move",
+         "the mic's effect slots (registry)"),
+        ("test_a_mic_kept_in_the_stream_slot_isnt_outdated",
+         "the mic's effect slots (registry); Linux is never 'outdated'"),
+        ("test_an_unlisted_error_or_exit_code_is_counted_as_its_number",
+         "the admin step's exit codes"),
+        ("test_run_elevated_tells_a_no_from_no_answer",
+         "Windows' admin prompt (Linux's run_elevated never asks: test_linux_directmic.py)"),
+        ("test_run_elevated_tells_a_stuck_step_from_an_unanswered_prompt",
+         "Windows' admin prompt (Linux's run_elevated never asks: test_linux_directmic.py)"),
+        ("test_cable_remover_finds_vb_audios_setup",
+         "VB-Cable's setup program in Program Files (Linux's cable is the app's own)"),
+        ("test_a_helper_step_that_raised_asks_windows_once",
+         "the mic helper and Windows' prompt (Linux's _elevated never asks either)"),
+        ("test_the_fix_by_itself_never_asks_windows_after_the_helper_raised",
+         "the mic helper and Windows' prompt (Linux's _elevated never asks either)"),
+        ("test_each_step_marks_the_logs_first",
+         "the admin step's logs (Linux's _elevated never runs one)"))},
+    **{f"tests/test_device_thread.py::{name}": "PortAudio's list asked on a thread, against "
+       "a driver that hangs (Linux's lists are the sound server's, read once: "
+       "tests/test_linux_audio.py)" for name in (
+        "test_a_hanging_device_query_gives_the_last_list_not_a_frozen_window",
+        "test_a_slow_device_query_holds_the_window_once_not_on_every_ask",
+        "test_the_engine_finds_its_device_while_it_holds_the_device_lock",
+    )},
     "tests/test_appaudio.py::test_stop_without_waiting_returns_at_once_and_feeds_nothing_more":
         "fakes Windows' capture thread (Linux: tests/test_linux_appaudio.py)",
 }
@@ -387,7 +431,12 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
     monkeypatch.setattr(directmic, "_hold", lambda mods: None)
     # a set-up machine's sound server: speakers, a mic and the Onion Board cable;
     # streams on them reach conftest's silent stream, PortAudio's index 0
-    answers = {("list", "sinks"): STAND_IN_SINKS, ("list", "sources"): STAND_IN_SOURCES,
+    sinks = STAND_IN_SINKS
+    if request.node.nodeid.endswith("test_the_cable_is_removed_from_its_own_side_of_the_switch"):
+        # no cable as the window is built, as on upstream's runs: with one, the window's
+        # own look for VB-Cable's setup (on a thread) can answer after the test's fake
+        sinks = sinks.split("Sink #4")[0]
+    answers = {("list", "sinks"): sinks, ("list", "sources"): STAND_IN_SOURCES,
                ("info",): STAND_IN_INFO}
     monkeypatch.setattr(audio, "_pactl", lambda *a: answers.get(a, ""))
     monkeypatch.setattr(audio, "_pcm", lambda: (0, audio.PULSE))

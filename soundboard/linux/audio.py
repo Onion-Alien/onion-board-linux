@@ -293,6 +293,29 @@ def default_device_name(kind: str) -> str | None:
     return None
 
 
+_read_at_gen: int | None = None   # watch.generation when the lists were last read here
+
+
+def default_now(kind: str) -> str | None:
+    """default_device_name, asked now. The window asks every 1.5 s, and every `pactl
+    list` stalls every stream ~20 ms on PulseAudio: only `pactl info` here, and the lists
+    only when a device came or went (or nothing tells us, or the default isn't in them)."""
+    global _read_at_gen
+    gen = watch.generation
+    if watch.alive and gen == _read_at_gen and _devices is not None:
+        info = _pactl("info")
+        if info:
+            field = "Default Sink:" if kind == "output" else "Default Source:"
+            m = re.search(rf"^{field}\s*(.+)$", info, re.M)
+            _defaults[kind] = m.group(1).strip() if m else ""
+            name = default_device_name(kind)
+            if name is not None:
+                return name
+    refresh()
+    _read_at_gen = gen
+    return default_device_name(kind)
+
+
 def bluetooth_mic(name: str | None) -> bool:
     """`name` is a Bluetooth headset's mic (bluez_input.… on PipeWire, bluez_source.…
     on PulseAudio): opening it switches the headset to its call profile, as Windows'

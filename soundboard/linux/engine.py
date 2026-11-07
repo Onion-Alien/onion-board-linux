@@ -25,18 +25,20 @@ def rescan() -> bool:
     """Re-read the sound server's devices (one was plugged in) and restart PortAudio,
     as the Windows version does. Kills open streams: reopen after."""
     import sounddevice
+    from soundboard.audio.engineparts import DEVICES
     audio.refresh()
-    try:
-        sounddevice._terminate()
-        sounddevice._initialize()
-        return True
-    except Exception:  # noqa: BLE001
-        log.exception("device rescan failed")
+    with DEVICES:   # (nothing opens a stream while PortAudio's list is being freed)
         try:
+            sounddevice._terminate()
             sounddevice._initialize()
+            return True
         except Exception:  # noqa: BLE001
-            pass
-        return False
+            log.exception("device rescan failed")
+            try:
+                sounddevice._initialize()
+            except Exception:  # noqa: BLE001
+                pass
+            return False
 
 
 # ------------------------------------------------------------------ unplugged devices
@@ -161,6 +163,20 @@ def patch_engine(cls):
         return list(dict.fromkeys(touched))
 
     cls.check_streams = check_streams
+    orig_renew_out, orig_renew_mic = cls._renew_out, cls._renew_mic
+
+    def _renew_out(self, key, setter):
+        """A stream renewed in place (a new latency or block) is a new stream too: it
+        gets START_S like one that was opened, or PulseAudio's start-up gap reads as a
+        stall and it's reopened right after."""
+        self.__dict__.setdefault("_opened_at", {})[key] = time.monotonic()
+        return orig_renew_out(self, key, setter)
+
+    def _renew_mic(self):
+        self.__dict__.setdefault("_opened_at", {})["mic"] = time.monotonic()
+        return orig_renew_mic(self)
+
+    cls._renew_out, cls._renew_mic = _renew_out, _renew_mic
     orig_open_out = cls._open_out
 
     def _open_out(self, key, name, callback):
@@ -203,8 +219,8 @@ def patch_engine(cls):
     cls.set_main_device = set_main_device
     orig_shutdown = cls.shutdown
 
-    def shutdown(self):
-        orig_shutdown(self)
+    def shutdown(self, *a, **k):
+        orig_shutdown(self, *a, **k)
         audio.watch.stop()
 
     cls.shutdown = shutdown
