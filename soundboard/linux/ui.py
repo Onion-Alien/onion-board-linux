@@ -135,7 +135,6 @@ def patch_main_window(cls):
         # links (linux/appaudio.recording_apps); upstream only on Windows
         if getattr(self, "listeners", 0) is None and appaudio.supported()[0]:
             self.listeners = voicesdk.Listeners()
-            self._cable_watch = voicesdk.Listeners()
             if not self._voice_timer.isActive():   # (a Wayland desktop: no game watcher)
                 self._voice_timer.start(mainwindow.VOICE_POLL_MS)
 
@@ -154,27 +153,6 @@ def patch_main_window(cls):
             return None
         cables = [eng.virtual_mic_for(o) for o in eng.virtual_outputs()]
         return tuple(dict.fromkeys(d for d in (directmic.SOURCE_DESC, *cables) if d))
-
-    def _cable_tip(self):
-        """Upstream's tip, for Linux: the sounds are in Onion Board's mic (Default),
-        not in the user's own mic, so that's where to point the app."""
-        from soundboard.audio import engine as eng
-        from soundboard.mic import voicesdk
-        from soundboard.linux import directmic
-        mw = self.mw
-        c = mw.cfg
-        watch = getattr(mw, "_cable_watch", None)
-        if c.cable_tip_done or mw.engine.tap is None or watch is None:
-            return
-        apps = set(voicesdk.VOICE_APPS.values())
-        heard = [h for h in watch.poll(eng.virtual_mic_for(mw.engine.tap_name))
-                 if h in apps]
-        if heard:
-            c.cable_tip_done = True
-            mw._save_now()
-            mw.toast(f"{heard[0][1]} still uses the virtual cable as its mic. It still "
-                       "hears you, but you can set its input back to Default (or "
-                       f"“{directmic.SOURCE_DESC}”): your sounds are in it now.")
 
     def install_cable(self):
         mw = self.mw
@@ -263,7 +241,6 @@ def patch_main_window(cls):
     cls.__init__ = __init__
     DeviceControl._init_devices = _init_devices
     AppSetupControl._heard_device = _heard_device
-    MicControl._cable_tip = _cable_tip
     RouteControl.set_route = set_route
     cls.shutdown = shutdown
     # upstream starts load_triggers' timer while the window is being built and the

@@ -278,7 +278,8 @@ def selftest() -> int:
               file=sys.stderr)
         return 1
     from soundboard.voicefx import cleanmic   # Clean mic's RNNoise (build.ps1 bundles it)
-    if getattr(sys, "frozen", False) and not cleanmic.available():
+    # (Linux's build has no RNNoise yet: its card says Clean mic isn't there)
+    if getattr(sys, "frozen", False) and sys.platform == "win32" and not cleanmic.available():
         print(f"FAIL: the bundled RNNoise (rnnoise.dll) won't load: {cleanmic.why()}",
               file=sys.stderr)
         return 1

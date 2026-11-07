@@ -170,3 +170,45 @@ def test_stop_without_waiting_returns_at_once_and_feeds_nothing_more(monkeypatch
     let_go.set()
     cap.join(2)
     assert not cap._thread.is_alive() and got == [] and cap.frames == 0
+
+
+def test_the_apps_tabs_listing_call(monkeypatch, procs):
+    """applister calls list_apps(strict=True, alive=alive): every running process comes
+    back in `alive`, and a pw-dump that fails is an error, not "nothing plays"."""
+    from soundboard.audio import appaudio
+    from soundboard.linux import appaudio as la
+    monkeypatch.setattr(la, "pw_dump", lambda: DUMP)
+    alive = {}
+    apps = appaudio.list_apps(strict=True, alive=alive)
+    assert apps
+    assert alive == la.running()
+    monkeypatch.setattr(la, "pw_dump", lambda: [])
+    with pytest.raises(appaudio.ComError):
+        appaudio.list_apps(strict=True)
+
+
+def test_a_process_is_known_by_its_start_time():
+    """voicesdk and catswitch keep (pid, started): a reused pid isn't the same program."""
+    from soundboard.audio import appaudio
+    me = os.getpid()
+    started = appaudio.process_started(me)
+    assert started is not None
+    assert appaudio.is_running(me) and appaudio.is_running(me, started)
+    assert not appaudio.is_running(me, started + 1)
+    assert appaudio.process_started(9_999_999) is None
+    assert not appaudio.is_running(9_999_999)
+    assert appaudio.process_path(me, "python") == appaudio.process_path(me)
+
+
+def test_the_programs_on_a_mic_can_include_the_board():
+    """alertcontrol asks recording_apps(mic, mine=True)."""
+    from soundboard.linux import appaudio as la
+    me = os.getpid()
+    dump = [{"id": 1, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Audio/Source", "node.name": "m", "node.description": "Mic"}}},
+            {"id": 2, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": "Stream/Input/Audio", "application.process.id": me}}},
+            {"id": 3, "type": "PipeWire:Interface:Link", "info": {
+                "output-node-id": 1, "input-node-id": 2}}]
+    assert la.recording_apps("Mic", dump=dump) == []
+    assert [a.pid for a in la.recording_apps("Mic", mine=True, dump=dump)]

@@ -449,3 +449,38 @@ def test_lite_mode_keeps_the_mic_rings_cushion_for_the_sound_server():
         assert e.ring_main.max_s == pytest.approx(linux_engine.MIC_MAX_S)
     finally:
         e.shutdown()
+
+
+def test_the_default_is_asked_without_rereading_every_list(server, monkeypatch):
+    """The window asks every 1.5 s, and every `pactl list` stalls every stream on
+    PulseAudio. With the watcher up: `pactl info` alone, until a device comes or goes."""
+    from soundboard.linux import audio
+    calls = []
+    real = audio._pactl
+    monkeypatch.setattr(audio, "_pactl", lambda *a: calls.append(a) or real(*a))
+    monkeypatch.setattr(audio.watch, "alive", True)
+    monkeypatch.setattr(audio, "_read_at_gen", None)
+    first = audio.default_now("output")
+    assert first and ("list", "sinks") in calls
+    calls.clear()
+    assert audio.default_now("output") == first
+    assert calls == [("info",)]
+    monkeypatch.setattr(audio.watch, "generation", audio.watch.generation + 1)
+    calls.clear()
+    audio.default_now("output")
+    assert ("list", "sinks") in calls
+    monkeypatch.setattr(audio.watch, "alive", False)   # nothing tells us: as before
+    calls.clear()
+    audio.default_now("output")
+    assert ("list", "sinks") in calls
+
+
+def test_a_renewed_stream_gets_time_to_start_and_shutdown_takes_its_wait(server, monkeypatch):
+    from soundboard.audio import engine
+    e = engine.Engine()
+    try:
+        e._renew_out("mon", lambda name: None)
+        e._renew_mic()
+        assert {"mon", "mic"} <= set(e.__dict__["_opened_at"])
+    finally:
+        e.shutdown(wait_s=1.0)

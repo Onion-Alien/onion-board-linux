@@ -92,3 +92,7 @@ def removed_pending() -> bool:
     """Removed, and the PC hasn't restarted since: the cable can't be used or installed
     yet, even after this app restarts."""
     return written_this_boot(library.APP_DIR / _MARKER)
+
+
+if __import__("sys").platform != "win32":   # Linux: no VB-Cable to remove
+    from soundboard.linux.cableremove import *  # noqa: E402,F403
