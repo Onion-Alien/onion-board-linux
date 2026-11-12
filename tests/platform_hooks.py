@@ -380,6 +380,45 @@ WINDOWS_ONLY = {
     )},
     "tests/test_appaudio.py::test_stop_without_waiting_returns_at_once_and_feeds_nothing_more":
         "fakes Windows' capture thread (Linux: tests/test_linux_appaudio.py)",
+    # 2.8.2 to 2.9.5
+    **{f"tests/test_directmic.py::{name}": "the mic effect's set-up and its admin step's exit "
+       "codes (Linux makes a mic of its own: tests/test_linux_directmic.py)" for name in (
+        "test_code_8_on_a_virtual_mic_says_use_the_cable",
+        "test_a_virtual_mic_that_never_runs_effects_skips_the_set_up",
+        "test_krisps_virtual_mic_skips_the_set_up",
+        "test_a_mic_that_never_opens_again_gets_the_effect_off",
+        "test_an_admin_step_that_stops_before_its_log_says_why_in_the_event_log")},
+    "tests/test_micreport.py::test_the_ring_line_says_a_block_from_before_the_last_restart":
+        "the mic effect's ring and Windows' tick count (no effect on Linux)",
+    "tests/test_applog.py::test_a_report_names_windows_without_asking_wmi_or_starting_ver":
+        "which Windows a report names (Linux: platform.platform())",
+    **{f"tests/test_discordtalk.py::{name}": "Discord's settings written under its lock, and "
+       "the helper that puts them back (Windows' file locking; Linux leaves them alone, so "
+       "nothing is ever left to put back)" for name in (
+        "test_settings_read_right_across_a_log_block_edge",
+        "test_the_helper_waits_without_qt_and_puts_discord_back_once_it_closes",
+        "test_the_helper_never_loads_qt_or_numpy")},
+    **{f"tests/test_winkeys.py::{name}": "Windows' hotkey thread and its key filter (Linux: X11 "
+       "grabs and the desktop's portal take the key, so it never types: linux/keys.py)"
+       for name in (
+        "test_hotkey_thread_gives_up_and_says_so_after_its_restarts",
+        "test_a_ctrl_alt_hotkey_doesnt_also_type_into_the_search_box",
+        "test_the_hotkeys_filter_is_on_the_app")},
+    **{f"tests/test_addon_install_fails.py::{name}": r".venv\Scripts\python.exe "
+       "(Linux: tests/test_linux_modules.py)" for name in (
+        "test_an_update_keeps_the_environment_so_a_failed_step_leaves_it_working",
+        "test_an_update_that_cant_be_swapped_in_gives_the_old_copy_its_environment_back")},
+    **{f"tests/test_engine.py::{name}": "PortAudio's devices by name (Linux's are the sound "
+       "server's, each by its own name: tests/test_linux_audio.py)" for name in (
+        "test_two_mics_with_one_name_can_each_be_picked",
+        "test_a_second_copy_that_was_unplugged_falls_back_to_the_first")},
+    "tests/test_usagetrace.py::test_a_file_outside_the_install_is_only_outside":
+        r"a D:\ path isn't absolute on Linux (tests/test_linux_platform.py: a Linux path)",
+    **{f"tests/test_nativedsp.py::test_limiter_matches_python[False-{sizes}-{rate}]":
+       "the meter to the last float32 rounding: glibc's maths rounds a step apart "
+       "(tests/test_linux_nativedsp.py, to a few steps)"
+       for sizes in ("sizes0", "sizes1", "sizes2", "sizes3")
+       for rate in (48000, 44100, 8000, 2000)},
 }
 
 

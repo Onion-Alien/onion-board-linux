@@ -116,6 +116,17 @@ NOT_ON_LINUX = {
         "the VB-Cable installer (linux/ui.py)",
     ("soundboard/ui/window/miccontrol.py", "Some games just use Windows' main mic"):
         "the mic control panel (Linux sets the default mic: linux/ui.py)",
+    ("soundboard/ui/window/miccontrol.py", "(voice chat in many games asks Windows"):
+        "the mic control panel (Linux sets the default mic: linux/ui.py)",
+    ("soundboard/ui/window/miccontrol.py", "Windows' Smart App Control is blocking"):
+        "Windows' Smart App Control on the mic effect (linux/directmic.py has no effect file)",
+    ("soundboard/ui/window/statuscontrol.py", "Windows isn't running Onion Board on this mic"):
+        "the mic effect never ran (linux/directmic.py: installed_on() is empty, so never)",
+    ("soundboard/mic/micdiag.py", ""): "the mic effect's start log (Windows' mic effect only)",
+    ("soundboard/audio/appmics.py", "not Windows"): "a reason in the mic effect's start log",
+    ("soundboard/core/applog.py", "Windows-"): "the log's Windows version line (only on Windows)",
+    ("soundboard/ui/setup/whatsnew.py", "When Windows blocks Onion Board in your mic"):
+        "a past release's note, about Windows",
     ("soundboard/ui/window/miccontrol.py", "You clicked <b>No</b>"):
         "Windows' admin prompt answered No (Linux asks nothing)",
     ("soundboard/ui/window/miccontrol.py", "Updating Onion Board's part of your mic"):

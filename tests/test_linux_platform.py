@@ -514,3 +514,15 @@ def test_a_restart_waits_for_the_old_copy(monkeypatch):
     reaper.join()
     app.wait_for_exit(["not a number"])
     app.wait_for_exit([])
+
+
+# ------------------------------------------------------------------ usage count's stacks
+def test_a_file_outside_the_install_is_only_outside_on_linux():
+    """Upstream's test uses a D:\ path, which isn't absolute here: the same with a
+    Linux one. A script of the user's names no file, folder or function."""
+    from soundboard.core import usagetrace
+    code = compile("x = 1", "/srv/scripts/my_script.py", "exec")
+    assert usagetrace.code_frame(code, 3, "my_script") == usagetrace.OUTSIDE
+    code = compile("x", "numpy/core/fromnumeric.py", "eval")   # a frozen copy's own file
+    assert usagetrace.code_frame(code, 42, "numpy.core.fromnumeric") == \
+        "numpy.core.fromnumeric:42:<module>"

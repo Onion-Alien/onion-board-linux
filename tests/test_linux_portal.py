@@ -352,7 +352,7 @@ def test_the_window_says_why_hotkeys_dont_work(qapp):
         said = []
         win = SimpleNamespace(hotkeys=SimpleNamespace(why=why),
                               say=lambda text, kind="", *a, **k: said.append(text))
-        return SimpleNamespace(mw=win), said
+        return SimpleNamespace(mw=win, _failed_logged=[]), said
     for why in ("no-portal", "declined", "failed"):
         ctl, said = control(why)
         HotkeyControl.on_hotkeys_failed(ctl, ["f9"])
