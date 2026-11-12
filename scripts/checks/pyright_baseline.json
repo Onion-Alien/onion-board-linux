@@ -1,1 +1,428 @@
-[]
+[
+{
+"file": "soundboard/control/midi.py",
+"rule": "reportArgumentType",
+"message": "Argument of type \"object\" cannot be assigned to parameter \"h\" of type \"_Open\" in function \"close\"",
+"count": 1
+},
+{
+"file": "soundboard/control/winkeys.py",
+"rule": "reportAssignmentType",
+"message": "Import symbol \"Hotkeys\" has type \"type[soundboard.linux.keys.Hotkeys]\", which is not assignable to declared type \"type[soundboard.control.winkeys.Hotkeys]\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/__init__.py",
+"rule": "reportArgumentType",
+"message": "Argument of type \"str | None\" cannot be assigned to parameter \"path\" of type \"AnyStr@realpath\" in function \"realpath\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/__init__.py",
+"rule": "reportCallIssue",
+"message": "No overloads for \"realpath\" match the provided arguments",
+"count": 1
+},
+{
+"file": "soundboard/linux/appaudio.py",
+"rule": "reportArgumentType",
+"message": "Argument of type \"Unknown | None\" cannot be assigned to parameter \"key\" of type \"int\" in function \"get\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/appaudio.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"active\" for class \"object\"",
+"count": 2
+},
+{
+"file": "soundboard/linux/appaudio.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"name\" for class \"object\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/appaudio.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"session_pids\" for class \"object\"",
+"count": 2
+},
+{
+"file": "soundboard/linux/appaudio.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot assign to attribute \"active\" for class \"object\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/appaudio.py",
+"rule": "reportCallIssue",
+"message": "No overloads for \"get\" match the provided arguments",
+"count": 1
+},
+{
+"file": "soundboard/linux/appaudio.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"read\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/audio.py",
+"rule": "reportOptionalIterable",
+"message": "Object of type \"None\" cannot be used as iterable value",
+"count": 1
+},
+{
+"file": "soundboard/linux/audio.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"close\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/cableremove.py",
+"rule": "reportAttributeAccessIssue",
+"message": "\"CLOCK_BOOTTIME\" is not a known attribute of module \"time\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/cableremove.py",
+"rule": "reportAttributeAccessIssue",
+"message": "\"clock_gettime\" is not a known attribute of module \"time\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/midi.py",
+"rule": "reportAttributeAccessIssue",
+"message": "\"O_NONBLOCK\" is not a known attribute of module \"os\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/singleinstance.py",
+"rule": "reportAttributeAccessIssue",
+"message": "\"LOCK_EX\" is not a known attribute of module \"fcntl\"",
+"count": 2
+},
+{
+"file": "soundboard/linux/singleinstance.py",
+"rule": "reportAttributeAccessIssue",
+"message": "\"LOCK_NB\" is not a known attribute of module \"fcntl\"",
+"count": 2
+},
+{
+"file": "soundboard/linux/singleinstance.py",
+"rule": "reportAttributeAccessIssue",
+"message": "\"flock\" is not a known attribute of module \"fcntl\"",
+"count": 2
+},
+{
+"file": "soundboard/linux/singleinstance.py",
+"rule": "reportAttributeAccessIssue",
+"message": "\"getuid\" is not a known attribute of module \"os\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/torget.py",
+"rule": "reportOperatorIssue",
+"message": "Operator \"/\" not supported for types \"Unknown | Path | None\" and \"Literal['tor', 'pluggable_transports/lyrebird']\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/torget.py",
+"rule": "reportReturnType",
+"message": "Type \"Unknown | Path | None\" is not assignable to return type \"Path\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/ui.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"WindowTransparentForInput\" for class \"type[Qt]\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/ui.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"append\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/updates.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"pop\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/updates.py",
+"rule": "reportReturnType",
+"message": "Type \"Unknown | dict[str, str] | None\" is not assignable to return type \"dict[str, str]\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/voicesdk.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"cardinals\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/voicesdk.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"window_rect\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XCloseDisplay\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XConnectionNumber\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XDefaultRootWindow\" for class \"Literal[True]\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XFlush\" for class \"bool\"",
+"count": 2
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XFree\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XGetGeometry\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XGetWindowProperty\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XGrabKey\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XInternAtom\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XKeysymToKeycode\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XNextEvent\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XOpenDisplay\" for class \"Literal[True]\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XPending\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XQueryKeymap\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XSetIOErrorExitHandler\" for class \"Literal[True]\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XSync\" for class \"bool\"",
+"count": 2
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XTestFakeKeyEvent\" for class \"Literal[True]\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XTranslateCoordinates\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XUngrabKey\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XUngrabKeyboard\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XkbKeycodeToKeysym\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportAttributeAccessIssue",
+"message": "Cannot access attribute \"XkbSetDetectableAutoRepeat\" for class \"bool\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XCloseDisplay\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XConnectionNumber\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XDefaultRootWindow\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XFlush\" is not a known attribute of \"None\"",
+"count": 2
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XFree\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XGetGeometry\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XGetWindowProperty\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XGrabKey\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XInternAtom\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XKeysymToKeycode\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XNextEvent\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XPending\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XQueryKeymap\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XSetIOErrorExitHandler\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XSync\" is not a known attribute of \"None\"",
+"count": 2
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XTranslateCoordinates\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XUngrabKey\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XUngrabKeyboard\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XkbKeycodeToKeysym\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/linux/x11.py",
+"rule": "reportOptionalMemberAccess",
+"message": "\"XkbSetDetectableAutoRepeat\" is not a known attribute of \"None\"",
+"count": 1
+},
+{
+"file": "soundboard/mic/micadmin.py",
+"rule": "reportInvalidTypeForm",
+"message": "Variable not allowed in type expression",
+"count": 1
+}
+]

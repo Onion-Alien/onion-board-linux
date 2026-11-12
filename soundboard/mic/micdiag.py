@@ -28,7 +28,8 @@ from pathlib import Path
 try:
     import winreg
 except ImportError:   # not Windows: the mic effect (all this log is about) isn't there
-    winreg = None
+    from soundboard.linux import NoReg
+    winreg = NoReg()
 
 from soundboard.mic.micbase import (CAPTURE_KEY, CLSID, DISABLE_SYSFX, FX, MODES_KEY,
                                     _CREATE_NO_WINDOW, bundled_dll, data_dir, install_dir,

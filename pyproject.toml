@@ -79,6 +79,12 @@ pythonVersion = "3.12"
 pythonPlatform = "Windows"
 venvPath = "."
 venv = ".venv"
+# the Linux port's own modules run on Linux only: checked as Linux code (os.getuid, fcntl);
+# jeepney (the desktop portal's D-Bus) is in requirements-linux.txt, not a Windows venv
+executionEnvironments = [
+    { root = "soundboard/linux", pythonPlatform = "Linux", reportMissingImports = "none" },
+    { root = "." },
+]
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]

@@ -13,6 +13,7 @@ instead of silently doing nothing.
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 WIN = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
@@ -33,7 +34,7 @@ class NoDLL:
         self._name = name
         self._funcs: dict[str, _NoFunc] = {}
 
-    def __getattr__(self, attr: str) -> _NoFunc:
+    def __getattr__(self, attr: str) -> Any:   # (Any: a type checker sees Windows' own)
         if attr.startswith("__"):
             raise AttributeError(attr)
         f = self._funcs.get(attr)
@@ -46,7 +47,7 @@ class NoReg:
     """Stands in for the winreg module off Windows, so a Windows-only module still
     imports: its constants (HKEY_CURRENT_USER, KEY_READ…) are 0, any call raises."""
 
-    def __getattr__(self, attr: str):
+    def __getattr__(self, attr: str) -> Any:   # (Any: a type checker sees winreg's own)
         if attr.startswith("__"):
             raise AttributeError(attr)
         return 0 if attr.isupper() else _NoFunc(f"winreg.{attr}")
@@ -73,7 +74,7 @@ def through_upstream(name: str, upstream: str) -> None:
     importlib.import_module(upstream)
 
 
-def win_dll(name: str, **kw):
+def win_dll(name: str, **kw) -> Any:
     """ctypes.WinDLL(name, **kw) on Windows, a NoDLL elsewhere."""
     if WIN:
         import ctypes
