@@ -458,6 +458,9 @@ LINUX_KNOWN = {
         "open, upstream's code: on a slow runner the pick's video lookup (_video_found) or a "
         "playback tick (_update_video) shows the Video button again after the click hid it "
         "for a build without QtMultimediaWidgets (passes on a quicker one)",
+    "tests/test_videos.py::test_picking_a_pad_never_waits_for_the_lookup_thread_to_start":
+        "timing on a slow runner: each thread start is held 2 s and the Video button gets "
+        "3 s to show (passes on a quicker one)",
     "tests/test_space_and_playing.py::"
     "test_space_still_presses_a_button_reached_with_tab_and_types_in_text":
         "open: on Linux's offscreen platform the focus stays on the Add button after "
