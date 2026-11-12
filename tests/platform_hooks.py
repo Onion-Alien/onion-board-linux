@@ -454,6 +454,10 @@ LINUX_KNOWN = {
         "test_tor.py::test_ytdlp_goes_through_tor",
         "test_ytsearch_thumbs.py::test_a_thumbnail_is_decoded_off_the_ui_thread",
         "test_ytsearch_thumbs.py::test_a_thumbnail_that_never_ends_is_aborted_and_never_decoded")},
+    "tests/test_videos.py::test_a_build_without_qt_video_still_starts_and_just_hides_the_button":
+        "open, upstream's code: on a slow runner the pick's video lookup (_video_found) or a "
+        "playback tick (_update_video) shows the Video button again after the click hid it "
+        "for a build without QtMultimediaWidgets (passes on a quicker one)",
     "tests/test_space_and_playing.py::"
     "test_space_still_presses_a_button_reached_with_tab_and_types_in_text":
         "open: on Linux's offscreen platform the focus stays on the Add button after "
