@@ -19,6 +19,7 @@ from soundboard.ui.sounds import packsdialog
 from conftest import process_events
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
 from test_radio import wav_bytes
+from soundboard.ui.kit import modalframe
 
 
 class Response(io.BytesIO):
@@ -36,14 +37,18 @@ def make_pack(names=("Door", "Dragon"), tags=None) -> bytes:
     tags = tags or ["Horror"] * len(names)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
+        def put(name: str, data):
+            # one fixed time for every file: a zip keeps the clock's, so the same pack made
+            # twice a second apart was two different files (and its checksum didn't match)
+            z.writestr(zipfile.ZipInfo(name, date_time=(2024, 1, 1, 0, 0, 0)), data)
         sounds = []
         for i, n in enumerate(names):
             folder = f"sounds/{i:03d} {n}"
-            z.writestr(f"{folder}/sound.wav", wav_bytes())
-            z.writestr(f"{folder}/sound.json", json.dumps({"name": n, "audio": "sound.wav",
-                                                           "tags": [tags[i]]}))
+            put(f"{folder}/sound.wav", wav_bytes())
+            put(f"{folder}/sound.json", json.dumps({"name": n, "audio": "sound.wav",
+                                                    "tags": [tags[i]]}))
             sounds.append(folder)
-        z.writestr("onionboard.json", json.dumps({
+        put("onionboard.json", json.dumps({
             "format": "onionboard-board", "format_version": 1,
             "categories": list(dict.fromkeys(tags)),
             "sounds": sounds}))
@@ -624,7 +629,9 @@ def failing(monkeypatch, myinstants, errors: dict):
 
     def fake(url, dest=None, **kw):
         todo = errors.get(url.rsplit("/", 1)[-1])
-        if todo:
+        # (the Free packs page fetching a pack's first sounds to try, behind the test's
+        # back: it never uses up an error meant for Add)
+        if todo and threading.current_thread().name != "pack-samples":
             cause = todo.pop(0)
             myinstants.fetched.append(url)
             raise ytdl.DownloadError(f"Download failed ({cause})") from cause
@@ -1230,6 +1237,7 @@ def test_an_added_pack_offers_remove_and_after_that_add_again(window, qapp, serv
         from PySide6.QtWidgets import QMessageBox
         monkeypatch.setattr(QMessageBox, "question",
                             lambda *a, **k: QMessageBox.StandardButton.Yes)
+        monkeypatch.setattr(modalframe, "confirm", lambda *a, **k: True)
         card.btn.click()
         assert len(window.cfg.sounds) == before and card.btn.text() == "Add"
         window.rmctl.undo_remove()                     # changed my mind
@@ -1458,6 +1466,7 @@ def _added(window, qapp, monkeypatch, raw: dict):
     monkeypatch.setattr(net, "allowed", lambda f: True)
     monkeypatch.setattr(packsdialog, "CAME_GAP_MS", 0)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(modalframe, "confirm", lambda *a, **k: True)
     dlg = _on_page(window, qapp, raw)
     dlg.add(dlg.cards[0])
     assert _landed(qapp)

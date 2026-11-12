@@ -477,6 +477,7 @@ class Config:
     clean_moved: bool = False   # Clean up my mic moved to Clean mic once (from_raw)
     mic_gate: bool = False    # mute your mic while a sound plays (only the sound goes out)
     discord_restore: bool = True   # put Discord back for talking on quit (discordtalk)
+    discord_off: bool = False   # Discord mode switched off on purpose: no Fix Discord bar
     # the mic helper: admin steps of the mic effect without Windows asking each time
     # (Settings > Audio > Mic effect; off: removed, Windows asks: directmic.set_helper)
     mic_helper: bool = True
@@ -565,6 +566,7 @@ class Config:
     category_colors: dict = field(default_factory=dict)   # category -> "#rrggbb" on its tab
     hidden_from_all: list[str] = field(default_factory=list)   # categories All leaves out
     tray: bool = True                 # closing the window keeps the app in the tray
+    close_asked: bool = False         # the first ✕ asked "keep running or close fully?"
     autostart_hidden: bool = True     # started with Windows: straight to the tray
     # look at GitHub Releases for a newer version, at most every 6 hours (soundboard.core.updates).
     # Was the opt-in update_check_optin, off by default: renamed so every config starts on
@@ -578,8 +580,9 @@ class Config:
     # the newest version whose What's new (ui/setup/whatsnew.py) was shown; a first start has
     # nothing to catch up on, a config without it is from an older version
     whats_new_seen: str = __version__
-    # Invite a friend (soundboard.core.invite): the name put on their invite links, and
-    # who invited them (from the installer, greeted once on the first start)
+    # invites (soundboard.core.invite): invite_name is no longer set (it was the name on the
+    # About page's invite links, kept so old settings load); invited_by is who invited them
+    # (from the installer, greeted once on the first start)
     invite_name: str = ""
     invited_by: str = ""
     # the version that last moved an older mic part on by itself (ui: _auto_mic_update),
@@ -667,6 +670,7 @@ class Config:
     stats_started: float = 0.0
     stats_steps: list[str] = field(default_factory=list)
     stats_used: list[str] = field(default_factory=list)
+    stats_use_counts: dict[str, int] = field(default_factory=dict)   # how many times, of those
     stats_plays: int = 0
     # seconds the app was open since the last daily count (usage.open_tick)
     stats_open_s: float = 0.0
@@ -676,7 +680,8 @@ class Config:
     # updated/<from>-to-<to>), and one-off events still waiting to be sent
     stats_launches: int = 0
     stats_version: str = ""
-    stats_pending: list[str] = field(default_factory=list)
+    stats_pending: list[str] = field(default_factory=list)   # an older version's, as names
+    stats_events: list[dict] = field(default_factory=list)   # one-off events waiting to be sent
     # an observed FFmpeg startup/get failure awaiting a verified working copy
     stats_ffmpeg_failed: bool = False
     # Settings > Achievements' counts, sets and what's earned (soundboard.core.achievements):

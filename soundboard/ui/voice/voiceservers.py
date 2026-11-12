@@ -12,8 +12,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFormLayout, QFrame,
-                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton,
+from PySide6.QtWidgets import (QApplication, QDialog, QFormLayout, QFrame,
+                               QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
 from soundboard.core import errors
@@ -22,7 +22,8 @@ from soundboard.online import net
 from soundboard.sounds import thumbs
 from soundboard.speech import customvoices
 from soundboard.speech.customvoices import CustomVoice
-from soundboard.ui.kit import busy, fit, icons, theme, toast
+from soundboard.ui.kit.modalframe import ModalFrame
+from soundboard.ui.kit import busy, fit, icons, modalframe, theme, toast
 from soundboard.ui.kit.panel import fold_button, hint_label, section_label
 from soundboard.ui.kit.panellayouts import Flow
 from soundboard.ui.kit.restyled import on_restyle
@@ -59,13 +60,17 @@ class PicturePicker(QDialog):
         fit.watch(self)
         self.setWindowTitle(_("Pick a picture"))
         self.picked = ""
-        v = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        frame = ModalFrame(self.windowTitle(), close=False)   # (the window's own ✕)
+        outer.addWidget(frame)
+        v = frame.body
         grid = QWidget()
         flow = Flow(grid, gap=8)
         for key in app_pictures():
-            b = QToolButton()
-            b.setObjectName("iconbutton")
-            b.setProperty("quiet", True)
+            b = QToolButton()   # (as Make your own voice's picker: no box round each)
+            b.setAutoRaise(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setCheckable(True)
             b.setChecked(key == current)
             b.setIcon(art.icon(key) or QIcon())
@@ -85,13 +90,48 @@ class PicturePicker(QDialog):
                               + scroll.verticalScrollBar().sizeHint().width() + 4,
                               5 * (side + 8))
         v.addWidget(scroll, 1)
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        btns.rejected.connect(self.reject)
-        v.addWidget(btns)
+        frame.add_button(_("Cancel")).clicked.connect(self.reject)
 
     def _pick(self, key: str):
         self.picked = key
         self.accept()
+
+
+def way_card(icon: str, head: str, words: str, button: QPushButton) -> QFrame:
+    """One way to add voices, as a card in the Custom voices dialog: its icon on a round
+    badge, a heading and a line on what it takes, and its button at the bottom (two side
+    by side keep their buttons on one line, however the words wrap)."""
+    from soundboard.ui.kit import quietbox
+    card = QFrame()
+    card.setObjectName("card")
+    v = QVBoxLayout(card)
+    v.setContentsMargins(14, 12, 14, 14)
+    v.setSpacing(12)
+    top = QHBoxLayout()
+    top.setSpacing(12)
+    badge = QLabel()
+    badge.setFixedSize(quietbox.BADGE, quietbox.BADGE)
+    badge.setAccessibleName(head)
+
+    def paint():   # the theme's accent, again after a theme switch
+        badge.setPixmap(quietbox.badge(icon, "accent_text", badge.devicePixelRatioF()))
+    paint()
+    on_restyle(badge, paint)
+    top.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
+    text = QVBoxLayout()
+    text.setSpacing(2)
+    title = section_label(head)
+    title.setProperty("head", True)   # no top padding: level with the badge
+    text.addWidget(title)
+    text.addWidget(hint_label(words))
+    text.addStretch(1)
+    top.addLayout(text, 1)
+    v.addLayout(top, 1)
+    row = QHBoxLayout()
+    row.addWidget(button)
+    row.addStretch(1)
+    v.addLayout(row)
+    return card
 
 
 def address(url: str) -> str:
@@ -238,12 +278,11 @@ class ServerRow(QFrame):
         copied = QApplication.clipboard().text().strip()
         copied = copied if "://" in copied and len(copied) < 2000 and \
             not any(c.isspace() for c in copied) else ""
-        url, ok = QInputDialog.getText(
+        url = modalframe.ask_text(
             self, _("Picture from a link"),
             _("The picture's address (right-click it → Copy image address),\nor a link "
-              "to a YouTube video or a web page:"), text=copied)
-        url = url.strip()
-        if not ok or not url:
+              "to a YouTube video or a web page:"), copied, verb=_("Use it"))
+        if not url:
             return
         self._pic_gen += 1
         gen = self._pic_gen
@@ -326,8 +365,9 @@ class ServerRow(QFrame):
         self.saved.emit()
 
 
-class ServerList(QWidget):
-    """The rows, in the voices folder's order; hidden while there are none."""
+class ServerList(QFrame):
+    """The rows, in the voices folder's order, on a card of their own (each row a box
+    on it); hidden while there are none."""
     switched = Signal(str, bool)
     saved = Signal()
     remove_asked = Signal(object)
@@ -337,8 +377,9 @@ class ServerList(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setObjectName("card")
         self.v = QVBoxLayout(self)
-        self.v.setContentsMargins(0, 0, 0, 0)
+        self.v.setContentsMargins(14, 14, 14, 14)
         self.v.setSpacing(8)
         self.rows: dict[str, ServerRow] = {}
         self._round = 0

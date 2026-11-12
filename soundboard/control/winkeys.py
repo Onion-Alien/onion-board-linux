@@ -25,7 +25,7 @@ import os
 import threading
 import time
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 
 from soundboard.control import midi
@@ -317,6 +317,20 @@ def own_window_in_front() -> bool:
     return pid.value == os.getpid()
 
 
+def typing_combos(mapping, share: bool, grab=()) -> frozenset[tuple[int, int]]:
+    """The shared combos held with Ctrl, Alt or Windows, as (mods, vk): their key still
+    reaches the board, where Windows can make a character of it (Hotkeys.eventFilter).
+    None when keys aren't shared: RegisterHotKey takes them, nothing reaches the board."""
+    if not share:
+        return frozenset()
+    out = set()
+    for c in mapping:
+        p = parse(c) if c and not midi.is_midi(c) and c not in grab else None
+        if p and p[0] & (MOD_CONTROL | MOD_ALT | MOD_WIN):
+            out.add(p)
+    return frozenset(out)
+
+
 def takes_text(obj) -> bool:
     """Is this focused widget a text box keys type into (search, rename, a number box)?
     A read-only one, a button or a pad isn't."""
@@ -346,10 +360,17 @@ class Hotkeys(QObject):
     Combos starting `midi:` are MIDI pads (soundboard.control.midi), handled by `self.midi`.
 
     `failed_changed(list)` is emitted (on the Qt thread) after every `register`
-    with the combos another program already owns."""
+    with the combos another program already owns.
+
+    The hotkey thread starts again by itself if it ever ends while the app runs (up to
+    `RESTARTS` times a run, with the last keys put back); `broken` is emitted once if
+    it can't be, so the user hears hotkeys are gone instead of them just not firing."""
     fired = Signal(str)
     released = Signal(str)
     failed_changed = Signal(list)
+    broken = Signal()
+    _died = Signal(str)   # from the hotkey thread as it ends: why (see _loop)
+    RESTARTS = 3
 
     def __init__(self, midi_in: midi.MidiIn | None = None):
         super().__init__()
@@ -362,18 +383,91 @@ class Hotkeys(QObject):
         self.share = False               # the game gets the keys too (see the module doc)
         self.grab: set[str] = set()      # ...except these, kept from it (the overlay's)
         self.text_focus = False          # a text box in the board has the cursor
+        # shared combos held with Ctrl, Alt or Windows, as (mods, vk): Windows makes a
+        # character for Ctrl+Alt+<key> (AltGr: a number pad digit, "ś" on a Polish
+        # keyboard), and a shared key still reaches the board, so it typed into the
+        # focused text box while its hotkey fired (eventFilter)
+        self._typing_combos: frozenset[tuple[int, int]] = frozenset()
+        self._filtering = False          # eventFilter installed on the app (_set_typing)
         app = QGuiApplication.instance()
         if isinstance(app, QGuiApplication):
             app.focusObjectChanged.connect(self._focus_changed)
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._tid = 0
-        threading.Thread(target=self._loop, daemon=True, name="hotkeys").start()
-        if not self._ready.wait(2):
+        self._last: tuple[dict[str, str], bool, set[str]] | None = None   # put back on a restart
+        self._stopping = False
+        self._restarts = 0
+        self._broken = False
+        self._post_retry = False   # a retry of a refused post is waiting
+        self._died.connect(self._revive)   # queued: emitted on the hotkey thread
+        if not self._start():
             log.error("hotkey thread didn't start; global hotkeys won't work this session")
+
+    def _start(self) -> bool:
+        """Start the hotkey thread and wait (2 s at most) for its message queue."""
+        self._ready.clear()
+        threading.Thread(target=self._loop, daemon=True, name="hotkeys").start()
+        return self._ready.wait(2) and self._tid != 0
+
+    def _revive(self, why: str = "") -> bool:
+        """The hotkey thread is gone while the app still runs: start it again and put
+        the last keys back. True if it runs. Gives up after RESTARTS tries (a thread
+        that keeps dying would spin) and emits `broken` once."""
+        if self._tid or self._stopping:
+            return bool(self._tid)
+        if self._broken:
+            return False
+        if self._restarts < self.RESTARTS:
+            self._restarts += 1
+            log.warning("hotkey thread ended (%s): starting it again (try %d)",
+                        why or "unknown", self._restarts)
+            if self._start():
+                with self._lock:
+                    if self._pending is None:
+                        self._pending = self._last
+                if user32.PostThreadMessageW(self._tid, WM_APP, 0, 0):
+                    return True
+        self._broken = True
+        log.error("hotkey thread couldn't be started again; hotkeys don't work this session")
+        self.broken.emit()
+        return False
+
+    def _retry_post(self):
+        self._post_retry = False
+        if self._tid and not user32.PostThreadMessageW(self._tid, WM_APP, 0, 0):
+            log.error("hotkey thread still isn't taking messages (error %d)",
+                      ctypes.get_last_error())
 
     def _focus_changed(self, obj):
         self.text_focus = takes_text(obj)   # read on the hotkey thread: a plain bool
+
+    def _set_typing(self, combos: frozenset[tuple[int, int]]):
+        """The combos eventFilter guards; the filter is on the app only while there are
+        some. An app-wide filter sees every event (paints, timers): with none to guard it
+        isn't installed at all, and every Hotkeys a test made left one behind."""
+        self._typing_combos = combos
+        app = QGuiApplication.instance()
+        if not isinstance(app, QGuiApplication):
+            return
+        if combos and not self._filtering:
+            app.installEventFilter(self)
+            self._filtering = True
+        elif not combos and self._filtering:
+            app.removeEventFilter(self)
+            self._filtering = False
+
+    def eventFilter(self, obj, ev) -> bool:
+        """A shared hotkey with Ctrl, Alt or Windows, pressed in one of the board's text
+        boxes: its hotkey fires (raw input), and the character Windows made for it isn't
+        typed into the box too. Only a press that would type a printable character, and
+        only an exact hotkey: AltGr characters people type (@ on a German keyboard) still
+        type, and Ctrl+C / Ctrl+V still copy and paste."""
+        if (ev.type() == QEvent.Type.KeyPress and self._typing_combos
+                and ev.text() and ev.text().isprintable() and takes_text(obj)):
+            if (held_mods(), ev.nativeVirtualKey()) in self._typing_combos:
+                return True
+        return False
 
     @property
     def alive(self) -> bool:
@@ -383,17 +477,29 @@ class Hotkeys(QObject):
         """mapping: combo -> action. Replaces all current hotkeys."""
         self._midi_map = {c: a for c, a in mapping.items() if midi.is_midi(c)}
         self.midi.want({p[2] for p in map(midi.parse, self._midi_map) if p})
+        self._set_typing(typing_combos(mapping, bool(self.share), self.grab))
         with self._lock:
-            self._pending = ({c: a for c, a in mapping.items() if not midi.is_midi(c)},
-                             bool(self.share), set(self.grab))
-        if not self._tid or not user32.PostThreadMessageW(self._tid, WM_APP, 0, 0):
-            log.error("can't reach the hotkey thread (error %d)", ctypes.get_last_error())
+            self._pending = self._last = (
+                {c: a for c, a in mapping.items() if not midi.is_midi(c)},
+                bool(self.share), set(self.grab))
+        if not self._tid:
+            self._revive("gone at register")   # posts the keys just set itself
+        elif not user32.PostThreadMessageW(self._tid, WM_APP, 0, 0):
+            # the thread runs but its queue said no (full while it was busy): the keys
+            # wait in _pending, so one more nudge a moment later applies the newest
+            log.warning("hotkey thread didn't take the new keys (error %d): trying again",
+                        ctypes.get_last_error())
+            if not self._post_retry:
+                self._post_retry = True
+                QTimer.singleShot(500, self._retry_post)
 
     def pause(self):
         """Release every hotkey (while capturing a new one)."""
         self.register({})
 
     def stop(self):
+        self._stopping = True
+        self._set_typing(frozenset())
         self.midi.close_all()
         user32.PostThreadMessageW(self._tid, 0x0012, 0, 0)   # WM_QUIT
 
@@ -418,30 +524,48 @@ class Hotkeys(QObject):
         self._shared: dict[tuple[int, int], str] = {}   # (mods, vk) -> action, raw input
         self._raw_hwnd = 0                         # the raw input's message-only window
         self._raw_on = False
+        why = "exception"
         try:
-            self._tid = kernel32.GetCurrentThreadId()
             msg = _MSG()
             user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)   # create the queue
+            self._tid = kernel32.GetCurrentThreadId()
             self._ready.set()
-            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            while True:
+                got = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if got == 0:
+                    why = "quit message"
+                    if not self._stopping:   # stop() posts the only one we send
+                        log.warning("hotkey thread got a quit message it didn't ask for")
+                    break
+                if got < 0:
+                    why = f"GetMessage error {ctypes.get_last_error()}"
+                    log.warning("hotkey thread: GetMessage failed (%s)", why)
+                    break
                 try:
                     self._handle(msg, actions)
                 except Exception:  # noqa: BLE001 - one bad message mustn't end hotkeys
                     log.exception("hotkey thread: handling message 0x%x failed", msg.message)
-        except Exception:  # noqa: BLE001
+        except BaseException:  # noqa: BLE001 - even SystemExit: reported, then revived
             from soundboard.core import applog
             applog.report(where="hotkey thread")
         finally:
-            self._tid = 0            # `alive` now tells the truth
-            self._ready.set()        # never leave __init__ waiting on a thread that died
-            for hid in actions:
-                user32.UnregisterHotKey(None, hid)
+            # let go of everything before `alive` turns False: a restarted thread
+            # registers the same keys, and Windows refuses them while this one has them
             try:
+                for hid in actions:
+                    user32.UnregisterHotKey(None, hid)
                 self._set_raw(False)
                 if self._raw_hwnd:
                     user32.DestroyWindow(self._raw_hwnd)
             except OSError:
                 pass
+            self._tid = 0            # `alive` now tells the truth
+            self._ready.set()        # never leave __init__ waiting on a thread that died
+            if not self._stopping:
+                try:
+                    self._died.emit(why)   # the Qt thread starts it again (_revive)
+                except RuntimeError:       # the Hotkeys object is already gone
+                    pass
 
     def _set_raw(self, on: bool) -> bool:
         """Start (or stop) getting a copy of every key press. False if Windows says no."""
@@ -542,6 +666,13 @@ class Hotkeys(QObject):
             if not share:
                 self._set_raw(False)
             failed = []
+            # keys this thread takes below. Two spellings of one key ("shift+ctrl+a",
+            # "Ctrl+Shift+A") are one key: the second RegisterHotKey fails because WE
+            # hold it, and that's not "another program". The first one keeps it (as the
+            # mapping's setdefault order does)
+            taken: set[tuple[int, int]] = set()
+            # a shared key that's also a kept (grab) one: the probe would find it ours
+            grabbed = {p for c in mapping if c and c not in shared and (p := parse(c))}
             for i, (combo, act) in enumerate(mapping.items(), start=1):
                 if not combo:
                     continue
@@ -553,12 +684,16 @@ class Hotkeys(QObject):
                 if share and combo in shared:
                     self._shared.setdefault(parsed, act)
                     # still read, but say so if another program owns it: it fires there too
-                    if not reserved(combo) and not _probe(mods, vk):
+                    if (not reserved(combo) and parsed not in grabbed
+                            and not _probe(mods, vk)):
                         failed.append(combo)
                 elif reserved(combo):
-                    self._watched[vk] = act
+                    self._watched.setdefault(vk, act)
+                elif parsed in taken:
+                    log.debug("hotkey %s is already ours under another spelling", combo)
                 elif user32.RegisterHotKey(None, i, mods | MOD_NOREPEAT, vk):
                     actions[i] = (act, vk)
+                    taken.add(parsed)
                 else:
                     failed.append(combo)
             # a key already down now (just picked in the hotkey box) isn't a press

@@ -434,9 +434,8 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         return
     # upstream's tests check upstream's text; the Linux wording has its own tests
     if not request.node.module.__name__.rsplit(".", 1)[-1].startswith("test_linux_"):
-        from soundboard.linux import usage, wording
+        from soundboard.linux import wording
         monkeypatch.setattr(wording, "active", False)
-        monkeypatch.setattr(usage, "active", False)   # (tests/test_linux_usage.py)
     if request.node.module.__name__.endswith(("test_render_progress", "test_ytworker")):
         # the render and download helpers' sockets are made in the temp folder, and a
         # socket's path has room for 107 bytes: a worker's test folder is longer

@@ -299,7 +299,7 @@ def test_guide_cheers_with_what_changed_once_discord_is_fixed(wizard, monkeypatc
     t = g.fixed.table.text()
     assert "Noise Suppression" in t and "Krisp" in t and "None" in t
     assert "Echo Cancellation" in t and "Automatic Gain Control" not in t
-    assert g.fixed.bun.celebrate
+    assert g.fixed.findChild(chatguide.QLabel, "modalmascot") is not None   # Bun, in the header
     g._settings_in(3, [_discord(krisp=False, echo=False, auto=False, agc=True)])
     g._settings_in(4, [_discord(krisp=False, echo=False, auto=False)])
     process_events(app, lambda: False, timeout=0.2)
@@ -392,6 +392,28 @@ def test_set_up_discord_saves_talk_writes_and_shows_what_changed(qapp, wizard, m
     assert fake.opened == [chatguide.DISCORD_VOICE_URL]   # Discord, on its voice page
     assert fake.fixed and "Echo" in fake.fixed[0]          # exactly what changed
     assert fake.untoasted == ["discord-setup"]   # no "setting up…" left under the box
+
+
+def test_a_window_closed_while_discord_is_set_up_puts_the_box_on_the_main_window(
+        qapp, wizard, monkeypatch):
+    """The guide (or setup step) it was started from closed while Discord was set up on
+    a thread: the What changed box and its toasts go on the main window, not the freed
+    one (DiscordFixed(<deleted>) raised "already deleted", and nothing ended)."""
+    import shiboken6
+    from PySide6.QtWidgets import QWidget
+    w, _wiz = wizard
+    monkeypatch.setattr(w.cfg, "hear_on", "headphones")
+    fake = _Setup(monkeypatch, {"done": [("Discord", _talking(), _sound())], "running": [],
+                                "failed": [], "talk": {}})
+    on = []
+    monkeypatch.setattr(chatguide.DiscordFixed, "exec",
+                        lambda box: on.append(box.parent()) or 0)
+    guide = QWidget(w)
+    done = []
+    chatguide.set_up_discord(w, guide, then=lambda: done.append(1))
+    shiboken6.delete(guide)   # closed before the thread's answer is handled
+    assert process_events(qapp, lambda: done, timeout=5)
+    assert on == [w] and fake.untoasted == ["discord-setup"]
 
 
 def test_an_open_discord_is_asked_about_then_closed_and_set(qapp, wizard, monkeypatch):
@@ -508,13 +530,18 @@ def test_only_a_real_answer_closes_the_question(qapp, wizard):
     box.deleteLater()
 
 
-def test_the_close_discord_question_stays_when_clicked_outside(qapp, wizard, monkeypatch):
-    from soundboard.ui.kit import modals
+def test_the_close_discord_question_stays_when_clicked_outside(qapp, wizard, modal_answers,
+                                                               monkeypatch):
+    from soundboard.ui.kit import modalframe, modals
     w, _wiz = wizard
+    stays = []
+    answer = modal_answers.add("confirm", False).opened
+    monkeypatch.setattr(modalframe, "_opened", lambda dlg: (
+        stays.append(not modals.closes_on_click_outside(dlg)), answer(dlg)))
     setup = chatguide.DiscordSetUp(w)
-    box, _yes = setup.close_box()
-    assert not modals.closes_on_click_outside(box)
-    box.deleteLater()
+    assert setup._ask_to_close() is False   # Cancel: nothing is closed
+    assert stays == [True]
+    assert modal_answers.seen[0][:2] == ("confirm", "Close Discord for a moment?")
     setup.deleteLater()
 
 
@@ -558,6 +585,7 @@ class _Clean:
 
     def __init__(self, on=False, ok=True):
         self.on, self.ok, self.asked = on, ok, []
+        self.live_changed = SimpleNamespace(connect=lambda _fn: None)   # (Discord's card)
 
     def is_on(self):
         return self.on

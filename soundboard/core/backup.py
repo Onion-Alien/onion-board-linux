@@ -82,14 +82,15 @@ LOCAL_SETTINGS = {"version", "sounds", "categories", "category", "main_device", 
                   "twitch_user_id", "twitch_share", "remote_addons", "net_mode", "net_proxy",
                   "net_off", "net_offline", "tor_bridges", "data", "stats_id",
                   "stats_sent", "stats_heard", "stats_tabs", "stats_problems_seen",
-                  "stats_started", "stats_steps", "stats_used", "stats_plays", "stats_open_s",
+                  "stats_started", "stats_steps", "stats_used", "stats_use_counts", "stats_events",
+                  "stats_plays", "stats_open_s",
                   "stats_downloads", "stats_launches", "stats_version", "stats_pending",
                   "tips_seen", "tip_day",
                   "achievements",
                   # this install's own: the store's vote id, the privacy switches, what
                   # was sent about it, and this PC's Discord as it was
                   "store_id", "netlog_keep", "app_log", "stats_ffmpeg_failed",
-                  "discord_talk", "discord_restore", "hear_on", "mic_helper",
+                  "discord_talk", "discord_restore", "discord_off", "hear_on", "mic_helper",
                   # keys the app sends to other programs, and who in Twitch chat may make
                   # it speak or post as you (and what): set here, by hand, never by a file
                   "ptt_key", "hotkeys_share", "api_stream"}

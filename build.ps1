@@ -64,6 +64,10 @@ if ($LASTEXITCODE -ne 0) { throw "version_info.py failed" }
 # MinGW-w64 (winget install BrechtSanders.WinLibs.POSIX.UCRT), bundled as directmic\.
 & $py scripts\directmic\build_directmic.py
 if ($LASTEXITCODE -ne 0) { throw "build_directmic.py failed (is MinGW-w64's g++ installed?)" }
+# The audio maths in C++ (native\dsp): faster than the Python versions it stands in for,
+# which still run if this DLL is missing. Bundled as dsp\.
+& $py scripts\buildtools\build_dsp.py
+if ($LASTEXITCODE -ne 0) { throw "build_dsp.py failed" }
 # Its mic helper (soundboard\mic\michelper.py): the admin part alone, frozen with the effect
 # DLL, so after the first admin prompt the app sets the effect up without asking.
 & $py scripts\buildtools\build_michelper.py @cleanArg
@@ -73,8 +77,9 @@ if ($LASTEXITCODE -ne 0) { throw "build_michelper.py failed" }
 # bundled as qjs\ with its licence (soundboard\online\jsengine.py).
 & $py scripts\buildtools\fetch_qjs.py build\qjs
 if ($LASTEXITCODE -ne 0) { throw "fetch_qjs.py failed" }
-# Clean mic's noise remover: RNNoise's DLL, from the pinned pyrnnoise wheel on PyPI,
-# SHA-256-checked, bundled as rnnoise\ with its licence (soundboard\voicefx\cleanmic.py).
+# Clean mic's noise remover: RNNoise's DLL, built with MinGW-w64's gcc from Xiph's pinned
+# source and model (SHA-256-checked), bundled as rnnoise\ with its licence
+# (soundboard\voicefx\cleanmic.py).
 & $py scripts\buildtools\fetch_rnnoise.py build\rnnoise
 if ($LASTEXITCODE -ne 0) { throw "fetch_rnnoise.py failed" }
 # PyInstaller looks for the DLLs it bundles on PATH too, so a folder there with another
@@ -94,6 +99,7 @@ try {
     --add-data "assets\backgrounds;backgrounds" `
     --add-data "assets\lang;lang" `
     --add-binary "build\directmic\obmic.dll;directmic" `
+    --add-binary "build\dsp\obdsp.dll;dsp" `
     --add-data "build\michelper\obmichelper;michelper" `
     --add-binary "build\qjs\qjs.exe;qjs" --add-data "build\qjs\LICENSE.txt;qjs" `
     --add-binary "build\rnnoise\rnnoise.dll;rnnoise" --add-data "build\rnnoise\LICENSE.txt;rnnoise" `
@@ -131,6 +137,10 @@ if ($LASTEXITCODE -ne 0) { throw "listing the mic helper's files failed" }
 if ($LASTEXITCODE -ne 0) { throw "prune_build.py failed" }
 & "dist\OnionBoard\OnionBoard.exe" --selftest | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "the built app failed its self-test (see above)" }
+# The app's helpers (downloads, slow renders, the computer voice) run as small named
+# launchers of the exe, so Task Manager shows them by name (soundboard\core\helperexe.py).
+& $py scripts\buildtools\helper_exes.py dist\OnionBoard
+if ($LASTEXITCODE -ne 0) { throw "helper_exes.py failed" }
 # The Triggers tab's add-on (Onion Watch) runs on what this build ships: prove it with
 # its zip when there is one (ONIONBOARD_ONION_WATCH_ZIP, see docs\DEVELOPING.md).
 if ($env:ONIONBOARD_ONION_WATCH_ZIP) {

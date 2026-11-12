@@ -259,6 +259,8 @@ class OutputBlock(QFrame):
         for panel in self.panels.values():
             box.addWidget(panel)
         self.tight = False   # a short window: less room round the lines (_line_room)
+        self._need_key: tuple | None = None   # what _needs was measured with (need)
+        self._needs: dict[float, int] = {}
         self.refresh()
 
     def _muted_changed(self, on: bool):
@@ -450,7 +452,21 @@ class OutputBlock(QFrame):
 
     def need(self, scale: float) -> int:
         """The card's width at `scale` with every line on one line: Mute and Stop all,
-        and the status line, chevron and all."""
+        and the status line, chevron and all. The rail asks dozens of times per layout
+        (_full_fit, scale_for), so the answer is kept until its words or font change."""
+        key = (self.font().key(), self.status_text.text(), self.stop is not None,
+               tuple((line.words, group_name(line.group) if line.group in GROUPS else "")
+                     for line in self._lines))
+        if key != self._need_key:
+            self._need_key = key
+            self._needs = {}
+        need = self._needs.get(scale)
+        if need is None:
+            need = self._needs[scale] = self._measure(scale)
+        return need
+
+    def _measure(self, scale: float) -> int:
+        """need(), worked out."""
         def px(n: float) -> int:
             return max(1, round(n * scale))
         # the status line: in its own button, the card's padding round it and its own
@@ -609,8 +625,9 @@ class OutputBlock(QFrame):
     def _words(self):
         """Mute's and Stop all's words beside their icons ("On" / "Muted", "Stop
         all"): what each does, without a hover. A word too long for its half (a
-        long translation) leaves that button its icon alone, as the tip says it. Mute
-        keeps its words only if both of them fit: never "On" with a bare muted icon."""
+        long translation) gives way to a shorter one, and if the shortest is too long
+        as well the button keeps its icon alone, as the tip says it. Mute keeps its
+        words only if both of them fit: never "On" with a bare muted icon."""
         on = self.power.isChecked()
         # (a plain space after the waves; none after the stop square, whose ink has
         # more air round it: the same gap to the eye)
@@ -620,11 +637,23 @@ class OutputBlock(QFrame):
                 continue
             # (Qt's 4 px after the icon, the border and a little air each side)
             room = b.width() - self._px(self.PAIR_ICON) - self._px(10)
-            if (b is self.mute and self.power.property("voiceonly")
-                    and b.fontMetrics().horizontalAdvance(lead + words[-1]) > room):
-                # "Only your mic" too long for it: the short word, not none at all
-                # (muted with the mic on, the button had no word left)
-                words = (words[0], _("Mic only"))
+
+            def shortest(*choices, b=b, lead=lead, room=room) -> str:
+                """The first of `choices` that fits, or the last."""
+                return next((c for c in choices
+                             if b.fontMetrics().horizontalAdvance(lead + c) <= room),
+                            choices[-1])
+
+            if b is self.mute:
+                # (muted with your mic still going out, it says so to the end: "Off"
+                # would be wrong there)
+                shorter = ((_("Mic only"), _("Mic")) if self.power.property("voiceonly")
+                           else (_("Off"),))
+                words = (words[0], shortest(words[-1], *shorter))
+            else:
+                # "All" beside the square, as the player's small button says it (the
+                # square alone reads as stopping one sound)
+                words = (shortest(words[0], _("All"), _("Stop")),)
             fits = all(w and b.fontMetrics().horizontalAdvance(lead + w) <= room
                        for w in words)
             word = words[0 if on or len(words) == 1 else 1]
@@ -656,6 +685,10 @@ class OutputBlock(QFrame):
         icons.set_label_icon(self.mark, "live" if on else "live_off",
                              "accent" if on else "danger_text", size=self.mark.width())
 
+    def status_words(self):
+        """The status line's words, as `connection` says them."""
+        self.status_text.setText(self.connection.property("railtext") or "")
+
     def refresh(self):
         # the off word follows what still goes out (a voice changer or the mic switched
         # on or off while muted), not only the switch
@@ -667,7 +700,7 @@ class OutputBlock(QFrame):
         self.mute.setToolTip(self.power.toolTip())
         self.mute.setAccessibleDescription(self.power.property("railfull") or "")
         self.switch.setAccessibleDescription(self.power.property("railfull") or "")
-        self.status_text.setText(self.connection.property("railtext") or "")
+        self.status_words()
         self.status_text.setToolTip(self.connection.property("railfull") or "")
         good = self._good()
         # "Not configured ›" takes you to Setup; "Connected" is words only: no hover, no
@@ -732,6 +765,20 @@ class OutputBlock(QFrame):
         for i, n in enumerate(self.net):
             n.setVisible(i < len(self._lines))
 
+    def set_tight(self, tight: bool):
+        """A short window's closer lines (the rail's compact step), nothing else redone."""
+        self.tight = tight
+        self._arrange(bool(self.property("expanded")))
+        self._line_room()
+        for panel in self.panels.values():
+            panel.lay.invalidate()
+            panel.updateGeometry()
+        self.box.invalidate()
+        layout = self.layout()
+        if layout is not None:   # (the card's own height follows at once)
+            layout.invalidate()
+        self.updateGeometry()
+
     def _line_room(self):
         """Open, the panels are buttons like Mute and Stop all: PAIR_GAP under those and
         between panels, the card's padding under the last. A short window (`tight`, the
@@ -772,7 +819,9 @@ class _Panel(QFrame):
     in its box, so the groups show there too."""
 
     PT = 8.5        # the name's size (the hint text's)
-    PAD = 4         # round the lines' hover fill, inside the panel
+    PAD = 8         # round the lines' hover fill, inside the panel (the card's own, so
+                    # the fill isn't against the panel's edge; a short window: half)
+    TITLE_GAP = 6   # between the name and its first line's hover fill
     SHUT_PAD = 2    # shut: over and under its icons (a short window: none)...
     SHUT_GAP = 6    # ...and between the boxes (a short window: 2), so it fits where it did
 
@@ -794,10 +843,12 @@ class _Panel(QFrame):
         if titled:
             self.title.setText(group_name(self.key))
             self.title.setStyleSheet(f"font-size:{self.PT * scale:.2f}pt;")
-            # over the lines' icons; a line's height of room isn't needed over it
-            self.title.setContentsMargins(px(_NetLine.SIDE), px(2), 0, 0)
+            # over the lines' icons; a line's height of room isn't needed over it, but
+            # a gap under it, so the first line's hover fill isn't against its words
+            self.title.setContentsMargins(px(_NetLine.SIDE), px(2), 0,
+                                          px(self.TITLE_GAP // 2 if tight else self.TITLE_GAP))
         if expanded:
-            pad = px(self.PAD)
+            pad = px(self.PAD // 2 if tight else self.PAD)
             self.lay.setContentsMargins(pad, pad, pad, pad)
         else:
             pad = 0 if tight else self.SHUT_PAD

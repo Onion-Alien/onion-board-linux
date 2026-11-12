@@ -15,7 +15,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
-                               QScrollArea, QVBoxLayout, QWidget)
+                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from soundboard.addons import modules as mods
 from soundboard.core import usage
@@ -168,9 +168,10 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         th = QVBoxLayout(tab_head)
         th.setContentsMargins(0, 0, 0, 0)
         th.setSpacing(8)
-        # Use less CPU, beside the tabs: it's for every voice, not one card. On by
-        # itself in lite mode (the main window says which)
+        # Use less CPU, right after the tabs (it wraps with them, added below): it's for
+        # every voice, not one card. On by itself in lite mode (the main window says which)
         self.chk_light = QCheckBox(_("Use less CPU"))
+        self.chk_light.setObjectName("onbackdrop")   # no box of its own round it
         self.chk_light.setToolTip(_(
             "For slower PCs: the voices use less CPU. The voice changer skips hiss "
             "removal and its robot voices and echoes are a little simpler. Speech "
@@ -178,12 +179,7 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
             "heard a little less well) and translations are simpler. AI voices stay as they "
             "are: they can't get lighter without sounding worse. On by itself in lite mode."))
         self.chk_light.toggled.connect(self.light_changed)
-        tabs_line = QHBoxLayout()
-        tabs_line.setContentsMargins(0, 0, 0, 0)
-        tabs_line.setSpacing(12)
-        tabs_line.addWidget(tab_row, 1)
-        tabs_line.addWidget(self.chk_light, 0, Qt.AlignmentFlag.AlignTop)
-        th.addLayout(tabs_line)
+        th.addWidget(tab_row)
         rule = QFrame()
         rule.setObjectName("voicetabrule")
         rule.setFixedHeight(1)
@@ -312,8 +308,9 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         self.setups_bar.changed.connect(self._show_mixes_tab)
         self._tabs["mixes"].setVisible(bool(self.setups.setups))
         self.show_tab(self._tab if self._tabs[self._tab].isVisibleTo(self) else "fx")
-        # as tall as a tab: Use less CPU sits level with the first row of them
+        # the last in the row of tabs, and as tall as one: it sits level with them
         self.chk_light.setFixedHeight(self._tabs["fx"].sizeHint().height())
+        self._tab_flow.addWidget(self.chk_light)
         self.fx.take_code = self.take_code   # a code with an AI voice or a setup in it
         from soundboard.ui.store.storevoices import kind_name
         self.setups_bar.share = lambda n: self.share_asked.emit(f"{kind_name('setup')}: {n}")
@@ -376,6 +373,7 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        self.place_bars()   # (a fit does it first; this is in case none ran)
         self._meter_timer.start(appstate.interval(50))
 
     def hideEvent(self, e):
@@ -424,7 +422,36 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
 
     def _pin_picked_off(self, compact: bool):
         """Pinned under the scrolling card, or (`compact`) at the end of its card (the
-        voice changer's, AI voices' before More options), scrolling with it."""
+        voice changer's, AI voices' before More options), scrolling with it. Not while
+        the tab's size doesn't count (Settings showing): each hop into Settings and back
+        moved and restyled every bar twice for nothing, a 2 s freeze on a slower PC with
+        a few voices on. The window puts the step back on the way out, or place_bars
+        moves them before it measures."""
+        self._bars_compact = compact
+        if self._size_counts():
+            self._move_bars(compact)
+
+    def _size_counts(self) -> bool:
+        """Whether the window's layout counts this tab's size: not under a part whose size
+        is ignored (the tabs behind Settings, SettingsControl._board_counts)."""
+        w = self.parentWidget()
+        while w is not None:
+            if w.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Ignored:
+                return False
+            w = w.parentWidget()
+        return True
+
+    def place_bars(self) -> bool:
+        """The bars where the last fit step asked, if that was put off and the tab's size
+        counts again. Whether any moved."""
+        compact = getattr(self, "_bars_compact", None)
+        if compact is None or not self._size_counts() or not any(
+                bool(p.picked.property("pinned")) == compact for _key, p in self._barred()):
+            return False
+        self._move_bars(compact)
+        return True
+
+    def _move_bars(self, compact: bool):
         outer = self.layout()
         assert isinstance(outer, QVBoxLayout)
         for _key, panel in self._barred():

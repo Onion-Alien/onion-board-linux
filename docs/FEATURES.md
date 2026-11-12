@@ -230,8 +230,9 @@ The full list. The [README](../README.md) has the short version and how to get s
   sound equally loud.
 - **7-band equalizer** on your voice, your sounds, or both, with presets.
 - **Test mode:** *Hear what they hear* plays your mic plus the sounds exactly as others
-  get them (its button stays lit while it's on).
-- **Set up your voice apps** (Setup tab): *Make it sound clean in Discord* (Bun sets Discord
+  get them (its button stays lit while it's on): the send mix itself, about 20 ms behind
+  them, with previews and anything only you listen to on top.
+- **Set up your voice apps** (Setup tab): the Discord card's *Discord mode* (Bun sets Discord
   up himself, see *Discord set-up* below), *Set up game voice chat*, *Zoom, Teams or a
   browser call*, *Game has no microphone setting?*, and the *Step-by-step guide* with Bun
   (your speakers and mic, the driver on your mic, a look and language, your tabs and switches, then Discord). **Also play on** (Setup → Speakers and headphones)
@@ -265,7 +266,7 @@ The full list. The [README](../README.md) has the short version and how to get s
   folder is kept first. Discord's own noise suppression stays off: *Clean mic* on the
   Voice tab takes the background noise out of your voice instead, without touching your
   sounds. *Put Discord back* (Settings → Audio → Mic effect) undoes it,
-  and *Put Discord back for talking on close* does it whenever Onion Board closes. On the
+  and *Turn Discord mode off when I close Onion Board* does it whenever Onion Board closes. On the
   virtual cable you still pick *CABLE Output* as Discord's mic; its guide shows where. With *Straight into my mic*, an app that opens your mic
   in "raw" mode (and so skips your sounds) is named in a warning bar too.
 - **Your language:** Settings → Appearance → *Language* opens a searchable list of English
@@ -345,7 +346,7 @@ The full list. The [README](../README.md) has the short version and how to get s
   **Tor** (*Get Tor* downloads the Tor Project's own, checked first), and never
   quietly goes direct if that fails. **Network activity** (Settings → Connection)
   lists every connection the app makes and why. By itself it only checks for updates
-  and sends an anonymous daily count (version, tabs opened, and a random ID that shows how people use the app over time); each has its own switch.
+  and sends an anonymous daily count (version, tabs opened, and a random ID that shows how people use the app over time), plus one log if the mic's set-up fails while that count is on; each has its own switch.
   Little touches that follow the time of day read your PC's clock and never send it.
 - **Runs in the background:** closing the window keeps it in the tray (hotkeys and
   the overlay keep working; right-click the tray icon for *Open Onion Board*, *Stop
@@ -372,7 +373,7 @@ Straight into your mic (the default):
 
 Onion Board puts a small Windows audio effect on your mic (like Equalizer APO or
 Soundpad do). It hands Onion Board your clean voice, and puts back what you send:
-your processed voice plus your sounds, about 20 ms later. Close Onion Board and your
+your processed voice plus your sounds, about 30 ms later. Close Onion Board and your
 mic is just your mic again.
 
 It works with Equalizer APO on the same mic, whichever went on first: your EQ still

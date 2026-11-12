@@ -71,7 +71,7 @@ class WindowParts(_Window):
     btn_cablefix: QPushButton
     _cable_started: bool   # Install the free virtual cable was clicked (check again shows)
     install_glow: Any      # ui/kit/glow.py Glow on btn_install (the mic route's main button)
-    btn_chat: QPushButton
+    discord_card: Any
     btn_check: QPushButton
     btn_folder: QPushButton
     btn_game: QPushButton
@@ -83,6 +83,7 @@ class WindowParts(_Window):
     btn_micoff: QPushButton
     btn_micredo: QPushButton
     btn_mictips: Any
+    btn_mic_rescan: Any
     btn_cableinfo: Any
     btn_micupdate: QPushButton
     btn_more: QPushButton
@@ -91,6 +92,7 @@ class WindowParts(_Window):
     btn_pp: PlayButton
     btn_rescan: QPushButton
     btn_restart_pc: QPushButton
+    btn_mic_cable: QPushButton
     btn_rmcable_on: QPushButton
     btn_rows: QPushButton
     btn_skip: QPushButton
@@ -149,6 +151,7 @@ class WindowParts(_Window):
     mic_pill: QLabel
     mic_reason: QLabel
     mic_report: FailReport
+    mic_log_note: QLabel
     mic_state_icon: QLabel
     mic_status: QFrame
     mic_fix: QWidget

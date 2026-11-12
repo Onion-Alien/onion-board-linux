@@ -25,7 +25,9 @@ log = logging.getLogger(__name__)
 
 BUN_H = 72        # sad Bun's height on the card
 COMPACT_BUN_H = 56   # ... and beside the words (compact)
-BUN_REST_S = 30.0    # he sulks this long, then holds still
+BUN_REST_S = 3.5     # he sulks this long (two kicks), then holds still: every frame
+#   of a kick is drawn afresh, and at 30 s that starved the audio on a slower PC
+#   with the sounds and voices going (each showing of the card, for all of it)
 MAX_W = 420       # the card's width at most
 MIN_W = 320       # ... and at least, when it's only a title and a line
 
@@ -185,10 +187,12 @@ class OopsPanel(QFrame):
         self.bun.setVisible(room >= self._words_h() + bun)
         # at least as tall as its words wrap at its width: centred in a page, a card
         # got the height of its size hint (the words on fewer, wider lines), and narrow
-        # they were drawn on top of each other once Bun stepped out. The words only:
-        # Bun is squeezed out first, so a shorter page still fits.
+        # they were drawn on top of each other once Bun stepped out, and with him there
+        # he was cut off at the top. He's only there when `room` has space for him, so a
+        # shorter page still fits.
         self.setMinimumHeight(0)
-        self.setMinimumHeight(self._words_h() if self.width() > 0 else 0)
+        self.setMinimumHeight(self.height_for(max(200, min(MAX_W, self.width())))
+                              if self.width() > 0 else 0)
 
     def _fit_buttons(self, w: int):
         """Try again and Report a problem side by side when they fit in width `w`,
@@ -210,7 +214,7 @@ class OopsPanel(QFrame):
             self._fit_buttons(e.size().width())
             if self._room is not None and e.size().width() != e.oldSize().width():
                 self.fit_height(self._room)
-        except Exception:  # noqa: BLE001 - never raise from a Qt override (AGENT-RULES)
+        except Exception:  # noqa: BLE001 - never raise from a Qt override
             log.exception("oops: card resize")
 
     def _words_h(self) -> int:
@@ -260,7 +264,7 @@ class _Page(QWidget):
         super().resizeEvent(e)
         try:
             self.panel.fit_height(self.height() - 32)
-        except Exception:  # noqa: BLE001 - never raise from a Qt override (AGENT-RULES)
+        except Exception:  # noqa: BLE001 - never raise from a Qt override
             log.exception("oops: resize")
 
 

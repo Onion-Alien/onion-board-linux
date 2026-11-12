@@ -6,7 +6,8 @@ why, in the usage count (`unclean-exit/<version>/<why>`) and in a report saved b
 the crash reports:
 
 - `last-run.json`: when this run started, a heartbeat every HEARTBEAT_S, whether the
-  window was frozen at that moment, and whether a quit had started.
+  window was frozen at that moment, whether a quit had started, and the run's random ID
+  for the usage count (gone with the file at a clean quit or the next start).
 - `native-crash.txt`: Python's faulthandler writes the crashing thread's stack here if
   the process dies in native code (an access violation in Qt, PortAudio, a DLL) -- the
   kind of crash that never reaches applog's Python hooks. Emptied at a clean quit.
@@ -119,8 +120,11 @@ class ExitWatch:
     def __init__(self, app_dir: Path, ui_stuck=lambda: 0.0):
         self.dir = Path(app_dir)
         self.ui_stuck = ui_stuck
+        from soundboard.core.usageevents import RUN
+        # `run`: so a report this run saves but never gets to count (ended while frozen)
+        # is counted by the next start as this run's (usagereports.set_last_run)
         self.state = {"version": __version__, "pid": os.getpid(), "started": time.time(),
-                      "alive": time.time(), "stuck_s": 0.0, "quitting": False}
+                      "alive": time.time(), "stuck_s": 0.0, "quitting": False, "run": RUN}
         self._stop = threading.Event()
         self._native = None
         self._arm()
@@ -368,15 +372,20 @@ def native_summary(native: str) -> tuple[str, str]:
     if not native:
         return "", ""
     err = ""
-    faults = _FAULT.findall(native)
+    faults = list(_FAULT.finditer(native))
     # a harmless code's dump can be cut off by a real crash: the real one is the name
-    what = next((f for f in faults if not _names_harmless(f)), faults[0] if faults else "")
-    if what:
-        what = what.strip().lower()
+    i = next((i for i, f in enumerate(faults) if not _names_harmless(f.group(1))), 0)
+    start, end = 0, len(native)
+    if faults:
+        what = faults[i].group(1).strip().lower()
         code = re.search(r"code (0x[0-9a-f]+)", what)
         err = (code_name(code.group(1)) if code
                else re.sub(r"[^a-z0-9]+", "-", what).strip("-")[:30])
-    cur = _CRASHED_STACK.search(native)
+        # the stack written for that fault, never the one of a harmless code before
+        # it (another thread, still running): it sits between it and the next fault
+        start = faults[i].end()
+        end = faults[i + 1].start() if i + 1 < len(faults) else end
+    cur = _CRASHED_STACK.search(native, start, end)
     stack = cur.group(1) if cur else ""
     where = ""
     for f, line in re.findall(r'File "(?:[^"]*[\\/])?(soundboard(?:[\\/][a-z0-9_]+){0,2}'
@@ -465,21 +474,33 @@ def report_text(state: dict, native: str, events: list[dict], kind: str, tag: st
     return "\n".join(lines)
 
 
-def check_last(app_dir: Path, state: dict, native: str, unclean_event: str):
+def check_last(app_dir: Path, state: dict, native: str, unclean_event: dict):
     """After an unclean exit (usage.mark_running's `unclean_event`): work out why, add
     it to the usage event, and save a report beside the crash reports. Runs off the UI
-    thread (wevtutil takes a moment). Returns (event, report path); ("", None) when it
+    thread (wevtutil takes a moment). Returns (event, report path); (None, None) when it
     wasn't the app's problem (NOT_PROBLEMS)."""
     from soundboard.core import applog
     events = windows_events(int(state.get("pid") or 0))
     kind, tag = diagnose(state, native, events, boot_time())
     if kind in NOT_PROBLEMS:   # Windows or the power ended it: nothing to count or report
         log.info("the last run was ended from outside: %s", kind)
-        return "", None
+        return None, None
     log.warning("the last run ended without closing itself: %s%s", kind,
-                f" ({tag})" if tag else "")
+                f" ({tag})" if tag else "", extra=applog.COUNTED)   # as unclean_exit
     rep = applog.Report(title="ended without closing",
                         text=applog.scrub(report_text(state, native, events, kind, tag,
                                                       _prev_log(app_dir))))
     path = applog._save(rep)
-    return f"{unclean_event}/{kind}" + (f"/{tag}" if tag else ""), path
+    attrs = {**unclean_event.get("attrs", {}), "why": kind, **({"detail": tag} if tag else {})}
+    try:   # how long it ran (to its last heartbeat): crashed on start, or hours in?
+        attrs["lasted_s"] = max(0, round(float(state["alive"]) - float(state["started"])))
+    except (KeyError, TypeError, ValueError):
+        pass
+    out = {**unclean_event, "attrs": attrs}
+    run = state.get("run")
+    if isinstance(run, str) and run:
+        # the run that ended, so its own events (what the user did, where) read with it;
+        # not this run's place and screen (a fresh start's, which say nothing about it)
+        out = {k: v for k, v in out.items() if k not in ("seq", "since_start_s", "ctx")}
+        out["from_run"] = run
+    return out, path

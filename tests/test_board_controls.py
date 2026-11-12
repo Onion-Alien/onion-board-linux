@@ -601,19 +601,68 @@ def test_ticking_others_hear_it_moves_nothing_in_the_rail(window, qapp):
     assert geometry() == before and w.rail._compact
 
 
-def test_muted_with_the_mic_on_the_rail_button_keeps_a_word(window):
-    """Muted while your mic still goes out, "Only your mic" didn't fit the rail's
-    button and it lost its word: "Mic only" then."""
-    w = window
-    rail = w.rail.output
-    w.btn_air.setProperty("voiceonly", True)
-    w.btn_air.setChecked(False)
-    rail.refresh()
-    fm = rail.mute.fontMetrics()
-    room = rail.mute.width() - rail._px(rail.PAIR_ICON) - rail._px(10)
-    if fm.horizontalAdvance(" Only your mic") > room >= fm.horizontalAdvance(" Mic only"):
-        assert rail.mute.text().strip() == "Mic only"
-    assert rail.mute.text().strip() in ("Only your mic", "Mic only", "")
+class _Widths:
+    """Font metrics where only the `fits` words fit: the same answer on any PC's fonts."""
+    def __init__(self, room: int, fits: set[str]):
+        self.room, self.fits = room, fits
+
+    def horizontalAdvance(self, text: str) -> int:
+        return self.room if text.strip() in self.fits else self.room + 1
+
+
+def _rail_room(rail, button) -> int:
+    return button.width() - rail._px(rail.PAIR_ICON) - rail._px(10)
+
+
+def test_muted_rail_button_keeps_a_word_too_long_ones_give_way(window, monkeypatch):
+    """A translation of "Muted" too wide for its half left no word on the button in
+    either state: the shorter "Off" then."""
+    rail = window.rail.output
+    fits = {"On", "Muted", "Off"}
+    room = _rail_room(rail, rail.mute)
+    monkeypatch.setattr(rail.mute, "fontMetrics", lambda: _Widths(room, fits))
+    rail._words()
+    assert rail.mute.text().strip() == "On"
+    window.btn_air.setChecked(False)
+    assert rail.mute.text().strip() == "Muted"
+    fits.discard("Muted")
+    rail._words()
+    assert rail.mute.text().strip() == "Off"
+    window.btn_air.setChecked(True)
+    assert rail.mute.text().strip() == "On"
+    fits.discard("Off")     # the shortest doesn't fit: no word in either state
+    rail._words()
+    assert rail.mute.text() == ""
+
+
+def test_muted_with_the_mic_on_the_rail_button_keeps_a_word(window, monkeypatch):
+    """Muted while your mic still goes out it says so, never "Off": "Only your mic",
+    then "Mic only", then "Mic"."""
+    rail = window.rail.output
+    window.btn_air.setChecked(False)
+    window.btn_air.setProperty("voiceonly", True)   # (after: the switch resets it)
+    fits = {"On", "Only your mic", "Mic only", "Mic", "Off"}
+    room = _rail_room(rail, rail.mute)
+    monkeypatch.setattr(rail.mute, "fontMetrics", lambda: _Widths(room, fits))
+    for word in ("Only your mic", "Mic only", "Mic"):
+        rail._words()
+        assert rail.mute.text().strip() == word
+        fits.discard(word)
+
+
+def test_stop_all_too_long_for_the_rail_button_says_all(window, monkeypatch):
+    """A translation of "Stop all" too wide for its half left a bare square, which
+    looks like stopping one sound: the shorter "All", then "Stop"."""
+    rail = window.rail.output
+    fits = {"Stop all", "All", "Stop"}
+    room = _rail_room(rail, rail.stop)
+    monkeypatch.setattr(rail.stop, "fontMetrics", lambda: _Widths(room, fits))
+    for word in ("Stop all", "All", "Stop"):
+        rail._words()
+        assert rail.stop.text() == word
+        fits.discard(word)
+    rail._words()
+    assert rail.stop.text() == ""
 
 
 def test_stop_all_turns_the_voice_changer_off_but_the_say_bars_stop_doesnt(window):
@@ -942,21 +991,24 @@ def test_a_global_hotkey_taken_off_a_sound_is_said_out_loud(window, monkeypatch)
     assert not [t for t in toasts if t[1] == "warn"]
 
 
-def test_pad_keys_rename_edit_delete_and_find(window, monkeypatch, qapp):
+def test_pad_keys_rename_edit_delete_and_find(window, monkeypatch, qapp, modal_answers):
     """F2 renames the pad the keyboard is on, Alt+Enter opens Edit, Delete removes it
     (nothing picked), Ctrl+F lands in the search box."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QInputDialog
     w = window
     w.show()
     w.tabs.setCurrentWidget(w.sounds_page)
     pad = w.pads["s0"]
     pad.setFocus()
     qapp.processEvents()   # the tab shown: a shortcut on a hidden widget doesn't fire
-    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("Big boom", True)))
+    modal_answers.add("ask_text", "Big boom")
     QTest.keyClick(pad, Qt.Key_F2)
+    assert modal_answers.seen[0][:2] == ("ask_text", "Rename sound")
     assert w.meta("s0").name == "Big boom" and pad.meta.name == "Big boom"
+    w.activateWindow()   # (offscreen, nothing gives the window back its turn after a card)
+    qapp.processEvents()
+    assert pad.hasFocus()   # the keys carry on where they were
     edited = []
     pad.edit.disconnect()   # (wired to the real Edit sound when the pad was made)
     pad.edit.connect(edited.append)
@@ -998,6 +1050,9 @@ def test_duplicate_and_show_file(window, monkeypatch):
 
 def test_transport_time_is_blank_until_a_sound_is_picked(window):
     w = window
+    w.show()
+    w.resize(1400, 760)   # room for it: the row is fitted when it shows
+    QApplication.processEvents()
     assert w.np_time.text() == "" and w.mini_time.text() == ""
     assert w.np_time.isHidden()   # blank: the seek line takes its room
     w.playctl.select("s0")
@@ -1058,6 +1113,22 @@ def test_the_hotkey_box_warns_about_a_bare_letter_only_when_games_lose_it(window
     assert d.result_combo is None and "games" in d.hint.text()
     press_w(d)                                # again: use it anyway
     assert d.result_combo == "w"
+
+
+def test_the_hotkey_box_words_use_the_cards_width(window, qapp):
+    """Its hint wrapped in a half-width column ("Works globally, even / while in-game.")
+    with an empty gap beside it: the words fill the body's width on one line."""
+    from soundboard.ui.settings.settings import HotkeyDialog
+    d = HotkeyDialog(window.hotkeys, window, pads=False)
+    d.show()
+    qapp.processEvents()
+    try:
+        body = d.frame.heading.width()   # the title's line: where the words may run
+        assert d.hint.width() >= body - 8
+        assert d.hint.height() < 2 * d.hint.fontMetrics().lineSpacing()   # one line
+    finally:
+        d.reject()
+        d.deleteLater()
 
 
 def test_switching_tab_lets_go_of_a_picked_sound_that_isnt_playing(window, monkeypatch, calls):

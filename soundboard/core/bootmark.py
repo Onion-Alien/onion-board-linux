@@ -12,6 +12,7 @@ Only ever the version and this run's process id: nothing about the user or the P
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 import re
@@ -47,6 +48,12 @@ def start(version: str, directory: Path | None = None) -> None:
     main.py, for a normal launch (not the one-off helper commands). `previous()` then
     says what the last run left behind, and `previous_at()` when."""
     global _previous, _previous_at
+    # No automatic garbage collection from here on: uigc.UiCollector runs it on the UI
+    # thread once the window is up, and until then a collection could run on whichever
+    # thread allocated past the threshold (the stall watch below, a loader, the audio)
+    # and free Qt objects caught in a cycle there (the loading screen's): an access
+    # violation on 2.9.2, with the stall watch's thread the one that crashed.
+    gc.disable()
     path = Path(directory) if directory is not None else app_dir()
     _previous = read(path)
     if _previous[0] and still_running(_previous[1]):
@@ -189,8 +196,9 @@ def _stall_loop(stop, path: Path, seconds: float) -> None:
             return
 
 
-def _stacks() -> str:
-    """Every other thread's stack, innermost frame last, as faulthandler's dump named them."""
+def _stacks(frames: int = STALL_FRAMES) -> str:
+    """Every other thread's stack (its `frames` innermost), innermost frame last, as
+    faulthandler's dump named them. Also the audio watchdog's dump at a stall."""
     import sys
     import threading
     import traceback
@@ -201,7 +209,7 @@ def _stacks() -> str:
         if ident == me:
             continue
         out.append(f"Thread {ident:#x} ({names.get(ident, '?')}):\n")
-        out.extend(traceback.format_stack(frame, limit=STALL_FRAMES))
+        out.extend(traceback.format_stack(frame, limit=frames))
         out.append("\n")
     return "".join(out)
 

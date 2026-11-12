@@ -1,11 +1,14 @@
 """Robot, Singing monk and Ring modulator: your words through a synthesizer."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
+from soundboard.audio import nativedsp
 from soundboard.audio.dsp import butter, sosfilt, sosfilt_bank
 from soundboard.voicefx import Effect, Param, register
 
-from soundboard.voicefx.builtin.parts import F32, _Filter, _PitchTracker, _glide
+from soundboard.voicefx.builtin.parts import F32, _Filter, _glide, _harmonics, _PitchTracker
 
 
 def _snap(hz: float) -> float:
@@ -35,6 +38,8 @@ class Robot(Effect):
     def __init__(self, rate, values=None):
         super().__init__(rate, values)
         self.env_sos = butter(1, self.ENV_HZ, btype="low", fs=rate or 48000).astype(F32)
+        self._env_c = nativedsp.sos_coefs(self.env_sos[None])
+        self._phase = np.zeros(1)      # the C++ version's copy of self.phase
         self._bands(self.BANDS)
         self.tables: dict[int, np.ndarray] = {}   # harmonics -> one cycle of the buzz
         self.phase = 0.0
@@ -70,6 +75,7 @@ class Robot(Effect):
         edges = np.geomspace(self.LO_HZ, hi, n + 1)
         self.bank = np.stack([butter(2, [edges[i], edges[i + 1]], btype="band", fs=rate)
                               for i in range(n)]).astype(F32)
+        self.bank_c = nativedsp.sos_coefs(self.bank)
         self.bands = n
         self.state = None        # the bank's memory, for (voice, carrier)
         self.env_zi = np.zeros((1, 2 * n, 2), F32)
@@ -93,6 +99,33 @@ class Robot(Effect):
         noise = self.rng.standard_normal(n) * 0.35
         return (saw * (1 - nz) + noise * nz).astype(F32)
 
+    def _wet_py(self, x: np.ndarray, rate: int) -> np.ndarray:
+        pair = np.stack([x, self._carrier(len(x), rate)])
+        y, self.state = sosfilt_bank(self.bank, pair, self.state)   # (bands, 2, n)
+        bands = np.concatenate([y[:, 0], y[:, 1]])                 # voice's, then carrier's
+        env, self.env_zi = sosfilt(self.env_sos, np.abs(bands), zi=self.env_zi)
+        k = self.bands
+        gain = np.minimum(env[:k] / (env[k:] + F32(2e-3)), F32(20))
+        return (gain * bands[k:]).sum(0).astype(F32)
+
+    def _wet_native(self, x: np.ndarray, rate: int) -> np.ndarray:
+        """_wet_py in one C++ call, to the last bit the same: the carrier's maths, the
+        bank, the envelopes and the gain sum. The breath noise still comes from
+        self.rng, so its stream is the same."""
+        n, f, nz = len(x), self.f, self.p["noise"]
+        t = self._table(int(min(self.HI_HZ, rate * 0.42) / f))
+        noise = self.rng.standard_normal(n) * 0.35
+        if self.state is None:
+            self.state = np.zeros((self.bands, 2, 2 * self.bank_c.shape[1]))
+        self.state = np.ascontiguousarray(self.state, np.float64)   # (as the Python one left it)
+        self.env_zi = np.ascontiguousarray(self.env_zi, F32)
+        self._phase[0] = self.phase
+        wet = nativedsp.vocoder(x, t, self._phase, 2 * np.pi * f / rate,
+                                self.TABLE / (2 * np.pi), nz, noise, self.bank_c, self.state,
+                                self._env_c, self.env_zi)
+        self.phase = float(self._phase[0])
+        return wet
+
     def run(self, x, rate):
         n = len(x)
         if self.p.get("follow", 0) >= 0.5:
@@ -104,13 +137,10 @@ class Robot(Effect):
                 self.f = min(max(_snap(f0), self.params[0].lo), self.params[0].hi)
         else:
             self.f = float(self.p["freq"])
-        pair = np.stack([x, self._carrier(n, rate)])
-        y, self.state = sosfilt_bank(self.bank, pair, self.state)   # (bands, 2, n)
-        bands = np.concatenate([y[:, 0], y[:, 1]])                 # voice's, then carrier's
-        env, self.env_zi = sosfilt(self.env_sos, np.abs(bands), zi=self.env_zi)
-        k = self.bands
-        gain = np.minimum(env[:k] / (env[k:] + F32(2e-3)), F32(20))
-        wet = (gain * bands[k:]).sum(0).astype(F32)
+        if nativedsp.LIB is not None and x.dtype == F32 and n:
+            wet = self._wet_native(x, rate)
+        else:
+            wet = self._wet_py(x, rate)
         mix = F32(self.p["mix"])
         return wet if mix >= 1 else x * (1 - mix) + wet * mix
 
@@ -182,6 +212,8 @@ _MONK_DB = np.array([
 
 
 _MONK_LOG_HZ = np.log(_MONK_HZ)
+_MONK_DB64 = np.ascontiguousarray(_MONK_DB, np.float64)    # (ob_buzz reads doubles)
+_MONK_LOG_HZ64 = _MONK_LOG_HZ.astype(np.float64)
 
 
 _MONK_SCALE = np.array([0, 3, 5, 7, 10, 12])   # minor pentatonic (and the octave): any two fit
@@ -249,6 +281,9 @@ class Monk(Effect):
         self.quiet = 1e9            # seconds you've been quiet (huge: not yet talked)
         self.pitched = False        # this syllable's note came from your pitch
         self.amps = None            # last block's harmonic levels (glided across)
+        self._state = np.zeros(3)   # (the C++ version's: phase, vibrato, pitch)
+        self._p = np.zeros(8)
+        self._work = None
 
     def _note(self, f0: float) -> float:
         """Your pitch -> his note: how far you are above or below your usual pitch,
@@ -339,6 +374,13 @@ class Monk(Effect):
             if self.since < self.YA_S:                    # "y..." sliding into "a"
                 goal += (self.EE - goal) * (1 - self.since / self.YA_S)
         self.vowel += (1 - np.exp(-n / rate / self.MOUTH_S)) * (goal - self.vowel)
+        if nativedsp.LIB is not None and x.dtype == F32:
+            return self._sing_native(x, rate, amp0)
+        return self._sing_py(x, rate, amp0)
+
+    def _sing_py(self, x, rate, amp0):
+        """His voice for this block, from amp0 to self.amp (the numpy version)."""
+        n = len(x)
         # pitch: glide to the target, plus his vibrato
         t = np.arange(1, n + 1) / rate
         f = self.target + (self.f - self.target) * np.exp(-t / self.GLIDE_S)
@@ -360,9 +402,7 @@ class Monk(Effect):
         if old is None or len(old) != k_n:
             old = amps
         self.amps = amps
-        ramp = np.linspace(0, 1, n, endpoint=False)
-        wave = np.einsum("kn,kn->n", np.sin(np.outer(ks, ph)),
-                         old[:, None] + (amps - old)[:, None] * ramp)
+        wave = _harmonics(ph, old, amps)
         g = np.linspace(amp0, self.amp, n, endpoint=False)
         wet = wave * g
         words = self.p["words"]
@@ -375,6 +415,41 @@ class Monk(Effect):
         wet = wet.astype(F32)
         over = np.abs(wet) > self.KNEE
         if over.any():
+            a = np.abs(wet[over])
+            wet[over] = np.sign(wet[over]) * (self.KNEE + (1 - self.KNEE)
+                                             * np.tanh((a - self.KNEE) / (1 - self.KNEE)))
+        mix = F32(self.p["mix"])
+        return wet if mix >= 1 else (x * (1 - mix) + wet * mix).astype(F32)
+
+    def _sing_native(self, x, rate, amp0):
+        """_sing_py in one C++ call (ob_buzz): the same maths in the same order."""
+        n = len(x)
+        f_last = self.target + (self.f - self.target) * math.exp(-(n / rate) / self.GLIDE_S)
+        top = min(7000.0, rate * 0.45)
+        k_n = max(1, int(top / (f_last * 1.03)))
+        if k_n > nativedsp.BUZZ_MAX_HARM or not all(map(math.isfinite, (
+                self.phase, self.vib, self.f, self.target, amp0, self.amp, self.vowel))):
+            return self._sing_py(x, rate, amp0)    # (what it did with those, it still does)
+        if self._work is None or self._work.shape[1] < n:
+            self._work = np.empty((2, max(n, 1024)))
+        st, p = self._state, self._p
+        st[0], st[1], st[2] = self.phase, self.vib, self.f
+        p[:] = (self.f, self.target, self.GLIDE_S, self.VIB_HZ, self.VIB_DEPTH, amp0, self.amp,
+                self.vowel)
+        words = self.p["words"]
+        hiss = None
+        if words > 0:
+            hiss = self.hiss.run(x, ("hp", rate),
+                                 lambda: butter(2, 2500, btype="high", fs=rate).astype(F32))
+        old = self.amps
+        if old is not None and len(old) != k_n:
+            old = None
+        wet = np.empty(n, F32)
+        self.amps, over = nativedsp.buzz(n, rate, 0, p, st, k_n, old, _MONK_DB64, _MONK_LOG_HZ64,
+                                         self._work, wet, hiss, 2.5 * words, float(self.KNEE))
+        self.phase, self.vib, self.f = float(st[0]), float(st[1]), float(st[2])
+        if over:
+            over = np.abs(wet) > self.KNEE
             a = np.abs(wet[over])
             wet[over] = np.sign(wet[over]) * (self.KNEE + (1 - self.KNEE)
                                              * np.tanh((a - self.KNEE) / (1 - self.KNEE)))

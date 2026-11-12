@@ -10,21 +10,22 @@ from __future__ import annotations
 import html
 import logging
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QPushButton, QSystemTrayIcon
 from shiboken6 import isValid as qt_valid
 
 from soundboard.core import errors, exitwatch, updates, usage
 from soundboard.online import net, netlog
 from soundboard.control import remote
-from soundboard.addons import watchaddon
+from soundboard.addons import autoupdate, watchaddon
 from soundboard.i18n import _
-from soundboard.ui.kit import busy, worker
+from soundboard.ui.kit import busy, modalframe, worker
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.kit.crashdialog import free_dialog
 
@@ -35,6 +36,32 @@ log = logging.getLogger(__name__)
 
 START_CHECK_S = 4.0   # how long the loading screen waits for GitHub's answer
 STALL_S = 30.0        # ...and for a download that stopped moving
+
+
+def _card(parent, title: str, text: str = "", *, subtitle: str = "", icon: str = "",
+          tone: str = "info", width: int = modalframe.DIALOG_W, rich: bool = False):
+    """An update box on the shared frame (kit/modalframe.py): `title`, a quieter
+    `subtitle` under it, `text`; buttons go on with dlg.frame.add_button."""
+    dlg = modalframe.ModalDialog(parent, title, icon=icon, tone=tone, width=width)
+    if subtitle:
+        dlg.frame.subtitle.setText(subtitle)
+        dlg.frame.subtitle.setVisible(True)
+    if text:
+        dlg.frame.add_text(text, rich=rich)
+    return dlg
+
+
+def _answer(dlg) -> QPushButton | None:
+    """Open `dlg` (modal) and free it once it's closed: the footer button that closed it,
+    or None (Esc, the ✕, a click outside)."""
+    picked: list[QPushButton] = []
+    for b in dlg.frame.findChildren(QPushButton):
+        if b is not dlg.frame.close_btn:
+            b.clicked.connect(lambda _c=False, b=b: (picked.append(b), dlg.accept()))
+    modalframe._opened(dlg)   # (tests answer it there, as they do modalframe.confirm's)
+    dlg.exec()
+    free_dialog(dlg)
+    return picked[0] if picked else None
 
 
 class UpdateControl(Controller):
@@ -50,7 +77,7 @@ class UpdateControl(Controller):
         self._update_err = ""         # why the last try failed ("" = it didn't)
         self._update_detail = ""      # what went wrong, for Copy error
         self._update_fails = 0        # failed tries in a row: from 2, Copy error
-        self._update_box: QMessageBox | None = None   # "Downloading…" open over it
+        self._update_box: modalframe.ModalDialog | None = None   # "Downloading…" open over it
         self._whats_new_later: bool | None = None   # What's new waits for the window
         # the check as the app starts is on: a newer version it finds installs itself
         # (until that check is answered, or the settling one it asks for afterwards)
@@ -58,6 +85,10 @@ class UpdateControl(Controller):
         self.start_checked = False   # update_at_start had GitHub's answer
         self._auto_install = False   # this download was started by itself: install it too
         self._installing = False     # the installer is being started (start_install's thread)
+        self._addons_auto = False    # the start's check: newer add-ons install themselves
+        self._early: dict | None = None   # check_early's answer ("rel"/"err"), once asked
+        self._early_done: threading.Event | None = None   # ...set when it's in
+        self._early_at = 0.0         # when check_early asked (time.monotonic())
 
     def check_updates(self, force: bool = False, why: str = "", launch: bool = False):
         """Look for a newer release on a thread (see updates.py). Without `force` only
@@ -75,6 +106,9 @@ class UpdateControl(Controller):
         why = why or "Automatic update check (at most every hour)"
         netlog.cause(updates.FEATURE, why)
         netlog.cause(watchaddon.FEATURE, f"{why}: Onion Watch add-on")
+        self._addons_auto = False
+        if launch:   # alongside the app's own (Onion Watch: run() below asks)
+            self.check_addons_at_start(why, watch=False)
 
         def run():
             try:
@@ -89,6 +123,38 @@ class UpdateControl(Controller):
         # (nothing waits on the add-on's answer)
         worker.start(run, mw.bridge.watch_update, "update-check", error=worker.SKIP,
                    owner=mw)
+
+    def check_at_start(self):
+        """The check once the window is up (app.py): the app's own and the add-ons',
+        or only the add-ons' when update_at_start already had GitHub's answer behind
+        the loading screen (that answer went to the card)."""
+        if not self.start_checked:
+            self.check_updates(launch=True)
+        elif self.mw.cfg.update_check:
+            self.check_addons_at_start()
+
+    def check_addons_at_start(self, why: str = "Update check as the app starts",
+                              watch: bool = True):
+        """The start's check for newer add-ons, on threads: the ones that install their
+        updates (autoupdate.py) and, with `watch`, Onion Watch (installs itself the same
+        way, else its tab offers it). check_updates(launch=True) runs it with
+        watch=False (its own thread asks for Onion Watch); check_at_start runs it alone
+        when update_at_start already had the app's answer."""
+        mw = self.mw
+        self._addons_auto = autoupdate.wanted(mw.cfg)
+        if self._addons_auto:
+            netlog.cause(autoupdate.FEATURE, f"{why}: add-ons that install their updates")
+            worker.start(autoupdate.check, mw.bridge.addons_update, "addons-update-check",
+                         error=worker.SKIP, owner=mw)
+        if not watch:
+            return
+        netlog.cause(watchaddon.FEATURE, f"{why}: Onion Watch add-on")
+
+        def ask_watch():
+            offer = watchaddon.check_update()
+            return worker.SKIP if offer is None else offer
+        worker.start(ask_watch, mw.bridge.watch_update, "watch-update-check",
+                     error=worker.SKIP, owner=mw)
 
     def _on_update(self, rel, err: str, asked: bool):
         mw = self.mw
@@ -119,6 +185,36 @@ class UpdateControl(Controller):
         if asked and rel is not None:
             self.show_update()
 
+    def _start_wanted(self) -> bool:
+        """The check as the app starts asks GitHub at all: ticked, an installed copy."""
+        cfg = self.mw.cfg
+        return bool(cfg.update_check and cfg.update_auto and updates.can_install()
+                    and net.allowed(updates.FEATURE))
+
+    def check_early(self) -> None:
+        """update_at_start's question to GitHub, asked as soon as the settings are loaded
+        (MainWindow.__init__, the network set up): its answer comes in while the window
+        is built (a few seconds on a slower PC) instead of after it, when the loading
+        screen used to wait up to START_CHECK_S more for it. Not for a start into the
+        tray (no loading screen: the check after the window is up asks)."""
+        from soundboard.core.autostart import TRAY_ARG
+        if TRAY_ARG in sys.argv or not self._start_wanted():
+            return
+        netlog.cause(updates.FEATURE, "Update check as the app starts")
+        got: dict = {}
+        done = threading.Event()
+        cfg = self.mw.cfg
+
+        def check():
+            try:
+                got["rel"] = updates.check(cfg, launch=True)
+            except Exception as e:  # noqa: BLE001 - offline etc.: open as usual
+                got["err"] = errors.plain(e)
+            finally:
+                done.set()
+        self._early, self._early_done, self._early_at = got, done, time.monotonic()
+        worker.start(check, name="update-start-check")
+
     def update_at_start(self) -> bool:
         """As the app starts, behind the loading screen (splash): is a newer version
         out? Then download it there, the percentage under Bun, and start its installer.
@@ -129,21 +225,20 @@ class UpdateControl(Controller):
         source) opens the app as usual, and the check's answer goes to _on_update."""
         mw = self.mw
         cfg = mw.cfg
-        if not (cfg.update_check and cfg.update_auto and updates.can_install()
-                and net.allowed(updates.FEATURE)):
+        if not self._start_wanted():
             return False
         from soundboard.ui.bun import splash
-        netlog.cause(updates.FEATURE, "Update check as the app starts")
-        splash.set_status(_("Checking for updates…"))
-        got: dict = {}
-
-        def check():
-            try:
-                got["rel"] = updates.check(cfg, launch=True)
-            except Exception as e:  # noqa: BLE001 - offline etc.: open as usual
-                got["err"] = errors.plain(e)
-        end = time.monotonic() + START_CHECK_S
-        if not self._wait(check, lambda: time.monotonic() > end, "update-start-check"):
+        if self._early is None or self._early_done is None:   # not asked yet (check_early)
+            self.check_early()
+        got, done = self._early, self._early_done
+        self._early = self._early_done = None   # one answer for one start
+        if got is None or done is None:   # (into the tray: check_early doesn't ask)
+            return False
+        # START_CHECK_S from when it was asked: the window's build already waited for it
+        end = self._early_at + START_CHECK_S
+        if not done.is_set():
+            splash.set_status(_("Checking for updates…"))
+        if not self._wait_for(done, lambda: time.monotonic() > end):
             splash.set_status()
             return False   # GitHub is slow: the check after the window is up asks again
         self.start_checked = True
@@ -155,7 +250,7 @@ class UpdateControl(Controller):
             self._auto = rel is None
             QTimer.singleShot(0, mw, lambda: self._on_update(rel, "", False))
             return False
-        usage.maybe_send(cfg, event=usage.update_event(rel.version))
+        usage.maybe_send(cfg, one=usage.update_event(rel.version))
         netlog.cause(updates.FEATURE,
                      f"Installing Onion Board {rel.version} by itself (found as the app started)")
         text = _("Updating to {version}…", version=rel.version)
@@ -215,9 +310,6 @@ class UpdateControl(Controller):
         answering (Windows' own loading screen handles no events: remote.answer_waiting),
         until it's done (True) or `give_up()` (False; the thread is left to finish on
         its own)."""
-        import threading
-
-        from soundboard.ui.bun import splash
         done = threading.Event()
 
         def body():
@@ -226,6 +318,12 @@ class UpdateControl(Controller):
             finally:
                 done.set()
         worker.start(body, name=name)   # (Thread.start can wait for good: worker.start)
+        return UpdateControl._wait_for(done, give_up)
+
+    @staticmethod
+    def _wait_for(done: threading.Event, give_up) -> bool:
+        """_wait's loop: until `done` is set (True) or `give_up()` (False)."""
+        from soundboard.ui.bun import splash
         while not done.is_set():
             if give_up():
                 return False
@@ -246,10 +344,35 @@ class UpdateControl(Controller):
         """A newer Onion Watch (check_updates): its Triggers tab offers it, and an
         urgent one gets the banner too, on that tab only (_urgent_now)."""
         mw = self.mw
+        if self._addons_auto and autoupdate.wanted(mw.cfg):
+            mw.triggers.auto_update(offer)   # (it offers Update itself if that fails)
+            return
         mw.triggers.offer_update(offer)
         if offer.urgent:
             mw.watch_offer = offer
             mw.alertctl._show_urgent()
+
+    def _on_addons_update(self, found: autoupdate.Found):
+        """The start's check found newer add-ons (autoupdate.check): they install
+        themselves, each the way its own Update button does it. AI voices waits while
+        one of its voices is on (the next start has another go), and a downloaded
+        language still missing its voice gets it."""
+        mw = self.mw
+        if not autoupdate.wanted(mw.cfg):
+            return
+        if found.pocket is not None:
+            offer = found.pocket
+            mw.pocket_offer = None   # Settings > Remote: nothing to offer once it's in
+            netlog.cause(autoupdate.FEATURE, "Installing a newer Onion Pocket by itself")
+            worker.start(lambda: autoupdate.install_pocket(offer), name="onion-pocket-auto")
+        voice = getattr(mw, "voice", None)
+        ai = getattr(voice, "ai", None)
+        if found.ai is not None and ai is not None and hasattr(ai, "auto_update"):
+            netlog.cause(autoupdate.FEATURE, "Installing a newer AI voices add-on by itself")
+            ai.auto_update()
+        installs = getattr(getattr(voice, "speech", None), "installs", None)
+        if installs is not None and hasattr(installs, "auto_get_voice"):
+            installs.auto_get_voice()
 
     def show_update(self):
         """The update pill was clicked: what's new, and what can be done about it."""
@@ -261,11 +384,12 @@ class UpdateControl(Controller):
         if rel is None or self._downloading:
             return
         from soundboard import __version__
-        box = QMessageBox(QMessageBox.Icon.Warning if rel.urgent else QMessageBox.Icon.Information,
-                          _("Important fix available") if rel.urgent else _("Update available"),
-                          _("Onion Board {version} is out (you have {current}).",
-                            version=rel.version, current=__version__),
-                          QMessageBox.StandardButton.NoButton, mw)
+        # (wide: the release notes read on fewer lines; the buttons widen it past that)
+        box = _card(mw, _("Important fix available") if rel.urgent else _("Update available"),
+                    subtitle=_("Onion Board {version} is out (you have {current}).",
+                               version=rel.version, current=__version__),
+                    icon="warn" if rel.urgent else "download",
+                    tone="warn" if rel.urgent else "info", width=600)
         info = (_("<p><b>Important fix:</b> {fix}</p>", fix=html.escape(rel.urgent))
                 if rel.urgent else "")
         info += html.escape(rel.notes).replace("\n", "<br>") if rel.notes else ""
@@ -277,18 +401,16 @@ class UpdateControl(Controller):
         elif not updates.can_install():
             info += _("<p>This copy runs from source: update it with <code>git pull</code>.</p>")
         if info:
-            box.setInformativeText(f"<p>{info}</p>")
-        get = box.addButton(_("Update now") if installable else _("Open the download page"),
-                            QMessageBox.ButtonRole.AcceptRole)
-        page = (box.addButton(_("Release page"), QMessageBox.ButtonRole.HelpRole)
-                if installable else None)
+            box.frame.add_text(f"<p>{info}</p>", rich=True)
+        f = box.frame
+        get = f.add_button(_("Update now") if installable else _("Open the download page"),
+                           primary=True)
+        f.add_button(_("Later"))
         # an urgent fix can't be skipped for good, only put off
-        skip = (None if rel.urgent
-                else box.addButton(_("Skip this version"), QMessageBox.ButtonRole.DestructiveRole))
-        box.addButton(_("Later"), QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        clicked = box.clickedButton()
-        free_dialog(box)
+        skip = None if rel.urgent else f.add_button(_("Skip this version"))
+        page = f.add_button(_("Release page"), left=True) if installable else None
+        box.focus_first(get)
+        clicked = _answer(box)
         if clicked is get and installable:
             self.download_update()
         elif clicked is get or (page is not None and clicked is page):
@@ -350,7 +472,7 @@ class UpdateControl(Controller):
             mw.btn_update.show()
         box = self._update_box
         if box is not None and qt_valid(box):
-            box.setText(self._update_box_text())
+            box.frame.subtitle.setText(self._update_box_text())
         mw.alertctl._show_urgent()
         mw.update_state.emit()
 
@@ -379,17 +501,15 @@ class UpdateControl(Controller):
         mw = self.mw
         if self._update_box is not None or self.release is None:
             return   # (never a second one)
-        box = QMessageBox(QMessageBox.Icon.Information, _("Downloading the update"),
-                          self._update_box_text(), QMessageBox.StandardButton.NoButton, mw)
-        box.setInformativeText(_("You can keep using Onion Board meanwhile. When it's done, "
-                                 "the button says Restart to update."))
-        stop = box.addButton(_("Cancel download"), QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton(_("Keep going"), QMessageBox.ButtonRole.RejectRole)
+        box = _card(mw, _("Downloading the update"),
+                    _("You can keep using Onion Board meanwhile. When it's done, the button "
+                      "says Restart to update."),
+                    subtitle=self._update_box_text(), icon="download")
+        box.focus_first(box.frame.add_button(_("Keep going"), primary=True))
+        stop = box.frame.add_button(_("Cancel download"), left=True)
         self._update_box = box
-        box.exec()
-        clicked = box.clickedButton()
+        clicked = _answer(box)
         self._update_box = None
-        free_dialog(box)
         if clicked is stop and self._downloading:
             self.cancel_update()
 
@@ -409,15 +529,15 @@ class UpdateControl(Controller):
     def _update_report(self, rel, err: str, trace: str = "", step: str = "download") -> str:
         """Copy error's text: everything needed to find the cause, nothing private
         beyond what the error itself says."""
-        import platform
         from datetime import UTC, datetime
 
         from soundboard import __version__
+        from soundboard.core.applog import windows_name
         done, total = self._update_got
         lines = [
             f"Onion Board update failed ({step}), try {self._update_fails + 1}",
             f"From {__version__} to {rel.version}",
-            f"Windows: {platform.platform()}  frozen: {bool(getattr(sys, 'frozen', False))}",
+            f"Windows: {windows_name()}  frozen: {bool(getattr(sys, 'frozen', False))}",
             f"Time (UTC): {datetime.now(UTC):%Y-%m-%d %H:%M:%S}",
             f"URL: {rel.asset_url}",
             f"File: {updates.installer_path(rel)}",
@@ -450,7 +570,7 @@ class UpdateControl(Controller):
         netlog.cause(updates.FEATURE,
                      f"Installing Onion Board {rel.version} by itself (found as the app started)"
                      if auto else f"You clicked to download Onion Board {rel.version}")
-        usage.maybe_send(mw.cfg, event=usage.update_event(rel.version))
+        usage.maybe_send(mw.cfg, one=usage.update_event(rel.version))
         self._show_update_state()
         last = [-1]
 
@@ -537,18 +657,15 @@ class UpdateControl(Controller):
             usage.used("update-auto")
             self._start_install(rel, path)
             return
-        box = QMessageBox(QMessageBox.Icon.Question, _("Install the update"),
-                          _("Onion Board {version} is ready. Restart now to install it?",
-                            version=rel.version),
-                          QMessageBox.StandardButton.NoButton, mw)
-        box.setInformativeText(_("Onion Board closes, installs the new version and opens again "
-                                 "by itself, usually within a minute. Sounds that are playing "
-                                 "stop."))
-        now = box.addButton(_("Restart now"), QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(_("Later"), QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        clicked = box.clickedButton()
-        free_dialog(box)
+        box = _card(mw, _("Install the update"),
+                    _("Onion Board closes, installs the new version and opens again by itself, "
+                      "usually within a minute. Sounds that are playing stop."),
+                    subtitle=_("Onion Board {version} is ready. Restart now to install it?",
+                               version=rel.version), icon="download")
+        now = box.frame.add_button(_("Restart now"), primary=True)
+        box.frame.add_button(_("Later"))
+        box.focus_first(now)
+        clicked = _answer(box)
         if clicked is not now:
             usage.used("update-later")
             return
@@ -671,18 +788,16 @@ class UpdateControl(Controller):
         from soundboard import __version__
         log.warning("the update to %s didn't finish (still %s)", pending, __version__)
         usage.used("update-didnt-finish")
-        box = QMessageBox(QMessageBox.Icon.Warning, _("The update didn't finish"),
-                          _("Onion Board {pending} wasn't installed; this is still {version}. "
-                            "You can download it from its page and run it yourself.",
-                            pending=pending, version=__version__),
-                          QMessageBox.StandardButton.NoButton, mw)
-        page = box.addButton(_("Open the download page"), QMessageBox.ButtonRole.AcceptRole)
-        logb = (box.addButton(_("Show the install log"), QMessageBox.ButtonRole.HelpRole)
+        box = _card(mw, _("The update didn't finish"),
+                    _("Onion Board {pending} wasn't installed; this is still {version}. You "
+                      "can download it from its page and run it yourself.",
+                      pending=pending, version=__version__), icon="warn", tone="warn")
+        page = box.frame.add_button(_("Open the download page"), primary=True)
+        box.frame.add_button(_("Close"))
+        logb = (box.frame.add_button(_("Show the install log"), left=True)
                 if updates.INSTALL_LOG.is_file() else None)
-        box.addButton(_("Close"), QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        clicked = box.clickedButton()
-        free_dialog(box)
+        box.focus_first(page)
+        clicked = _answer(box)
         if clicked is page:
             QDesktopServices.openUrl(QUrl(updates.RELEASES))
         elif logb is not None and clicked is logb:

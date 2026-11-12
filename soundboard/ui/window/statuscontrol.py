@@ -216,9 +216,10 @@ class StatusControl(Controller):
                      colour=warn)
         elif route == "mic" and e.main_stream is not None and mw.micctl._direct_not_running():
             state = "unrouted"
-            step = _("Another app may have your mic to itself (an <b>exclusive mode</b> "
-                     "setting), or Windows hasn't loaded Onion Board on it. Repair it below, "
-                     "or send through the virtual cable instead.")
+            step = _("Windows isn't running Onion Board on this mic. Click <b>Repair</b>. "
+                     "If it still doesn't run, use the virtual cable: your voice and sounds "
+                     "go in together, and you pick it as the mic in your games and voice "
+                     "chat.")
         elif route == "mic" and e.main_stream is not None:
             state = "ok"
             step = _("<b>Nothing to set.</b> Discord and games keep your normal mic, and "
@@ -338,7 +339,8 @@ class StatusControl(Controller):
         # no mic picked: nothing to reinstall or remove, only a mic to pick
         no_mic = mic_route and not mic_busy and not mw.cfg.mic_device
         mw.btn_michange.setVisible(no_mic and mw.cb_mic.count() > 0)
-        mw.btn_micredo.setVisible(effect_on and not no_mic)
+        # (Smart App Control blocking it: a reinstall puts the same blocked file back)
+        mw.btn_micredo.setVisible(effect_on and not no_mic and not mw.micctl.sac_blocks)
         mw.btn_micoff.setVisible(effect_on and not no_mic)
         said = mw._done_toast
         if said and not mic_busy:
@@ -361,6 +363,14 @@ class StatusControl(Controller):
         # (removed, and the PC hasn't restarted: its Restart button, nothing to install yet)
         restart = not mic_route and state == "missing" and mw._cable_gone
         mw.btn_restart_pc.setVisible(restart)
+        # the effect won't run here, or setting it up failed: the way that needs no effect
+        # (Smart App Control blocking it: the cable is the card's one button already)
+        failed = (mic_route and button is not None and not mw.micctl.sac_blocks
+                  and not mw._attaching
+                  and not mw.setup_show.on
+                  and (state == "unrouted" or bool(mw.micctl.fail_code)))
+        mw.btn_mic_cable.setVisible(failed)
+        mw.mic_log_note.setVisible(failed and mw.micctl._log_sent)
         mw.btn_install.setVisible((button is not None if mic_route else
                                    state == "missing" and not restart)
                                     and not mw.setup_show.on)   # Bun's show instead
@@ -368,7 +378,9 @@ class StatusControl(Controller):
             mw.btn_install.setText(button or _("Install the free virtual cable"))
             # Windows' shield when its prompt comes, like Windows' own buttons
             # white only while it's the filled main button (white vanished on Light's grey)
-            look = (("shield" if michelper.will_ask() else "mic") if mic_route else "cable",
+            # (the cable, Smart App Control blocking the mic part: no prompt, no shield)
+            look = (("shield" if michelper.will_ask() else "mic")
+                    if mic_route and not mw.micctl.sac_blocks else "cable",
                     "muted" if update else "on_accent")
             if look != mw._install_icon:
                 mw._install_icon = look
@@ -396,7 +408,7 @@ class StatusControl(Controller):
         # Discord / the game picks a mic, or keeps its own one: help with its settings
         mic_side = state == "ok" and (bool(vm) or route == "mic")
         mw.btn_nomic.setVisible(mic_side and route != "mic")   # (no mic to switch to)
-        mw.btn_chat.setVisible(mic_side)
+        mw.discord_card.set_wanted(mic_side)
         mw.btn_game.setVisible(mic_side)
         mw.btn_meeting.setVisible(mic_side)
         # no chat to connect yet: Set up your voice apps holds just the step-by-step guide

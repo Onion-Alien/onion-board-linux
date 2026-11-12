@@ -13,8 +13,8 @@ from shiboken6 import isValid as qt_valid
 from PySide6.QtGui import QFont, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QDialog, QDialogButtonBox, QFrame, QGridLayout,
-                               QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QMessageBox, QProgressBar,
+                               QHBoxLayout, QLabel, QLineEdit,
+                               QProgressBar,
                                QPushButton, QScrollArea, QSlider, QVBoxLayout,
                                QWidget)
 
@@ -31,15 +31,16 @@ from soundboard.ui.kit import busy, fit, icons
 from soundboard.ui.kit.panel import (EqPanel, hint_label, icon_button, reset_button,
                                      section_label)
 from soundboard.ui.kit.layouts import take_out
+from soundboard.ui.kit.modalframe import MASCOT
 from soundboard.ui.sounds.editadvanced import EDITOR_ROOM, AdvancedView, ModeSwitch
 from soundboard.ui.sounds.editsummary import Summary
 from soundboard.ui.sounds.soundpanel import SoundPanel, name_of, popup_slider, preset_name
 from soundboard.ui.sounds.trim import TrimPanel, line_tip
 from soundboard.ui.voice.voicefxpanel import ADDON_GROUP, GROUPS, EffectRow
-from soundboard.ui.kit.plaintext import plain_tip
 from soundboard.ui.kit.wheelguard import no_wheel
 from soundboard.control.winkeys import Hotkeys
 from soundboard.i18n import _, ngettext
+from soundboard.ui.kit import modalframe
 from soundboard.online import net
 from soundboard.ui.sounds.tabhelp import TabHelpPopup  # noqa: F401
 from soundboard.ui.sounds.editdialogparts import PIC_H, PIC_W  # noqa: F401
@@ -858,22 +859,20 @@ class EffectsPanel(QObject):
         title, parent = _("Save as preset"), self.fx_page.window()
         builtin = {n.casefold() for n in (*soundfx.PRESETS, *map(preset_name, soundfx.PRESETS))}
         while True:
-            name, ok = QInputDialog.getText(parent, title, _("Name:"),
-                                            QLineEdit.EchoMode.Normal, text)
-            name = mypresets.clean_name(name) if ok else ""
+            name = mypresets.clean_name(modalframe.ask_text(parent, title, _("Name:"), text) or "")
             if not name:
                 return ""
             if name.casefold() in builtin:
-                QMessageBox.information(parent, title, plain_tip(_(
-                    "“{name}” is a built-in preset's name. Pick another one.", name=name)))
+                modalframe.notice(parent, title, _(
+                    "“{name}” is a built-in preset's name. Pick another one.", name=name))
                 text = name
                 continue
             other = mypresets.find("sound", name) or mypresets.find("live", name)
             if other is None:
                 return name
-            if QMessageBox.question(parent, title, plain_tip(_(
-                    "You already have a preset called “{name}”. Replace it?", name=other))
-                    ) == QMessageBox.StandardButton.Yes:
+            if modalframe.confirm(parent, title, _(
+                    "You already have a preset called “{name}”. Replace it?", name=other),
+                    _("Replace")):
                 return other
             text = name
 
@@ -884,7 +883,7 @@ class EffectsPanel(QObject):
         parent = self.fx_page.window()
         live = soundfx.to_live(self._untrimmed())
         if mypresets.full("live" if live is not None else "sound"):
-            QMessageBox.information(parent, _("Save as preset"), ngettext(
+            modalframe.notice(parent, _("Save as preset"), ngettext(
                 "You have {n} preset, the most there can be. Delete one first.",
                 "You have {n} presets, the most there can be. Delete one first.",
                 mypresets.MAX_PRESETS))
@@ -1235,8 +1234,24 @@ class EditDialog(EditDialogParts, QDialog):
         self.summary = Summary(eff)
         self.summary.set_sound(meta)
         self.bun = bunacts.EditBunny()   # Bun at his DJ desk, at the page's top
-        self._head.addWidget(self.bun, 0, Qt.AlignmentFlag.AlignTop)
-        self._head.addWidget(self.summary, 1)
+        self.bun.set_height(MASCOT)      # (the shared frame's header size)
+        self._head.addWidget(self.bun, 0, Qt.AlignmentFlag.AlignVCenter)
+        # the sound's name as the page's title (the shared frame's header), what's on
+        # under it
+        words = QVBoxLayout()
+        words.setContentsMargins(0, 0, 0, 0)
+        words.setSpacing(4)
+        words.addStretch(1)
+        self.title = QLabel(meta.name)
+        self.title.setObjectName("helptitle")
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setWordWrap(True)
+        words.addWidget(self.title)
+        words.addWidget(self.summary)
+        words.addStretch(1)
+        self.name.textChanged.connect(
+            lambda text: self.title.setText(text.strip() or self.meta.name))
+        self._head.addLayout(words, 1)
         self._head.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignTop)
 
         def simple_card(title: str) -> QVBoxLayout:
@@ -1418,7 +1433,6 @@ class EditDialog(EditDialogParts, QDialog):
         QShortcut(QKeySequence.StandardKey.Undo, self, self.undo)
         QShortcut(QKeySequence.StandardKey.Redo, self, self.redo)
         self._remember()
-        usage.used("edit-opened")
         if advanced:
             self.set_advanced(True)
 
@@ -1483,7 +1497,6 @@ class EditDialog(EditDialogParts, QDialog):
         self._fx_note()
         self.show_tab(tab)
         self._remember()
-        usage.used("edit-opened")
 
     TABS = ("sound", "trim", "effects", "eq")
 
@@ -1610,7 +1623,7 @@ class EditDialog(EditDialogParts, QDialog):
         """Advanced, just opened: taller by what it still lacks, as far as the screen has
         room: the page whole (no scroll bar for its last lines) and the waveform at its
         own height, not squeezed to its floor to make room for the columns."""
-        try:   # (a timer's callback: nothing may raise, AGENT-RULES *Async results*)
+        try:   # (a timer's callback: nothing may raise)
             adv, scroll = self.adv, self.adv_scroll
             if adv is None or scroll is None or not self.advanced() or not self.isVisible():
                 return
@@ -1647,8 +1660,8 @@ class EditDialog(EditDialogParts, QDialog):
         else:
             if adv is not None:
                 adv.bar.setContentsMargins(0, 0, 0, 0)
-            self.bun.set_height(bunacts.ACT_H)
-            self._head.insertWidget(0, self.bun, 0, Qt.AlignmentFlag.AlignTop)
+            self.bun.set_height(MASCOT)
+            self._head.insertWidget(0, self.bun, 0, Qt.AlignmentFlag.AlignVCenter)
         self.bun.show()
 
     def _fit_bun(self):
@@ -1698,7 +1711,7 @@ class EditDialog(EditDialogParts, QDialog):
 
     def showEvent(self, e):
         super().showEvent(e)
-        try:   # (nothing in a Qt override may raise: AGENT-RULES *Async results*)
+        try:   # (nothing in a Qt override may raise)
             # the page grows once its cards are shown, and the scroll area makes it that
             # tall only one pass later: till then every row was squeezed into the old
             # height (the name box half shut, Start over the waveform) for the first
@@ -1710,7 +1723,7 @@ class EditDialog(EditDialogParts, QDialog):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        try:   # (nothing in a Qt override may raise: AGENT-RULES *Async results*)
+        try:   # (nothing in a Qt override may raise)
             if self.adv is not None and self.advanced():
                 self.adv.set_wide(self.adv.fits(self.width()))
         except Exception:  # noqa: BLE001

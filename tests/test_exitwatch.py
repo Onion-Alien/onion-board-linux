@@ -119,16 +119,23 @@ def test_check_last_counts_it_and_saves_a_report_not_counted_twice(app_dir, monk
     (app_dir / applog.LOG_NAME).write_text(
         "x Onion Board 1.9.8 starting\nold line\nlast words\n"
         "x Onion Board 1.9.9 starting\nthis run\n", encoding="utf-8")
+    now = time.time()
     (app_dir / exitwatch.STATE).write_text(json.dumps(
-        {"version": "1.9.8", "pid": 42, "started": time.time() - 60, "alive": time.time(),
-         "stuck_s": 0, "quitting": True}), encoding="utf-8")
+        {"version": "1.9.8", "pid": 42, "started": now - 60, "alive": now,
+         "stuck_s": 0, "quitting": True, "run": "r-0123456789ab"}), encoding="utf-8")
     (app_dir / exitwatch.NATIVE).write_text(_native(), encoding="utf-8")
     state, native = exitwatch.read_last(app_dir)
     exitwatch.start(app_dir)   # this run's black box replaces the files...
     assert exitwatch.read_last(app_dir)[1] == ""
-    event, path = exitwatch.check_last(app_dir, state, native, "unclean-exit/1.9.8")
-    assert event == ("unclean-exit/1.9.8/native-crash/access-violation"
-                     "@soundboard/audio/engine.py:1090")
+    event, path = exitwatch.check_last(
+        app_dir, state, native, usage.event("unclean_exit", version="1.9.8"))
+    assert event["attrs"] == {"version": "1.9.8", "why": "native-crash",
+                              "detail": "access-violation@soundboard/audio/engine.py:1090",
+                              "lasted_s": 60}
+    # read with the run that crashed (it came in with no run, so its events couldn't
+    # be matched), not with this fresh start's place and screen
+    assert event["from_run"] == "r-0123456789ab"
+    assert not {"seq", "since_start_s", "ctx"} & event.keys()
     text = path.read_text(encoding="utf-8")
     assert "Why:      native-crash" in text and "Closing:  yes" in text
     assert "last words" in text and "this run" not in text   # the last run's log only
@@ -150,7 +157,8 @@ def test_ended_by_windows_or_a_restart_is_not_a_problem(app_dir, monkeypatch,
     state, native = exitwatch.read_last(app_dir)
     assert state.get("closed_by_windows", False) is closed_by_windows
     w._stop.set()   # ...and the process is ended here, before stopped()
-    assert exitwatch.check_last(app_dir, state, native, "unclean-exit/1.9.8") == ("", None)
+    assert exitwatch.check_last(
+        app_dir, state, native, usage.event("unclean_exit", version="1.9.8")) == (None, None)
     assert not list((app_dir / applog.REPORTS_DIR).glob("crash-*.txt"))
 
 
@@ -221,6 +229,29 @@ def test_a_dump_of_a_harmless_code_cut_off_by_a_crash_is_a_crash():
                   "  File Windows fatal exception: access violation\n\n")
     assert not exitwatch.only_harmless(cut)
     assert exitwatch.diagnose({}, cut, [], 0.0) == ("native-crash", "access-violation")
+
+
+def test_the_line_is_the_crashs_own_not_a_harmless_code_before_it():
+    """A harmless COM code on one thread, then a real crash on another before the next
+    heartbeat cleared the file: each wrote only its own thread's stack. The count names
+    the crash and the line on ITS thread, never the line the COM code was raised on."""
+    com = ("Windows fatal exception: code 0x8001010d\n\n"
+           "Stack (most recent call first):\n"
+           '  File "soundboard\\ui\\kit\\seek.py", line 30 in paintEvent\n'
+           '  File "soundboard\\core\\app.py", line 500 in main\n\n')
+    crash = ("Windows fatal exception: access violation\n\n"
+             "Stack (most recent call first):\n"
+             '  File "soundboard\\voicefx\\cleanmic.py", line 406 in _send\n'
+             '  File "threading.py", line 994 in run\n')
+    assert exitwatch.native_summary(com + crash) == ("access-violation",
+                                                     "soundboard/voicefx/cleanmic.py:406")
+    # the crash's thread unknown to Python: no line, not the COM code's
+    unknown = "Windows fatal exception: access violation\n\nStack (most recent call first):\n" \
+              "  <no Python frame>\n"
+    assert exitwatch.native_summary(com + unknown) == ("access-violation", "")
+    # and a crash first, a harmless code after it: still the crash's line
+    assert exitwatch.native_summary(crash + "\n" + com) == (
+        "access-violation", "soundboard/voicefx/cleanmic.py:406")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' own exceptions")

@@ -13,7 +13,7 @@ import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QVBoxLayout
 
 from soundboard.core import applog
 from soundboard.addons import addonmarks, modules as mods
@@ -21,7 +21,7 @@ from soundboard.core import langnames
 from soundboard.online import net, netlog
 from soundboard.speech import live, translation, winvoices
 from soundboard.ui.bun.pilotbun import PilotBunny
-from soundboard.ui.kit import busy, icons
+from soundboard.ui.kit import busy, icons, modalframe
 from soundboard.ui.kit.glowbutton import GlowButton
 from soundboard.ui.kit.panel import hint_label, icon_button
 from soundboard.ui.voice.voicefxpanel import _enable
@@ -273,8 +273,23 @@ class SpeechInstalls(QObject):
             self._voice_note = ""
 
     # ---- translation downloads
-    def _download(self, m: mods.ModuleInfo | None = None):
-        """Download `m`'s translation (a grey language card), else the language picked."""
+    def auto_get_voice(self):
+        """Updates install themselves (soundboard.addons.autoupdate, the start's check):
+        the first downloaded language still missing its own voice gets it, as its
+        Download the voice would. Only once AI voices is in to read it, and with
+        language downloads allowed online."""
+        if (self._dl_busy is not None or self.p.voices_need == "get" or net.offline()
+                or not net.allowed("voices")):
+            return
+        m = next((x for x in self.p.langs if getattr(x, "voice", None)
+                  and translation.is_downloaded(x) and not translation.voice_ready(x)), None)
+        if m is not None:
+            self._download(m, f"Getting the {m.language_name or m.language} voice by itself "
+                              "(updates install themselves)")
+
+    def _download(self, m: mods.ModuleInfo | None = None, why: str = ""):
+        """Download `m`'s translation (a grey language card), else the language picked.
+        `why`: for Network activity, when it wasn't a click."""
         p = self.p
         m = m or p._lang()
         if m is None or self._dl_busy is not None:
@@ -286,7 +301,7 @@ class SpeechInstalls(QObject):
         p._refresh_translation()
         p.lbl_tr.setText(_("Downloading {language}… {percent}%",
                            language=langnames.of(m), percent=0))
-        netlog.cause("voices",
+        netlog.cause("voices", why or
                      f"You downloaded the {m.language_name or m.language} translation model")
 
         def work():
@@ -343,10 +358,10 @@ class SpeechInstalls(QObject):
         m = p._lang()
         if m is None or p.ctl.live:
             return
-        if QMessageBox.question(
+        if not modalframe.confirm(
                 p, _("Delete download"),
                 _("Delete the downloaded {language} translation? You can download it again "
-                  "any time.", language=langnames.of(m))) != QMessageBox.StandardButton.Yes:
+                  "any time.", language=langnames.of(m)), _("Delete"), danger=True):
             return
 
         def go():
@@ -371,10 +386,10 @@ class SpeechInstalls(QObject):
         if p.ctl.live:   # (in use: the click did nothing and said nothing)
             busy.toast(p, _("Turn off Speak another language first."), "warn")
             return
-        if QMessageBox.question(
+        if not modalframe.confirm(
                 p, _("Remove speech recognition"),
                 _("Delete speech recognition and every downloaded language from this PC? "
-                  "You can get them again any time.")) != QMessageBox.StandardButton.Yes:
+                  "You can get them again any time."), _("Remove"), danger=True):
             return
         m, langs = p.module, list(p.langs)
 

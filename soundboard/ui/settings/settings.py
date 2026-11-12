@@ -113,12 +113,15 @@ class SettingsDialog(QDialog, Built):
     # It has an empty page of its own, so a row is still its page's tab index.
     ADVANCED = "advanced"
 
-    def __init__(self, mw, page: str = "audio", lazy: bool = False):
+    def __init__(self, mw, page: str = "audio", lazy: bool = False, count: bool = True):
         """A page in the main window, in place of the tabs (SettingsControl.open_settings),
         never a window of its own. `lazy`: build only `page` now and each other page
         the first time it's shown. Building all twelve under the app's style sheet took
-        a second or two on every click of the cog; the tests build them all at once."""
+        a second or two on every click of the cog; the tests build them all at once.
+        `count`: a page shown counts as used (usage.py); off for one made ahead at start,
+        until it's really opened (SettingsControl.open_settings sets `counting`)."""
         super().__init__(mw)
+        self.counting = count
         # The pages (soundboard/ui/settings), before anything builds one.
         self.help = HelpPage(self)
         self.audio = AudioPage(self)
@@ -336,7 +339,7 @@ class SettingsDialog(QDialog, Built):
         Offline mode's Privacy page) opens the advanced rows too."""
         if i > self._adv_row and not self._advanced:
             self._set_advanced(True)
-        if 0 <= i < len(self._page_keys):
+        if self.counting and 0 <= i < len(self._page_keys):
             usage.used(f"settings-page-{self._page_keys[i]}")   # the page's name only
         self.categories.setCurrentRow(i)
 
@@ -420,8 +423,10 @@ class SettingsDialog(QDialog, Built):
         if page in self._offline_pages():
             page = "privacy"
         i = keys.index(page) if page in keys and page != self.ADVANCED else 0
-        self.tabs.setCurrentIndex(i)
-        self._page_shown(i)
+        if self.tabs.currentIndex() != i:
+            self.tabs.setCurrentIndex(i)   # (currentChanged runs _page_shown)
+        else:
+            self._page_shown(i)   # the same page again: no signal, still opened
         self._build_page(self.tabs.currentIndex())
 
     # ------------------------------------------------------------------ search
@@ -605,6 +610,8 @@ class SettingsDialog(QDialog, Built):
         old = sa.takeWidget()
         self._fill(sa, self._make(i))
         if old is not None:
+            from soundboard.ui.setup.cardhome import give_back
+            give_back(old)   # (Setup's Your mic card, if it's visiting this page)
             shiboken6.delete(old)
 
         def gone(x) -> bool:
@@ -631,9 +638,10 @@ class SettingsDialog(QDialog, Built):
         return page
 
     @staticmethod
-    def _card(title: str, hint: str = "", icon: str = "", end=()):
+    def _card(title: str, hint: str = "", icon: str = "", beside=(), end=()):
         """A Settings card: `icon` in front of the title (panel.heading_row, centred on
-        its cap height), `end` at the far end of it (a status pill), the hint under it."""
+        its cap height), `beside` right after the title (a Re-scan), `end` at the far end
+        of it (a status pill), the hint under it."""
         card = QFrame()
         card.setObjectName("setcard")
         theme.vary_texture(card)
@@ -642,12 +650,16 @@ class SettingsDialog(QDialog, Built):
         v.setSpacing(8)
         if icon:
             from soundboard.ui.kit.panel import heading_row
-            row, t, _marks = heading_row(title, icon, end=end)
+            row, t, _marks = heading_row(title, icon, beside=beside, end=end)
             # the title takes the room the row has, so it only wraps when it doesn't
-            # fit (sharing it with the row's stretch, it wrapped at half the width)
-            for i in range(2, row.count()):
-                row.setStretch(i, 0)
-            row.setStretch(1, 1)
+            # fit (sharing it with the row's stretch, it wrapped at half the width).
+            # With something right after it, the row's stretch keeps the room instead (the
+            # title would push that to the far end) and the title keeps one line
+            t.setProperty("keepline", bool(beside))
+            if not beside:
+                for i in range(2, row.count()):
+                    row.setStretch(i, 0)
+                row.setStretch(1, 1)
             # one widget, so a page can hide the whole heading (the look box's tabs)
             head = QWidget()
             head.setLayout(row)
@@ -820,8 +832,8 @@ class SettingsDialog(QDialog, Built):
         "ffmpeg_download": _("Get FFmpeg (Data & quality) installs FFmpeg, the free tool "
                              "that plays M4A, AAC and video files (through Microsoft's "
                              "winget). Off: install it yourself from ffmpeg.org."),
-        "usage_stats": _("Anonymous usage stats once a day, to see what to improve. "
-                         "Never your name or device info."),
+        "usage_stats": _("Anonymous usage stats once a day, and a log with your mic's name "
+                         "if your mic's set-up fails."),
         "twitch": _("Only once you click Connect Twitch (Settings > Remote): channel points, "
                     "alerts and chat commands from your channel. Off: never contacts Twitch."),
     }

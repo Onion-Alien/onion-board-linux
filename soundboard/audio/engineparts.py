@@ -22,6 +22,7 @@ import numpy as np
 import soxr
 
 from soundboard.mic import destination
+from soundboard.audio import nativedsp
 from soundboard.audio.dsp import hermite
 from soundboard.voicefx.builtin import PitchShift
 
@@ -32,7 +33,18 @@ SR = 48000  # library storage rate
 CH = 2
 I16_SCALE = np.float32(1 / 32767.0)   # int16 sound data -> float
 STALL_S = 1.5   # a stream whose callback hasn't run for this long is dead: reopen it
+# ...straight into the mic: no driver to wait out there (the board's own feed thread
+# calls back every 10-30 ms), and others hear nothing while it's stopped, so it's
+# reopened sooner. It has to stay well above the longest healthy wait on a busy, slower
+# PC (the log's once-a-minute note, GAP_NOTE_S, says how long that was), or a reopen
+# makes a gap of its own.
+DIRECT_STALL_S = 0.5
+GAP_NOTE_S = 0.1   # a stream that waited longer than this for its callback: noted, a minute at most
+STALL_DUMP_MAX = 5   # thread dumps written at stalls per run (stream-stall.txt)
 RETRY_S = 5.0   # how often to retry a device that failed to open
+# after the mic effect's set-up (it restarts Windows' audio), streams stopping and
+# devices not opening for this long are what the restart does, not a fault
+RESTART_QUIET_S = 30.0
 # a sound cut off by its outputs closing (a rescan, a stalled device) waits this long
 # for one to reopen before it counts as finished (a slow driver can take seconds)
 CUT_KEEP_S = 30.0
@@ -488,6 +500,9 @@ class Ring:
                 return out
             if m == n:
                 out = self._peek(n)
+            elif nativedsp.LIB is not None:   # the stretch below, read from the ring itself
+                out = nativedsp.ring_cubic(self.buf, self.r, min(m + 2, self.count), self._last,
+                                           m, n)
             else:  # stretch m frames to n (cubic, with a frame either side for the joints)
                 src = self._peek(min(m + 2, self.count))
                 while len(src) < m + 2:

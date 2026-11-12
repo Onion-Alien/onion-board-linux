@@ -2,10 +2,11 @@
 → Restart to update → installer started and the app quits; and the note on the next
 start. No network and no installer run: updates.download / start_install are faked."""
 import pytest
-from PySide6.QtWidgets import QMessageBox
 
 from conftest import process_events
-from soundboard.ui.kit import toast
+from PySide6.QtWidgets import QPushButton
+
+from soundboard.ui.kit import modalframe, toast
 from soundboard import __version__
 from soundboard.core import updates
 from test_mainwindow import window as main_window  # noqa: F401 - the real window, offscreen
@@ -18,7 +19,7 @@ def window(main_window):  # noqa: F811
 
 @pytest.fixture
 def boxes(monkeypatch):
-    """Answer every QMessageBox(...).exec() with the button named in `boxes.answers`
+    """Answer every update box (a modalframe.ModalDialog) with the button named in `boxes.answers`
     (title -> button text); `boxes.shown` lists (title, [button texts])."""
     class Boxes:
         answers: dict[str, str] = {}
@@ -27,17 +28,15 @@ def boxes(monkeypatch):
     b.answers, b.shown = {}, []
 
     def exec_(box):
-        texts = [x.text() for x in box.buttons()]
+        made = [x for x in box.frame.findChildren(QPushButton) if x is not box.frame.close_btn]
+        texts = [x.text() for x in made]
         b.shown.append((box.windowTitle(), texts))
         want = b.answers.get(box.windowTitle())
-        box.setProperty("picked", texts.index(want) if want in texts else -1)
+        if want in texts:
+            made[texts.index(want)].click()
         return 0
-
-    def clicked(box):
-        i = box.property("picked")
-        return box.buttons()[i] if i is not None and i >= 0 else None
-    monkeypatch.setattr(QMessageBox, "exec", exec_)
-    monkeypatch.setattr(QMessageBox, "clickedButton", clicked)
+    monkeypatch.setattr(modalframe.ModalDialog, "exec", exec_)
+    monkeypatch.setattr(modalframe, "_opened", lambda dlg: None)   # (answered in exec)
     return b
 
 
@@ -141,7 +140,8 @@ def test_found_behind_the_loading_screen_it_installs_before_the_window(
     monkeypatch.setattr(updates, "download", download)
     assert window.updctl.update_at_start() is True
     assert installer.started == [installer.setup] and boxes.shown == []
-    assert said[0] == ("Checking for updates…", None)
+    # (no "Checking…" when GitHub's answer was already in: check_early)
+    assert said[0] in (("Checking for updates…", None), ("Updating to 99.0.0…", 0.0))
     assert ("Updating to 99.0.0… 50%", 0.5) in said
     assert said[-1] == ("Installing Onion Board 99.0.0…", 1.0)
     assert window.cfg.update_pending == "99.0.0" and window.cfg.update_auto_tried == "99.0.0"
@@ -258,6 +258,55 @@ def test_nothing_new_or_slow_the_app_opens_as_usual(window, qapp, monkeypatch, i
     assert window.updctl.update_at_start() is False and not window.updctl.start_checked
     hold.set()
     assert installer.started == []
+
+
+def test_the_start_asks_github_while_the_window_is_built(window, qapp, monkeypatch,
+                                                       installer):
+    """check_early (MainWindow.__init__) asks GitHub before the window is built, so the
+    loading screen doesn't wait for the answer afterwards: update_at_start uses it, with
+    no second question and no "Checking for updates…"."""
+    import threading
+    from soundboard.ui.bun import splash
+    said, asked = [], []
+    answered = threading.Event()
+
+    def check(cfg, force=False, launch=False):
+        asked.append(launch)
+        answered.set()
+    monkeypatch.setattr(splash, "set_status", lambda text="", progress=None: said.append(text))
+    monkeypatch.setattr(updates, "check", check)
+    window.updctl.check_early()
+    assert answered.wait(5)   # (meanwhile: the window is built)
+    assert process_events(qapp, lambda: window.updctl._early_done.is_set())
+    assert window.updctl.update_at_start() is False and window.updctl.start_checked
+    assert asked == [True] and "Checking for updates…" not in said
+
+
+def test_a_slow_github_waits_from_when_it_was_asked(window, qapp, monkeypatch, installer):
+    """GitHub hasn't answered: the loading screen gives up START_CHECK_S after check_early
+    asked, not START_CHECK_S after the window was built (the build's time counts)."""
+    import threading
+    import time
+    from soundboard.ui.window import updatecontrol
+    hold = threading.Event()
+    monkeypatch.setattr(updates, "check", lambda cfg, force=False, launch=False: hold.wait(5))
+    monkeypatch.setattr(updatecontrol, "START_CHECK_S", 0.5)
+    window.updctl.check_early()
+    time.sleep(0.4)   # building the window
+    t0 = time.monotonic()
+    assert window.updctl.update_at_start() is False and not window.updctl.start_checked
+    assert time.monotonic() - t0 < 0.4
+    hold.set()
+
+
+def test_into_the_tray_the_start_doesnt_ask_early(window, monkeypatch, installer):
+    import sys
+    from soundboard.core.autostart import TRAY_ARG
+    asked = []
+    monkeypatch.setattr(updates, "check", lambda *a, **k: asked.append(1))
+    monkeypatch.setattr(sys, "argv", [*sys.argv, TRAY_ARG])
+    window.updctl.check_early()
+    assert window.updctl._early is None and asked == []
 
 
 def test_a_failed_download_at_start_opens_the_app_with_the_card(window, qapp, monkeypatch,
@@ -488,3 +537,60 @@ def test_an_urgent_onion_watch_fix_gets_the_banner_on_its_tab_only(window, monke
     window.urgent_btn.click()                        # updates there, banner gone
     assert window.tabs.currentWidget() is window.triggers
     assert window.urgent_bar.isHidden()
+
+
+def test_the_start_check_lets_newer_add_ons_install_themselves(window, qapp, monkeypatch):
+    from soundboard.addons import autoupdate, watchaddon
+    from soundboard.online import net
+    calls = []
+    monkeypatch.setattr(updates, "can_install", lambda: True)
+    monkeypatch.setattr(net, "allowed", lambda feature: True)
+    monkeypatch.setattr(updates, "check", lambda cfg, force=False, launch=False: None)
+    monkeypatch.setattr(watchaddon, "check_update", lambda: watchaddon.Offer("9.9.9"))
+    monkeypatch.setattr(autoupdate, "check", lambda: calls.append("check") or autoupdate.Found(
+        ai=autoupdate.aiaddon.Offer("9.9.9")))
+    tab = window.triggers
+    monkeypatch.setattr(tab, "auto_update", lambda o: calls.append(("watch", o.version)))
+    monkeypatch.setattr(tab, "offer_update", lambda o: calls.append(("offer", o.version)))
+    monkeypatch.setattr(window.voice.ai, "auto_update", lambda: calls.append("ai") or True)
+    window.updctl.check_updates(launch=True)
+    assert process_events(qapp, lambda: ("watch", "9.9.9") in calls and "ai" in calls)
+    assert ("offer", "9.9.9") not in calls
+
+    calls.clear()                          # unticked: only offered, as before
+    window.cfg.update_auto = False
+    window.updctl.check_updates(launch=True)
+    assert process_events(qapp, lambda: ("offer", "9.9.9") in calls)
+    assert "check" not in calls and ("watch", "9.9.9") not in calls
+
+
+def test_answered_behind_the_loading_screen_the_add_ons_are_still_asked(window, qapp,
+                                                                      monkeypatch):
+    """GitHub answered update_at_start in time (nothing new for the app): the check
+    once the window is up skips the app's own but still lets newer add-ons install."""
+    from soundboard.addons import autoupdate, watchaddon
+    from soundboard.online import net
+    calls = []
+    monkeypatch.setattr(updates, "can_install", lambda: True)
+    monkeypatch.setattr(net, "allowed", lambda feature: True)
+    monkeypatch.setattr(updates, "check", lambda cfg, force=False, launch=False:
+                        calls.append("app") or None)
+    monkeypatch.setattr(watchaddon, "check_update", lambda: watchaddon.Offer("9.9.9"))
+    monkeypatch.setattr(autoupdate, "check", lambda: autoupdate.Found(
+        ai=autoupdate.aiaddon.Offer("9.9.9")))
+    tab = window.triggers
+    monkeypatch.setattr(tab, "auto_update", lambda o: calls.append(("watch", o.version)))
+    monkeypatch.setattr(tab, "offer_update", lambda o: calls.append(("offer", o.version)))
+    monkeypatch.setattr(window.voice.ai, "auto_update", lambda: calls.append("ai") or True)
+    window.cfg.update_check = window.cfg.update_auto = True
+    assert window.updctl.update_at_start() is False and window.updctl.start_checked
+    calls.clear()
+    window.updctl.check_at_start()
+    assert process_events(qapp, lambda: ("watch", "9.9.9") in calls and "ai" in calls)
+    assert "app" not in calls and ("offer", "9.9.9") not in calls
+
+    calls.clear()                          # updates unticked: nothing is asked at all
+    window.cfg.update_check = False
+    window.updctl.check_at_start()
+    process_events(qapp, lambda: False, timeout=0.3)
+    assert calls == []

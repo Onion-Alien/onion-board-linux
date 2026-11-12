@@ -64,7 +64,8 @@ def _endpoints(key: str) -> list[dict]:
             name = f"{desc} ({iface})" if iface else desc
             found.append({"guid": guid.lower(), "name": name, "active": state == 1,
                           "out": state in UNPLUGGED_STATES, "device": iface or "",
-                          "bt": str(enum or "").upper().startswith("BTH")})
+                          "bt": str(enum or "").upper().startswith("BTH"),
+                          "enum": str(enum or "")})
     return found
 
 
@@ -89,6 +90,23 @@ def _sound_only(mic_name: str) -> str | None:
     return None
 
 
+def mic_kind(name: str | None) -> str:
+    """What kind of device the mic called `name` is, as one of usage.MIC_KINDS (never its
+    name), from how Windows found it. Reads the registry: not on the UI thread."""
+    return endpoint_kind(endpoint_for(name))
+
+
+def endpoint_kind(guid: str | None) -> str:
+    """mic_kind() of the mic with endpoint GUID `guid`. "virtual": a mic another app makes
+    in software (NVIDIA Broadcast's, Voicemeeter's), not a device. Reads the registry."""
+    guid = (guid or "").lower()
+    enum = next((e.get("enum", "") for e in capture_endpoints() if e["guid"] == guid), "")
+    enum = enum.upper()
+    return ("usb" if enum == "USB" else "bluetooth" if enum.startswith("BTH") else
+            "built-in" if enum in ("HDAUDIO", "INTELAUDIO") else
+            "virtual" if enum in ("ROOT", "SW", "SWD") else "other")
+
+
 def endpoint_for(name: str | None) -> str | None:
     """The endpoint GUID of the active recording device called `name` (as PortAudio
     lists it: its name may be cut short, so a prefix match counts)."""
@@ -105,6 +123,8 @@ def mic_lookup(name: str | None) -> tuple[str | None, str]:
         return None, "gone"
     endpoints = capture_endpoints()
     active = [e for e in endpoints if e["active"]]
+    if (twin := _twin_lookup(name, active)) is not None:
+        return twin
     guid = _match(name, active)
     if guid is not None:
         return guid, ""
@@ -153,6 +173,21 @@ def fallback_mic(name: str | None) -> str | None:
     if not other or other == name or engine.is_virtual(other):
         return None
     return other if endpoint_for(other) is not None else None
+
+
+def _twin_lookup(name: str, active: list[dict]) -> tuple[str | None, str] | None:
+    """mic_lookup() for a mic whose name another mic has too (a PC's front and back jacks
+    on some drivers): the app lists the second copy as "<name> #2" (devicelist.copy_of),
+    in the order Windows lists them, so the effect goes on the jack that was picked, not
+    whichever of the two the registry happens to list first. None: no twins, look on."""
+    from soundboard.audio.devicelist import copy_of
+    base, nth = copy_of(name)
+    if nth == 1 and sum(_squash(e["name"]) == _squash(base) for e in active) < 2:
+        return None
+    twins = [g for g, n in _windows_mics() if _squash(n) == _squash(base)]
+    if len(twins) >= nth:
+        return twins[nth - 1], ""
+    return (None, "off") if nth > 1 else None   # that copy is unplugged right now
 
 
 def _windows_mics() -> list[tuple[str, str]]:

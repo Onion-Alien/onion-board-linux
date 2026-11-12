@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 try:
     import winreg
@@ -24,7 +25,7 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
-from soundboard.mic import safefs
+from soundboard.mic import micdiag, safefs
 from soundboard.win import systools
 from soundboard.mic.micbase import (CAPTURE_KEY, CLSID, COMPOSITE_EFX, COMPOSITE_SFX,
                                     DISABLE_SYSFX, EFX, ENDPOINTS_KEY, ENDPOINT_SLOTS, FX, GFX,
@@ -35,6 +36,7 @@ from soundboard.mic.micbase import (CAPTURE_KEY, CLSID, COMPOSITE_EFX, COMPOSITE
 from soundboard.mic.micring import make_ring_ok, new_ring_bytes
 from soundboard.mic.micstate import (_digest, _eapo_hand_back, _fx_values, _is_eapo, _is_ours,
                                      anything_installed, capture_endpoints, eapo_runs_us,
+                                     endpoint_kind,
                                      installed_on, installed_slot, registered_dll, stream_only,
                                      without_ours)
 
@@ -307,6 +309,7 @@ def _audio_service(start: bool, dependents: Sequence[str] = ()) -> bool:
     # a dependency held it, or net gave up while it was still stopping: once more, with
     # longer for a slow sound-card driver (exit code 6 came from PCs that only stopped
     # a little after the first wait)
+    _end_stuck_dependents()
     _run(["net", "stop", "audiosrv", "/y"])
     _run(["net", "stop", "AudioEndpointBuilder", "/y"])
     if _stopped_soon(STOP_WAIT_S * 3):
@@ -315,6 +318,49 @@ def _audio_service(start: bool, dependents: Sequence[str] = ()) -> bool:
     log.warning("Windows' audio wouldn't stop: the mic effect may need a restart to take")
     log.warning("%s %s", AUDIO_STUCK, _services_up() or "unknown")
     return False
+
+
+def _end_stuck_dependents() -> list[str]:
+    """End the process of each service on Windows' audio that is stuck "stopping"
+    (ASUS's AURA SYNC lighting service hangs in its stop: net stop audiosrv then
+    fails with error 1051 on every try, and the mic effect never loads). Only a
+    service alone in its own process: never a svchost shared with Windows' own. It is
+    started again with the audio (_running_dependents listed it). The names ended;
+    never fails."""
+    script = ("Get-Service -Name " + ",".join(AUDIO_SERVICES) + " -DependentServices "
+              "-ErrorAction SilentlyContinue | Where-Object Status -eq 'StopPending' | "
+              "Select-Object -ExpandProperty Name -Unique | ForEach-Object { "
+              "$s = Get-CimInstance Win32_Service -Filter \"Name='$_'\"; "
+              "if ($s -and $s.ProcessId) { "
+              "$n = @(Get-CimInstance Win32_Service -Filter \"ProcessId=$($s.ProcessId)\").Count; "
+              "\"$($s.Name)|$($s.ProcessId)|$n|$($s.PathName)\" } }")
+    try:
+        r = subprocess.run(_powershell(script), capture_output=True, text=True,
+                           errors="replace", timeout=30, creationflags=_CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    ended = []
+    for name, pid in _stuck_to_end(r.stdout):
+        log.warning("%s won't stop and holds Windows' audio: ending its process", name)
+        if _run(["taskkill", "/F", "/PID", str(pid)], timeout=15.0) == 0:
+            ended.append(name)
+    return ended
+
+
+def _stuck_to_end(text: str) -> list[tuple[str, int]]:
+    """(name, PID) of each "name|pid|services in that process|path" line that is safe to
+    end: a valid name, a real PID, the one service in its process, not a svchost."""
+    out = []
+    for line in text.splitlines():
+        parts = line.strip().split("|", 3)
+        if len(parts) != 4 or not _SERVICE_NAME.fullmatch(parts[0]):
+            continue
+        name, pid, shared, path = parts
+        if name.lower() in {s.lower() for s in AUDIO_SERVICES} or "svchost" in path.lower():
+            continue
+        if pid.isdigit() and int(pid) > 4 and shared.strip() == "1":
+            out.append((name, int(pid)))
+    return out
 
 
 STOP_WAIT_S = 10.0   # how long a service still "stopping" gets before it counts as stuck
@@ -752,6 +798,56 @@ def _clean_base(base: Path):
             log.warning("couldn't check %s", entry, exc_info=True)
 
 
+def event(text: str):
+    """`text` in Windows' Application event log, under the effect's own name (micdiag
+    lists those in a mic log): where the admin step can still say why it stopped before
+    its own log was safe to write. Only a log: never fails."""
+    try:
+        from ctypes import wintypes
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi.RegisterEventSourceW.restype = wintypes.HANDLE
+        advapi.RegisterEventSourceW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        advapi.ReportEventW.argtypes = [wintypes.HANDLE, wintypes.WORD, wintypes.WORD,
+                                        wintypes.DWORD, ctypes.c_void_p, wintypes.WORD,
+                                        wintypes.DWORD, ctypes.POINTER(wintypes.LPCWSTR),
+                                        ctypes.c_void_p]
+        advapi.DeregisterEventSource.argtypes = [wintypes.HANDLE]
+        h = advapi.RegisterEventSourceW(None, micdiag.EVENT_SOURCE)
+        if not h:
+            return
+        try:
+            strings = (wintypes.LPCWSTR * 1)(text[:1000])
+            advapi.ReportEventW(h, 1, 0, 1, None, 1, 0, strings, None)   # (an error)
+        finally:
+            advapi.DeregisterEventSource(h)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _secure_start():
+    """The admin step's first part: its privileges, then secure_data_dirs. Raises
+    RuntimeError naming the part that failed, its error and what was logged before it
+    (no log file is safe to write yet, so nothing else would tell)."""
+    said: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            said.append(record.getMessage())
+    keep = Keep(logging.INFO)
+    log.addHandler(keep)
+    try:
+        for part, run in (("the backup privileges", lambda: _enable_privileges(
+                "SeBackupPrivilege", "SeRestorePrivilege")),
+                          (f"making {data_dir().parent} safe", secure_data_dirs)):
+            try:
+                run()
+            except Exception as e:  # noqa: BLE001
+                before = f" (before it: {'; '.join(said)[:400]})" if said else ""
+                raise RuntimeError(f"{part}: {type(e).__name__}: {e}{before}") from e
+    finally:
+        log.removeHandler(keep)
+
+
 def secure_data_dirs():
     """Admin step, first thing: %ProgramData%\\OnionBoard and its MicPlugin folder made
     safe before anything is written there (anyone signed in can make folders in
@@ -804,6 +900,7 @@ def _audio_off(work, also: Sequence[str] = ()) -> int:
     too, and restarting the audio for it only cut the sound."""
     _enable_privileges("SeBackupPrivilege", "SeRestorePrivilege")
     touched = [*installed_on(), *also]
+    micdiag.stage("before the write", touched)
     # a mic the last step left silent (MIC_SILENT, just now) is silent before this retry
     # too, but that's the stuck mic the retry is for: it still gets the extra restarts
     quiet = _silent_before(touched) - _left_silent()
@@ -818,9 +915,10 @@ def _audio_off(work, also: Sequence[str] = ()) -> int:
     try:
         if not _audio_service(False):
             return 6   # don't rewrite a live endpoint if Windows couldn't stop its audio
-        mark = _apo_log_size()   # (no effect runs now: what it logs after this is new)
+        mark = _log_mark()   # (no effect runs now: what it logs after this is new)
         mics = installed_on()   # the one it comes off is listened to as well
         code = work()
+        micdiag.stage("after the write", touched)
     finally:
         _audio_service(True, dependents)
         _sonar_back()
@@ -839,6 +937,7 @@ def _audio_off(work, also: Sequence[str] = ()) -> int:
 
 EFFECT_NOT_STARTED = 8   # the step was done, but the effect didn't start on its mic
 MIC_SHUT = 9             # the step was done, but a mic apps could open before won't open
+MIC_SHUT_UNDONE = 10     # ...so the effect came off it again, and it opens (_off_shut_mics)
 
 
 def _after_restart(opened: Collection[str], mark: int) -> int:
@@ -847,10 +946,13 @@ def _after_restart(opened: Collection[str], mark: int) -> int:
     before the step) opens again (_mics_open). Either not: all of Windows' audio restarts
     once more and they're checked again; an effect still not started gets the mic's other
     slot (_starts_in_stream_slot). 0 when all is fine (a check that can't tell counts as
-    fine), else EFFECT_NOT_STARTED or MIC_SHUT."""
+    fine), else EFFECT_NOT_STARTED or MIC_SHUT. On virtual mics only (_all_virtual) the
+    second restart is skipped: it never started the effect on one, it only cost 40 s."""
     shut: list[str] = []
     for again in (False, True):
         runs = _effect_runs(installed_on(), mark)
+        micdiag.stage("after the second restart" if again else "after the restart",
+                      installed_on())
         now = _mics_open(opened)
         shut = [g for g in opened if g not in now]
         if runs and not shut:
@@ -861,12 +963,53 @@ def _after_restart(opened: Collection[str], mark: int) -> int:
             log.warning("%s won't open after the audio restart", ", ".join(shut))
         if again:
             break
+        if not shut and _all_virtual(installed_on()):
+            log.warning("a virtual mic: no second restart, straight to the stream slot")
+            break
         log.warning("restarting Windows' audio once more")
-        mark = _apo_log_size()
+        mark = _log_mark()
         _restart_audio()
     if shut:
-        return MIC_SHUT
+        return _off_shut_mics(shut)
     return 0 if _starts_in_stream_slot() else EFFECT_NOT_STARTED
+
+
+def _all_virtual(guids: Collection[str]) -> bool:
+    """Every mic in `guids` (at least one) is a virtual one another app makes in software
+    (micstate.endpoint_kind). Its driver decides whether Windows runs effects in it at
+    all: on a test PC's virtual mic and on NVIDIA Broadcast's, a second audio restart
+    never changed that (on the test PC's, the stream slot did). A check: never fails."""
+    try:
+        return bool(guids) and all(endpoint_kind(g) == "virtual" for g in guids)
+    except Exception:  # noqa: BLE001
+        log.info("couldn't tell what kind of mic it is", exc_info=True)
+        return False
+
+
+def _off_shut_mics(shut: Collection[str]) -> int:
+    """Mics apps could open before the step won't open after two restarts. With the effect
+    on one, that's the effect's doing: its file gone or blocked makes the mic itself refuse
+    (0x8007007E on a test PC), and restarting the PC doesn't help. So it comes off those
+    mics again, each as it was, and they're tried once more: MIC_SHUT_UNDONE when they
+    all open, else MIC_SHUT (also when it isn't on any of them). Never fails."""
+    try:
+        down = {g.lower() for g in shut}
+        ours = [g for g in installed_on() if g.lower() in down]
+        if not ours:
+            return MIC_SHUT
+        log.warning("taking the effect off %s again: it won't open with it", ", ".join(ours))
+        if not _restart_audio(lambda: [_take_off(g) for g in ours]):
+            return MIC_SHUT
+        opens = _mics_open(ours)
+        still = [g for g in ours if g.lower() not in opens]
+        if still:
+            log.warning("%s still won't open without the effect", ", ".join(still))
+            return MIC_SHUT
+        log.info("%s open again without the effect", ", ".join(ours))
+        return MIC_SHUT_UNDONE
+    except Exception:  # noqa: BLE001
+        log.exception("couldn't take the effect off the mics that won't open")
+        return MIC_SHUT
 
 
 def _starts_in_stream_slot() -> bool:
@@ -883,7 +1026,7 @@ def _starts_in_stream_slot() -> bool:
         if not mics:
             return False
         log.warning("moving the effect to the stream slot on %s", ", ".join(mics))
-        mark = _apo_log_size()
+        mark = _log_mark()
 
         def move(slot: str):
             for g in mics:
@@ -891,6 +1034,7 @@ def _starts_in_stream_slot() -> bool:
                 _install_endpoint(g, slot)
         if not _restart_audio(lambda: move("sfx")):
             return False   # (it never ran: still in the endpoint slot)
+        micdiag.stage("moved to the stream slot", mics)
         if not _effect_runs(mics, mark):
             log.warning("not started in the stream slot either: back in the endpoint slot")
             _restart_audio(lambda: move("efx"))
@@ -905,18 +1049,41 @@ def _starts_in_stream_slot() -> bool:
         return False
 
 
+MIC_OPEN_S = 30.0   # a mic check that hasn't answered by then: Windows' audio is stuck
+
+
+def _mic_opens(g: str) -> bool | None:
+    """appaudio.mic_opens(g), given MIC_OPEN_S. A call into a stuck Windows audio service
+    can hang for minutes: one sat for 5 minutes, the step's log went silent and the app
+    gave the set-up up as stuck, though the second audio restart then fixed it. Past that
+    it counts as not opening (so the audio restarts once more); the call is left on its
+    own thread."""
+    from soundboard.audio import appaudio
+    said: list = []
+
+    def check():
+        try:
+            said.append(appaudio.mic_opens(g))
+        except Exception:  # noqa: BLE001
+            log.info("couldn't open mic %s", g, exc_info=True)
+            said.append(None)
+    t = threading.Thread(target=check, name="mic check", daemon=True)
+    t.start()
+    t.join(MIC_OPEN_S)
+    if not said:
+        log.warning("mic %s didn't answer within %.0f s: Windows' audio is stuck", g,
+                    MIC_OPEN_S)
+        return False
+    return said[0]
+
+
 def _mics_open(guids: Collection[str]) -> set[str]:
     """The mics among `guids` an app can open now (appaudio.mic_opens), lowercase. One
     that can't be told about (unplugged, the check failing) isn't in it: it isn't
     checked again after the step either. A check: never fails."""
-    from soundboard.audio import appaudio
     opens = set()
     for g in dict.fromkeys(g.lower() for g in guids):
-        try:
-            ok = appaudio.mic_opens(g)
-        except Exception:  # noqa: BLE001
-            log.info("couldn't open mic %s", g, exc_info=True)
-            ok = None
+        ok = _mic_opens(g)
         if ok:
             opens.add(g)
         elif ok is False:
@@ -932,6 +1099,7 @@ EFFECT_START_S = 20
 
 
 _log_seen = False   # this copy saw the log with something in it (a repair then removes it)
+_marked_at = 0.0    # when _log_mark() was last taken (0: never, in this copy)
 
 
 def _apo_log_size() -> int:
@@ -943,6 +1111,34 @@ def _apo_log_size() -> int:
         return 0
     _log_seen = _log_seen or size > 0
     return size
+
+
+def _log_mark() -> int:
+    """_apo_log_size() as a step's mark, noting when it was taken (_unwritten)."""
+    global _marked_at
+    _marked_at = time.time()
+    return _apo_log_size()
+
+
+# obmic.cpp logFailed: "the effect can't write its log (error N): <line>"
+UNWRITTEN = "write its log"
+
+
+def _unwritten() -> str:
+    """The lines the effect couldn't write to its log since _log_mark(), lowercased: it
+    puts each in Windows' event log instead (obmic.cpp logFailed, at most 10 a process).
+    "" when there are none or it can't tell. A check: never fails."""
+    if not _marked_at:
+        return ""
+    try:
+        ms = int((time.time() - _marked_at) * 1000) + 5000   # (clocks a moment apart)
+        events, _why = micdiag._events(
+            "Application", f"*[System[Provider[@Name='{micdiag.EVENT_SOURCE}'] and "
+                           f"TimeCreated[timediff(@SystemTime) <= {ms}]]]", 20)
+        return "\n".join(e["text"] for e in events if UNWRITTEN in e["text"]).lower()
+    except Exception:  # noqa: BLE001
+        log.info("couldn't read the effect's events", exc_info=True)
+        return ""
 
 
 def _effect_started(mark: int) -> str:
@@ -1047,6 +1243,15 @@ def _effect_runs(guids: Sequence[str], mark: int) -> bool:
         if waiting and _apo_log_capped(text):
             log.info("the effect's log was full: can't tell it started on %s",
                      ", ".join(waiting))
+            return True
+        unwritten = _unwritten() if waiting else ""
+        if unwritten:
+            # it runs, but its log can't be written (the effect ran fine on a test PC
+            # whose log was denied, and the step said exit code 8): what it couldn't
+            # write is in the event log, only the first few lines of each process
+            started = [g for g in waiting if f"initialize: endpoint {g}" in unwritten]
+            log.info("the effect can't write its log: %s", "it started on " + ", ".join(
+                started) if started else "can't tell it started on " + ", ".join(waiting))
             return True
         if waiting:
             log.warning("the effect didn't start on %s", ", ".join(waiting))
@@ -1415,7 +1620,7 @@ EXTRA_RESTARTS = 3    # ...after this many more restarts of Windows' audio
 LEFT_SILENT = "left-silent.json"   # in data_dir().parent: the mics a step's MIC_SILENT named
 RETRY_S = 30 * 60     # a step this soon after one counts as its retry
 # what a step returns when its work was done (whatever the checks after it found)
-DONE_CODES = (0, MIC_SILENT, EFFECT_NOT_STARTED, MIC_SHUT)
+DONE_CODES = (0, MIC_SILENT, EFFECT_NOT_STARTED, MIC_SHUT, MIC_SHUT_UNDONE)
 
 
 def _left_silent() -> set[str]:
@@ -1473,10 +1678,13 @@ def _mics_come_back_live(before: Sequence[str], quiet: Collection[str] = ()) -> 
     and is on now are listened to: digital silence gets another restart, up to
     EXTRA_RESTARTS of them. False if a mic still sends only silence after those (the app
     then says so); True otherwise, "can't tell" and a failed check included. Mics in
-    `quiet` were silent before the step already (_silent_before): left alone."""
+    `quiet` were silent before the step already (_silent_before): left alone. So are
+    virtual mics (_all_virtual): one another app makes (Voicemod's) sends exact zeros
+    whenever nothing feeds it, so its silence says nothing about the step, and the extra
+    restarts only made the set-up a minute longer."""
     try:
         silent = [g for g in dict.fromkeys([*before, *installed_on()])
-                  if g.lower() not in quiet and _silent(g)]
+                  if g.lower() not in quiet and not _all_virtual([g]) and _silent(g)]
         for n in range(1, EXTRA_RESTARTS + 1):
             if not silent:
                 break
@@ -1866,15 +2074,22 @@ def cli(args: list[str]) -> int:
         return 4   # another copy is at it (a set-up the board stopped waiting for)
     try:
         try:
-            _enable_privileges("SeBackupPrivilege", "SeRestorePrivilege")
-            secure_data_dirs()   # before the log or anything else is written there
-        except Exception:  # noqa: BLE001 - nowhere safe to log to: just say it failed
+            _secure_start()   # before the log or anything else is written there
+        except Exception as e:  # noqa: BLE001 - nowhere safe to log to: the event log
+            event(f"{micdiag.ADMIN_START_FAILED}: {e}")
             return 5
         log_to(data_dir().parent / "directmic-admin.log")
+        putting_on = args[0] in ("install", "reinstall")
+        if putting_on:
+            micdiag.begin(args)
         try:
             code = step()
         except Exception:  # noqa: BLE001
             log.exception("mic effect %s failed", args[:1])
+            code = 1
+        if putting_on:
+            micdiag.end(code, [args[1].lower()])
+        if code == 1:
             return 1
         if code in DONE_CODES and args[0] in ("install", "reinstall", "cleanup") \
                 and helper and not michelper.is_helper():

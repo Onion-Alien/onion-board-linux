@@ -52,12 +52,6 @@ if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
 
 
-def _set_up_discord(mw):
-    """The Setup tab's Discord button: Bun sets Discord up (chatguide.set_up_discord)."""
-    from soundboard.ui.setup.chatguide import set_up_discord
-    set_up_discord(mw)
-
-
 class _SwitchRow(QWidget):
     """The mic card's switch and its ⓘ. It always asks for one line, so the row around
     it gives them a line of their own before they split. (A Flow's own size hint is the
@@ -147,8 +141,13 @@ class SetupPageBuild:
         mw.mic_pill = QLabel(_("Not set up"))   # (its height: the text changes later)
         mw.mic_pill.setObjectName("pill")
         mw.mic_pill.hide()
+        # before the ⓘ: that keeps its room while hidden, which would leave a hole here
+        mw.btn_mic_rescan = info_button(_("Re-scan devices"))
+        icons.set_icon(mw.btn_mic_rescan, "reload", size=16)
+        mw.btn_mic_rescan.clicked.connect(
+            lambda: mw.devctl.rescan_with_feedback(mw.btn_mic_rescan))
         howcard, cv = card(_("Your mic"), roomy=True, icon="mic",
-                           beside=mw.btn_mictips, end=(mw.mic_pill,))
+                           beside=(mw.btn_mic_rescan, mw.btn_mictips), end=(mw.mic_pill,))
         assert howcard.heading_title is not None   # (titled)
         mw.how_title = howcard.heading_title
         # the mic, the only place it's picked on this tab, and its live level
@@ -299,6 +298,13 @@ class SetupPageBuild:
         mw.mic_report = FailReport(lambda: {"mic": mw.cfg.mic_device or "", "mode": "direct",
                                             "err": mw.micctl.fail_code})
         lines.addWidget(mw.mic_report)
+        # ...and a log of it went to us by itself (online/micreport.py): said where it happens
+        mw.mic_log_note = hint_label(_(
+            "Onion Board sends us a log of this so we can fix it. It has your mic's name and "
+            "driver and your PC's audio and security settings. Your user name and PC name are "
+            "taken out."))
+        mw.mic_log_note.hide()
+        lines.addWidget(mw.mic_log_note)
         mw.mic_ways = Flow(gap=8)
         lines.addLayout(mw.mic_ways)
         mw.btn_michange.hide()
@@ -334,6 +340,9 @@ class SetupPageBuild:
         mw.btn_install.setObjectName("primary")
         mw._cable_started = False   # (I've installed it: check again waits for this)
         def install_clicked():
+            if mw.cfg.route == "mic" and mw.micctl.sac_blocks:   # (the card says why)
+                mw.routectl.use_cable()
+                return
             if mw.cfg.route == "mic":
                 mw.micctl.attach_mic()
                 return
@@ -357,6 +366,12 @@ class SetupPageBuild:
         mw._done_toast = None   # "done" / "updated": said once it works
         icons.set_icon(mw.btn_install, "cable", "on_accent")
         mw.mic_ways.addWidget(mw.btn_install)
+        mw.btn_mic_cable = QPushButton(_("Use the cable"))
+        mw.btn_mic_cable.setProperty("quiet", True)
+        icons.set_icon(mw.btn_mic_cable, "cable")
+        mw.btn_mic_cable.clicked.connect(mw.routectl.use_cable)
+        mw.btn_mic_cable.hide()
+        mw.mic_ways.addWidget(mw.btn_mic_cable)
         # the cable removed, and picked again: what it's waiting for
         mw.btn_restart_pc = QPushButton(_("⟲  Restart my PC now"))
         mw.btn_restart_pc.setObjectName("primary")
@@ -394,12 +409,6 @@ class SetupPageBuild:
         mw.chat_hint = hint_label(_("Choose your app for the recommended microphone settings."))
         hv.addWidget(mw.chat_hint)
         chat = Flow(gap=8)   # at their own size, wrapping, not five full-width bars
-        mw.btn_chat = QPushButton(_("Make it sound clean in Discord"))
-        mw.btn_chat.setToolTip(_("Bun saves how Discord is set now, then switches off what chops "
-                                 "up your sounds. Settings → Audio → Sound driver puts it back."))
-        icons.set_icon(mw.btn_chat, "headphones")
-        mw.btn_chat.clicked.connect(lambda: _set_up_discord(mw))   # Bun does it
-        chat.addWidget(mw.btn_chat)
         mw.btn_game = QPushButton(_("Set up game voice chat"))
         mw.btn_game.clicked.connect(lambda: mw.statusctl.show_chat_guide("game"))
         chat.addWidget(mw.btn_game)
@@ -423,7 +432,7 @@ class SetupPageBuild:
         ref = info_button(_("Re-scan devices"))
         icons.set_icon(ref, "reload", size=16)
         ref.clicked.connect(lambda: mw.devctl.rescan_with_feedback(ref))
-        devcard, av = card(_("Speakers and headphones"), roomy=True, icon="headphones", end=(ref,))
+        devcard, av = card(_("Speakers and headphones"), roomy=True, icon="headphones", beside=ref)
         mw.dev_card = devcard
         av.addWidget(hint_label(_("Already set up for you, only change these if "
                                   "something's wrong.")))
@@ -488,6 +497,9 @@ class SetupPageBuild:
         # (that goes across the whole width under them). fitctl._place_pocket
         from soundboard.ui.setup.pocketcard import PocketCard
         mw.pocket_card = PocketCard(mw)
+        # Discord's own card, beside your mic once there's a Discord to set (fitctl.place_discord)
+        from soundboard.ui.setup.discordcard import DiscordCard
+        mw.discord_card = DiscordCard(mw)
         mw._setup_stacked = None
         mw.fitctl._place_pocket(False)
         mw.on_eq(*mw.eq.state())   # push the saved EQ into the engine

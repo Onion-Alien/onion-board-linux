@@ -33,7 +33,7 @@ changer never hear its own sounds come back. Each block of clean mic in, the boa
 renders the same stretch of what others hear and writes it out: it runs on the mic's
 clock, so the two never drift apart. In replace mode (the default) that is the whole
 send mix, your processed voice included, and the effect puts it in place of the mic
-(about 20 ms later); add mode adds only the sounds on top of the mic. The board late
+(about 30 ms later); add mode adds only the sounds on top of the mic. The board late
 with a block: the effect fills in with the clean mic from the moment that block was
 to be made from (`set_sync`), so the voice carries on. The board gone: the effect
 crossfades back to the plain mic. Nobody recording
@@ -75,12 +75,38 @@ from soundboard.mic.micstate import *  # noqa: F403
 from soundboard.mic.micadmin import *  # noqa: F403
 
 from soundboard.mic.micbase import FLAG, bundled_dll, data_dir
-from soundboard.mic.micstate import endpoint_for, mic_lookup
-from soundboard.mic.micadmin import AUDIO_STUCK, EFFECT_NOT_STARTED, MIC_SHUT, MIC_SILENT, \
-    NO_HELPER, UNSTARTED, UNSTARTED_HOW
+from soundboard.mic.micstate import capture_endpoints, endpoint_for, mic_lookup
+from soundboard.mic.micadmin import AUDIO_STUCK, EFFECT_NOT_STARTED, MIC_SHUT, MIC_SHUT_UNDONE, \
+    MIC_SILENT, NO_HELPER, UNSTARTED, UNSTARTED_HOW
 
 
 log = logging.getLogger(__name__)
+
+
+_sac_seen: tuple[float, bool] | None = None
+SAC_LOOK_S = 60.0   # Smart App Control's state, read again after this
+
+
+def smart_app_control_on() -> bool:
+    """Windows' Smart App Control is on (enforced, not only evaluating): it only lets
+    signed or well-known files load, and the mic effect isn't signed, so Windows may
+    block it in the audio engine for good, and a repair only puts the same kind of file
+    back. Read at most once a SAC_LOOK_S (the card asks every second). Never fails."""
+    global _sac_seen
+    now = time.monotonic()
+    if _sac_seen is not None and now - _sac_seen[0] < SAC_LOOK_S:
+        return _sac_seen[1]
+    on = False
+    if sys.platform == "win32":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SYSTEM\CurrentControlSet\Control\CI\Policy") as k:
+                on = winreg.QueryValueEx(k, "VerifiedAndReputablePolicyState")[0] == 1
+        except OSError:
+            on = False
+    _sac_seen = (now, on)
+    return on
 
 
 # ---------------------------------------------------------------------- the app's side
@@ -332,13 +358,14 @@ def no_effect() -> str:
 # admin step's own exit code: 1 it raised, 2 the mic isn't listed to admins, 3 the effect
 # file missing or empty, 4 another copy at it, 5 its data folder couldn't be secured,
 # 6 Windows' audio wouldn't stop, 8 the effect didn't start on its mic, 9 a mic stopped
-# opening. Never the message, the mic or a path.
-FAIL_CODES = (1, 2, 3, 4, 5, 6, EFFECT_NOT_STARTED, MIC_SHUT)
+# opening, 10 so the effect came off it again. Never the message, the mic or a path.
+FAIL_CODES = (1, 2, 3, 4, 5, 6, EFFECT_NOT_STARTED, MIC_SHUT, MIC_SHUT_UNDONE)
 # no such mic, and why (mic_lookup): unplugged or off, two that look alike, unknown.
 # Plain "no-mic" is a set-up given no mic at all (and what 2.2 and older counted).
 NO_MIC_KINDS = ("no-mic-off", "no-mic-unsure", "no-mic-gone")
 FAIL_KINDS = ("unanswered", "no-start", "stuck", "silent", "no-helper", "no-mic",
-              *NO_MIC_KINDS, "no-effect", *(f"code-{c}" for c in FAIL_CODES), "code-other")
+              *NO_MIC_KINDS, "no-effect", *(f"code-{c}" for c in FAIL_CODES), "code-other",
+              "virtual-mic")
 _UNFINISHED_KIND = {NO_ANSWER: "unanswered", NOT_STARTED: "no-start", UNFINISHED: "stuck"}
 
 
@@ -530,11 +557,25 @@ def install(mic_name: str | None, *, clean: bool = False,
 
 def install_on(guid: str | None, *, clean: bool = False,
                ask_windows: bool = True) -> str | None:
-    """install() for the mic with endpoint GUID `guid` (it comes off any other mic)."""
+    """install() for the mic with endpoint GUID `guid` (it comes off any other mic). How
+    long it took goes to the usage count (usage.timed), with how it ended as a fixed word."""
+    import time
+    began = time.monotonic()
+    err = _install_on(guid, clean=clean, ask_windows=ask_windows)
+    from soundboard.core import usage
+    usage.timed("mic-setup", time.monotonic() - began, ok="yes" if err is None else
+                getattr(err, "kind", "other"), how="reinstall" if clean else "install")
+    return err
+
+
+def _install_on(guid: str | None, *, clean: bool, ask_windows: bool) -> str | None:
     if guid is None:
         return Failure(no_mic(), "no-mic")
     if not bundled_dll().is_file():
         return Failure(no_effect(), "no-effect")
+    if _never_runs_effects(guid):
+        # no admin prompt and no audio restarts for a set-up that can't work there
+        return Failure(effect_not_started_virtual(), "virtual-mic")
     code = _elevated(["reinstall" if clean else "install", guid], ask_windows=ask_windows)
     if code is None:
         return Failure(declined(), "said-no") if ask_windows else \
@@ -543,6 +584,9 @@ def install_on(guid: str | None, *, clean: bool = False,
         return Failure(unfinished(), _UNFINISHED_KIND[code])
     if code == MIC_SILENT:
         return Failure(mic_silent(), "silent")
+    if code in (EFFECT_NOT_STARTED, MIC_SHUT_UNDONE) and _is_virtual(guid):
+        # a restart won't help there: what does is the cable (Use the cable, beside it)
+        return Failure(effect_not_started_virtual() + f" (code {code})", f"code-{code}")
     if code in _CODE_TEXT:   # what to do, not just a number
         return Failure(_CODE_TEXT[code]() + f" (code {code})", f"code-{code}")
     if code:
@@ -564,8 +608,61 @@ def audio_stuck() -> str:
 def effect_not_started() -> str:
     """What install returns when the step was done but Windows didn't start the effect on
     the mic (EFFECT_NOT_STARTED)."""
-    return _("Onion Board is on your mic, but Windows didn't start it yet. Restart your "
-             "PC: it starts with Windows.")
+    return _("Windows didn't start Onion Board on your mic. Restart your PC and try again. "
+             "If that doesn't help, use the virtual cable: you pick it as the mic in your "
+             "games and voice chat.")
+
+
+def effect_not_started_virtual() -> str:
+    """effect_not_started() for a virtual mic another app makes (NVIDIA Broadcast's, on
+    the PCs that sent their logs): its driver doesn't let Windows run Onion Board in it,
+    and restarting the PC doesn't change that."""
+    return _("Your mic is a virtual one made by another app, and Windows won't run "
+             "Onion Board inside it. Use the virtual cable instead: pick it as the mic in "
+             "your games and voice chat. Your voice goes through it too.")
+
+
+# virtual mics of apps that do the voice work in their own process and hand the result to
+# a driver Windows never runs a mic effect in: on every PC that sent a mic log with one
+# (NVIDIA Broadcast's on two, Voicemod's, AudioRelay's, Krisp's, EaseUS VoiceWave's), the
+# effect started in neither slot, after 70-150 s and up to five audio restarts. Matched in
+# the mic's device name. Other virtual mics still get the set-up: a test PC's ran the
+# effect in the stream slot.
+NO_EFFECT_MICS = ("nvidia broadcast", "voicemod", "audiorelay", "krisp", "easeus")
+# how Windows found a virtual mic: software (ROOT, SW, SWD), or Krisp's own bus
+VIRTUAL_ENUMS = ("ROOT", "SW", "SWD", "KRISPVUSB")
+
+
+def _never_runs_effects(guid: str) -> bool:
+    """The mic `guid` is a virtual one (VIRTUAL_ENUMS) from an app in NO_EFFECT_MICS.
+    Reads the registry. Never fails."""
+    try:
+        e = next((e for e in capture_endpoints() if e["guid"] == guid.lower()), None)
+        if e is None or e.get("enum", "").upper() not in VIRTUAL_ENUMS:
+            return False
+        device = e.get("device", "").lower()
+        return any(app in device for app in NO_EFFECT_MICS)
+    except Exception:  # noqa: BLE001
+        log.info("couldn't tell what kind of mic it is", exc_info=True)
+        return False
+
+
+def _is_virtual(guid: str) -> bool:
+    """micstate.endpoint_kind() says the mic `guid` is a virtual one. Never fails."""
+    try:
+        return micstate.endpoint_kind(guid) == "virtual"
+    except Exception:  # noqa: BLE001
+        log.info("couldn't tell what kind of mic it is", exc_info=True)
+        return False
+
+
+def start_failed() -> str:
+    """What install returns when the admin step stopped before it began (exit code 5):
+    Windows didn't give it the rights it needs, or it couldn't make Onion Board's folder in
+    %ProgramData% safe (why: its event, in the mic log). Nothing on the mic changed."""
+    return _("Windows stopped Onion Board's set-up before it could change anything on "
+             "your mic. Restart your PC and try again. If that doesn't help, use the "
+             "virtual cable: you pick it as the mic in your games and voice chat.")
 
 
 def mic_shut() -> str:
@@ -573,7 +670,10 @@ def mic_shut() -> str:
     return _("Onion Board is on your mic, but since then a mic won't open. Restart your PC.")
 
 
-_CODE_TEXT = {6: audio_stuck, EFFECT_NOT_STARTED: effect_not_started, MIC_SHUT: mic_shut}
+# a mic that wouldn't open with the effect on it has it off again and works: as far as
+# the user goes, Windows didn't start it
+_CODE_TEXT = {5: start_failed, 6: audio_stuck, EFFECT_NOT_STARTED: effect_not_started,
+              MIC_SHUT: mic_shut, MIC_SHUT_UNDONE: effect_not_started}
 
 
 def cleanup(guid: str) -> str | None:

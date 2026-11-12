@@ -5,6 +5,7 @@ from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QFrame, QLabel, QPushButton, QWidget
 
+from conftest import process_events
 from soundboard.ui.kit.panel import Flow
 from soundboard.ui.kit.wrapbutton import WrapButton, WrapCheck, WrapLabel, two_lines
 from soundboard.ui.settings.settings import SettingsDialog
@@ -83,6 +84,7 @@ def test_the_mic_card_uses_the_pages_margins_only_while_visiting(window, qapp): 
     assert card.parentWidget() is not window.how_home
     assert card.layout().contentsMargins().left() == d.CARD_MARGINS[0]
     d.close()
+    window.tabs.setCurrentWidget(window.setup_page)   # (it goes home when Setup shows)
     QApplication.processEvents()
     assert card.parentWidget() is window.how_home
     assert card.layout().contentsMargins() == home
@@ -97,7 +99,7 @@ def test_the_audio_pages_long_parts_can_wrap(window, qapp):  # noqa: F811
     qapp.processEvents()
     d.audio_tabs.open_tab("listening")
     dest = next(c for c in d.findChildren(QWidget) if type(c).__name__ == "DestPanel")
-    for box in (dest.chk_auto, dest.chk_mono, dest.chk_level, dest.chk_gate, dest.chk_discord):
+    for box in (dest.chk_auto, dest.chk_mono, dest.chk_level, dest.chk_gate):
         assert isinstance(box, WrapCheck)
     assert any(isinstance(lab, WrapLabel) for lab in dest.findChildren(QLabel))
     d.close()
@@ -129,7 +131,7 @@ def test_a_search_leaves_no_hole_in_the_audio_pages_cards(window, qapp):  # noqa
     window.resize(1300, 850)
     d = window.setctl.open_settings("audio")
     QTest.qWait(50)
-    d.search_box.setText("discord")
+    d.search_box.setText("mono")
     QTest.qWait(500)   # (it waits for the typing to stop)
     tabs = d.audio_tabs
     card = tabs.pages[tabs.keys.index("listening")].findChild(QFrame, "setcard")
@@ -138,3 +140,19 @@ def test_a_search_leaves_no_hole_in_the_audio_pages_cards(window, qapp):  # noqa
     assert heading.geometry().height() <= heading.sizeHint().height()
     assert card.height() == card.sizeHint().height()
     d.close()
+
+
+def test_speakers_rescan_sits_right_after_its_title(window, qapp):  # noqa: F811
+    """On Settings' audio page as on the Setup tab: beside the heading, on one line, not
+    alone at the far end of the card."""
+    window.resize(1100, 800)
+    window.show()
+    d = window.setctl.open_settings("audio")
+    qapp.processEvents()
+    title = next(lb for lb in window.findChildren(QLabel)
+                 if lb.text() == "Speakers and headphones" and lb.isVisibleTo(d))
+    ref = next(b for b in title.parentWidget().findChildren(QPushButton)
+               if b.accessibleName() == "Re-scan devices")
+    process_events(qapp, lambda: title.width() > 0 and ref.x() > 0, 2)
+    assert not title.wordWrap()
+    assert 0 <= ref.x() - title.geometry().right() <= 16

@@ -118,6 +118,15 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self._cb_err_base = dict.fromkeys(keys, 0)   # cb_errors when the stream opened
         self._cb_err_seen = dict.fromkeys(keys, 0)   # cb_errors at the last check_streams
         self.stalls = 0                                       # streams reopened by the watchdog
+        self.cb_gap_max = dict.fromkeys(keys, 0.0)   # longest wait between callbacks (_note_gaps)
+        self._fresh: set[str] = set()   # outputs opened that haven't called back yet
+        self._gaps_noted = time.monotonic()          # ...since then
+        self._direct_seen = 0.0    # check_direct last ran (monotonic)
+        self._direct_grace = 0.0   # ...and the feed's stall clock starts no earlier than this
+        self._stall_dumps = 0      # thread dumps written at stalls (STALL_DUMP_MAX)
+        # until when (monotonic) Windows' audio may be restarting for the mic effect's
+        # set-up (note_audio_restart): stalls and failed opens are expected then
+        self._restart_until = 0.0
 
         # live settings (read by audio callbacks; plain attribute writes are atomic)
         self.sound_vol = 1.0      # sounds -> others
@@ -253,8 +262,14 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self._mic_pow = [0.0, 0.0]   # each mic channel's recent power (_mic_channels)
         self._mic_dead: int | None = None   # the mic channel found dead, if one is
         self._mon_fed = False        # the mic wrote to ring_mon last block (mic check)
-        self._mon_path = (False, False, False)   # what _mon played last block (see there)
+        self._mon_path = (False, False, False, False)   # what _mon played last block (see there)
         self._mon_ramp = False       # _mon's send stage starts from silence next block
+        # Hear what they hear: the headphones play the send mix itself, as _main made it,
+        # instead of mixing it all over again (_mon_sent). Two devices, two clocks: the
+        # ring bridges them like the mic's, with the same cushion
+        self.ring_sent = Ring(auto_drift=True)
+        self._rs_sent = StreamResampler(SR, SR)
+        self._sent_want = False      # _mon reads ring_sent: _main fills it
         self._obs_fed = False        # ...and to ring_obs (your voice on the stream output)
         self._mic_rec: list[np.ndarray] | None = None          # mic during a test (see _mic)
         # Record a sound: the mic's blocks while set to a list (start_mic_take); the UI
@@ -281,6 +296,15 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         if self.limiter_on:
             d += self._stage("main", Limiter).la
         return d
+
+    def _direct_batch_ok(self) -> bool:
+        """The mic effect's feed may take the clean mic a few blocks at a time
+        (micring.BATCH_S): only while your voice goes nowhere else live. Mic check and
+        your voice on the stream output keep a cushion of 15 ms (MIC_RING_S), which a
+        30 ms stretch at once runs dry."""
+        heard = (self.mic_check or self.voice_test) and self.mon_stream is not None
+        streamed = self.obs_voice and self.obs_stream is not None
+        return not (heard or streamed)
 
     def direct_stream(self):
         s = self.main_stream
@@ -562,6 +586,9 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
                     if not (lo <= p and hi - p > span // 2):   # behind, past half, or a seek
                         mapped.prefetch(d, p, wrap=v.loop)
                         asked[key] = (p, p + span)
+                    # the next few seconds read in here, every round: Windows may have
+                    # taken back what the prefetch read (mapped.touch)
+                    mapped.touch(d, p, wrap=v.loop)
             asked = {k: asked[k] for k in keys}
             eng = live = v = d = None   # (let go of them while it sleeps)
             try:

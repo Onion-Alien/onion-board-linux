@@ -18,6 +18,26 @@ TRIGGERS_FEATURES = (
     "mode-appear", "mode-vanish", "mode-change", "mode-still", "mode-colour", "ring",
     "several-places", "every-copy", "area", "hold", "quiet-in-front", "own-interval",
     "categories", "profiles", "view-pads", "view-cards")
+# the voice changer's built-in voices (voicefx/builtin/presets.py PRESETS, as voice_slug
+# writes them) and the AI voices that come with the add-on (speech/aivoicelist.py BUILT_IN
+# ids): which one was switched on. A voice someone made or imported is only "own"
+VOICES = ("chipmunk", "deep-voice", "high-voice", "male-voice", "demon", "robot", "talkbox",
+          "autotune", "masked-caller", "anonymous", "secret-detective", "dark-lord", "hothead",
+          "alien", "ghost", "walkie-talkie", "old-telephone", "megaphone", "stadium-announcer",
+          "cave", "singing-monk", "dalek", "haunted-radio", "underwater", "podcast-voice",
+          "drunk", "choir", "goblin", "fairy", "zombie", "evil-twin", "giant", "mecha",
+          "ship-computer", "pilot", "drive-thru-speaker", "old-film", "cathedral", "nightcore",
+          "slowed-reverb", "cat", "dog", "goat", "duck", "pig", "sheep", "cow", "farm",
+          "ear-destroyer", "virtual-idol", "80s-robot", "glitch", "8-bit", "critter-chatter",
+          "fart", "drum-kit", "whistle", "kazoo")
+AI_VOICES = ("bear", "duke", "brick", "max", "riley", "atlas", "sarge", "moose", "bjorn", "hank",
+             "finn", "river", "ivy", "sage", "nova", "pixie", "nana", "zoe", "onyx", "luna",
+             "vera", "poppy", "willow", "hazel", "daisy", "squeak", "bean", "milo", "kiwi",
+             "titan")
+OWN_VOICE = "own"
+# what a phone remote add-on's request did, by part of the app (control/remote.py
+# PHONE_PARTS): a button pressed there, never a page only reading what's on
+PHONE_PARTS = ("pads", "queue", "replay", "sound", "voice", "radio", "apps", "setups", "hotkeys")
 # the Voice tab's tabs (ui/voice/voicepanel.py VoicePanel._section keys)
 VOICE_TABS = ("clean", "fx", "ai", "speak", "mixes")
 # The Mic effect card's actions (ui/setup/audiorecovery.py; "cleanup-none" counts as cleanup)
@@ -29,10 +49,11 @@ RECOVERY_FAILS = ("leftovers", "not-removed", "unverified", "error")
 # why a mic effect set-up failed, a click's or the repair-by-itself's (directmic.FAIL_KINDS:
 # the admin prompt unanswered, the step not starting or stopping half-way, a silent mic,
 # the helper not answering, no mic (and why: unplugged or off, two alike, unknown to
-# Windows), no effect, the admin step's exit code 1-6, 8 or 9, or another)
+# Windows), no effect, the admin step's exit code 1-6, 8, 9 or 10, or another)
 MIC_FAILS = ("unanswered", "no-start", "stuck", "silent", "no-helper", "no-mic",
              "no-mic-off", "no-mic-unsure", "no-mic-gone", "no-effect", "code-1", "code-2",
-             "code-3", "code-4", "code-5", "code-6", "code-8", "code-9", "code-other")
+             "code-3", "code-4", "code-5", "code-6", "code-8", "code-9", "code-10",
+             "code-other", "virtual-mic")
 # exit code 1 (the admin step raised): where in it (or that it logged nothing), what
 # Windows said (or, with no error number, the kind of error) and its error number
 # (directmic RAISED_WHERE / RAISED_WHAT / RAISED_ERR, read back from its log)
@@ -51,10 +72,12 @@ MIC_STUCK = ("audio", "builder", "both", "unknown", "other", "unlogged")
 # that the step logged nothing (directmic UNSTARTED_WHY)
 MIC_UNSTARTED = ("silent", "no-dll", "enh-off", "never-logged", "no-init", "unnamed",
                  "other-mics", "other", "unlogged")
+# what kind of mic it didn't start on (micstate.mic_kind)
+MIC_KINDS = ("usb", "bluetooth", "built-in", "virtual", "other")
 # why a download from a link or search failed (errors.download_reason): the kind only
 DL_FAILS = ("private", "age", "bot", "members", "region", "gone", "no-formats", "429",
             "403", "5xx", "stalled", "timeout", "cut-off", "offline", "proxy", "sign-in",
-            "too-big", "no-downloader", "disk-full", "no-ffmpeg", "other")
+            "too-big", "no-downloader", "disk-full", "no-ffmpeg", "tls", "other")
 # why the mic effect still wasn't working when the wait after its set-up ran out
 # (statuscontrol._no_load_why): sent elsewhere since, Windows took it off, not on the
 # mic, the board's sending into it not open, or open but the effect never ran
@@ -106,6 +129,11 @@ SETTINGS_PAGES = ("audio", "appearance", "hotkeys", "tabs", "general", "about",
 # what else is counted, only ever these names (see the docstring)
 FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-board",
             "voice-changer", "text-to-speech", "hotkeys", "phone-remote", "also-send",
+            # which voice was switched on: one of the app's own by name, any other as "own"
+            *(f"voice-used-{k}" for k in (*VOICES, OWN_VOICE)),
+            *(f"ai-voice-used-{k}" for k in (*AI_VOICES, OWN_VOICE)),
+            # what a phone remote add-on was used for (PHONE_PARTS)
+            *(f"phone-{k}" for k in PHONE_PARTS),
             # + More tabs: opened it, added a tab from it, or closed it adding none; and
             # a tab hidden from its right-click menu
             "more-tabs-opened", "more-tabs-closed",
@@ -200,6 +228,7 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             *(f"mic-effect-code-1-{k}" for k in MIC_RAISED),
             *(f"mic-effect-code-6-{k}" for k in MIC_STUCK),
             *(f"mic-effect-code-8-{k}" for k in MIC_UNSTARTED),
+            *(f"mic-effect-code-8-on-{k}" for k in MIC_KINDS),
             # the helper's step raised and Windows' prompt was asked instead, and where
             # the helper's raised (MIC_RAISED)
             "mic-effect-helper-fallback",
@@ -253,7 +282,7 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # the voice bar's Effects pop-up opened
             "voice-effects",
             # AI voices: switched on, a group picked, a voice starred, Hear it, one of
-            # your own made (never which voice)
+            # your own made (which voice: voice_used, above)
             "ai-voice", "ai-voice-group", "ai-voice-favorite", "ai-voice-hear",
             "ai-voice-made",
             # an AI voice card's right-click Edit voice
@@ -311,6 +340,8 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # switch's "muted a long time" ring
             "upnext-opened", "upnext-cleared", "upnext-play-now", "upnext-reordered",
             "muted-ring",
+            # the first close's question: Keep running or Close fully
+            "close-ask-keep", "close-ask-quit",
             # the tray's Voice changer menu: switched on / off, a voice picked, Clean mic
             # switched, an AI voice picked
             "tray-voice-toggle", "tray-voice-pick", "tray-clean-mic", "tray-ai-voice-pick",

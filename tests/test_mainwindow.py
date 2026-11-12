@@ -47,7 +47,16 @@ def window(qapp, app_dir, monkeypatch):
     assert not w.soundctl._load_thread.is_alive()
     w.load_triggers()   # now, not on its timer in the middle of a test
     yield w
-    w.close()
+    # a test that leaves a download running gets "Download running: close anyway?":
+    # Cancel, as the stock box it replaced was answered here
+    from PySide6.QtCore import QTimer
+    from soundboard.ui.kit import modalframe
+    guard = modalframe._opened
+    modalframe._opened = lambda dlg: QTimer.singleShot(0, dlg, dlg.reject)
+    try:
+        w.close()
+    finally:
+        modalframe._opened = guard
     w.soundctl._load_thread.join(15)   # a test may have started another load (e.g. Undo) just now
     assert not w.soundctl._load_thread.is_alive()
     # a closed top-level window isn't freed by Qt; left alive, every later test's
@@ -782,6 +791,7 @@ def test_an_installer_or_log_off_really_closes_the_app(window, monkeypatch):
         mp.setattr(window, "shutdown", lambda: None)
         mp.setattr(main.QTimer, "singleShot", staticmethod(lambda *a: None))
         window.cfg.tray = True
+        window.cfg.close_asked = True
         ev = QCloseEvent()
         window.closeEvent(ev)
         assert not ev.isAccepted()                  # the ✕ button: off to the tray
@@ -1344,6 +1354,7 @@ def test_setup_two_columns_never_shut_the_rail(window, qapp):
         qapp.processEvents()
         rail.set_open(True)
         qapp.processEvents()
+        qapp.processEvents()   # (they stack on the first pass, the page narrows on the next)
         assert rail.is_open()
         assert window._setup_stacked
         assert window.setup_page.horizontalScrollBar().maximum() == 0

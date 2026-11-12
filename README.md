@@ -25,8 +25,8 @@ No virtual cable, no fiddly setup: Bun the bunny sets it up for you.
 (64-bit PC, any distribution from Ubuntu 22.04 on; see *On Linux* under [Questions](#questions))
 
 <!-- release -->
-Version **2.8.2** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
-[VirusTotal: 65 of 65 clean](https://www.virustotal.com/gui/file/b6588ee06469812eaab537485adb46b3f9c4775e38ef9eb678fbc1f8d4c8e6a6) ·
+Version **2.9.5** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
+[VirusTotal: 67 of 67 clean](https://www.virustotal.com/gui/file/42652b216edd9f3450bdfd73cc4b0231cb9cf1f86cd9a1fc86657b49bae93c2e) ·
 [what's new](CHANGELOG.md)
 <!-- /release -->
 
@@ -164,7 +164,8 @@ The details are in [SECURITY.md](SECURITY.md#what-straight-into-my-mic-changes-o
 <summary><b>What goes online?</b></summary>
 
 Only what you ask for (searches, downloads, the radio), an update check, and an anonymous daily count
-you can switch off. Every request is listed in [SECURITY.md](SECURITY.md#what-the-app-does-on-the-network),
+you can switch off. With that count on, it also sends one log if your mic's set-up fails, with your
+user name and PC name taken out. Every request is listed in [SECURITY.md](SECURITY.md#what-the-app-does-on-the-network),
 and the app shows each one live under *Settings → Connection → Network activity*.
 </details>
 

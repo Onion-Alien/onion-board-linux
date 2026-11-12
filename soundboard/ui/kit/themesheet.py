@@ -21,10 +21,32 @@ QLabel#section { color:$heading; font-size:10pt; font-weight:600; padding-top:8p
 QLabel#section[head="true"] { padding-top:0; }
 QLabel#pagetitle { color:$text_hi; font-size:12pt; font-weight:700; qproperty-indent:0; }
 QLabel#hint, QLabel#muted { color:$muted; }
-/* the tab help card (dialogs.TabHelpPopup): a raised surface with an edge (it floats
-   over the board), the title role (1.3x base, bold) and body text */
+/* the language picker's card: a raised surface with an edge (it floats over the board) */
 QFrame#helpcard { background:$panel; border:1px solid $border; border-radius:16px; }
 QFrame#helpcard QLabel { background:transparent; border:none; padding:0; }
+/* the shared pop-up card / small modal frame (kit/modalframe.py): a raised panel with an
+   edge, the header's title + subtitle, points with an icon on a soft accent square */
+QFrame#modalframe { background:$panel; border:1px solid $border; border-radius:16px; }
+QWidget#modalpoint, QWidget#modalfoot { background:transparent; }
+QFrame#modalframe QLabel { background:transparent; border:none; padding:0; }
+QFrame#modalframe QLabel#modalpointicon { background:$accent_wash; border-radius:8px; }
+QLabel#modalpointtitle { font-weight:600; color:$text_hi; }
+QFrame#modalframe QPushButton#primary:disabled { background:$btn; color:$muted; border:none; }   /* Save with an empty name */
+QFrame#modalframe[docked="true"] { border:none; border-radius:0; }   /* fills a whole titled dialog */
+QWidget#modalrow { background:transparent; }
+/* a card window too tall for its room scrolls (kit/fit.py scroll_inside): the room round
+   its panel stays see-through */
+QScrollArea#fitscroll, QScrollArea#fitscroll > .QWidget, QWidget#fitscrollpage {
+    background:transparent; border:none; }   /* a plain row in the body (not $bg) */
+/* plain containers in the frame (a row, a page stack): see-through without a name. `.` is
+   the exact class: a QWidget selector would match every button and box in it too */
+QFrame#modalframe .QWidget, QFrame#modalframe .QStackedWidget { background:transparent; }
+QFrame#modalframe QSlider, QFrame#modalframe QCheckBox, QFrame#modalframe QRadioButton {
+    background:transparent; }
+QFrame#modalframe QFrame#chip { background:$btn; border:1px solid transparent; border-radius:11px; }
+QFrame#modalframe QFrame#chip:hover { background:$btn_hover; }
+QFrame#modalframe QFrame#chip[sel="true"] { border-color:$accent; }
+QFrame#modalframe QPushButton#chipname { text-align:left; }
 QFrame#partbar { background:$panel; border:1px solid $accent; border-radius:10px; }
 /* Edit sound's Simple | Advanced: one track with the picked side lit, a switch at a glance */
 QWidget#modeswitch { background:$segbox; border:1px solid $border; border-radius:10px; }
@@ -35,7 +57,7 @@ QWidget#modeswitch QPushButton#seg:hover { color:$text_hi; background:$btn_hover
 QWidget#modeswitch QPushButton#seg:checked { background:$accent; color:$on_accent; }
 QFrame#partbar QLabel { background:transparent; }
 QLabel#helptitle { font-size:13pt; font-weight:700; color:$text_hi; }
-QLabel#helpbody { font-size:10.5pt; color:$text; }
+QLabel#helpbody { color:$text; }
 QLabel#hint { font-size:8.5pt; }
 QLabel[tone="ok"], QLabel#hint[tone="ok"] { color:$ok_text; }
 QLabel[tone="warn"], QLabel#hint[tone="warn"] { color:$warn_text; }
@@ -69,6 +91,7 @@ QPushButton[quiet="true"]:pressed { background:$btn_press; }
 QPushButton:hover { background:$btn_hover; }
 QPushButton:focus { border-color:$accent; }
 QPushButton#iconbutton { padding:7px 10px; min-width:18px; }
+QPushButton#iconbutton[tight="true"] { padding:4px 2px; min-width:16px; }
 QPushButton:pressed { background:$btn_press; }
 QPushButton:checked { background:$accent; border-color:$accent; color:$on_accent; }
 QPushButton:disabled { color:$muted; }
@@ -84,6 +107,7 @@ QWidget#storebar QPushButton#primary:disabled { background:$btn; color:$muted;
 QFrame#soundstoolbar { background:$panel; background-image:none; border:none;
     border-radius:12px; }
 QFrame#soundstoolbar QLabel, QFrame#soundstoolbar QSlider { background:transparent; }
+QCheckBox#onbackdrop, QSlider#onbackdrop { background:transparent; }
 QFrame#soundstoolbar QPushButton { background:transparent; border:1px solid transparent;
     border-radius:9px; padding:0 10px; }
 QFrame#soundstoolbar QPushButton:hover { background:$btn_hover; }
@@ -389,8 +413,8 @@ QListWidget#settingscategories::item { padding:4px; border-radius:8px; color:$mu
 QListWidget#settingscategories::item:selected { background:$nav_sel; color:$text_hi; }
 QListWidget#settingscategories::item:hover:!selected { background:$inset; color:$text; }
 QListWidget#pointlist { background:$inset; border:1px solid $border; border-radius:12px; padding:6px; outline:0; }
-QListWidget#pointlist::item { background:transparent; border:none; border-radius:8px; margin:2px 0; color:$muted; }
-QListWidget#pointlist::item:selected { background:$btn_press; }
+QListWidget#pointlist::item { background:transparent; border:none; border-radius:8px; margin:2px 0; padding:0 12px; color:$muted; }   /* text 12 px in, like a restore point's row */
+QListWidget#pointlist::item:selected { background:$btn_press; color:$text_hi; }   /* muted on it: 3.6:1 in Deep Fried */
 QListWidget#pointlist::item:hover:!selected { background:$btn_hover; }
 QWidget#pointrow, QWidget#pointrow QLabel { background:transparent; }
 QLabel#pointtitle { color:$text_hi; font-weight:600; background:transparent; }
@@ -568,7 +592,6 @@ QPushButton#rec { min-height:18px; }   /* its 14px dot: as tall as Send beside i
 QPushButton#rec:checked { background:#d32f2f; border:1px solid #ff6b6b; color:white; font-weight:700; }
 /* in a card too (an app row's Record): the card's accent fill had its white icon on Hacker's green */
 QFrame#card QPushButton#rec:checked { background:#d32f2f; border:1px solid #ff6b6b; color:white; }
-QDialog#recorddialog QLabel#recordtitle { font-size:19pt; font-weight:700; color:$text_hi; }
 QDialog#recorddialog QRadioButton#recordsource { background:$panel; border:1px solid $border; border-radius:12px; padding:12px 14px; spacing:8px; font-weight:600; }
 QDialog#recorddialog QRadioButton#recordsource:hover { background:$card_hi; border-color:$border_hi; }
 QDialog#recorddialog QRadioButton#recordsource:checked { background:$card_hi; border-color:$accent; color:$text_hi; }
@@ -578,8 +601,6 @@ QFrame#recordstudio, QFrame#recordreview { background:$panel; border:1px solid $
 QFrame#recordstudio QLabel, QFrame#recordreview QLabel { background:transparent; }
 QDialog#recorddialog QLabel#recordtime { font-size:28pt; font-weight:600; color:$text_hi; }
 QDialog#recorddialog QLabel#recordphase { color:$muted; font-size:9pt; }
-QDialog#deletealldialog { border:2px solid $danger_text; }
-QDialog#deletealldialog QLabel#helptitle { color:$danger_text; }
 QDialog#recorddialog QLabel#recordphase[recording="true"] { color:$danger_text; }
 QDialog#recorddialog QPushButton#rec { background:$danger_bg; border:1px solid $danger_border; color:$danger_text; border-radius:14px; font-weight:700; }
 QDialog#recorddialog QPushButton#rec:hover { background:$danger_hover; border-color:$danger_text; }

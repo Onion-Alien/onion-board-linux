@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from soundboard.mic import destination
-from soundboard.audio import livefx, volumeline
+from soundboard.audio import livefx, nativedsp, volumeline
 from soundboard.audio.dsp import hermite
 from soundboard.audio.eq import EQ
 from soundboard.audio.engineparts import (
@@ -66,18 +66,20 @@ class EngineRender:
 
     # ----------------------------------------------------------------- callbacks
     def _render(self, out: str, frames: int, previews_only=False,
-                fixed=False, makeup=True) -> np.ndarray:
+                fixed=False, makeup=True, own=False) -> np.ndarray:
         """Mix the voices playing on `out`: the sounds (at the live speed) or, with
         `fixed`, the app's own playback (always at speed 1). `makeup`: this mix goes
         through _dest, so give back what its low cut takes (paths that skip _dest
-        must not get the boost without the cut)."""
+        must not get the boost without the cut). `own`: only the voices the send mix
+        doesn't play (the headphones hearing that mix: EngineBus._mon_sent)."""
         buf = np.zeros((frames, CH), np.float32)
         silent = None   # scratch for voices that must advance but not be heard
         fade = int(FADE_S * self.rates[out])
         speed = 1.0 if fixed else float(self.sound_speed)
         # no lock: `self.voices` is an immutable tuple swapped atomically by the UI side
         voices = [v for v in self.voices
-                  if v.fixed == fixed and out in v.data and out not in v.done]
+                  if v.fixed == fixed and out in v.data and out not in v.done
+                  and not (own and "main" in v.data)]
         for v in voices:
             if v.seek_to:
                 v._apply_seek(out)
@@ -210,21 +212,35 @@ class EngineRender:
         n = len(data)
         if n < 2:
             return n
-        pos = p + speed * np.arange(len(dst), dtype=np.float64)   # along the sound as played
+        m = len(dst)
+        pos = None
         if not loop:
-            pos = pos[:int(np.searchsorted(pos, n - 1))]   # frames before the end
-        if len(pos):
-            i = pos.astype(np.int64)
-            f = (pos - i).astype(np.float32)[:, None]
+            pos = p + speed * np.arange(m, dtype=np.float64)   # along the sound as played
+            m = int(np.searchsorted(pos, n - 1))   # frames before the end
+        if m:
+            first = int(p)
+            last = int(pos[m - 1]) if pos is not None else int(p + speed * (m - 1))
             h = _aa_taps(speed) if speed > 1.0 + 1e-4 else None
             pad = 1 + (len(h) // 2 if h is not None else 0)
-            lo = int(i[0]) - pad
+            lo = first - pad
             # only the few frames this block uses are converted and filtered (four
             # gathers straight from a song's int16 cost ~70 us per sound and output)
-            w = span(data, lo, int(i[-1]) + 2 + pad, loop, xf)
-            if h is not None:
+            w = span(data, lo, last + 2 + pad, loop, xf)
+            if h is not None and nativedsp.LIB is not None:
+                w = nativedsp.fir(np.ascontiguousarray(w), h)
+            elif h is not None:
                 for c in range(w.shape[1]):
                     w[:, c] = np.convolve(w[:, c], h, "same")
+            # a one-shot's first and last frames continue the line past its ends (below)
+            edge = not loop and (first == 0 or last + 2 > n - 1)
+            if nativedsp.LIB is not None and not edge:
+                nativedsp.cubic(w, p, speed, -lo, m, dst, g)
+                return EngineRender._advance(p, speed, len(dst), n, loop, xf)
+            if pos is None:
+                pos = p + speed * np.arange(m, dtype=np.float64)
+            pos = pos[:m]
+            i = pos.astype(np.int64)
+            f = (pos - i).astype(np.float32)[:, None]
             i0 = i - lo
             p0, p1, p2, p3 = w[i0 - 1], w[i0], w[i0 + 1], w[i0 + 2]
             if not loop:   # past either end: continue the line (a ramp stays a ramp)
@@ -232,22 +248,28 @@ class EngineRender:
                 p0[first] = 2 * p1[first] - p2[first]
                 p3[last] = 2 * p2[last] - p1[last]
             dst[:len(pos)] += hermite(p0, p1, p2, p3, f) * g
-        p += speed * len(dst)
+        return EngineRender._advance(p, speed, len(dst), n, loop, xf)
+
+    @staticmethod
+    def _advance(p: float, speed: float, frames: int, n: int, loop: bool, xf: int):
+        """_render_speed's new position after `frames` output frames."""
+        p += speed * frames
         if loop:
             return loop_wrap(p, n, xf)
         return p if p < n - 1 else n
 
     def _sounds(self, out: str, frames: int, previews_only=False,
-                makeup=True) -> np.ndarray:
+                makeup=True, own=False) -> np.ndarray:
         """The sounds bus: sounds at the live speed through the live pitch, plus the
         app's own playback (fixed voices) as it is. makeup=False where the bus skips
-        _dest (the stream output, hear-my-voice)."""
+        _dest (the stream output, hear-my-voice). `own`: see _render."""
         mix = self._fx(out, self._pitch(out, self._render(out, frames, previews_only,
-                                                          makeup=makeup)))
+                                                          makeup=makeup, own=own)))
         if self.sound_voice:
             mix = self._sound_voice_fx(out, mix)
         if any(v.fixed for v in self.voices):
-            mix += self._render(out, frames, previews_only, fixed=True, makeup=makeup)
+            mix += self._render(out, frames, previews_only, fixed=True, makeup=makeup,
+                                own=own)
         return mix
 
     def _sound_st(self) -> float:

@@ -1,29 +1,46 @@
 # Privacy
 
 Onion Board has no accounts, no ads and no tracking. Your sounds, settings and logs stay
-on your PC. This page says, in short, what the app sends, how to turn each part off,
+on your PC, apart from the one log below. This page says, in short, what the app sends, how to turn each part off,
 what it changes on your PC and how to take it all off again. The full detail (every
 server, every switch, every value) is in [SECURITY.md](../SECURITY.md).
 
 ## What is sent
 
-**One thing goes out on its own: the anonymous usage count** (*Count me in*). It's on
+**Two things go out on their own, and one switch covers both** (*Count me in*). It's on
 for new installs and only runs in the installed app (never from source).
+
+**The anonymous usage count:**
 
 - **What:** the app's version, a random ID made on your PC (not tied to your name,
   account, PC or any other ID), and names from a fixed list: which tabs and features you
-  used that day (yes or no, never what you did with them), rough buckets (how many
+  used that day (how many times, never what you did with them), rough buckets (how many
   sounds, how long the app was open, Windows 10 or 11, the app's language and Windows'
   language, the theme) and the names of problems it hit (a crash, a failed download),
-  with the error's type and the file and line in Onion Board's own code where it
-  happened. Never your sounds, file names, searches, links, mic names, error messages or anything
+  with the error's type and the chain of files, lines and functions in Onion Board's own
+  code where it happened, and the rough time, to the nearest 10 minutes; which lines of
+  its own code logged a warning or an error (never the line's text); and when a run of the
+  app started and how long it ran, roughly. Never your sounds, file names, searches, links, mic names, error messages or anything
   you typed. The full list: [SECURITY.md, *The anonymous usage count*](../SECURITY.md#the-anonymous-usage-count-count-me-in).
-- **When:** once a day, on closing the app if something waits for the next count, and
+- **When:** once a day, on closing the app, and
   once when you uninstall it.
-- **Where:** [GoatCounter](https://www.goatcounter.com/) (`onionalien.goatcounter.com`),
-  over HTTPS. It's used only to fix errors and see which features need work.
+- **Where:** this project's own server, on Cloudflare
+  (`onion-board-count.onion-alien.workers.dev`), over HTTPS. It doesn't keep your IP address.
+  It's used only to fix errors and see which features need work.
 - **Off:** untick *Count me in* in the installer, or in Settings → Privacy & security.
   Nothing is sent from then on, the uninstall one included.
+
+**The mic set-up log,** only if the mic effect can't be put on your mic, or Windows won't
+run it. It isn't anonymous the way the count is, so here's what's in it:
+
+- **What:** the app's version, your Windows build and edition, the mic's name, how it's
+  connected, its hardware model ID, its driver's name and version, and the effect's
+  settings. Your user name, home folder, PC name and any e-mail address are taken out
+  first, and it has no install ID. The full list: [SECURITY.md, *The mic set-up
+  log*](../SECURITY.md#the-mic-set-up-log).
+- **Where:** this project's own server, on Cloudflare. Only the project's owner can read
+  it, and it's deleted after 90 days.
+- **Off:** the same *Count me in* switch, or Offline mode.
 
 **Everything else goes out only because you did something**, and only to the place
 that thing needs:
@@ -89,7 +106,7 @@ settings*](../SECURITY.md#what-the-app-reads-and-writes-in-discords-settings).
 ## What stays on your PC
 
 - `%APPDATA%\OnionBoard`: your sounds, settings, logs, downloaded add-ons and Tor. The
-  logs never leave your PC unless you send them yourself.
+  logs stay here unless you send them yourself, apart from the mic set-up log above.
 - `%ProgramData%\OnionBoard`: the mic effect's shared file and its logs.
 
 Uninstalling asks *Also delete your sounds and settings?*: No (the default) keeps both,

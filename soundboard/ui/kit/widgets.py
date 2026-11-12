@@ -14,8 +14,8 @@ from shiboken6 import isValid as qt_valid
 from soundboard.sounds import library
 from soundboard.ui.kit import theme
 from soundboard.ui.kit.layouts import (take_out, widget_at)  # noqa: F401
-from soundboard.ui.kit.meters import (EqCurve, FFT_N, LoadingBar, Meter, loudness,  # noqa: F401
-                                      paint_now_playing, spectrum)
+from soundboard.ui.kit.meters import (EqCurve, LoadingBar, Meter,  # noqa: F401
+                                      paint_now_playing)
 from soundboard.ui.kit.seek import (CrispSlider, EdgeMatch, NameAndSeek, SeekSlider,  # noqa: F401
                                     fmt_pos, fmt_time)
 from soundboard.ui.kit.padgrid import (PadGrid, expand_dropped)  # noqa: F401
@@ -34,7 +34,7 @@ class _PlaceholderFit(QObject):
             if e.type() in (QEvent.Type.Resize, QEvent.Type.FontChange,
                             QEvent.Type.StyleChange, QEvent.Type.Show):
                 _refit_placeholder(obj)
-        except Exception:  # noqa: BLE001 - never raise from a Qt override (AGENT-RULES)
+        except Exception:  # noqa: BLE001 - never raise from a Qt override
             pass
         return False
 
@@ -149,8 +149,12 @@ class WindowRoot(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self)
-        theme.paint_window_bg(p, e.rect(), QPointF(0, 0), self.width(), self.height())
+        self.paint_bg(p, e.rect())
         p.end()
+
+    def paint_bg(self, p: QPainter, rect):
+        """What paintEvent paints in `rect` (also what the header logo copies under it)."""
+        theme.paint_window_bg(p, rect, QPointF(0, 0), self.width(), self.height())
 
 
 def _clicked_kind(w) -> bool:

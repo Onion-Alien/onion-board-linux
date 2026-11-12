@@ -399,11 +399,10 @@ def test_voice_servers_list_switches_and_removes(vdir, server, qapp, monkeypatch
         p.deleteLater()
 
 
-def test_voice_server_picture(vdir, qapp, monkeypatch):
+def test_voice_server_picture(vdir, qapp, monkeypatch, modal_answers):
     """A server's picture: one of the app's voice pictures, or one from a link (kept
     beside its .json as a square PNG); both saved at once, and Remove picture clears it."""
     from PySide6.QtGui import QColor, QImage
-    from PySide6.QtWidgets import QInputDialog
     from tests.conftest import process_events
     from soundboard.sounds import thumbs
     from soundboard.ui.voice import voiceservers
@@ -428,8 +427,7 @@ def test_voice_server_picture(vdir, qapp, monkeypatch):
         img = QImage(400, 200, QImage.Format.Format_RGB32)
         img.fill(QColor("orange"))
         monkeypatch.setattr(thumbs, "fetch", lambda url: img)
-        monkeypatch.setattr(QInputDialog, "getText",
-                            staticmethod(lambda *a, **k: ("https://example.com/a.png", True)))
+        modal_answers.add("ask_text", "https://example.com/a.png")
         row.b_pic_link.click()
         assert process_events(qapp, lambda: cv.picture == "Kokoro.png")
         kept = QImage(str(vdir / "Kokoro.png"))
@@ -474,6 +472,42 @@ def test_custom_voices_are_found_from_ai_voices_and_from_settings(window):  # no
     finally:
         vp.custom.reject()
         dlg.deleteLater()
+
+
+def test_custom_voices_dialog_layout(window):  # noqa: F811
+    """The dialog opens on the shared frame with its title in the title style, every
+    button as wide as its words (a fixed width once cut them off), the two ways to add
+    voices with their buttons level, and Done at the bottom right."""
+    from PySide6.QtWidgets import QPushButton
+    vp = window.voice
+    s = vp.speech
+    long = (s.b_add_server, s.b_voices_folder)
+    words = [b.text() for b in long]
+    for b, w in zip(long, words):   # a long language, or a wide font
+        b.setText(w + " " + w)
+    vp.b_custom.click()
+    try:
+        assert vp.custom.isVisible()
+        head = vp.custom.frame.heading
+        assert head.text() == s.custom_title.text() and head.objectName() == "helptitle"
+        assert head.font().bold() and not s.custom_title.isVisibleTo(vp.custom)
+        for b in vp.custom.findChildren(QPushButton):
+            if b.isVisibleTo(vp.custom):
+                assert b.width() >= b.sizeHint().width(), b.text()
+        assert s.b_add_server.objectName() == "primary"
+        done = next(b for b in vp.custom.findChildren(QPushButton) if b.text() == "Done")
+        foot = done.parentWidget()   # the frame's footer: Done at its right end
+        right = foot.width() - foot.layout().contentsMargins().right()
+        assert abs(done.geometry().right() + 1 - right) <= 1
+        # the two cards' buttons sit level
+        a, b = s.b_add_server, s.b_voices_folder
+        assert a.height() == b.height()
+        top = vp.custom
+        assert a.mapTo(top, a.rect().topLeft()).y() == b.mapTo(top, b.rect().topLeft()).y()
+    finally:
+        vp.custom.reject()
+        for b, w in zip(long, words):
+            b.setText(w)
 
 
 def test_voice_servers_are_cards_on_ai_voices(vdir, server, qapp, monkeypatch):

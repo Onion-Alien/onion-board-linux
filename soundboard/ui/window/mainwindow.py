@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QMainWindow, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QApplication, QMainWindow, QPushButton,
                                QSystemTrayIcon)
 from PySide6.QtWidgets import QMenu  # noqa: F401  (tests swap menus in here)
 
@@ -72,7 +72,7 @@ from soundboard.ui.window.windowoptions import WindowOptions
 from soundboard.ui.window.windowtabs import WindowTabs
 from soundboard.ui.window.windowtoasts import (TOAST_EXPAND, _TONE_SPAN,  # noqa: F401  (moved)
                                               WindowToasts)
-from soundboard.ui.kit import a11y, busy, icons
+from soundboard.ui.kit import a11y, busy, icons, modalframe
 from soundboard.ui.kit import reveal as reveal_kit
 from soundboard.ui.kit.plaintext import plain_tip
 from soundboard.ui.settings import lite
@@ -86,7 +86,7 @@ from soundboard.ui.window.spacekey import SpaceKey
 from soundboard.ui.window import winwatch
 from soundboard.ui.sounds.overlay import Overlay
 from soundboard.ui.voice import voicefxpanel
-from soundboard.ui.kit.widgets import Pad, expand_dropped
+from soundboard.ui.kit.widgets import Pad
 from soundboard.control.winkeys import Hotkeys
 from soundboard.i18n import _
 
@@ -113,6 +113,7 @@ class Bridge(QObject):
     update_started = Signal(object, object, str)  # Release, what start_install raised|None,
                                                   # its traceback
     watch_update = Signal(object)              # a newer Onion Watch: watchaddon.Offer
+    addons_update = Signal(object)             # newer add-ons to install: autoupdate.Found
     discord = Signal(object)                   # [discordcfg.Settings] read in the background
     mic_users = Signal(object)                 # [appaudio.App] recording the mic (rawmic)
     counted = Signal(object)                   # a usage count went: what it clears (usage.py)
@@ -224,6 +225,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         quality.load(self.cfg.data)    # ...and how much it fetches when it does
         tor.configure_from(self.cfg)   # Connection = Tor: starts when something goes online
         tor.qt_status().changed.connect(self.netctl._on_tor)
+        self.updctl.check_early()   # GitHub's answer comes while the window is built
         app = QApplication.instance()
         lite.set_on(self.cfg.lite_mode)   # (before anything that animates is built)
         voicefx.set_light(self.light_voice_on())
@@ -246,6 +248,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.hotkeys.fired.connect(self.hkctl.on_hotkey)
         self.hotkeys.released.connect(self.hkctl.on_hotkey_released)
         self.hotkeys.failed_changed.connect(self.hkctl.on_hotkeys_failed)
+        self.hotkeys.broken.connect(self.hkctl.on_hotkeys_broken)
         self.hotkeys.midi.busy_changed.connect(self.hkctl.on_midi_busy)
         self.replay = InstantReplay(self.cfg.replay_seconds)
         # buttons in the taskbar's hover preview, like Discord's mute / deafen
@@ -276,6 +279,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.bridge.update_ready.connect(self.updctl._on_update_ready)
         self.bridge.update_started.connect(self.updctl._on_update_started)
         self.bridge.watch_update.connect(self.updctl._on_watch_update)
+        self.bridge.addons_update.connect(self.updctl._on_addons_update)
         self.bridge.discord.connect(self.alertctl._on_discord)
         self.bridge.mic_users.connect(self.alertctl._on_mic_users)
         self.bridge.counted.connect(self._usage_counted)
@@ -286,6 +290,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         Pad.drag_to_reorder = self.cfg.pad_sort == "custom"
         self._quitting = False            # a real quit (not "close to the tray")
         self._tray_told = False           # the "still running in the tray" note was shown
+        self._close_ask = None            # the first ✕'s question, while it's open
         self.tray: QSystemTrayIcon | None = None
         self.watch_offer: watchaddon.Offer | None = None   # an urgent Onion Watch fix
         self._discord_timer = QTimer(self, interval=DISCORD_POLL_MS)
@@ -550,6 +555,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if show == self.np_time.isHidden():
             self.np_time.setVisible(show)
             responsive.touch(self.np_time)
+            if tight is None:   # came or went by itself: the row needs fitting, or the
+                self.fitctl._refit()   # name was squeezed to nothing until the next fit
 
     def _focus_deck(self, i: int):
         """An icon in the narrow levels strip clicked: its group is the one shown."""
@@ -625,13 +632,27 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
     # ------------------------------------------------------------------ tips
     # Settings pages showing state from outside the config (downloads, add-ons, Tor,
     # updates, the remote's add-ons): built afresh in a kept Settings when shown again
-    SETTINGS_LIVE_PAGES = ("data", "connection", "help", "updates", "remote", "about")
+    SETTINGS_LIVE_PAGES = ("data", "connection", "help", "updates", "remote", "about",
+                           "achievements")
     # config that changes without Settings showing it (counts, tips, the tab shown, the
-    # Voice tab's speech) or that it keeps up to date itself (app_setup_changed)
+    # Voice tab's speech, what you pick and drag about on the tabs and in the levels strip)
+    # or that it keeps up to date itself (app_setup_changed). A change to the rest builds a
+    # new Settings on the next click (6x an open that keeps it): tests/test_tab_hop_work.py
+    # checks a whole Settings reads none of these, but for the ones named there.
     SETTINGS_PRINT_SKIP = ("sounds", "tab", "category", "tip_day", "tips_seen",
                            "update_checked", "update_auto_tried", "whats_new_seen", "load_note",
                            "speech",
-                           "app_setup", "settings_advanced", "edit_advanced")
+                           "app_setup", "settings_advanced", "edit_advanced",
+                           "achievements",   # (a page built afresh: SETTINGS_LIVE_PAGES)
+                           "voice_fx", "voice_view", "voice_clip_height",
+                           "voice_clips_expanded", "discord_talk",
+                           "sound_vol", "mic_vol", "mon_vol", "monitor_sounds",
+                           "pad_width", "pad_sort", "pad_view", "list_rows",
+                           "subcategory", "subcategories",
+                           "app_view", "app_card_width", "app_clip_group", "app_clip_height",
+                           "app_clips_expanded", "apps_paths", "apps_hidden", "apps_categories",
+                           "sidebar_open", "sidebar_order", "window_maximized", "screen",
+                           "store_seen")
 
     CUES = {"start": (660, 990), "stop": (990, 660), "saved": (880, 880, 1320), "fail": (330, 247)}
 
@@ -790,16 +811,19 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if files:
             e.acceptProposedAction()
             # after the drop returns, so Explorer isn't frozen until a dialog is answered
-            QTimer.singleShot(0, lambda: self.impctl.import_files(expand_dropped(files)))
+            QTimer.singleShot(0, lambda: self.impctl.import_files(files))
 
     def closeEvent(self, ev):
         hiding = (self.tray is not None and self.tray.isVisible() and self.cfg.tray
                   and not self._quitting)
+        if hiding and self._ask_how_to_close():
+            ev.ignore()   # its answer closes the window again
+            return
         if (not hiding and not self._shut_down and self.linkbar.downloading()
-                and QMessageBox.question(
+                and not modalframe.confirm(
                     self, _("Download running"),
                     _("A download is still running. If you close now, it's lost. "
-                      "Close anyway?")) != QMessageBox.StandardButton.Yes):
+                      "Close anyway?"), _("Close anyway"), danger=True)):
             ev.ignore()
             self._quitting = False
             return

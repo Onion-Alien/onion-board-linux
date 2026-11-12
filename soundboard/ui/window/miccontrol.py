@@ -14,16 +14,16 @@ import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QPushButton
 
-from soundboard.mic import directmic, michelper, micprobe, sonarkeep
+from soundboard.mic import directmic, michelper, micprobe, micring, sonarkeep
 from soundboard.ui.kit import theme
 from soundboard.core import errors, usage
 from soundboard.core.pollthread import PollThread
-from soundboard.online import net
+from soundboard.online import micreport, net
 from soundboard.audio import engine as eng
 from soundboard.i18n import _
-from soundboard.ui.kit import busy, icons, reveal, worker
+from soundboard.ui.kit import busy, icons, modalframe, pcrestart, reveal, worker
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.window.routecontrol import MIC_FAILED
 
@@ -46,6 +46,8 @@ class MicControl(Controller):
     _autofixing = False     # attach_mic(auto=True): the app's own repair, nobody clicked
     _autofix_err = ""       # that repair failed: the card asks for a click until it works
     fail_code = ""          # the last set-up failed: its short code, for the report button
+    _not_running_sent = False   # "Not running" on the mic card: its log went this launch
+    _log_sent = False       # a log of a failure is on its way: the card says so
     _mic_fail_kind = ""     # the last set-up's directmic.FAIL_KINDS word, for the count
     _autofix_tried = False  # it ran since the mic last worked (once per time it's off)
     _declined = False       # the last set-up's Windows prompt got a No
@@ -53,6 +55,7 @@ class MicControl(Controller):
     _fallback = None        # directmic.helper_fallback() of that set-up
     _stuck = ""             # exit code 6: directmic.stuck_why() of that set-up
     _unstarted = ""         # exit code 8: directmic.unstarted_why() of that set-up
+    _unstarted_on = ""      # ...and directmic.mic_kind() of its mic
     _stream_slot = False    # set up in the mic's stream slot: its endpoint slot never ran
     _helper_checking = False
     _helper_failed = False  # the last check raised: the next waits HELPER_RETRY_S
@@ -69,6 +72,7 @@ class MicControl(Controller):
     def __init__(self, mw: MainWindow):
         super().__init__(mw)
         self.cable_bad = []               # cable ends not at 48 kHz (_check_cable_format)
+        self.sac_blocks = False   # Smart App Control blocks the effect (_show_mic_status)
         # SteelSeries Sonar's devices, set back after Windows' audio restarts (keep_sonar)
         self.sonar = sonarkeep.SonarKeep(directmic.sonar_devices, directmic.sonar_set_back)
         self.sonar_poll = PollThread("sonar-keep")
@@ -180,6 +184,10 @@ class MicControl(Controller):
         if directmic.works(direct):
             self._autofix_tried = False   # working: the next time it's off is fixed again
         no_mic = not mw.cfg.mic_device
+        # set up, its stream open, the effect never ran, and Smart App Control on
+        sac = (state == "unrouted" and e.main_stream is not None and not mw._attaching
+               and directmic.smart_app_control_on())
+        self.sac_blocks = sac
         # (tone, icon, headline, pill, reason, button)
         if mw._attaching and self._autofixing:
             look = ("warn", "reload", _("Fixing your mic…"), _("Fixing…"),
@@ -269,6 +277,15 @@ class MicControl(Controller):
                 "on or unmute it."), None)
         elif state == "ok":
             look = ("ok", "check", _("Your sounds go into your mic"), _("Connected"), "", None)
+        elif sac:
+            # Smart App Control blocks the effect's file (it isn't signed): a repair only
+            # puts the same kind of file back, so the card's one button is the cable
+            look = ("error", "warn", _("Smart App Control blocks it"), _("Not working"),
+                    needed(_("Windows' Smart App Control is blocking Onion Board's mic part "
+                             "on this PC, so your sounds can't go into your mic, and a "
+                             "repair can't change that. Use the virtual cable instead: your "
+                             "voice and sounds go in together, and you pick it as the mic "
+                             "in your games and voice chat.")), _("Use the cable"))
         else:   # set up, but Windows isn't running it or it won't open: the step says why
             look = ("error", "warn",
                     _("Not running") if state == "unrouted" and e.main_stream is not None
@@ -534,6 +551,7 @@ class MicControl(Controller):
         self._raised = directmic.raised_why() if self._mic_fail_kind == "code-1" else None
         self._stuck = directmic.stuck_why() if self._mic_fail_kind == "code-6" else ""
         self._unstarted = directmic.unstarted_why() if self._mic_fail_kind == "code-8" else ""
+        self._unstarted_on = directmic.mic_kind(mic) if self._mic_fail_kind == "code-8" else ""
         # the helper's run raised and Windows' prompt ran it instead: where the helper's
         # failed, which the prompt's own result doesn't tell
         self._fallback = directmic.helper_fallback()
@@ -579,6 +597,7 @@ class MicControl(Controller):
             raised, self._raised = self._raised, None
             stuck, self._stuck = self._stuck, ""
             unstarted, self._unstarted = self._unstarted, ""
+            unstarted_on, self._unstarted_on = self._unstarted_on, ""
             if kind == "code-1" and raised:
                 where, what, num = raised
                 usage.used(f"mic-effect-code-1-at-{where}")
@@ -588,6 +607,10 @@ class MicControl(Controller):
                 usage.used(f"mic-effect-code-6-{stuck}")
             elif kind == "code-8" and unstarted:
                 usage.used(f"mic-effect-code-8-{unstarted}")
+            if kind == "code-8" and unstarted_on:
+                usage.used(f"mic-effect-code-8-on-{unstarted_on}")
+            if auto or err != directmic.declined():
+                self._log_sent = micreport.send(mw.cfg, kind, mic) or self._log_sent
             if auto:
                 # the card turns into its one button with the reason (_mic_view)
                 self._autofix_err = err
@@ -803,7 +826,9 @@ class MicControl(Controller):
         skips effects, a failed load)."""
         mw = self.mw
         e = mw.engine
-        if e.mic_stream is None or e.effect_alive():
+        # a set-up (or repair) putting it on the mic: Windows starting it can take a minute
+        # and more, the card shows that step, and a failed one sends its own log
+        if e.mic_stream is None or e.effect_alive() or mw._attaching:
             self._direct_dead_since = None
             return False
         # the cached status, not endpoint_for / installed_on: those walk the registry,
@@ -811,10 +836,24 @@ class MicControl(Controller):
         if not mw.cfg.mic_device or directmic.status(mw.cfg.mic_device) in ("missing",
                                                                                 "other"):
             return False
+        # the effect's own last block, from the ring file: the board's send stream can be
+        # shut or reopening (or sending elsewhere) while the effect runs fine, and its
+        # effect_alive only sees the ring through that stream
+        if micring.effect_ran_lately():
+            self._direct_dead_since = None
+            return False
         now = time.monotonic()
         since = getattr(self, "_direct_dead_since", None) or now
         self._direct_dead_since = since
-        return now - since > mw.DIRECT_GRACE_S
+        dead = now - since > mw.DIRECT_GRACE_S
+        if dead and not self._not_running_sent:   # (once a launch: the card asks each second)
+            self._not_running_sent = True
+            # (the effect running again by the time the log is built: its stream
+            # restarting, over by itself, not one to send)
+            self._log_sent = micreport.send(mw.cfg, "not-running", mw.cfg.mic_device,
+                                            still=lambda: not micring.effect_ran_lately()) \
+                or self._log_sent
+        return dead
 
     def install_cable(self):
         """The guide's cable step, installing it: quietly, with its checklist (no
@@ -832,20 +871,20 @@ class MicControl(Controller):
     def restart_pc(self):
         """The Your mic card's Restart button, while the cable waits for that."""
         mw = self.mw
-        if QMessageBox.question(mw, _("Restart now?"),
-                                _("Your PC will restart in a few seconds. Save anything you "
-                                  "have open first.")) != QMessageBox.StandardButton.Yes:
+        if not modalframe.confirm(mw, _("Restart now?"),
+                                  _("Your PC will restart in a few seconds. Save anything you "
+                                    "have open first."), _("Restart now"), danger=True):
             return
         mw._save_now()
-        try:
-            subprocess.Popen(["shutdown", "/r", "/t", "5"],
-                             creationflags=subprocess.CREATE_NO_WINDOW)
-            busy.hold(mw.btn_restart_pc, _("Restarting in a few seconds…"))
-        except OSError as e:
+        release = busy.hold(mw.btn_restart_pc, _("Restarting in a few seconds…"))
+
+        def failed(why: str):
+            release()
             mw.toast(_("<span style='color:{colour}'>Couldn't restart the PC ({error}).</span> "
                        "Restart it from the Start menu (Power → Restart); Onion Board will pick "
                        "up here afterwards.", colour=theme.status("warn"),
-                       error=html.escape(errors.plain(e))), "warn")
+                       error=html.escape(why)), "warn")
+        pcrestart.start(mw, failed)   # (off this thread: starting it held the window)
 
     def open_windows_mic(self):
         mw = self.mw
@@ -858,10 +897,22 @@ class MicControl(Controller):
                       _("Open it yourself: press Win+R, type  mmsys.cpl  and press "
                         "Enter, then go to the Recording tab."), "warn", 15000)
             return
-        QMessageBox.information(
-            mw, _("Game with no mic setting"),
-            _("Some games just use Windows' main mic. A sound window just opened:\n\n1.  "
-              "Right-click  {vm}  →  Set as Default Device\n2.  Right-click it again  →  Set as "
-              "Default Communication Device\n     (voice chat in many games asks Windows for "
-              "that one)\n3.  Restart the game.\n\nHeads-up: voice typing will then also hear "
-              "your sounds.\nTo undo, do the same on your normal mic.", vm=vm))
+        # the steps as the guides show theirs (wizardkit.steps: each number in a column
+        # of its own, the words wrapping beside it), not one block of typed-in numbers
+        from soundboard.ui.setup.wizardkit import steps
+        dlg = modalframe.ModalDialog(mw, _("Game with no mic setting"), icon="info")
+        f = dlg.frame
+        f.add_text(_("Some games just use Windows' main mic. A sound window just opened:"))
+        small = "<br><span style='font-size:9pt'>{}</span>"
+        steps(f, _("Right-click <b>{vm}</b> → <b>Set as Default Device</b>", vm=html.escape(vm)),
+              _("Right-click it again → <b>Set as Default Communication Device</b>")
+              + small.format(_("(voice chat in many games asks Windows for that one)")),
+              _("Restart the game."))
+        f.add_text(_("Heads-up: voice typing will then also hear your sounds. To undo, do "
+                     "the same on your normal mic.")).setObjectName("hint")
+        ok = dlg.yes_btn = f.add_button(_("Got it"), primary=True)
+        ok.clicked.connect(dlg.accept)
+        dlg.focus_first(ok)
+        dlg.kind = "notice"   # (tests answer it as the notice it was)
+        modalframe._opened(dlg)
+        dlg.exec()

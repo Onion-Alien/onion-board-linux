@@ -79,6 +79,21 @@ RESTART_FLAGS = 8   # RESTART_NO_REBOOT: after a crash, a hang or an update, not
 RESTARTED_ARG = "--restarted"   # on the line Windows starts it again with
 
 
+def same_colours_unfocused(app):
+    """The window looks the same with or without focus. Windows' own palette has a
+    different selection colour for a window without focus, so Qt repainted every widget
+    each time the window gained or lost it: spamming Alt+Tab was a full repaint every
+    press, which held up the mic feed long enough for others to hear it cut out. (The
+    app's look comes from its style sheets: nothing it shows used the other colour.)"""
+    from PySide6.QtGui import QPalette
+    pal = app.palette()
+    act, inact = QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive
+    for i in range(QPalette.ColorRole.NColorRoles.value):
+        role = QPalette.ColorRole(i)
+        pal.setBrush(inact, role, pal.brush(act, role))
+    app.setPalette(pal)
+
+
 def restart_cmdline(argv: list[str], frozen: bool) -> str:
     """What Windows starts the app again with after an installer closed it: the same
     arguments, minus the one-off ones (as in MainWindow.restart_app), and with the
@@ -543,13 +558,15 @@ def wait_for_sounds(app, w, cap_s: float = LOAD_WAIT_S):
     screen: ~0.4 s for 50 sounds that otherwise ran right after the window showed,
     sharing Python with the first paint and the first clicks. Events are handled
     meanwhile, so each pad gets its sound as it loads. A big library shows the window
-    after `cap_s` and loads the rest as before."""
+    after `cap_s` and loads the rest as before. The first opens get ready meanwhile, a
+    step at a time (SettingsControl.warm_first_opens)."""
     import time
     loader = getattr(w.soundctl, "_load_thread", None)
     end = time.monotonic() + cap_s
     while loader is not None and loader.is_alive() and time.monotonic() < end:
         app.processEvents()
-        loader.join(0.01)   # (not a busy loop: the loader gets Python meanwhile)
+        if not w.setctl.warm_first_opens(early=True):
+            loader.join(0.01)   # (not a busy loop: the loader gets Python meanwhile)
     app.processEvents()   # the last sounds' results
 
 
@@ -627,14 +644,17 @@ def main():
     for flag, run in ONE_OFF_COMMANDS.items():   # first match wins, in this order
         if flag in sys.argv:
             sys.exit(run(sys.argv[sys.argv.index(flag) + 1:]))
-    from soundboard.core import bootmark, earlystart, exitwatch, threadnames
+    from soundboard.core import bootmark, earlystart, exitwatch, threadnames, usagelog
     threadnames.install()   # first: every thread after this has its name in Windows too
     migrate_from_soundboard()
     last_run = earlystart.last_run   # main.py's early loading screen read it, then armed
     if last_run is None:
         last_run = exitwatch.read_last(APP_DIR)   # the last run's black box, before arming wipes it
+    from soundboard.core import usagereports
+    usagereports.set_last_run(last_run[0])   # its unsent reports are counted as its own
     log_path = applog.setup(APP_DIR)
     applog.install_hooks(log_path, __version__)
+    usagelog.install()   # warnings and errors, for the usage count
     if earlystart.last_run is None:
         exitwatch.arm_early(APP_DIR)   # faulthandler on before the window is built (native crashes)
     from soundboard.sounds.library import MIGRATION_ERRORS
@@ -645,6 +665,8 @@ def main():
     ytworker.enabled = True   # web searches and downloads off the audio's GIL
     from soundboard.audio import renderworker
     renderworker.enabled = True   # slow effects renders (an AI voice) too
+    from soundboard.voicefx import linehelper
+    linehelper.enabled = True   # and the computer voice's lines through the voice changer
     from soundboard import i18n
     i18n.startup(APP_DIR)   # before any window or module-level text is made
     import threading
@@ -699,6 +721,7 @@ def main():
     ffmpegget.start_check()   # meanwhile: is FFmpeg there and does it start? (never waited on)
     from soundboard.ui.kit.wheelguard import AppStyle
     app.setStyle(AppStyle("Fusion"))   # also: the wheel never changes a dropdown or tab
+    same_colours_unfocused(app)
     from soundboard.ui.kit import a11y
     a11y.install(app)   # screen-reader names for icon-only controls, as focus moves
     from soundboard.ui.kit import numberbox
@@ -708,8 +731,14 @@ def main():
 
     from soundboard.core import reset
     reset_note = reset.run_pending()   # a reset / restore asked for: before the settings load
+    import time as _time
+    from soundboard.core import usageevents
+    # how long each part of the start took, sent with run.ready (usage.ready)
+    took = {"boot_s": usageevents.since_start()}
+    at = _time.monotonic()
     from soundboard.ui.window.mainwindow import MainWindow  # after the QApplication exists
     from soundboard.ui.window import invitecontrol
+    took["imports_s"], at = _time.monotonic() - at, _time.monotonic()
     try:
         w = holder["w"] = MainWindow()
     except Exception:  # noqa: BLE001 - tell the user why nothing appeared, then quit
@@ -720,6 +749,14 @@ def main():
     # Windows logging off / shutting down while the window is hidden in the tray never
     # calls closeEvent: still let go of push-to-talk and save the settings
     app.aboutToQuit.connect(w.shutdown)
+    took["window_s"], took["devices_s"] = _time.monotonic() - at, w.devctl.start_s
+    from soundboard.audio import warmup
+    warmup.warm_up()   # live effects, pitch and resamplers, warmed behind the loading screen
+    from soundboard.ui.kit import toast
+    try:
+        toast.prewarm(w)   # the first notice (a pad press says what's playing), on this thread
+    except Exception:  # noqa: BLE001 - a warm-up that fails just means the old cost
+        log.debug("notice warm-up skipped", exc_info=True)
     from soundboard.core import updates, usage
     unclean = usage.mark_running(APP_DIR)   # the last run ended without closing itself?
     usage.started(w.cfg)   # this launch, and updated/<from>-to-<to> after an update
@@ -735,7 +772,7 @@ def main():
             except Exception:  # noqa: BLE001 - still count it, without the why
                 log.warning("couldn't tell why the last run ended", exc_info=True)
                 event = unclean
-            if event:   # "": Windows or a power cut ended it, not the app's problem
+            if event:   # None: Windows or a power cut ended it, not the app's problem
                 usage.note(event)
         threading.Thread(target=why, daemon=True, name="last-exit").start()
     elif failed_ver:   # died while loading, before running.txt or the window existed
@@ -745,13 +782,15 @@ def main():
                 usage.note(usage.startup_failed(APP_DIR, ver, pid, native, at))
             except Exception:  # noqa: BLE001 - still count it, without the why
                 log.warning("couldn't tell why the last start failed", exc_info=True)
-                usage.note(f"startup-failed/{ver}")
+                usage.note(usage.event("startup_failed", version=ver))
         threading.Thread(target=why_failed, daemon=True, name="last-start").start()
     exitwatch.start(APP_DIR, lambda: (  # for the next start
         hw.stuck() if (hw := getattr(app, "hangwatch", None)) is not None else 0.0))
     # a newer version: downloaded and installed behind the loading screen, and the
     # installer opens the new one (not started with Windows into the tray: no splash)
+    at = _time.monotonic()
     updating = TRAY_ARG not in sys.argv and w.updctl.update_at_start()
+    took["update_s"] = _time.monotonic() - at
     show = (not (TRAY_ARG in sys.argv and w.can_hide())   # started with Windows: tray only
             or server.show_requested)    # ...unless launched again since
     if updating:
@@ -759,11 +798,15 @@ def main():
         from PySide6.QtCore import QTimer
         QTimer.singleShot(0, lambda: (w.quit_app(), app.quit()))   # (never shown)
     if TRAY_ARG not in sys.argv and not updating:   # Bun is up: the sounds load behind it
+        at = _time.monotonic()
         wait_for_sounds(app, w)
+        took["sounds_s"], at = _time.monotonic() - at, _time.monotonic()
         w.setctl.preload_dialogs()   # Settings and Edit sound, built behind it too
+        took["preload_s"] = _time.monotonic() - at
     elif not updating:   # started with Windows into the tray: no loading screen to hide
         from PySide6.QtCore import QTimer   # them behind, so a while after sign-in
         QTimer.singleShot(TRAY_PRELOAD_MS, w.setctl.preload_dialogs)
+    at = _time.monotonic()
     if show and not w.bunctl.start_as_bun():   # quit as Bun last time: Bun, not the window
         if not w.cfg.setup_done:
             w.setup_backdrop()   # the first launch: the guide's backdrop from the first frame
@@ -772,13 +815,18 @@ def main():
             first_paint(app, w)
             w.setctl.warm_settings()
             w.setctl.warm_triggers()
+            w.setctl.warm_first_opens()   # the rest of Edit voice, Radio...: hidden
         if comes_to_front(sys.argv, server.show_requested):
             bring_to_front(w)   # the splash never takes the focus: take it now
     splash.close(goodbye=bool(show))   # Bun waves as the window comes up
-    took, stall = bootmark.stop_stall()
+    took["shown_s"] = _time.monotonic() - at   # first paint and the warm-ups
+    stalled, stall = bootmark.stop_stall()
+    usage.ready(bool(show), updating, **took)   # how long the start took, for the usage count
+    log.info("start: %.1f s (%s)", usageevents.since_start(),
+             ", ".join(f"{k[:-2]} {v:.1f}" for k, v in took.items()))
     if stall is not None:
         log.warning("slow start: %.0f s before the window was up; where it waited is in %s",
-                    took, stall.name)
+                    stalled, stall.name)
     from PySide6.QtCore import QTimer
     if "--resume-setup" in sys.argv:   # back after the restart the cable asked for
         QTimer.singleShot(400, lambda: w.run_setup(resumed=True))
@@ -808,9 +856,8 @@ def main():
     # new versions (updates.py): unless unticked, as it starts (what that finds installs
     # itself) and then at most every hour (updates.EVERY_S), also for an app left
     # running for days
-    # (already asked behind the loading screen: its answer went to the card)
-    QTimer.singleShot(8_000, lambda: w.updctl.start_checked
-                      or w.updctl.check_updates(launch=True))
+    # (already asked behind the loading screen: then only the add-ons are left)
+    QTimer.singleShot(8_000, w.updctl.check_at_start)
     QTimer.singleShot(60_000, w.send_usage)   # the anonymous daily count (usage.py)
     w.tick_usage()   # how long it's open, for the daily count: from now
     open_timer = QTimer(w)

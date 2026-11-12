@@ -65,7 +65,7 @@ Its licence is reproduced at the end of this file.
 RNNoise  --  BSD-3-Clause
 {RULE}
 Clean mic takes background noise out of your mic with RNNoise's rnnoise.dll (the
-app's rnnoise folder), as built for the pyrnnoise package. https://github.com/xiph/rnnoise
+app's rnnoise folder), built from Xiph's source and model. https://github.com/xiph/rnnoise
 Its licence is reproduced at the end of this file.
 
 {RULE}
@@ -83,7 +83,8 @@ https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt
 {RULE}
 MinGW-w64 runtime  --  GCC Runtime Library Exception, ZPL-2.1, MIT and BSD
 {RULE}
-The mic effect (the app's directmic\\obmic.dll), the mic helper (obmichelper.exe) and
+The mic effect (the app's directmic\\obmic.dll), the audio maths (dsp\\obdsp.dll),
+the mic helper (obmichelper.exe) and
 the bootloader of OnionBoard.exe and obmichelper.exe are built with MinGW-w64's GCC
 (the WinLibs build, https://winlibs.com) and statically link its runtime:
 - libstdc++ and libgcc: GPL-3.0 with the GCC Runtime Library Exception 3.1, which

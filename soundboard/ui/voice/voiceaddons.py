@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QPushButton,
+from PySide6.QtCore import QCoreApplication, QEvent, QMargins, QPoint
+from PySide6.QtWidgets import (QApplication, QDialog, QLabel, QLayout,
                                QVBoxLayout, QWidget)
 
 from soundboard.addons import modules as mods
@@ -14,6 +14,7 @@ from soundboard.core import langnames
 from soundboard.online import net
 from soundboard.speech import piper, spoken
 from soundboard.ui.kit import fit
+from soundboard.ui.kit.modalframe import GAP, ModalFrame
 from soundboard.i18n import _
 
 if TYPE_CHECKING:
@@ -22,6 +23,9 @@ if TYPE_CHECKING:
         def __getattr__(self, name: str) -> Any: ...
 else:
     _Panel = object
+
+
+WIDTH = 560       # the Custom voices dialog: as narrow as its two cards allow
 
 
 class CustomVoices(QDialog):
@@ -35,23 +39,46 @@ class CustomVoices(QDialog):
         self.setWindowTitle(title.text())
         self._check = check
         v = QVBoxLayout(self)
-        v.setContentsMargins(18, 14, 18, 16)
-        v.setSpacing(12)
-        title.setProperty("head", True)
-        v.addWidget(title)
-        v.addWidget(box)
-        row = QHBoxLayout()
-        b = QPushButton(_("Done"))
-        b.clicked.connect(self.accept)
-        row.addWidget(b)
-        row.addStretch(1)
-        v.addLayout(row)
-        self.setFixedWidth(560)
+        v.setContentsMargins(0, 0, 0, 0)
+        # the shared frame: Bun and the title on top, the two cards, Done
+        # (the panel's own title label stays hidden here: the frame has the heading)
+        self.frame = ModalFrame(title.text(), close=False)   # (the window's own ✕)
+        title.setParent(self)
+        title.hide()
+        self.frame.body.addWidget(box)
+        self.frame.add_button(_("Done")).clicked.connect(self.accept)
+        v.addWidget(self.frame)
+        # never narrower than its layout needs: a longer language or a wider font grows
+        # it. (A width set on the dialog itself, fixed or a minimum, wins over the
+        # layout's: the buttons got squeezed and their words cut off; on the frame too.)
+        # The title's row keeps it WIDTH wide at least, so the two cards aren't cramped
+        v.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        fm = self.frame.layout()
+        m = fm.contentsMargins() if fm is not None else QMargins()
+        self.frame.heading.setMinimumWidth(
+            WIDTH - m.left() - m.right() - self.frame.lead - GAP)
+
+    def _style_again(self):
+        """Its look and sizes worked out again from the app's sheet of now. Its parts
+        are built in the Voice tab and moved in here, and once it opened with the words
+        in Windows' plain font and buttons sized for that font but drawn in the app's
+        (their words cut off): a few dozen widgets, done in a blink."""
+        st = self.style()
+        parts = (self, *self.findChildren(QWidget))
+        for w in parts:
+            st.unpolish(w)
+            st.polish(w)
+        for w in parts:   # (and what measures itself from its text, again: restyled.py)
+            QCoreApplication.sendEvent(w, QEvent(QEvent.Type.StyleChange))
+            w.updateGeometry()
+        if (lay := self.layout()) is not None:
+            lay.invalidate()
 
     def open_by(self, button: QWidget):
         """Open under `button` (its right edge with the button's): the button sits at
         the right end of the AI voices card. A hidden button: the window's middle."""
         self._check()
+        self._style_again()
         self.adjustSize()
         if button.isVisible():
             at = button.mapToGlobal(QPoint(button.width(), button.height() + 6))

@@ -70,6 +70,7 @@ class FitControl(Controller):
         mw = self.mw
         r = responsive
         f = self._fit = r.Fitter(mw._full)
+        f.where = lambda: (mw.tabs.currentIndex(), mw.setctl.settings_open())
         self._results_open = False      # web results are taking the pads' place
         self._cat_bar_compact = False   # the fitter's last say on the category bar
         # last: opened out, the rail stays open until nothing else can give (it shut
@@ -150,6 +151,8 @@ class FitControl(Controller):
         self._tab_steps = {k: getattr(mw, k).fit_steps() for k in ("voice", "triggers")}
         for steps in self._tab_steps.values():
             f.extend(steps)
+        # (the tab showing now: it can be switched off, VoiceOff, or made again)
+        f.before_measure.append(lambda: bool(getattr(mw.voice, "place_bars", bool)()))
         # height: the whole mixer strip
         f.add(5, "h", mw.rail.compact)   # the rail's buttons closer together, first
         f.add(40, "h", lambda tight: r.hide(mw.mixer)(
@@ -222,18 +225,22 @@ class FitControl(Controller):
         mw.cat_bar.setVisible(not self._cat_bar_compact and not self._results_open)
         responsive.touch(mw.cat_bar)
 
-    def _refit(self):
+    def _refit(self, hop: bool = False):
+        """Fit the window to what it shows. `hop`: a switch of tab or page, which may start
+        from where the same switch ended before (Fitter._start_from_kept)."""
         mw = self.mw
         # A refit can be queued while the window is still being built, and the loading
         # screen runs the queue before _init_fit has: the first fit sizes it all anyway.
-        if not self._fit_ready or getattr(self, "_refitting", False):
+        if not self._fit_ready or getattr(self, "_refitting", False) or self._fit.undoing:
             return
         self._refitting = True
+        self._fit.kept_ok = hop
         try:
             with responsive.hold_updates(mw):
                 self._refit_layout()
         finally:
             self._refitting = False
+            self._fit.kept_ok = False
         self._note_side()
         self._note_need()
         self._queue_settle()
@@ -297,10 +304,11 @@ class FitControl(Controller):
         stuck = mw.isMaximized() or mw.isFullScreen() or self.is_mini()
         if not (less or self._settle_now or (stuck and key not in self._settled)):
             return
+        hop = not self._settle_now   # (the window was just clicked: looked at afresh)
         self._settle_now = False
         before = fit.compact_count()
         fit.retry_all()
-        self._refit()
+        self._refit(hop)
         self._most = fit.root.minimumSizeHint()
         if len(self._settled) > 32:
             self._settled.clear()
@@ -320,10 +328,14 @@ class FitControl(Controller):
 
     def _note_side(self):
         """What gives way now, kept for the side showing (Setup or not), unless a tab
-        switch is half-way (the tab showing isn't the one fitted for yet)."""
+        switch is half-way (the tab showing isn't the one fitted for yet) or Settings is
+        up: its fit, kept as Setup's when opened from there, was put back on the next
+        switch into Setup, and the fit then did it all again (the voices' bars moved out
+        of their cards and back on every switch)."""
         mw = self.mw
         if (not hasattr(self, "_fit")
-                or getattr(mw, "_fit_tab", None) is not mw.tabs.currentWidget()):
+                or getattr(mw, "_fit_tab", None) is not mw.tabs.currentWidget()
+                or mw.setctl.settings_open()):
             return
         key = self._key()
         if self._tab_fits.get("key") != key:
@@ -581,7 +593,7 @@ class FitControl(Controller):
             # what's kept changes (every switch: 6x slower in a small window)
             if side not in self._tab_checked:
                 fit.retry_all()
-        self._refit()   # (and kept for this side: _note_side)
+        self._refit(hop=True)   # (and kept for this side: _note_side)
         self._tab_checked.add(side)
 
     def _rail_opened(self, on: bool):
@@ -675,6 +687,9 @@ class FitControl(Controller):
             # the shown group takes the room (what others hear, with all three)
             mw._mixer_layout.setStretchFactor(deck, int(i == (mw._mixer_focus if on else 1)))
 
+    _have_pocket = False    # Onion Pocket is installed (_place_pocket)
+    _show_discord = False   # Discord's card is up (place_discord)
+
     def _stack_setup(self, compact: bool):
         """Setup's cards in their rows (a card alone in one takes the whole width), or in
         one column in the same order."""
@@ -683,7 +698,7 @@ class FitControl(Controller):
             return
         mw._setup_stacked = compact
         grid = mw._setup_cols
-        for w in (*mw._setup_cards, mw.pocket_card.frame):
+        for w in (*mw._setup_cards, mw.pocket_card.frame, mw.discord_card.frame):
             grid.removeWidget(w)   # the cards stay on the page, only their places change
         for r, w in enumerate(mw._setup_narrow if compact else ()):
             grid.addWidget(w, r, 0)
@@ -694,19 +709,33 @@ class FitControl(Controller):
         grid.setColumnStretch(0, 1)
 
     def _place_pocket(self, have: bool):
-        """Setup's cards with Onion Pocket's (`have`: it's installed) or without it: your
-        mic on top, devices beside who's listening, then the EQ beside Pocket with Connect
-        your chat under them; without Pocket the EQ has Set up your voice apps beside it."""
+        """Setup's cards with Onion Pocket's (`have`: it's installed) or without it."""
+        self._have_pocket = have
+        self._place_setup()
+
+    def place_discord(self, show: bool):
+        """Discord's card up beside your mic, or gone (DiscordCard)."""
+        self._show_discord = show
+        self._place_setup()
+        self._refit()
+
+    def _place_setup(self):
+        """Your mic on top, with Discord's card beside it when that's up; devices beside
+        who's listening, then the EQ beside Pocket with Connect your chat under them;
+        without Pocket the EQ has Set up your voice apps beside it."""
         mw = self.mw
-        pocket = mw.pocket_card.frame
+        have, show = self._have_pocket, self._show_discord
+        pocket, discord = mw.pocket_card.frame, mw.discord_card.frame
         how, dev, chat, dest, eq = mw._setup_cards
-        mw._setup_rows = (((how,), (dev, dest), (eq, pocket), (chat,)) if have
-                          else ((how,), (dev, dest), (eq, chat)))
+        top = (how, discord) if show else (how,)
+        mw._setup_rows = ((top, (dev, dest), (eq, pocket), (chat,)) if have
+                          else (top, (dev, dest), (eq, chat)))
         mw._setup_narrow = tuple(w for cards in mw._setup_rows for w in cards)
         was = mw._setup_stacked
         mw._setup_stacked = None   # (so it's placed again)
         self._stack_setup(bool(was))
         pocket.setVisible(have)   # (after: in a layout, so never a window of its own)
+        discord.setVisible(show)
 
     def _setup_one_col(self) -> int:
         """The width Setup needs in one column: its widest card, and the page's margins."""
@@ -731,4 +760,6 @@ class FitControl(Controller):
         pairs = [cards for cards in rows if len(cards) == 2]
         columns = (sum(max(need(cards[i]) for cards in pairs) for i in (0, 1))
                    + mw._setup_cols.spacing())
-        return max(columns, *(need(cards[0]) for cards in rows if len(cards) == 1))
+        if self._show_discord:   # (the words in both get cut any narrower)
+            columns = max(columns, 2 * mw.discord_card.MIN_W + mw._setup_cols.spacing())
+        return max([columns, *(need(cards[0]) for cards in rows if len(cards) == 1)])

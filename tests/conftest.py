@@ -255,7 +255,7 @@ def qapp():
         theme.apply(app, Config().theme)   # ones after a window in the app's
     if not hasattr(app, "_collector"):   # collects while a test spins the event loop
         from soundboard.core.uigc import UiCollector
-        app._collector = UiCollector(parent=app, freeze=False)
+        app._collector = UiCollector(parent=app, freeze=False, quiet_ms=0)   # (every 100 ms)
     return app
 
 
@@ -285,6 +285,17 @@ def _a_private_network(request, monkeypatch):
         return
     from soundboard.online import netcategory
     monkeypatch.setattr(netcategory, "category", lambda ip: netcategory.PRIVATE)
+
+
+@pytest.fixture(autouse=True)
+def _no_connection_failure_left_over():
+    """netconfig keeps the last refused or failed connection for a minute, and a
+    "couldn't reach the site" through Tor or a proxy is shown as that reason: one an
+    earlier test in the same worker left ("YouTube is switched off") would turn up in
+    the next test's error."""
+    netconfig = sys.modules.get("soundboard.online.netconfig")
+    if netconfig is not None:
+        netconfig._last_failure = (0.0, "")
 
 
 @pytest.fixture(autouse=True)
@@ -484,6 +495,8 @@ def _never_touch_the_real_mic(monkeypatch, tmp_path):
     # about its devices, or reads or edits what Windows removes at its restart
     monkeypatch.setattr(directmic, "_mics_open", lambda guids: set())
     monkeypatch.setattr(directmic, "_effect_runs", lambda guids, mark: True)
+    monkeypatch.setattr(directmic, "_unwritten", lambda: "")   # nor reads its event log
+    monkeypatch.setattr(directmic, "smart_app_control_on", lambda: False)   # nor this PC's
     monkeypatch.setattr(directmic, "_processes", lambda exe: [])
     monkeypatch.setattr(directmic, "GG_PROPS", tmp_path / "guard" / "coreProps.json")
     monkeypatch.setattr(directmic, "_unmark", lambda paths: None)
@@ -542,12 +555,12 @@ def _not_a_dev_pc(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _never_count_for_real(monkeypatch):
-    """No test ever reaches the real GoatCounter: the usage count (and the problem
+    """No test ever reaches the real count server: the usage count (and the problem
     events riding on it) would land in the project's real stats. Tests that send one
     point usage.ENDPOINT at their own stand-in server; anything else that slips
     through (a test faking sys.frozen that builds a window) hits a closed local port."""
     from soundboard.core import usage
-    monkeypatch.setattr(usage, "ENDPOINT", f"http://127.0.0.1:{closed_port()}/api/v0/count")
+    monkeypatch.setattr(usage, "ENDPOINT", f"http://127.0.0.1:{closed_port()}/v2/events")
 
 
 @pytest.fixture(autouse=True)
@@ -556,6 +569,15 @@ def _never_touch_real_shortcuts(monkeypatch):
     developer's real ones (offscreen already skips it; this is the second lock)."""
     from soundboard.win import shellicon
     monkeypatch.setattr(shellicon, "shortcut_folders", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _never_write_the_real_event_log(monkeypatch):
+    """An admin step that stops before its log (exit code 5) says why in Windows'
+    Application event log (micadmin.event): never this PC's, from a test. Its lines would
+    show in the developer's own mic logs for a week."""
+    from soundboard.mic import micadmin
+    monkeypatch.setattr(micadmin, "event", lambda text: None)
 
 
 @pytest.fixture(autouse=True)
@@ -583,6 +605,18 @@ def _never_update_ai_voices_by_itself(monkeypatch):
     one for real: here it never starts. Its own test fakes the panel's update_for."""
     from soundboard.ui.voice.aivoicepanel import AiVoicePanel
     monkeypatch.setattr(AiVoicePanel, "update_for", lambda self, note: False)
+
+
+def NO_SPAWN(run):
+    """A failed mic set-up's log is never sent from a test (_never_send_a_mic_log)."""
+
+
+@pytest.fixture(autouse=True)
+def _never_send_a_mic_log(monkeypatch):
+    """A mic set-up test that turns the count on (usage.enabled) made the app send its
+    log for real: the sending thread outlived the test's fakes. No test starts it."""
+    from soundboard.online import micreport
+    monkeypatch.setattr(micreport, "_spawn", NO_SPAWN)
 
 
 @pytest.fixture(autouse=True)
@@ -788,6 +822,77 @@ def _no_blocking_message_boxes(monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Cancel)
     for name in ("warning", "information", "critical"):
         monkeypatch.setattr(QMessageBox, name, lambda *a, **k: QMessageBox.Ok)
+
+
+class ModalAnswers:
+    """Answers for the shared small modals (kit/modalframe.py), in the order they open:
+    `add("confirm", True)`, `add("ask_text", "New name")`, `add("ask_choice", "Clean")`,
+    `add("ask_number", 80)` (padbatch.ask_number), `add("notice")`; None for ask_text /
+    ask_choice / ask_number is Cancel. `seen` lists each one that opened as (kind, title,
+    text of its body)."""
+
+    def __init__(self):
+        self.queue: list[tuple[str, object]] = []
+        self.seen: list[tuple[str, str, str]] = []
+
+    def add(self, kind: str, answer=None) -> "ModalAnswers":
+        self.queue.append((kind, answer))
+        return self
+
+    def opened(self, dlg):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QLabel
+        words = " ".join(w.text() for w in dlg.frame.findChildren(QLabel)
+                         if w.objectName() == "helpbody")
+        self.seen.append((dlg.kind, dlg.windowTitle(), words))
+        if not self.queue:
+            raise RuntimeError(f"modalframe.{dlg.kind}({dlg.windowTitle()!r}) opened with no "
+                               f"answer left: add one with modal_answers.add({dlg.kind!r}, ...)")
+        kind, answer = self.queue.pop(0)
+        if kind != dlg.kind:
+            raise RuntimeError(f"modalframe.{dlg.kind}({dlg.windowTitle()!r}) opened, but the "
+                               f"next answer is for {kind!r}")
+
+        def answer_it():
+            if dlg.kind == "notice" or (dlg.kind == "confirm" and answer):
+                dlg.yes_btn.click()
+            elif answer is None or answer is False:
+                dlg.reject()
+            elif dlg.kind == "ask_text":
+                dlg.edit.setText(str(answer))
+                dlg.yes_btn.click()
+            elif dlg.kind == "ask_choice":
+                dlg.combo.setCurrentIndex(dlg.combo.findText(str(answer)))
+                dlg.yes_btn.click()
+            elif dlg.kind == "ask_number":   # (padbatch.ask_number)
+                dlg.spin.setValue(answer)
+                dlg.yes_btn.click()
+            if dlg.isVisible():   # (an answer it can't take: an empty name, a missing item)
+                dlg.reject()
+        QTimer.singleShot(0, dlg, answer_it)
+
+
+@pytest.fixture(autouse=True)
+def _no_unanswered_modals(monkeypatch):
+    """A modalframe.confirm / ask_text / ask_choice / notice nobody answered would wait in
+    exec() forever and take its xdist worker down ("node down"). It fails at once instead,
+    naming the helper and its title; answer it on purpose with `modal_answers`."""
+    from soundboard.ui.kit import modalframe
+
+    def unanswered(dlg):
+        raise RuntimeError(f"modalframe.{dlg.kind}({dlg.windowTitle()!r}) opened in a test "
+                           "with no answer: use the modal_answers fixture "
+                           f"(modal_answers.add({dlg.kind!r}, ...))")
+    monkeypatch.setattr(modalframe, "_opened", unanswered)
+
+
+@pytest.fixture
+def modal_answers(monkeypatch):
+    """Answer the shared small modals on purpose (see ModalAnswers)."""
+    from soundboard.ui.kit import modalframe
+    answers = ModalAnswers()
+    monkeypatch.setattr(modalframe, "_opened", answers.opened)
+    return answers
 
 
 @pytest.fixture(autouse=True)

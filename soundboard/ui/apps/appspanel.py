@@ -26,7 +26,7 @@ import os
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QPushButton,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 
 from soundboard.audio import appaudio
@@ -34,7 +34,7 @@ from soundboard.ui.kit import theme
 from soundboard.core import trash, usage
 from soundboard.sounds import library
 from soundboard.i18n import _
-from soundboard.ui.kit import a11y, appstate, icons
+from soundboard.ui.kit import a11y, appstate, icons, modalframe
 from soundboard.ui.kit.widgets import InlineNameBox, widget_at
 from soundboard.ui.apps.appcapture import METER_MS, AppCapture
 # the cards and their helpers live in approw.py; their names stay importable from here
@@ -123,13 +123,14 @@ class AppsTab(QWidget):
         self.cat_name_box.named.connect(self._add_category)
         toolbar.addWidget(self.cat_name_box)
         toolbar.addWidget(self.btn_add_cat)
-        toolbar.addStretch(1)
+        toolbar.addSpacing(12)
         self.view_toggle = ViewToggle(cfg.app_view, _("Apps"))
         self.view_toggle.changed.connect(self.set_view)
         size_label = self.size_label = QLabel(_("Card size"))
         size_label.setObjectName("muted")
         toolbar.addWidget(size_label)
         self.card_size = QSlider(Qt.Orientation.Horizontal)
+        self.card_size.setObjectName("onbackdrop")   # no box of its own round it
         self.card_size.setRange(240, CARD_MAX_W)
         self.card_size.setValue(cfg.app_card_width)
         self.card_size.setFixedWidth(100)
@@ -138,6 +139,7 @@ class AppsTab(QWidget):
         no_wheel(self.card_size)
         toolbar.addWidget(self.card_size)
         toolbar.addWidget(self.view_toggle)
+        toolbar.addStretch(1)
         v.addLayout(toolbar)
         self.undo_bar = UndoBar(_("Remember the program again, as it was"))
         v.addWidget(self.undo_bar)
@@ -300,9 +302,9 @@ class AppsTab(QWidget):
         return any(name in (c, category_label(c)) for c in self.grid.category_order)
 
     def _on_rename_category(self, old_cat: str):
-        new_name, ok = QInputDialog.getText(self, _("Rename category"),
-                                            _("New name:"), text=category_label(old_cat))
-        new_name = (library.clean_tags([new_name]) or [""])[0] if ok else ""
+        new_name = modalframe.ask_text(self, _("Rename category"), _("New name:"),
+                                       category_label(old_cat), verb=_("Rename"))
+        new_name = (library.clean_tags([new_name]) or [""])[0] if new_name else ""
         if not new_name or self._category_taken(new_name):
             return   # unchanged too: OK on the shown name renames nothing
         usage.used("apps-category-renamed")

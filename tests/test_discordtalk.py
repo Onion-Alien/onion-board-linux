@@ -68,6 +68,25 @@ def test_batch_value_round_trip():
 
 # ---------------------------------------------------------------- putting it back
 
+def test_settings_read_right_across_a_log_block_edge(tmp_path):
+    """Settings written across one of the log's 32 kB blocks have a header in the middle:
+    the scan took the copy before them, so Discord mode's switch showed the old state."""
+    make_db({**SOUND, "padding": "x" * 9000})
+    for i in range(12):   # each ~9 kB: more than one edge
+        store = dt.read_store("discord")
+        store["default"]["noiseCancellation"] = bool(i % 2)
+        store["default"]["echoCancellation"] = bool(i % 2)
+        assert dt.write_store("discord", store, tmp_path / "bk")
+        assert dt.read_store("discord") == store
+        assert settings().krisp is bool(i % 2)
+    log = (dc._appdata() / "discord" / "Local Storage" / "leveldb" / "000003.log").stat()
+    assert log.st_size > 2 * dc.LOG_BLOCK
+
+
+def test_unframed_leaves_what_isnt_a_log_alone():
+    assert dc._unframed(b'not a log at all {"default":{}}') == b'not a log at all {"default":{}}'
+
+
 def test_sound_mode_is_put_back_to_discords_defaults(tmp_path):
     f = make_db(SOUND)
     assert not dt.talking(settings())
@@ -209,6 +228,9 @@ def _helper_job(monkeypatch, tmp_path, pending=("discord",)) -> list:
 
         def exec(self):
             return 0
+
+        def quit(self):
+            pass
     shown = []
 
     class Tray:
@@ -235,6 +257,10 @@ def _helper_job(monkeypatch, tmp_path, pending=("discord",)) -> list:
     monkeypatch.setattr(QtWidgets, "QSystemTrayIcon", Tray)
     monkeypatch.setattr(theme, "app_icon", lambda: None)
     monkeypatch.setattr(bootmark, "app_dir", lambda: tmp_path)
+    # the wait (its own loop) ends at once; the notification is shown in this process
+    # instead of by a second one (the fake QApplication above, no event loop)
+    monkeypatch.setattr(dt, "_wait", lambda app, saved, pending: 0)
+    monkeypatch.setattr(dt, "_start_notifier", dt._show_notification)
     dt.job_path(tmp_path).write_text(json.dumps({"saved": {}, "pending": list(pending)}),
                                      "utf-8")
     return shown
@@ -268,6 +294,58 @@ def test_the_helper_started_again_by_the_installer_says_nothing(monkeypatch, tmp
     assert dt.job_path(tmp_path).exists()   # still waiting: the job's kept
     assert dt.cli([]) == 0
     assert told == ["Discord is still set up for sounds"]
+
+
+def test_the_helper_waits_without_qt_and_puts_discord_back_once_it_closes(monkeypatch,
+                                                                          tmp_path):
+    """The waiting helper is a plain loop: no Qt, no window (with Qt it sat at ~80 MB
+    for up to 12 hours). Discord open: another look every HELPER_POLL_S; closed: put
+    back, the job dropped, done. The notification is a short-lived copy's job."""
+    f = make_db(SOUND)
+    before = (f / "000003.log").read_bytes()
+    still_open = [{"discord"}, {"discord"}]
+    monkeypatch.setattr(dt, "running_clients",
+                        lambda: still_open.pop() if still_open else set())
+    monkeypatch.setattr(dt, "board_running", lambda: False)
+    slept = []
+    monkeypatch.setattr(dt, "_sleep", slept.append)
+    dt.job_path(tmp_path).write_text(json.dumps({"saved": {}, "pending": ["discord"]}),
+                                     "utf-8")
+    assert dt._wait(tmp_path, {}, ["discord"]) == 0
+    assert slept == [dt.HELPER_POLL_S] * 2             # waited while it was open
+    assert (f / "000003.log").read_bytes() != before   # put back once it had closed
+    assert not dt.job_path(tmp_path).exists()
+    assert dt._helper_cmd(dt.ARG, dt.NOTIFY)[-2:] == [dt.ARG, dt.NOTIFY]
+
+
+def test_the_helper_never_loads_qt_or_numpy(tmp_path):
+    """`main.py --discord-restore` starts the helper before the app's own imports, and
+    what its wait uses (the process list, the app's mutex) loads neither Qt nor numpy:
+    it sits there for up to 12 hours, so it has to stay a few MB."""
+    import os
+    import subprocess
+    import sys
+    import textwrap
+    from pathlib import Path
+    from soundboard.core import singleinstance
+    assert dt.instance_name() == singleinstance.INSTANCE_NAME
+    main = str(Path(dt.__file__).resolve().parents[2] / "main.py")
+    code = textwrap.dedent(f"""
+        import atexit, runpy, sys
+        def report():
+            from soundboard.mic import discordtalk as dt
+            dt.running_clients(); dt.board_running()
+            heavy = {{m.split('.')[0] for m in sys.modules}}
+            print('HEAVY', sorted(heavy & {{'PySide6', 'shiboken6', 'numpy', 'sounddevice'}}))
+        atexit.register(report)
+        sys.argv = [{main!r}, '--discord-restore']
+        runpy.run_path({main!r}, run_name='__main__')
+        """)
+    env = dict(os.environ, ONIONBOARD_PROFILE_DIR=str(tmp_path))   # (no job there: ends)
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                         text=True, timeout=60, env=env)
+    assert "HEAVY []" in out.stdout, out.stdout + out.stderr
+    assert "no job" in (tmp_path / "discord-restore.log").read_text("utf-8")
 
 
 def test_the_installer_stops_the_helper_and_starts_it_again():

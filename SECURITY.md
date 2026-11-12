@@ -89,7 +89,8 @@ normal looks like when auditing it:
 | You click *Force update* (Settings → Updates, yt-dlp) and then *Install anyway* in its warning | `pypi.org`, `files.pythonhosted.org` | for when downloads broke and no approved version fixes them yet: asks PyPI for its newest final `yt-dlp` release that runs on the app's Python (not on the approved list, not 3 days old), downloads its wheel and the `yt-dlp-ejs` wheel it pins, checks each against PyPI's own SHA-256 only, and unpacks them into `%APPDATA%\OnionBoard\yt-dlp\`. Never older than the copy in use. *Reinstall* goes back to an approved version | `ytdlp_update` |
 | Unless you untick *Check for updates* (Settings → Updates): as the app starts (installed app with *Install updates by themselves* ticked) or 45 s after start, then about every hour; or when you click *Check now* | `api.github.com` | asks for this project's latest release (version number, release page, the first lines of its notes, and its installer's download link and SHA-256). If it isn't an urgent fix, it also asks for the last 10 releases, to see whether one you skipped was urgent. The automatic check offers a release once it's been out 30 minutes (an urgent fix right away). With *Install updates by themselves* (Settings → Updates; **on by default** in the installed app) a newer version is downloaded and installed as the app starts, or while it runs when no sound is playing, the same checked way as *Update now* below; untick it and a newer version is only announced, and nothing is downloaded until you click *Update now* | `app_update` |
 | You click *Update now* on a newer version, or *Install updates by themselves* (on by default) installs it (installed app only; a copy running from source only opens the release page) | `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`) | downloads that release's `OnionBoardSetup.exe` (only from this project's own `github.com/…/releases/download/` link, HTTPS only) into `%APPDATA%\OnionBoard\updates\` and checks it against the SHA-256 GitHub lists for it; a file that doesn't match is deleted. When you click *Restart now* the app closes and runs it silently over the installed copy (never the virtual cable, FFmpeg or live-voice extras), then the installer opens the app again. Downloaded installers are removed on the next start | `app_update` |
-| Unless you untick *Count me in* (the installer, or Settings → Privacy & security): once a day, once on *Update now*, and on closing the app if anything waits for the next count (installed app only) | `onionalien.goatcounter.com` (GoatCounter) | the anonymous usage count: the version, a random ID made on this PC, which tabs and features were used and problem counts, as fixed names and buckets. Exactly what, when and what never: [The anonymous usage count](#the-anonymous-usage-count-count-me-in) below | `usage_stats` |
+| Putting the mic effect on your mic fails, or the effect won't run on it (*Not running* on the mic card), and *Count me in* is ticked (installed app only, not in Offline mode; at most 3 a launch, and the server keeps at most 5 a day from one address) | `onion-board-store.onion-alien.workers.dev` (Onion Board's own server, on Cloudflare) | the set-up's log, sent by itself with nothing to click: [The mic set-up log](#the-mic-set-up-log) below | `usage_stats` |
+| Unless you untick *Count me in* (the installer, or Settings → Privacy & security): once a day, once on *Update now*, and on closing the app if anything waits for the next count (installed app only) | `onion-board-count.onion-alien.workers.dev` (this project's own server, on Cloudflare) | the anonymous usage count: the version, a short tag made from a random ID on this PC, which tabs and features were used and problem counts, as fixed names and buckets. Exactly what, when and what never: [The anonymous usage count](#the-anonymous-usage-count-count-me-in) below | `usage_stats` |
 | You open the Radio tab (or start the app with Radio as the last tab you used: the app reopens it), or a phone remote / the control API asks for the popular stations or searches them | `*.api.radio-browser.info` | the station directory: the ~3000 most-listened stations with a location (cached for a day), your searches, and — only if you tick *Share play counts* (Settings → Privacy & security, off by default) — a "click" when you start a station (Radio Browser's own popularity count). Nothing else about you is sent. The map's country outlines ship with the app and load from its own folder: no CDN is contacted | `radio` |
 | You play a radio station | that station's stream server (the address listed for it in the directory; its `https` address when the directory lists one, so the network in between can't see which station) | the stream itself, decoded by Qt Multimedia (FFmpeg) and played through the app's audio engine | `radio` |
 | You speak a line with a custom voice server you added (Voice tab → More options → *Custom voices*; a `.json` with a `"url"` in `%APPDATA%\OnionBoard\voices\`) | the address you gave it (normally a TTS server on your own PC, e.g. `127.0.0.1`) | sends the line's text (and the voice / model / API key you entered) and gets the spoken audio back. Nothing is sent until you add one | `voice_servers` |
@@ -102,17 +103,17 @@ normal looks like when auditing it:
 | You install or repair live voice or AI voices (Voice tab, or the installer's *live voice* box) and this PC has no Python 3.12 or 3.13 of its own (or the one it was set up with is gone) | `api.nuget.org` (python.org's own `python` package) | downloads Python 3.12.10 (about 15 MB) through the app's connection setting, checks it against the SHA-256 pinned in `soundboard/online/pyget.py` (a file that doesn't match is deleted, never unpacked) and unpacks it into that add-on's own `.python` folder. Nothing is installed on the PC; it goes when the add-on does | `addons` |
 | You click *Add Onion Watch to this tab* on the Triggers tab | `api.github.com` | asks for the Onion Watch project's latest release (version number, release page, the first lines of its notes, and its add-on zip's download link and SHA-256) | `addons` |
 | Right after that, or when you click *Update* on the Triggers tab | `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`) | downloads `OnionWatch-module.zip` (only from `github.com/Onion-Alien/onion-watch/releases/download/`, HTTPS only) into `%APPDATA%\OnionBoard\updates\`, checks it against the SHA-256 GitHub lists for it, and unpacks it into `%APPDATA%\OnionBoard\modules\onion-watch\` only if every file stays inside that folder. That code then runs inside the app, like any module. The zip is deleted afterwards | `addons` |
-| Once Onion Watch is installed, with the update check above (only while *Check for updates* is ticked) | `api.github.com` | asks for Onion Watch's latest release too. A newer one is only offered on the Triggers tab; nothing is downloaded until you click *Update* | `addons` |
+| Once Onion Watch is installed, with the update check above (only while *Check for updates* is ticked) | `api.github.com` | asks for Onion Watch's latest release too. A newer one is only offered on the Triggers tab; nothing is downloaded until you click *Update* (or, with *Install updates by themselves*, the row below) | `addons` |
+| The update check as the app starts, with *Install updates by themselves* ticked (Settings > Updates; an installed copy, not one run from source) | `api.github.com`, then `github.com` → GitHub's release download server | for each add-on you installed from GitHub (Onion Watch, Onion Pocket, AI voices), asks for its latest release as the rows here do, and when it's newer than yours downloads and installs it the same way as its *Update* button: the same download links, SHA-256 check and folder. Onion Watch and Onion Pocket run the new version from the next start; AI voices waits while one of its voices is on. A downloaded language that has no voice of its own yet gets it, as its *Download the voice* would (that row's `voices` switch). Copies that came with the app are left to the app's update | `addons` |
 | You pick a language under *Speak in* (Voice tab) and press its *Download* button | `argos-net.com` | downloads that language's translation model (65–196 MB) once, checks it against the SHA-256 in its add-on's `module.json`, and unpacks only the model files into `%APPDATA%\OnionBoard\translation\`. Translating what you say then happens on your PC | `voices` |
 | You pick an animal voice (*Cat*, *Dog*, *Goat*, *Duck*, *Pig*, *Sheep*, *Cow* or *Farm*, or switch on its effect) with the voice changer on, the first time (and again after a try that failed) | `onionalien.com` (this project's website, which keeps exact copies of the recordings from Wikimedia Commons, BigSoundBank and Freesound) | downloads the public-domain (CC0) recordings that voice plays: one to six files each (about 1.3 MB for Cat and Dog together, 3.3 MB for the five farm animals, which Farm uses too, plus 0.9 MB for its cowbell and donkey), from the addresses pinned in `soundboard/voicefx/critters.py`, into `%APPDATA%\OnionBoard\cache\voice-calls\`, each checked against the SHA-256 pinned there (a file that doesn't match is deleted and never used). After that they're read from there. Until they're in, or offline, the voice uses a made-up call. Nothing is sent but the requests themselves | `voices` |
 | You pick the *Fart* or *Drum kit* voice (or switch on its effect) with the voice changer on, the first time (and again after a try that failed) | `onionalien.com` (this project's website, which keeps exact copies of the recordings from BigSoundBank and Freesound's previews of public-domain uploads) | downloads the public-domain (CC0) recordings the voice plays: 13 files of farts (about 1 MB) or 9 of drums (about 0.5 MB), from the addresses pinned in `soundboard/voicefx/critters.py`, into `%APPDATA%\OnionBoard\cache\voice-calls\`, each checked against the SHA-256 pinned there (a file that doesn't match is deleted and never used). After that they're read from there. Until they're in, or offline, the voice uses made-up sounds. Nothing is sent but the requests themselves | `voices` |
 | You press *Install the … voice* under *Speak in* (Voice tab) and say Yes to Windows' permission prompt | Windows Update (Microsoft) | Windows itself (`Add-WindowsCapability`, run elevated) downloads and installs its free text-to-speech voice for that language, the same as Settings → Speech → Add voices. The app only starts it and reads back whether it worked | `voices` |
-| You press *Support Onion Board* (Settings → About) | `github.com`, in your own web browser | opens this project's page at its Support section | — (your browser) |
 | You press *Report on GitHub* in the crash window | `github.com`, in your own web browser | opens a new-issue page; the report is only put on your clipboard, and nothing is posted unless you paste it and submit | — (your browser) |
 | You press *Join the Discord* (Settings → About, the tray icon's menu, the *What's new* window, or the installer's last page), *Send feedback*, *Report a problem* or *Report a security issue* (Settings → About), a *Report it* link beside an error message, *Yes* to "Would you tell us why?" after uninstalling, or *Website* / *Source code* / *Licenses* (Settings → About) | `discord.gg` (the Onion Board Discord server), `tally.so` (the no-account feedback form), `github.com` or `onionalien.com`, in your own web browser | opens that page with the app's version (and, for *Report it*, the error's text) filled in; the app sends nothing itself, and nothing is posted unless you submit it there | — (your browser) |
 | While a module runs (e.g. live voice) | `127.0.0.1` only | module link, guarded by a random per-launch secret | — (this PC) |
 | You turn on *Remote control* (Settings → Remote; off by default) | listens on `127.0.0.1` only (port 7474 unless you change it) | lets a Stream Deck, AutoHotkey or a script on this PC use the actions `/api/help` lists: list, play, queue, stop and pause sounds, switch category, the volume, mute you (Live / Muted) or your mic, the voice changer and a typed line in the computer voice, *Hear what they hear*, the instant replay, live speed / pitch / effects, who's listening, and the radio. Never files, other settings or anything outside the app. Every request needs the key shown in Settings. Unlike the sockets above the key survives restarts (a Stream Deck button has to keep working), so it's stored in `config.json`; it's never exported with a backup or logged, and *New key* replaces it. Requests for any other `Host` are refused and no CORS headers are sent, so web pages can't use it. The Onion Board Stream Deck plugin (`streamdeck/`) reads the port and key from `config.json` on this PC (never changes it) and only ever connects to `127.0.0.1` | — (this PC) |
-| You click *Get AI voices* (Voice tab) | `api.github.com`, then `github.com` → GitHub's release download server | asks for this project's `ai-voices` release (its title's version, its notes, and its add-on zip's download link and SHA-256), then downloads `AiVoices-module.zip` (about 40 MB: the add-on's code and its voice model; only from `github.com/Onion-Alien/onion-board/releases/download/`, HTTPS only) into `%APPDATA%\OnionBoard\updates\`, checks it against the SHA-256 GitHub lists for it and unpacks it into `%APPDATA%\OnionBoard\modules\ai-voices\` only if every file stays inside that folder. Its install then fetches `onnxruntime` and `numpy` from PyPI (the module row above). The zip is deleted afterwards. While an AI voice runs nothing goes online: your mic goes to its helper over `127.0.0.1` and back | `addons` |
+| You click *Get AI voices* or *Update AI voices* (Voice tab) | `api.github.com`, then `github.com` → GitHub's release download server | asks for this project's `ai-voices` release (its title's version, its notes, and its add-on zip's download link and SHA-256), then downloads `AiVoices-module.zip` (about 40 MB: the add-on's code and its voice model; only from `github.com/Onion-Alien/onion-board/releases/download/`, HTTPS only) into `%APPDATA%\OnionBoard\updates\`, checks it against the SHA-256 GitHub lists for it and unpacks it into `%APPDATA%\OnionBoard\modules\ai-voices\` only if every file stays inside that folder. Its install then fetches `onnxruntime` and `numpy` from PyPI (the module row above). The zip is deleted afterwards. *Update AI voices* asks the same question and downloads only when the release is newer than the copy you have; if GitHub can't be reached it only runs the install again. While an AI voice runs nothing goes online: your mic goes to its helper over `127.0.0.1` and back | `addons` |
 | The AI voices add-on finds its voice model missing (its install step, `helper.py --download`) | the address in its `voices.json` (`model.url`, HTTPS only) | downloads the model zip and keeps it only if it matches the SHA-256 written there. Unused when the add-on came with its model (the normal case) | `addons` |
 | You click *Get Onion Pocket* (Settings → Remote) | `api.github.com`, then `github.com` → GitHub's release download server | the same as *Add Onion Watch to this tab* above, for the Onion Pocket project: its latest release, then `OnionPocket-module.zip` (only from `github.com/Onion-Alien/onion-pocket/releases/download/`, HTTPS only), checked against the SHA-256 GitHub lists for it and unpacked into `%APPDATA%\OnionBoard\modules\onion-pocket\` only if every file stays inside that folder. The zip is deleted afterwards | `addons` |
 | You open Settings → Remote with Onion Pocket installed (at most once an hour), and *Update Onion Pocket to …* on its card when you click it | `api.github.com`; on the click, `github.com` → GitHub's release download server | the same release lookup as *Get Onion Pocket*: is its latest release newer than the installed one? Nothing else is sent, and nothing is downloaded until you click. Then the same checked download as above; the running copy is stopped and the new one started with your settings and key unchanged. If anything fails the old copy keeps running | `addons` |
@@ -138,6 +139,15 @@ headers or bodies; query values whose names look like keys or tokens are masked.
 `tor.exe`'s own connections to the Tor network and everything under *Not covered*
 below aren't in it.
 
+### The mic set-up log
+
+When the mic effect can't be put on your mic, or Windows won't run it there, the app sends one log so we can see why. **This is not anonymous in the way the count is:** it names your mic and its device, because a driver is usually what's wrong.
+
+- **What's in it:** the app's version; Windows' build and edition; your mic's name, how it's connected, its hardware model id (not its serial number) and its driver's name and version; the mic's effect settings at each stage, with the names of other effects on it; the effect file's size, hash and access rights; what Windows' Code Integrity, AppLocker, Defender and application logs say about the effect; Smart App Control and memory integrity on or off; the names of your virus scanners and of non-Windows files loaded in the audio engine; what Windows answered when the mic was opened; each step's timing; the effect's own log.
+- **What isn't:** your user name, home folder, PC name and e-mail addresses are taken out before it's sent. No sounds, no audio, no install ID: it can't be linked to the daily count. The server keeps a salted hash of your address (to limit how many it takes), never the address.
+- **Who sees it, how long:** only the project's owner, through a password-protected page. Deleted after 90 days.
+- **Switching it off:** untick *Count me in*, or use Offline mode. A copy running from source never sends one. The code: `soundboard/mic/micdiag.py`, `soundboard/online/micreport.py`.
+
 ### The anonymous usage count (*Count me in*)
 
 On for new installs, off for copies installed before it existed; untick it in the
@@ -146,30 +156,77 @@ runs in the installed app: a copy running from source never sends it.
 
 **When:** once a day (the first start on a new day on your PC's clock, or a whole day
 since the last one), 60 s after start, and checked every 6 hours for an app left
-running; also once when you click *Update now*. And when you close the app, if
-anything waits for the next count (tabs opened and features used since the last one,
-one-off and problem events), those go then, so a last day of use isn't lost: the same
+running; also once when you click *Update now*. And when you close the app, what waits
+for the next count (tabs opened and features used since the last one, one-off and problem
+events, `run.end`) goes then, so a last day of use isn't lost: the same
 names the next count would send, never the daily count itself, and the close waits
 2 s at most (if it can't send, they wait for the next count as before).
 
-**Where and how:** one HTTPS POST to `onionalien.goatcounter.com/api/v0/count`
-(GoatCounter, a privacy-friendly counter; the website counts its visits and downloads
-there too, without cookies and without your IP address). The key in
-`soundboard/core/usage.py` can only add counts, not read them.
+**Where and how:** one HTTPS POST to `onion-board-count.onion-alien.workers.dev/v2/events`,
+this project's own server, on Cloudflare. Versions before this one send to GoatCounter
+(`onionalien.goatcounter.com`) instead until they update, and the website still counts
+its visits and downloads there, without cookies and without your IP address.
 
-**Always in it:** the path `/app/<version>`, a random ID made on this PC (`stats_id` in
-`config.json`) and a short tag made from it (`u-` and 12 letters of its hash, as the
-count's referrer). They let one person count once and show how each person uses the
-app over time (which tabs, which versions, whether they come back, where they stop),
-only to fix errors and see which features need work. The ID isn't tied to your name,
-account or anything else about you.
+**What the server keeps:** one row per send: when it arrived and the message below. It
+doesn't keep your IP address, country or anything else about the connection. Cloudflare
+sees the address like any site host does. The server uses a salted hash of it for a moment
+to stop one address flooding it, and doesn't store that either. Rows are removed 90 days
+after they arrive, once they've been copied into the project's own stats.
+
+**Can someone fake a count?** Yes. It takes no key, because a key in a public app would
+stop no one (the old GoatCounter key could be copied too). The server only takes fields
+made of letters, numbers and a few marks, at most 100 events a request, 30 sends a minute from
+one address and a fixed number of sends a day, so a flood can at worst spoil or stop a day's count.
+
+**Always in it:** the format's number, `board`, the version, the system (`win11`, `win10`,
+`win-older`, `linux` or `other`), a short tag (`u-` and 12 letters of a hash of a random ID,
+`stats_id` in `config.json`, which itself stays on this PC) and a random ID for this start of
+the app (`r-` and 12 letters, see below). The tag lets one person count once and shows how
+each person uses the app over time (which tabs, which versions, whether they come back, where
+they stop), only to fix errors and see which features need work. It isn't tied to your name,
+account or anything else about you. An opt-out has neither ID, and Send feedback's picks go
+with a one-off tag and no run ID.
+
+**How it's written:** a send is a list of events, each with a name, a level (`error`, `warn`
+or `info`), a time rounded to 10 minutes, how many times when it's more than once, and fields:
+
+```json
+{"name": "error", "level": "error", "t": 1762500000, "count": 3,
+ "seq": 7, "since_start_s": 84.2,
+ "ctx": {"screen": "sounds", "lite": true, "route": "mic", "mem": 60, "addons": ["onion-watch"]},
+ "attrs": {"version": "2.9.0", "type": "KeyError", "file": "soundboard/audio/engine.py",
+           "line": 1090, "func": "play", "stack": ["soundboard/core/app.py:100:main",
+                                                   "soundboard/audio/engine.py:1090:play"],
+           "trace": ["soundboard/core/app.py:100:main", "numpy.core.fromnumeric:42:sum"],
+           "thread": "MainThread"}}
+```
+
+Timing never makes the time finer than 10 minutes. Instead, an event that happened during
+this start of the app says its place in it (`seq`: 1, 2, 3...) and how many seconds after
+the app started it happened (`since_start_s`), so one run's events can be read in order
+and how long things took can be seen. An event that waits in `config.json` for a later
+start says which start it came from (`from_run`, the random ID below), and so does a
+crash or freeze report the last start saved but never got to count. None of these go
+with an opt-out or Send feedback's picks. Errors and warnings (and `run.ready`, `run.end`)
+also say what the app was doing, as `ctx`: the tab on screen (`screen`), whether Lite mode
+was on, where sounds go (`route`), how full the PC's memory was in tens of percent (`mem`)
+and the add-ons loaded (`addons`, names from a fixed list). Nothing else: never a sound,
+device, window title or path.
+
+The lists below use a short form for each: `used/voice-changer` is a `feature.used` event (or
+`feature.on` for something set up) with `feature: voice-changer`, `tab/radio` is `tab.opened`
+with `tab: radio`, `first-start/heard-reddit` is `first_start` with `heard: reddit`, the
+buckets such as `sounds/11-50` are fields of the one `daily` event, and
+`crash/<version>/<type>@<line>` is a `crash` event with the fields above.
 
 **Once-only events:**
 
 - The very first send: `first-start` (`first-start/heard-<where>` if you picked where you
   heard about the app on the installer's last page: YouTube, Reddit, Google, a friend,
-  or a short name you typed under Other; a typed answer that looks like an email
-  address, a link or a number is dropped, not sent).
+  or a short name you typed under Other. YouTube, Reddit and Google have an optional box
+  for which channel, subreddit or search, sent as words with dashes, such as
+  `heard-youtube-somechannel`; a typed answer that looks like an email address, a link
+  or a number is dropped, not sent).
 - *Update now* sends `update-now/<from>-to-<to>`, and the first start of a new version
   (however it was installed) `updated/<from>-to-<to>`, so an update that didn't finish
   can be told apart.
@@ -177,7 +234,7 @@ account or anything else about you.
   `step/played-sound`, `step/sent-to-others` (a copy counted before these existed never
   sends them), and switching on a tab a new install starts without:
   `step/added-radio-tab`, `step/added-apps-tab`, `step/added-triggers-tab`.
-- Events that couldn't be sent yet wait in `config.json` (`stats_pending`) for the next
+- Events that couldn't be sent yet wait in `config.json` (`stats_events`) for the next
   send.
 
 **The daily count also says, each as a bucket or a name from a fixed list:**
@@ -206,8 +263,8 @@ account or anything else about you.
   `6-10`, `11-20` or `21-plus`) and their score (`ach-score/0`, `1-50`, `51-150`,
   `151-400`, `401-1000`, `1001-2000` or `2001-plus`);
 - **which features you used or have set up since then**, as `used/<name>`: only the
-  names in `FEATURES` in `soundboard/core/usage.py`, each a yes or no for the day, never how
-  many times or what you did with them. Some examples by area:
+  names in `FEATURES` in `soundboard/core/usage.py`, each with how many times since the last
+  send, never what you did with them. Some examples by area:
   - tabs: `used/more-tabs-opened`, `used/more-tabs-added-radio`, `used/more-tabs-closed`,
     a tab hidden from its right-click menu (`used/tab-hidden-voice`), Ctrl+1 to 9 or
     Ctrl+Tab (`used/tab-keys`);
@@ -314,8 +371,10 @@ account or anything else about you.
     `voice-favorite`, `voice-tweak`, `voice-random`, `voice-saved`, `voice-code-shared`,
     `voice-code-imported`), and AI voices switched on, a group picked, a voice starred,
     *Hear it* and one of your own made (`used/ai-voice`, `ai-voice-group`,
-    `ai-voice-favorite`, `ai-voice-hear`, `ai-voice-made`): never which voice, its name
-    or its code;
+    `ai-voice-favorite`, `ai-voice-hear`, `ai-voice-made`), and which voice was switched
+    on when it's one that comes with the app, by its name there (`used/voice-used-robot`,
+    `ai-voice-used-bear`); a voice you made or imported only as `voice-used-own` /
+    `ai-voice-used-own`: never its name, its settings or its code;
   - *Free packs* opened, a sample heard and which built-in pack was added
     (`used/packs-opened`, `pack-heard`, `pack-added-memes`, `-gaming`, `-tv-movies`,
     `-anime`, `-sports`, `-streamer`, `-esports`, `-general`, `-podcast`, `-halloween`,
@@ -347,7 +406,7 @@ account or anything else about you.
     list opened and cleared, a row played now or dragged (`used/upnext-opened`,
     `upnext-cleared`, `upnext-play-now`, `upnext-reordered`); the Live switch's
     "muted a long time" ring shown (`used/muted-ring`); the tray's Voice changer menu
-    used (`used/tray-voice-toggle`, `tray-voice-pick`: never which voice); *What's new*
+    used (`used/tray-voice-toggle`, `tray-voice-pick`: never which voice); the answer to the first close's question (`used/close-ask-keep`, `close-ask-quit`); *What's new*
     shown after an update and its Settings button (`used/whats-new-shown`,
     `whats-new-page`); which of Bun's games opened (`used/egg-game-pong`, `-dodge`,
     `-homerun`, `-whack`, `-other`); the Store tab's *New* or *Trending* order and a category
@@ -355,7 +414,10 @@ account or anything else about you.
     category);
     a My setups share code copied (`used/setup-code-shared`: never the setup); the
     control API or a phone remote add-on answering a request (`used/remote-used-api`,
-    `remote-used-phone`: never what it asked); a control API chat command or alert
+    `remote-used-phone`: never what it asked), and which part of the app a phone remote's
+    button was for (`used/phone-pads`, `phone-queue`, `phone-replay`, `phone-sound`,
+    `phone-voice`, `phone-radio`, `phone-apps`, `phone-setups`, `phone-hotkeys`: never the
+    sound, the station, the app or the words); a control API chat command or alert
     carried out (`used/api-chat-command`, `api-alert`, `api-alert-donation`: never the
     viewer's name, the message or the amount); a rare loading screen (`used/splash-gold`,
     `splash-ice`, `splash-galaxy`, `splash-rainbow`), Bun or Hoot clicked into talking
@@ -429,17 +491,49 @@ account or anything else about you.
   report saved in `crash-reports\` since the last send, with where it happened in
   Onion Board's own code: the error's type (such as `KeyError`) and the file and line
   (such as `soundboard/audio/engine.py:1090`, which anyone can look up in the public source),
-  the line that called it and the Python library function it was raised or stuck in
-  (such as `threading.wait`). A freeze also says how long it lasted
+  the chain of Onion Board's own code that led there (file, line and function, up to 16) and
+  the Python library function it was raised or stuck in (such as `threading.wait`). The same
+  problem twice in one send is one event with a count. A freeze also says how long it lasted
   (`lasted-under-10s`, `lasted-10-30s`, `lasted-30s-2m`, `lasted-2m-plus` or
   `never-ended`) and whether the window itself was busy, another part of the app was
   (with its line of Onion Board's code) or nothing was (`busy-window`,
-  `busy-thread@…`, `idle`). That, the kind and the version are all that's read from a
-  report: never the error message, paths, devices or log lines. The report itself
-  never leaves your PC unless you post it.
+  `busy-thread@…`, `idle`), with its length in whole seconds when the report says it
+  (`lasted_s`). Each also has its **whole stack** (`trace`, up to 32 frames, the
+  outermost and the deepest when it's longer): Onion Board's own frames as above, a
+  library's as its module, line and function only (`numpy.core.fromnumeric:42:sum`,
+  never its file or folder, which can hold your Windows user name), and a frame from any
+  file outside the app's own install as just `<outside>`. Also the thread it happened
+  on, as the name the app gave it (`thread: link-dl`, numbers in it as `N`), and up to
+  3 errors that led to it (`raise ... from`, or one raised while handling another), each
+  as its type, `cause` or `context`, and its own stack the same way
+  (`cause1_type`, `cause1_how`, `cause1_trace`). That, the kind and the version are all
+  that's read from a report: never the error message, paths, devices or log lines. The
+  report itself never leaves your PC unless you post it.
 - `warned/<version>/<type>@<soundboard/…py:line>`: an error the app caught and showed
   you as a warning instead of crashing, or that stopped the mic effect's set-up (the
-  type and the line, never the message).
+  type and the line, never the message), with its whole stack, thread and the errors
+  that led to it, written as for a crash above.
+- `log.warning` and `log.error`: a line the app wrote to its own log as a warning or an
+  error, as the logger's name and, for Onion Board's own code, the file, line and function,
+  plus the error's type, our own lines and the whole stack (as for a crash above) when it
+  carried one. Every line also says the thread it was written on. Anything else that logs
+  (Qt, add-ons, libraries) is its logger's name and thread only. Never the line's text. The same place
+  again is one event with a count, at most 20 different ones a run. Only `log.error` makes
+  a send of its own; `log.warning` waits for the next one.
+- `run.start`, `run.ready` (the window, or only the tray icon, is up: `startup_s`, how many
+  seconds the start took, and how many of them each part took: `boot_s`, `imports_s`,
+  `window_s`, `devices_s`, `update_s`, `sounds_s`, `preload_s`, `shown_s`; `update` when
+  the start installed a newer version instead of opening) and `run.end` (a clean quit, with how long it ran: `under-15m`,
+  `15m-1h`, `1-3h`, `3-8h` or `8h-plus`, and in whole seconds as `lasted_s`), with a random
+  ID for this start of the app, so one run's events can be read together. The ID is kept
+  on this PC only while the app runs (in `last-run.json`, deleted at a normal quit; after
+  a crash it's read once at the next start, so that run's reports count as its own, and
+  replaced). They wait for a send that's going anyway, and closing the app sends `run.end`.
+- `timing`: how long a download from a link or a web search took (`what: download`, the
+  site's name from the fixed list, `link` or `search`, and `yes` or the fixed reason it
+  failed) and how long putting the mic effect on a mic took (`what: mic-setup`, `install`
+  or `reinstall`, and `yes` or the fixed reason it failed): how many since the last send
+  and the average, longest and shortest in seconds. Never the link, title or mic.
 - `failed/<version>/<what>/<detail>`: a download, search, FFmpeg get or check, mic effect
   set-up or add-on install that failed for a reason the count's fixed words don't
   cover, with what was known where it failed: the error's type (yt-dlp's own, for a
@@ -475,8 +569,8 @@ mode, and the installer waits at most 5 s); after that nothing is sent.
 `OnionBoard.exe --uninstall-count`; not in Tor mode, and it gives up after 15 s).
 
 **Nothing else:** no user name (except the Twitch channel above, if you tick its box), PC name, sounds, settings, devices, games or crash
-messages, and the app doesn't send its IP address in the message (GoatCounter sees the
-connection's address like any site, and isn't asked to look it up or keep it).
+messages, and the app doesn't send its IP address in the message (the server sees the
+connection's address like any site, and doesn't keep it).
 
 ### Switches and Offline mode
 
@@ -506,7 +600,7 @@ stops instead of finishing the old way, and a playing radio station stops (or, a
 a Connection change, reconnects the new way). The update download also checks its
 switch between chunks.
 
-Not covered: links you open in your own browser (Support, feedback and report
+Not covered: links you open in your own browser (feedback and report
 buttons, Report on GitHub, release pages), the installer's own downloads (FFmpeg, VB-Cable, live voice), and
 Windows Update installing a voice or the PowerShell VB-Cable download (they can't go
 through the app's connection, so their buttons are disabled while their switch is off).
@@ -560,7 +654,7 @@ this PC reachable through the relay, as it was before the relay ran there.)
   connections dropped, open relayed connections are closed, and a playing radio
   station reconnects.
 - **Not covered**, because the app doesn't make these requests itself: pages it
-  opens in your web browser (*Support*, the feedback and report buttons, *Report on GitHub*, a release page), the
+  opens in your web browser (the feedback and report buttons, *Report on GitHub*, a release page), the
   installer's downloads (VB-Cable, `winget`), Windows Update (*Install the … voice*)
   and the VB-Cable installer the setup guide starts (Windows PowerShell uses
   Windows' own proxy setting, not this one). The config keeps the proxy address
