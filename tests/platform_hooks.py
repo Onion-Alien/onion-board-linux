@@ -432,6 +432,10 @@ LINUX_KNOWN = {
     "tests/test_output_rail.py::test_card_lines_start_in_one_place_whatever_else_is_on": _FONT,
     "tests/test_output_rail.py::test_collapsed_output_has_equal_visible_vertical_gaps": _FONT,
     "tests/test_output_rail.py::test_output_card_icons_and_words_share_keylines": _FONT,
+    "tests/test_board_controls.py::test_muted_rail_button_keeps_a_word_too_long_ones_give_way":
+        "the test window's mic goes out here (the stand-in sound server has one), so muted "
+        "says 'Mic', as designed, not 'Muted' "
+        "(test_muted_with_the_mic_on_the_rail_button_keeps_a_word is that case)",
     "tests/test_audio_tabs.py::test_away_its_home_keeps_the_cards_size":
         "DejaVu Sans' line heights: the setup card measures 1 px shorter after a visit to "
         "Settings (297 against 298); Segoe UI's round the same both times",
@@ -499,8 +503,9 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
     if not request.node.module.__name__.rsplit(".", 1)[-1].startswith("test_linux_"):
         from soundboard.linux import wording
         monkeypatch.setattr(wording, "active", False)
-    if request.node.module.__name__.endswith(("test_render_progress", "test_ytworker")):
-        # the render and download helpers' sockets are made in the temp folder, and a
+    if request.node.module.__name__.endswith(("test_render_progress", "test_ytworker",
+                                               "test_linehelper")):
+        # the render, download and line helpers' sockets are made in the temp folder, and a
         # socket's path has room for 107 bytes: a worker's test folder is longer
         import shutil
         import tempfile
