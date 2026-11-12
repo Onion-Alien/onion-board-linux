@@ -426,7 +426,8 @@ WINDOWS_ONLY = {
 # also a row in docs/LINUX-PROGRESS.md.
 _FONT = ("DejaVu Sans (Linux's usual font) is wider than Windows' Segoe UI and its ink sits "
          "lower: the output card shrinks its words to fit (0.93) and a button's word sits 2 px "
-         "under its middle, against limits measured with Segoe UI (the main window on Xvfb looks right)")
+         "under its middle, against limits measured with Segoe UI (the main window on Xvfb "
+         "looks right)")
 LINUX_KNOWN = {
     "tests/test_output_rail.py::test_card_lines_start_in_one_place_whatever_else_is_on": _FONT,
     "tests/test_output_rail.py::test_collapsed_output_has_equal_visible_vertical_gaps": _FONT,
