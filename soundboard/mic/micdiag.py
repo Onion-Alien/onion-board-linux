@@ -21,10 +21,14 @@ import struct
 import subprocess
 import sys
 import time
-import winreg
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+
+try:
+    import winreg
+except ImportError:   # not Windows: the mic effect (all this log is about) isn't there
+    winreg = None
 
 from soundboard.mic.micbase import (CAPTURE_KEY, CLSID, DISABLE_SYSFX, FX, MODES_KEY,
                                     _CREATE_NO_WINDOW, bundled_dll, data_dir, install_dir,
