@@ -49,6 +49,10 @@ class Hotkeys(QObject):
     fired = Signal(str)
     released = Signal(str)
     failed_changed = Signal(list)
+    # upstream's "the hotkey thread keeps dying, hotkeys are off this session"
+    # (winkeys.Hotkeys.broken): the window connects to it; the X11 thread survives the
+    # X server going away (it waits for it), so it never fires here
+    broken = Signal()
     # upstream's "games get the key too" (winkeys.Hotkeys.share): a grab takes its key
     # from every other program, the game too, so it's off here whatever it's set to
     share = property(lambda self: False, lambda self, on: None)
