@@ -36,6 +36,10 @@ class Problem:
     text: str           # what to show the user
     detail: str = ""    # the original message, scrubbed, for a report
     reportable: bool = False   # not something the user can fix: ask them to tell us
+    # a site refusing a download in words we have no plain version of: still ours to
+    # hear about (Report it), but not counted as the app going wrong (_count): the
+    # download's own failure count already has it, and the count can't say why
+    site: bool = False
 
 
 # -- cleaning other projects' wording ----------------------------------------------
@@ -122,14 +126,23 @@ def _downloader() -> list[tuple[str, str]]:
          _("The site is turning down too many requests. Try again in a few minutes.")),
         (r"http error 403|forbidden", _("The site refused the download (403).")),
         (r"http error 5\d\d", _("The site is having trouble right now. Try again later.")),
+        # a secure connection something on the way broke into (yt-dlp: "[SSL: …]"); a
+        # handshake that only timed out is the line below
+        (r"\[ssl[:\]]|certificate verify failed|eof occurred in violation of protocol|"
+         r"(?:tlsv1|sslv3) alert|wrong version number",
+         _("Something blocked the secure connection to the site, often antivirus web "
+           "protection, a school or work network, or a Wi-Fi sign-in page.")),
         (r"timed? ?out", _("The connection timed out. Check your internet and try again.")),
         (r"downloaded \d+ bytes, expected \d+ bytes|incomplete ?read",
          _("The download was cut off before the end. Try again.")),
         (r"getaddrinfo|name resolution|unable to download webpage|connection (?:refused|reset|"
-         r"aborted)|network is unreachable|no route to host|urlopen error",
+         r"aborted)|network is unreachable|no route to host|urlopen error|remote end closed|"
+         r"\[(?:winerror|errno) (?:1005[134]|1006[15])\]",
          _("Couldn't reach the site. Check your internet connection.")),
         (r"sign in|login required|logged.in|cookies",
          _("That needs signing in to the site, which Onion Board doesn't do.")),
+        (r"no space left|\[errno 28\]|\[winerror 112\]",
+         _("The disk is full.")),
     ]
 
 
@@ -151,22 +164,32 @@ _DL_REASONS = (
     (r"http error 403|forbidden|\(403\)", "403"),
     (r"http error 5\d\d|having trouble", "5xx"),
     (r"stopped moving|no new data|stalled", "stalled"),
-    (r"timed? ?out", "timeout"),
+    (r"\[ssl[:\]]|certificate verify failed|eof occurred in violation of protocol|"
+     r"(?:tlsv1|sslv3) alert|wrong version number", "tls"),
+    # Windows' socket errors by number: their words are in the PC's language
+    (r"timed? ?out|\[(?:winerror|errno) 10060\]", "timeout"),
     (r"downloaded \d+ bytes, expected \d+ bytes|incomplete ?read|cut off", "cut-off"),
     (r"getaddrinfo|name resolution|unable to download webpage|connection (?:refused|reset|"
      r"aborted)|network is unreachable|no route to host|urlopen error|check your internet|"
-     r"couldn.t reach",
+     r"couldn.t reach|remote end closed|\[(?:winerror|errno) (?:1005[134]|1006[15])\]",
      "offline"),
     (r"\bproxy\b|\btor\b", "proxy"),
     (r"sign(?:ing)? in|login required|logged.in|cookies", "sign-in"),
     (r"over \d+ mb|filesize", "too-big"),
     (r"yt-dlp\) isn't installed", "no-downloader"),
+    (r"no space left|\[errno 28\]|\[winerror 112\]", "disk-full"),
 )
 
 
 def download_reason(e: BaseException | str | None) -> str:
     """Why a download failed, as one of usage.DL_FAILS ("other" when it's none of
-    them): read from yt-dlp's own message (`.raw`) and the words shown."""
+    them): read from yt-dlp's own message (`.raw`) and the words shown. Our own
+    errors say it as `.dl_why`: their words are translated, the patterns are English."""
+    known = getattr(e, "dl_why", "")
+    if known:
+        return known
+    if getattr(e, "errno", None) == errno.ENOSPC or getattr(e, "winerror", None) == 112:
+        return "disk-full"
     text = f"{getattr(e, 'raw', '')} {e}" if e is not None else ""
     for pat, key in _DL_REASONS:
         if re.search(pat, text, re.I):
@@ -325,7 +348,8 @@ def _describe(e: BaseException | str | None, downloader: bool) -> Problem:
         if words:
             return Problem(words, detail)
         return Problem(_("The downloader ran into a problem: {error}", error=_short(cleaned))
-                       if cleaned else _("The downloader ran into a problem."), detail, True)
+                       if cleaned else _("The downloader ran into a problem."), detail, True,
+                       site=True)
     # a device first: PortAudio's "Error opening OutputStream: ..." starts like
     # libsndfile's "Error opening 'x.mp3': ...", and isn't about a sound file
     if mod.startswith("sounddevice") or "PaErrorCode" in raw:
@@ -377,11 +401,12 @@ def report_url(p: Problem, where: str = "") -> str:
     The user sees it in the browser and decides what to send."""
     from soundboard import __version__
     from soundboard.core.feedback import ISSUE_URL
-    title = f"Problem: {where}" if where else "Problem: " + _short(p.text, 70)
+    said = _scrub(p.text)   # (it can hold a path or a link: it goes in the address)
+    title = f"Problem: {where}" if where else "Problem: " + _short(said, 70)
     body = (f"**Onion Board version:** {__version__}\n"
             + _extra_versions(p.detail)
             + (f"**Where:** {where}\n" if where else "")
-            + f"**What it said:** {p.text}\n\n"
+            + f"**What it said:** {said}\n\n"
             "**What were you doing?**\n\n\n"
             "<details><summary>Details</summary>\n\n```\n"
             + _short(p.detail, 1500) + "\n```\n</details>\n")
@@ -417,8 +442,9 @@ def html(e: BaseException | str | None, before: str = "", where: str = "") -> st
 def _count(p: Problem, e) -> None:
     """A reportable problem the app handled itself (warn / html): tell the usage count
     it happened (usage.warned), so a bug the user can carry on past still shows up.
-    Type and place only, never the message. Counting never breaks a warning."""
-    if not p.reportable:
+    Type and place only, never the message. Counting never breaks a warning. A site
+    refusing a download isn't the app going wrong (Problem.site): not counted."""
+    if not p.reportable or p.site:
         return
     try:
         from soundboard.core import usage

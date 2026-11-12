@@ -182,16 +182,14 @@ def test_a_setup_can_be_renamed_to_any_name_in_its_place(app_dir):
     assert list(voicesetups.Store().setups) == ["funny high pitch one", "ROBO"]
 
 
-def test_the_setup_menu_renames_and_says_when_the_name_is_taken(window, app_dir, monkeypatch):  # noqa: F811
+def test_the_setup_menu_renames_and_says_when_the_name_is_taken(window, app_dir,  # noqa: F811
+                                                                modal_answers):
     if not window.tabctl.tab_on("voice"):
         return
-    from soundboard.ui.voice import voicesetupsbar
     vp = window.voice
     vp.setups.put("Robo", {"fx": "Robot", "effects": ROBOT})
     vp.setups.put("Echo", {"effects": ECHO})
-    answers = iter([("Echo", True), ("My robot", True)])
-    monkeypatch.setattr(voicesetupsbar.QInputDialog, "getText",
-                        staticmethod(lambda *a, **k: next(answers)))
+    modal_answers.add("ask_text", "Echo").add("ask_text", "My robot")
     vp.setups_bar._rename("Robo")
     assert list(vp.setups.setups) == ["Robo", "Echo"] and "Echo" in vp.setups_bar.note.text()
     vp.setups_bar._rename("Robo")
@@ -215,18 +213,17 @@ def test_the_voice_tabs_and_my_setups_scroll_away_with_the_card(window, qapp):  
 
 
 def test_a_short_voice_tab_on_a_tall_window_leaves_no_gap_above_it(window, qapp):  # noqa: F811
-    """The spare height of a tall window went to the tabs and My voice combos (a 200 px gap
-    under the tabs, My voice combos 200 px tall): it goes under the card."""
+    """The spare height of a tall window went to the tabs (a 200 px gap under them): it
+    goes under the card."""
     from tests.conftest import process_events
     w = window
     w.show()
     w.tabs.setCurrentWidget(w.voice)
     w.resize(1400, 1100)
     v = w.voice
-    for key in ("addons", "speak"):
+    for key in ("clean", "speak"):
         v.show_tab(key)
         process_events(qapp, lambda: False, 0.3)
-        bar = v.setups_bar
-        assert bar.height() <= bar.sizeHint().height() + 4, key
+        f = v._cards[key]
         tabs_bottom = v._tabs[key].mapTo(v._body, v._tabs[key].rect().bottomLeft()).y()
-        assert bar.mapTo(v._body, bar.rect().topLeft()).y() - tabs_bottom < 40, key
+        assert f.mapTo(v._body, f.rect().topLeft()).y() - tabs_bottom < 40, key

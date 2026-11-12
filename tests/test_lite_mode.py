@@ -62,7 +62,7 @@ def test_slow_pc():
 def test_settings_switch_applies_at_once_and_keeps_textured(window, qapp):  # noqa: F811
     window.themectl.apply_theme("Amber Terminal")
     assert window.cfg.theme_texture and theme.textures_on
-    d = SettingsDialog(window, "appearance")
+    d = SettingsDialog(window, "general")
     assert not d.lite_check.isChecked()
     d.lite_check.click()
     assert window.cfg.lite_mode is True and lite.on()
@@ -261,9 +261,10 @@ def test_use_less_cpu_follows_lite_mode_until_switched_by_hand(window):  # noqa:
 
 def test_the_mic_alone_keeps_the_tick_quiet_in_lite_mode(window, monkeypatch):  # noqa: F811
     """Most mics hear the room above the meters' floor: that kept the window's tick at
-    full pace for as long as it was open. In lite mode the mic meters follow at the
-    lite quiet pace (5 a second); a sound playing gets lite's busy pace (15 a second,
-    not 24)."""
+    full pace for as long as it was open. Now the room's level ticks at the quiet pace
+    and only a voice gets the full pace; in lite mode the mic meters follow at the lite
+    quiet pace (5 a second) even then, and a sound playing gets lite's busy pace (15 a
+    second, not 24)."""
     from soundboard.ui.window import tickcontrol
     e = window.engine
     playing = {}
@@ -279,8 +280,14 @@ def test_the_mic_alone_keeps_the_tick_quiet_in_lite_mode(window, monkeypatch):  
         window.tickctl.tick()
         return window.timer.interval()
 
-    assert tick_with_room_noise() == tickcontrol.TICK_MS            # lite mode off
+    assert tick_with_room_noise() == tickcontrol.TICK_QUIET_MS      # lite mode off
+    e.level_mic = e.level_main = 0.1                                 # -20 dB: someone talking
+    window.tickctl.tick()
+    assert window.timer.interval() == tickcontrol.TICK_MS
     lite.set_on(True)
+    e.level_mic = e.level_main = 0.1                                 # (lite: not even a voice)
+    window.tickctl.tick()
+    assert window.timer.interval() == tickcontrol.TICK_LITE_QUIET_MS
     assert tick_with_room_noise() == tickcontrol.TICK_LITE_QUIET_MS  # 5 a second
     assert window.mic_meter.level == pytest.approx(0.01)             # (still followed)
     playing["s0"] = (0.5, False)                                     # a sound plays
@@ -290,34 +297,43 @@ def test_the_mic_alone_keeps_the_tick_quiet_in_lite_mode(window, monkeypatch):  
     window.tickctl.tick()
     assert window.timer.interval() == tickcontrol.TICK_LITE_MS
     lite.set_on(False)
-    assert tick_with_room_noise() == tickcontrol.TICK_MS
+    assert tick_with_room_noise() == tickcontrol.TICK_QUIET_MS
     assert tickcontrol.TICK_LITE_QUIET_MS > tickcontrol.TICK_QUIET_MS
     assert tickcontrol.TICK_LITE_MS > tickcontrol.TICK_MS
 
 
-def test_the_audio_runs_in_bigger_blocks_in_lite_mode(window, monkeypatch):  # noqa: F811
-    """Lite mode: every stream reopens with 20 ms blocks (half the audio callbacks), and
+def test_the_audio_runs_in_bigger_blocks_in_lite_mode(window, qapp, monkeypatch):  # noqa: F811
+    """Lite mode: every stream changes to 20 ms blocks (half the audio callbacks), and
     back to the driver's own when it's switched off."""
-    from conftest import devices_done
+    from conftest import devices_done, process_events
     from soundboard.audio.engineparts import LITE_BLOCK_S
     w = window
     devices_done(w)
     reopened = []
-    monkeypatch.setattr(w.engine, "reopen_all", lambda: reopened.append(w.engine.block_s))
+    monkeypatch.setattr(w.engine, "_renew_streams", lambda: reopened.append(w.engine.block_s))
     assert w.engine.block_s == 0.0
+
+    def swapped():
+        assert process_events(qapp, lambda: not w.devctl._lite_swap.isActive(), 5.0)
+        devices_done(w)
     w.themectl.set_lite_mode(True)
-    devices_done(w)
+    assert reopened == [] and w.engine.block_s == 0.0   # not beside the window's repaint
+    swapped()
     assert reopened == [LITE_BLOCK_S] and w.engine.ring_main.est_scale == 2.0
     w.themectl.set_lite_mode(False)
-    devices_done(w)
+    swapped()
     assert reopened == [LITE_BLOCK_S, 0.0] and w.engine.ring_main.est_scale == 1.0
+    w.themectl.set_lite_mode(True)      # on and off again at once: nothing to change
+    w.themectl.set_lite_mode(False)
+    swapped()
+    assert reopened == [LITE_BLOCK_S, 0.0]
 
 
 def test_on_air_card_says_lite_mode(window):  # noqa: F811
     assert not any(line.words == "Lite mode" for line in window.netctl.card_lines())
     window.themectl.set_lite_mode(True)
     line = next(line for line in window.netctl.card_lines() if line.words == "Lite mode")
-    assert line.icon == "leaf" and line.page == "appearance"
+    assert line.icon == "leaf" and line.page == "general"
     window.themectl.set_lite_mode(False)
     assert not any(line.words == "Lite mode" for line in window.netctl.card_lines())
 

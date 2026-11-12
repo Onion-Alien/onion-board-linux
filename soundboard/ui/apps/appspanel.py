@@ -11,8 +11,9 @@ nothing of it runs. Its Save puts the bit in *Saved clips* under the cards
 
 The capture is Windows' per-process loopback (soundboard.audio.appaudio), a *copy* of
 the program's audio: the program keeps playing on your speakers. Programs you
-switch on are remembered by their .exe and folder (path_key), and picked up again
-next time they run.
+switch on are remembered by their .exe and folder (path_key), with their volume.
+One that closes while sent is sent again when it comes back, until Onion Board
+quits: every launch starts with nothing sent (`_sent`).
 
 The cards, their category headings and grid are in soundboard.ui.apps.approw; the
 capture, Record and Clip editor half is soundboard.ui.apps.appcapture (AppsTab.capctl).
@@ -25,15 +26,15 @@ import os
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QLayoutItem,
-                               QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QScrollArea, QSlider, QVBoxLayout, QWidget)
 
 from soundboard.audio import appaudio
 from soundboard.ui.kit import theme
 from soundboard.core import trash, usage
 from soundboard.sounds import library
 from soundboard.i18n import _
-from soundboard.ui.kit import a11y, appstate, icons
+from soundboard.ui.kit import a11y, appstate, icons, modalframe
 from soundboard.ui.kit.widgets import InlineNameBox, widget_at
 from soundboard.ui.apps.appcapture import METER_MS, AppCapture
 # the cards and their helpers live in approw.py; their names stay importable from here
@@ -53,7 +54,7 @@ from soundboard.ui.kit.wheelguard import no_wheel
 log = logging.getLogger(__name__)
 
 REFRESH_MS = 1500       # how often the list of programs is re-read while the tab is shown
-REFRESH_HIDDEN_MS = 5000   # ...and while it isn't (a remembered program still gets picked up)
+REFRESH_HIDDEN_MS = 5000   # ...and while it isn't, if a card is remembered or in use
 IDLE_SECONDS = 10 * 60   # quiet, unused cards disappear until their program makes sound again
 MAX_REMEMBERED = 30
 CARD_MIN_W = 300        # programs are cards, as many across as fit at this width
@@ -77,6 +78,9 @@ class AppsTab(QWidget):
         if not isinstance(cfg.apps_paths, dict):
             cfg.apps_paths = {}
         self.rows: dict[str, AppRow] = {}     # exe (lower) or path_key -> row
+        # rows switched on since this launch: sent again if their program restarts.
+        # Never saved, so a quit (or a PC restart) leaves nothing sending.
+        self._sent: set[str] = set()
         self._idle_hidden: set[str] = set()   # temporary; unlike explicitly forgotten programs
         self.capctl = AppCapture(self)   # capture, Record and the clip editors
         self._sending: tuple[str, ...] = ()   # the programs being sent, as last reported
@@ -91,8 +95,7 @@ class AppsTab(QWidget):
                        "cable or the device you picked on the Setup tab, and the stream "
                        "output). Sending to Nobody: only the stream output gets it. Only "
                        "that program: nothing else you play is "
-                       "touched, and it keeps playing on your speakers as before. Programs "
-                       "you switch on are remembered and picked up again next time they run."))
+                       "touched, and it keeps playing on your speakers as before."))
         self.warn = hint_label("")
         theme.set_tone(self.warn, "warn")
         self.warn.setVisible(False)
@@ -120,13 +123,14 @@ class AppsTab(QWidget):
         self.cat_name_box.named.connect(self._add_category)
         toolbar.addWidget(self.cat_name_box)
         toolbar.addWidget(self.btn_add_cat)
-        toolbar.addStretch(1)
+        toolbar.addSpacing(12)
         self.view_toggle = ViewToggle(cfg.app_view, _("Apps"))
         self.view_toggle.changed.connect(self.set_view)
         size_label = self.size_label = QLabel(_("Card size"))
         size_label.setObjectName("muted")
         toolbar.addWidget(size_label)
         self.card_size = QSlider(Qt.Orientation.Horizontal)
+        self.card_size.setObjectName("onbackdrop")   # no box of its own round it
         self.card_size.setRange(240, CARD_MAX_W)
         self.card_size.setValue(cfg.app_card_width)
         self.card_size.setFixedWidth(100)
@@ -135,6 +139,7 @@ class AppsTab(QWidget):
         no_wheel(self.card_size)
         toolbar.addWidget(self.card_size)
         toolbar.addWidget(self.view_toggle)
+        toolbar.addStretch(1)
         v.addLayout(toolbar)
         self.undo_bar = UndoBar(_("Remember the program again, as it was"))
         v.addWidget(self.undo_bar)
@@ -268,6 +273,12 @@ class AppsTab(QWidget):
         heading.rename_requested.connect(self._on_rename_category)
         heading.delete_requested.connect(self._on_delete_category)
 
+    def _categories_changed(self):
+        """The grid's categories changed: keep their order and lay the cards out again."""
+        self.cfg.apps_categories = list(self.grid.category_order)
+        self._save()
+        self._layout_apps()
+
     def _add_category(self, typed: str):
         name = (library.clean_tags([typed]) or [""])[0]
         if not name or self._category_taken(name):
@@ -276,16 +287,12 @@ class AppsTab(QWidget):
         label = self.grid.add_category(name)
         if label:
             self._wire_heading(label)
-        self.cfg.apps_categories = list(self.grid.category_order)
-        self._save()
-        self._layout_apps()
+        self._categories_changed()
 
     def _on_category_reordered(self, source_cat: str, target_cat: str, before: bool):
         usage.used("apps-reorder")
         self.grid.reorder_categories(source_cat, target_cat, before)
-        self.cfg.apps_categories = list(self.grid.category_order)
-        self._save()
-        self._layout_apps()
+        self._categories_changed()
 
     def _on_card_dropped_on_category(self, source: AppRow, category: str):
         self._move_row_to_category(source, category)
@@ -295,9 +302,9 @@ class AppsTab(QWidget):
         return any(name in (c, category_label(c)) for c in self.grid.category_order)
 
     def _on_rename_category(self, old_cat: str):
-        new_name, ok = QInputDialog.getText(self, _("Rename category"),
-                                            _("New name:"), text=category_label(old_cat))
-        new_name = (library.clean_tags([new_name]) or [""])[0] if ok else ""
+        new_name = modalframe.ask_text(self, _("Rename category"), _("New name:"),
+                                       category_label(old_cat), verb=_("Rename"))
+        new_name = (library.clean_tags([new_name]) or [""])[0] if new_name else ""
         if not new_name or self._category_taken(new_name):
             return   # unchanged too: OK on the shown name renames nothing
         usage.used("apps-category-renamed")
@@ -306,9 +313,7 @@ class AppsTab(QWidget):
             if row.category == old_cat:
                 row.category = new_name
                 self._save_row_category(row)
-        self.cfg.apps_categories = list(self.grid.category_order)
-        self._save()
-        self._layout_apps()
+        self._categories_changed()
 
     def _on_delete_category(self, category: str):
         usage.used("apps-category-deleted")
@@ -317,9 +322,7 @@ class AppsTab(QWidget):
                 row.category = "Other"
                 self._save_row_category(row)
         self.grid.remove_category(category)
-        self.cfg.apps_categories = list(self.grid.category_order)
-        self._save()
-        self._layout_apps()
+        self._categories_changed()
 
     def _move_row_to_category(self, source: AppRow, target_cat: str):
         if self.big is not None or source.category == target_cat:
@@ -334,11 +337,7 @@ class AppsTab(QWidget):
             order.insert(order.index(first_target), source)
         else:
             order.append(source)
-        items = self._take_grid_items()
-        for row in order:
-            self.grid.addItem(items[row])
-        self.grid.invalidate()
-        self.list_layout.activate()
+        self._set_grid_order(order)
 
     def _grid_rows(self) -> list[AppRow]:
         """The cards in the grid, in its order."""
@@ -349,10 +348,15 @@ class AppsTab(QWidget):
             rows.append(w)
         return rows
 
-    def _take_grid_items(self) -> dict[QWidget | None, QLayoutItem]:
-        """Every item out of the grid, by its card."""
+    def _set_grid_order(self, order: list[AppRow]):
+        """The grid's cards in `order`: their layout items move, so the same cards,
+        captures and clip editors stay alive."""
         taken = [self.grid.takeAt(0) for _ in range(self.grid.count())]
-        return {item.widget(): item for item in taken if item is not None}
+        items = {item.widget(): item for item in taken if item is not None}
+        for row in order:
+            self.grid.addItem(items[row])
+        self.grid.invalidate()
+        self.list_layout.activate()
 
     def _save_row_category(self, row: AppRow):
         spec = self._spec(row.key)
@@ -375,17 +379,15 @@ class AppsTab(QWidget):
         order = self._grid_rows()
         order.remove(source)
         order.insert(order.index(target) + (not before), source)
-        # Move layout items, keeping the same cards, captures and clip editors alive.
-        items = self._take_grid_items()
-        for row in order:
-            self.grid.addItem(items[row])
-        self.grid.invalidate()
-        self.list_layout.activate()
+        self._set_grid_order(order)
 
     def showEvent(self, ev):
         super().showEvent(ev)
+        idle = self._started and not self.timer.isActive()
         self.start()
         self._pace_list()
+        if idle:
+            self.lister.refresh()   # not re-read while hidden: drop expired cards now
         self.meter_timer.start(appstate.interval(METER_MS))
         if appstate.active():
             self.peaks.start()
@@ -419,12 +421,16 @@ class AppsTab(QWidget):
         self.lister.refresh(watch, waiting)
 
     def _watching(self) -> bool:
-        """Keep checking existing cards while hidden, including their idle deadlines."""
-        return bool(self.rows)
+        """Something to keep an eye on while the tab is hidden: a remembered program
+        (picked up when it starts) or one being sent, recorded or listened to (let go
+        when it closes). An unused card's idle deadline waits until the tab is shown."""
+        return any(self._spec(key) is not None or row.sending or row.capture is not None
+                   or row.rec is not None or row.listen is not None
+                   for key, row in self.rows.items())
 
     def _pace_list(self):
         """Re-read the list every 1.5 s while shown, every 5 s while hidden, and not
-        at all while hidden with no cards left."""
+        at all while hidden with nothing to watch."""
         if not self._started:
             return
         ms = (REFRESH_MS if self.isVisible() else
@@ -457,6 +463,7 @@ class AppsTab(QWidget):
             if row.sending:
                 row.set_sending(False)
                 self.capctl._stop_send(row)
+        self._sent.clear()
         self._report_active()
 
     def on_air(self) -> bool:
@@ -709,8 +716,8 @@ class AppsTab(QWidget):
                     if not row.sending and not self.capctl._open_capture(row):
                         self.capctl._finish_rec(row)
             if row.capture is None:
-                if remembered and appeared:
-                    row.set_sending(True)         # a remembered program just started
+                if remembered and appeared and key in self._sent:
+                    row.set_sending(True)         # sent before it closed: it's back
                 if row.sending:
                     self.capctl._start_capture(row)
                 if row.capture is None and row.rec is not None:
@@ -786,11 +793,13 @@ class AppsTab(QWidget):
     def _on_send(self, row: AppRow, on: bool):
         row._label_send()
         if on:
+            self._sent.add(row.key)
             self.capctl._start_capture(row)
             if row.capture is not None:
                 row.remember_pending = True
                 self.capctl._poll_capture(row)
         else:
+            self._sent.discard(row.key)
             row.remember_pending = False
             self.capctl._stop_send(row)
             self._unremember(row.key)
@@ -828,6 +837,7 @@ class AppsTab(QWidget):
         running one stays off (cfg.apps_hidden) until it's brought back from the
         Undo bar or *Forgotten programs*."""
         key = row.key
+        self._sent.discard(key)
         spec = self._unremember(key) or {}
         running = row.app is not None
         if running and key not in self._hidden():

@@ -30,6 +30,12 @@ source run uses the QuickJS the build ships once `.venv\Scripts\python scripts\b
 has put it in `build\qjs\` (pinned release, SHA-256-checked). Without either, yt-dlp
 goes without (fewer YouTube formats).
 
+Clean mic (the Voice tab's first tab) needs RNNoise: a source run finds it once
+`.venv\Scripts\python scripts\buildtools\fetch_rnnoise.py` has put `rnnoise.dll` in
+`build\rnnoise\` (built with MinGW-w64's gcc from Xiph's pinned source and model, both
+SHA-256-checked; about 30 s the first time). Without it
+the tab says Clean mic isn't in this copy, and its tests on the real library are skipped.
+
 A `.venv` can't be moved or copied to another folder (its launchers hard-code the
 path). If the repo moves, delete `.venv` and recreate it. The same goes for a
 module's own `.venv` (e.g. `modules\live-voice\.venv`: recreate it with that
@@ -68,12 +74,15 @@ and the download), `ui/triggers/triggershost.py` (the host interface the add-on 
 
 ```powershell
 .venv\Scripts\ruff check .
-.venv\Scripts\python -m pytest -q
+.venv\Scripts\python -m pytest -q tests\test_<module>.py
 .venv\Scripts\python scripts\check_sensitive.py
 ```
 
 Or the quick checks (ruff, the sensitive scan, translations, CODE.md) in one go,
-`scripts\precommit.ps1`, before every commit. The full test suite is left to CI.
+`scripts\precommit.ps1`, before every commit. It runs no tests: push, and CI runs the
+test files your change needs. `precommit.ps1 -Tests` runs those same files here, for
+when you need the answer before pushing. Don't run the whole suite (`-All`) locally:
+CI runs it on main after every merge and every night.
 
 The tests are fully headless: `tests/conftest.py` forces Qt's `offscreen`
 platform and a separate single-instance name, and never touches the real
@@ -118,7 +127,7 @@ To iterate faster, run just the file you touched, e.g.
 `.venv\Scripts\python -m pytest -q tests\test_engine.py`; CI runs the rest.
 `python scripts\pick_tests.py` lists the test files your branch's
 changes need (what a PR runs on CI). The full suite runs on 4 workers (pytest-xdist,
-about 4 minutes); one or two files run in a single process. `-n 2` caps the workers (say, while a
+about 10 minutes on a fast PC); one or two files run in a single process. `-n 2` caps the workers (say, while a
 game is running) and `-n 0` turns them off. You don't need to rebuild to see a change: `scripts\run.bat` runs
 from source.
 
@@ -139,6 +148,13 @@ or never starts. A wait on another thread polls until done (with a generous limi
 instead of sleeping a fixed time. `PYTEST_XDIST_AUTO_NUM_WORKERS=N` sets the workers
 for the whole suite (8 on CI's 4 cores measured no faster than 4: runners differ by
 up to 2x from run to run, so compare runs started at the same time).
+
+Boxes in tests: `QMessageBox.question` / `warning` / … answer Cancel (or OK) by
+themselves. The shared small modals (`modalframe.confirm`, `ask_text`, `ask_choice`,
+`notice`) don't: one a test didn't answer fails it at once, naming the box and its title
+(it used to wait in `exec()` forever and take its worker down). Answer them in order with
+the `modal_answers` fixture: `modal_answers.add("confirm", True).add("ask_text", "Boom")`
+(None is Cancel); `modal_answers.seen` lists what opened as (kind, title, words).
 
 ### How heavy is it (the performance suite)
 
@@ -216,7 +232,8 @@ install gcc for a clean release build),
 `scripts\buildtools\version_info.py` (the .exe's version resource),
 `scripts\directmic\build_directmic.py` (the mic effect; the build stops
 if g++ is missing), `scripts\buildtools\fetch_qjs.py` (QuickJS for YouTube, bundled in
-`_internal\qjs\`), `scripts\buildtools\build_michelper.py` (the mic helper `obmichelper.exe`,
+`_internal\qjs\`), `scripts\buildtools\fetch_rnnoise.py` (RNNoise for Clean mic, bundled
+in `_internal\rnnoise\`), `scripts\buildtools\build_michelper.py` (the mic helper `obmichelper.exe`,
 a `--console` build whose Python archive sits beside the .exe rather than appended to
 it — both to avoid antivirus false positives; it warns, but still builds, on the stock
 bootloader), PyInstaller (bundles `installer\install-vbcable.ps1` and
@@ -391,7 +408,10 @@ gitleaks, ruff and pytest:
 (`build.ps1 -Clean`), scans it and the mic helper on VirusTotal (when the `VT_API_KEY`
 secret is set) and makes a **draft** release with all three assets, the SHA-256 and the scan
 line. Write the headline, install the draft's installer over your own copy, then
-publish. A tag that already has a release is left alone.
+publish. A tag that already has a release is left alone. To try the build without
+releasing, run it by hand with no tag (`gh workflow run release.yml --ref <branch>`):
+it builds, runs the self-test and checks the version info, and keeps the files as the
+run's `release-files` artifact for 3 days.
 
 **Other scheduled workflows:** `security` (weekly CodeQL + pip-audit), `links` (weekly
 dead-link check of the README, docs and website) and `packages` (each Monday, bumps

@@ -109,12 +109,29 @@ class EspeakTTS:
         self._loaded = True
         log.info("eSpeak ready: %d voices", len(voices))
 
-    def voice_for(self, lang: str, prefer: str = "") -> str:
+    def voice_for(self, lang: str, prefer: str = "", among: list[str] | None = None) -> str:
+        """As SapiTTS.voice_for: `prefer` if it speaks `lang`, else the first that does;
+        a language with a country looks for that country first. `among`: only these."""
+        voices = self.voices if among is None else among
+        if among is not None and prefer not in among:
+            prefer = ""
+        want = lang.lower()
+        base = want.split("-")[0]
+
+        def tag(name: str) -> str:
+            return self.voice_langs.get(name, "").lower()
+
+        def exact(name: str) -> bool:
+            return "-" in want and tag(name) == want
+
         def speaks(name: str) -> bool:
-            return self.voice_langs.get(name, "").lower().split("-")[0] == lang.lower()
-        if prefer and speaks(prefer):
-            return prefer
-        return next((v for v in self.voices if speaks(v)), "")
+            return tag(name).split("-")[0] == base
+        for ok in (exact, speaks):
+            if prefer and ok(prefer):
+                return prefer
+            if v := next((v for v in voices if ok(v)), ""):
+                return v
+        return ""
 
     def warm_up(self) -> list[str]:
         with self._lock:

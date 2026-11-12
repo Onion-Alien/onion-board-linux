@@ -351,6 +351,37 @@ def test_a_tor_that_never_opens_its_control_port(fake_tor, monkeypatch):
     assert t._proc is None
 
 
+def test_waits_for_a_cookie_written_after_the_control_port(fake_tor, tmp_path):
+    t = fake_tor("latecookie")      # port file first, cookie ~1 s later, like a busy PC
+    t.configure(True)
+    t.start()                       # no request yet: it sits at 0% while it waits
+    assert _wait(lambda: t.state == tor.READY, timeout=15), t.message
+    assert t.gate(1).port == t.socks_port
+    assert (tmp_path / "tor" / "data" / "control_auth_cookie").stat().st_size == 32
+
+
+def test_a_cookie_that_never_appears_fails_cleanly(fake_tor, monkeypatch):
+    # long enough for the fake (a Python process) to write its port file on a busy PC
+    monkeypatch.setattr(tor, "CONTROL_FILE_WAIT_S", 5.0)
+    t = fake_tor("nocookie")
+    t.configure(True)
+    t.start()
+    assert _wait(lambda: t.state == tor.FAILED, timeout=15)
+    assert "couldn't talk to tor.exe" in t.message, t.message
+    with pytest.raises(net.ProxyError, match="Couldn't connect to Tor"):
+        t.gate(1)
+    assert t._proc is None
+
+
+def test_cookie_ready_needs_all_32_bytes(tmp_path):
+    f = tmp_path / "control_auth_cookie"
+    assert not tor._cookie_ready(f)
+    f.write_bytes(b"x" * 16)        # half written
+    assert not tor._cookie_ready(f)
+    f.write_bytes(b"x" * 32)
+    assert tor._cookie_ready(f)
+
+
 def test_missing_tor_exe(tmp_path, monkeypatch):
     monkeypatch.setattr(tor, "tor_exe", lambda: None)
     t = tor.Tor(root=tmp_path)
@@ -486,9 +517,8 @@ def test_usage_count_goes_through_tor(tor_socks, monkeypatch, app_dir):
     from soundboard.core import usage
     from soundboard.sounds.library import Config
     sites, p = tor_socks
-    sites.routes["/api/v0/count"] = (b"", "")
-    monkeypatch.setattr(usage, "ENDPOINT", sites.url("counter", "/api/v0/count"))
-    monkeypatch.setattr(usage, "TOKEN", "count-only-key")
+    sites.routes["/v2/events"] = (b"", "")
+    monkeypatch.setattr(usage, "ENDPOINT", sites.url("counter", "/v2/events"))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(usage, "threading", types.SimpleNamespace(
         Thread=lambda target, **kw: types.SimpleNamespace(start=target)))
@@ -623,6 +653,53 @@ def test_a_site_silent_on_every_tor_route_names_the_site_not_your_internet(tor_m
     assert len(tor_mode) == ytdl.TOR_TRIES
     assert "soundcloud.com didn't answer over Tor" in str(e.value)
     assert "internet" not in str(e.value)
+
+
+DROPPED = ("ERROR: [soundcloud:search] Unable to download webpage: Remote end closed "
+           "connection without response (caused by TransportError('Remote end closed'))")
+
+
+def test_a_site_dropping_every_tor_route_is_not_blamed_on_your_internet(tor_mode):
+    """Tor works and the site drops its exits: not "check your internet", and the
+    "without Tor" offer comes with it."""
+    def fetch():
+        raise ytdl._readable(Exception(DROPPED))
+    with pytest.raises(ytdl.TorBlocked, match="without Tor") as e:
+        ytdl._over_tor(fetch, "https://soundcloud.com")
+    assert len(tor_mode) == ytdl.TOR_TRIES
+    assert "internet" not in str(e.value)
+
+
+def test_a_403_then_dropped_routes_is_not_blamed_on_your_internet(tor_mode):
+    answers = iter(["HTTP Error 403: Forbidden", DROPPED, DROPPED, DROPPED])
+
+    def fetch():
+        raise ytdl._readable(Exception(next(answers)))
+    with pytest.raises(ytdl.TorBlocked, match="without Tor") as e:
+        ytdl._over_tor(fetch, "https://soundcloud.com")
+    assert "internet" not in str(e.value)
+
+
+def test_tor_itself_failing_is_not_called_the_sites_fault(tor_mode, monkeypatch):
+    """The relay says why Tor failed (net.last_failure): that's shown, with no new
+    identities and no offer to go without Tor."""
+    monkeypatch.setattr(net, "last_failure", lambda since=0.0: "Tor stopped answering")
+
+    def fetch():
+        raise ytdl._readable(Exception(DROPPED))
+    with pytest.raises(ytdl.FetchError, match="Tor stopped answering") as e:
+        ytdl._over_tor(fetch, "https://soundcloud.com")
+    assert not isinstance(e.value, ytdl.TorBlocked) and tor_mode == []
+
+
+def test_a_dropped_connection_outside_tor_mode_still_says_check_your_internet(monkeypatch):
+    monkeypatch.setattr(tor, "new_identity", lambda: pytest.fail("NEWNYM outside Tor mode"))
+
+    def fetch():
+        raise ytdl._readable(Exception(DROPPED))
+    with pytest.raises(ytdl.FetchError, match="Check your internet") as e:
+        ytdl._over_tor(fetch, "https://soundcloud.com")
+    assert not isinstance(e.value, ytdl.TorBlocked)
 
 
 def test_a_timeout_outside_tor_mode_raises_at_once(monkeypatch):

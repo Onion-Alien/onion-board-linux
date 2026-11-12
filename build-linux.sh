@@ -29,6 +29,9 @@ done
 scripts/build_portaudio.sh
 # QuickJS for YouTube's player challenge (most desktops have no Deno or Node)
 "$py" scripts/fetch_qjs_linux.py build/qjs
+# the audio maths in C++ (native/dsp), as build.ps1: libobdsp.so, bundled as dsp/ (the
+# Python versions still run if it's missing)
+"$py" scripts/buildtools/build_dsp.py
 
 # the same as build.ps1, with ":" between source and destination; no VB-Cable
 # installer (the app makes its own cable on Linux)
@@ -40,6 +43,7 @@ mkdir -p build
     --add-data "assets/radio:radio" \
     --add-data "assets/backgrounds:backgrounds" \
     --add-data "assets/lang:lang" \
+    --add-binary "build/dsp/libobdsp.so:dsp" \
     --add-binary "build/qjs/qjs:qjs" --add-data "build/qjs/LICENSE.txt:qjs" \
     --copy-metadata yt-dlp --collect-all yt_dlp_ejs \
     --collect-all curl_cffi --hidden-import yt_dlp.networking._curlcffi \
@@ -87,7 +91,7 @@ cp "$pactl_exe" dist/OnionBoard/_internal/pactl-bin/pactl
 # PySide6 brings all of Qt: cut what the app never loads (QML, Quick 3D, translations…)
 "$py" scripts/prune_build_linux.py dist/OnionBoard
 
-QT_QPA_PLATFORM=offscreen QTWEBENGINE_DISABLE_SANDBOX="${QTWEBENGINE_DISABLE_SANDBOX:-0}" \
+ONIONBOARD_NO_STATS=1 QT_QPA_PLATFORM=offscreen QTWEBENGINE_DISABLE_SANDBOX="${QTWEBENGINE_DISABLE_SANDBOX:-0}" \
     dist/OnionBoard/OnionBoard --selftest
 
 # add-ons ship with the app, as source (an add-on's environment is made on the user's
@@ -100,7 +104,7 @@ for m in modules/*/; do
   name="$(basename "$m")"
   if [ "$name" = ai-voices ]; then continue; fi
   mkdir -p "dist/OnionBoard/modules/$name"
-  (cd "$m" && find . \( -name .venv -o -name __pycache__ \) -prune -o -type f ! -name '*.pyc' ! -name '*.bat' \
+  (cd "$m" && find . \( -name .venv -o -name .python -o -name __pycache__ \) -prune -o -type f ! -name '*.pyc' ! -name '*.bat' \
      -exec cp --parents {} "../../dist/OnionBoard/modules/$name/" \;)
 done
 

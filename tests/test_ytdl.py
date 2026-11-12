@@ -815,6 +815,7 @@ def fake_link_download(monkeypatch, tmp_path):
     monkeypatch.setattr(ytdl, "probe", lambda url: ("A Tone", 1.0))
     monkeypatch.setattr(ytdl, "lookup", lambda url, direct=False: ytdl.Result(
         "abc", "A Tone", "Tone Channel", 1.0, source="link", link=url))
+    monkeypatch.setattr(ytdl, "lookup_all", ytdl.lookup)   # one video, not a playlist
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     return calls
 
@@ -1106,72 +1107,6 @@ def test_search_myinstants_reads_the_buttons_and_downloads_the_mp3(monkeypatch, 
     assert title == "Vine boom"
     from soundboard.sounds import sourceinfo  # the pad menu's Open on Myinstants
     assert sourceinfo.read_from(tmp_path)["link"] == r[0].url
-
-
-def test_trending_reads_myinstants_trending_page(monkeypatch):
-    asked = []
-
-    def urlopen(req, timeout=0, feature=None, direct=False):
-        asked.append((req.full_url, feature, direct))
-        return _Resp(MYINSTANTS_PAGE.encode())
-    monkeypatch.setattr(ytdl.net, "urlopen", urlopen)
-    r = ytdl.trending()
-    # the site sends it on to the visitor's country's page (/en/trending/us/)
-    assert asked[0][0] == "https://www.myinstants.com/en/trending/"
-    assert asked[0][1] == f"{ytdl.FEATURE}.myinstants"   # Myinstants' own switch
-    assert [h.title for h in r] == ["VINE BOOM & CO", "bruh"]
-    assert r[0].url == "https://www.myinstants.com/media/sounds/vine-boom.mp3"
-    assert [h.title for h in ytdl.trending(start=2)] == ["bruh"]   # Show more's page
-    assert ytdl.trending(direct=True) and asked[-1][2] is True     # "without Tor"
-    real = net.allowed
-    monkeypatch.setattr(net, "allowed", lambda f: f != ytdl.site_feature("myinstants")
-                        and real(f))
-    n = len(asked)
-    with pytest.raises(ytdl.SwitchedOff):
-        ytdl.trending()
-    assert len(asked) == n                                           # nothing asked
-
-
-def test_trending_shows_as_cards_under_its_heading(qapp, monkeypatch):
-    from PySide6.QtWidgets import QMenu
-    from soundboard.ui.sounds.ytsearch import SearchResults
-    hits = [ytdl.Result(f"s{i}.mp3", f"Sound {i}", "Myinstants", 0, "myinstants",
-                        f"https://www.myinstants.com/media/sounds/s{i}.mp3") for i in range(3)]
-    asked = []
-    monkeypatch.setattr(ytdl, "trending", lambda **kw: (asked.append(kw), hits)[1])
-    monkeypatch.setattr(ytdl, "search", lambda q, count=20, source="youtube": [])
-    panel = SearchResults()
-    menu = QMenu()
-    panel.fill_site_menu(menu)
-    acts = menu.actions()        # the sites, a line, then Trending on Myinstants
-    assert acts[-1] is panel.trend_action and acts[-2].isSeparator()
-    assert panel.trend_action.isEnabled()
-    picked = []
-    panel.trend_asked.connect(lambda: picked.append(1))
-    panel.trend_action.trigger()
-    assert picked == [1]
-    assert panel.show_trending()
-    assert panel.loading.running() and "trending on Myinstants" in panel.title.text()
-    assert process_events(qapp, lambda: not panel.loading.running(), 5)
-    assert len(panel._rows) == 3 and asked == [{}]
-    assert panel.heading.isVisibleTo(panel) and panel.heading.text() == "Trending on Myinstants"
-    assert panel.show_trending() and asked == [{}]   # picked again: not asked twice
-    panel.search("bruh")                             # a search is a search again
-    assert not panel.heading.isVisibleTo(panel) and not panel.trending
-    assert process_events(qapp, lambda: not panel.loading.running(), 5)
-    assert "No YouTube results" in panel.title.text()
-    monkeypatch.setattr(ytdl, "trending", lambda **kw: [])
-    panel.show_trending()
-    assert process_events(qapp, lambda: not panel.loading.running(), 5)
-    assert "Nothing is trending" in panel.title.text()
-    real = net.allowed                               # Myinstants switched off
-    monkeypatch.setattr(net, "allowed", lambda f: f != ytdl.site_feature("myinstants")
-                        and real(f))
-    panel.follow_switches()
-    assert not panel.trend_action.isEnabled() and panel.isHidden()
-    assert not panel.show_trending()
-    assert process_events(qapp, lambda: not any(
-        t.name == "web-search" for t in threading.enumerate()), 5)
 
 
 def test_results_spin_while_searching_and_offer_every_site(qapp, monkeypatch):
@@ -1547,3 +1482,79 @@ def test_a_download_cut_off_is_said_in_plain_words():
                                        "97009 bytes"), downloader=True)
     assert p.text == "The download was cut off before the end. Try again."
     assert not p.reportable
+
+
+def test_several_links_pasted_together_are_a_list():
+    from soundboard.online import ytdl
+    two = "https://youtu.be/a\nhttps://soundcloud.com/x/y"
+    assert ytdl.as_links(two) == ["https://youtu.be/a", "https://soundcloud.com/x/y"]
+    assert ytdl.as_links("https://youtu.be/a, www.tiktok.com/@b/video/1  https://youtu.be/a") \
+        == ["https://youtu.be/a", "https://www.tiktok.com/@b/video/1"]
+    assert ytdl.as_links("https://youtu.be/a") == []              # one link: as_link's
+    assert ytdl.as_links("https://youtu.be/a funny sound") == []  # words: a search
+    many = " ".join(f"https://youtu.be/{i}" for i in range(40))
+    assert len(ytdl.as_links(many)) == ytdl.MAX_LINKS
+
+
+def test_a_pasted_playlist_lists_its_videos_instead_of_failing(monkeypatch):
+    """A playlist link is no error: its first MAX_LINKS videos come back as hits, read
+    from YouTube's list (no look-up per video), private or repeated ones left out."""
+    asked = []
+    entries = [{"ie_key": "Youtube", "id": f"vid{i:08d}", "title": f"Song {i}",
+                "channel": "Band", "duration": 60 + i} for i in range(ytdl.MAX_LINKS)]
+    entries[3] = None                                  # a private video
+    entries[4] = dict(entries[5])                      # the same one twice
+    entries[6] = dict(entries[6], title="[Deleted video]", duration=None)
+
+    def extract(target, opts, keep=False):
+        asked.append(opts)
+        return {"_type": "playlist", "title": "Road trip [Official Audio]",
+                "playlist_count": 120, "entries": entries}
+    monkeypatch.setattr(ytdl, "_extract", extract)
+    monkeypatch.setattr(ytdl.net, "mode", lambda: ytdl.net.DIRECT)
+    pl = ytdl.lookup_all("https://www.youtube.com/playlist?list=PLabc", direct=True)
+    assert isinstance(pl, ytdl.Playlist)
+    assert pl.title == "Road trip" and pl.total == 120
+    assert len(pl) == ytdl.MAX_LINKS - 3
+    assert pl[0].url == "https://www.youtube.com/watch?v=vid00000000" and pl[0].seconds == 60
+    assert asked[0]["extract_flat"] == "in_playlist"
+    assert asked[0]["playlistend"] == ytdl.MAX_LINKS and asked[0]["ignoreerrors"]
+
+
+def test_a_soundcloud_set_is_looked_up_track_by_track(monkeypatch):
+    """SoundCloud's quick list has no track names: each track is looked up instead."""
+    asked = []
+
+    def extract(target, opts, keep=False):
+        asked.append(opts)
+        return {"_type": "playlist", "title": "Set", "entries": [
+            {"extractor_key": "Soundcloud", "id": "1", "title": "City ports",
+             "webpage_url": "https://soundcloud.com/a/city-ports", "duration": 142.2}]}
+    monkeypatch.setattr(ytdl, "_extract", extract)
+    pl = ytdl.lookup_all("https://soundcloud.com/a/sets/set", direct=True)
+    assert "extract_flat" not in asked[0]
+    assert [(r.title, r.url) for r in pl] == [("City ports",
+                                               "https://soundcloud.com/a/city-ports")]
+    assert pl.total == 0   # not said: the heading counts the cards
+
+
+def test_a_video_link_still_looks_up_one_video(monkeypatch):
+    monkeypatch.setattr(ytdl, "_extract", lambda target, opts, keep=False: {
+        "id": "abc", "title": "One song (Official Video)", "duration": 9})
+    r = ytdl.lookup_all("https://www.youtube.com/watch?v=abc&list=PLx", direct=True)
+    assert not isinstance(r, ytdl.Playlist) and r.title == "One song" and r.seconds == 9
+
+
+def test_an_empty_playlist_or_a_failed_one_says_why(monkeypatch):
+    monkeypatch.setattr(ytdl, "_extract", lambda target, opts, keep=False: {
+        "_type": "playlist", "title": "Gone", "entries": [None, None]})
+    with pytest.raises(ytdl.DownloadError, match="empty"):
+        ytdl.lookup_all("https://www.youtube.com/playlist?list=PLx", direct=True)
+
+    def extract(target, opts, keep=False):
+        if opts.get("ignoreerrors"):
+            return None   # yt-dlp hid the error
+        raise ytdl.FetchError("That video isn't available any more.")
+    monkeypatch.setattr(ytdl, "_extract", extract)
+    with pytest.raises(ytdl.FetchError, match="available"):
+        ytdl.lookup_all("https://www.youtube.com/playlist?list=PLx", direct=True)

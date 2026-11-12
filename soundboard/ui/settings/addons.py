@@ -15,9 +15,16 @@ from soundboard.i18n import _
 from soundboard.ui.kit import busy, icons
 from soundboard.ui.settings import Page, _button_row
 from soundboard.ui.kit.wheelguard import no_wheel
+from soundboard.ui.kit.wrapbutton import WrapButton
 
 
 log = logging.getLogger(__name__)
+
+
+class _PocketRelay(QObject):
+    """An Onion Pocket download (`done`) or update check (`found`), back on the UI thread."""
+    found = Signal(object)
+    done = Signal(object)
 
 
 class _AddonGrid(QWidget):
@@ -375,13 +382,10 @@ class AddonsPage(Page):
         from soundboard.online import netlog
         from soundboard.addons import pocketaddon
 
-        class Relay(QObject):
-            done = Signal(object)
-
         release = busy.hold(btn, text)
         netlog.cause(pocketaddon.FEATURE, "You clicked to get Onion Pocket "
                                           "(Settings > Add-ons)")
-        relay = Relay(self.mw)   # the main window's: it's loaded even if Settings closes
+        relay = _PocketRelay(self.mw)   # the main window's: it's loaded even if Settings closes
 
         def finish(new):
             relay.deleteLater()
@@ -416,7 +420,7 @@ class AddonsPage(Page):
         w, v = self._page()
         twitch = twitch_card(self)
         if twitch is not None:
-            v.addWidget(twitch)
+            v.addWidget(self.dlg.privacy._offline_card(twitch))   # Offline: can't reach Twitch
         v.addWidget(self._remote_card())
         for card in self._remote_addon_cards():
             v.addWidget(card)
@@ -461,13 +465,15 @@ class AddonsPage(Page):
             show.setText(_("Hide") if b else _("Show"))
 
         show.toggled.connect(show_key)
-        row.addWidget(show, 1, 2)
+        buttons = _button_row()   # (beside the key, they made the page too wide)
+        buttons.addWidget(show)
         new = QPushButton(_("New key"))
         new.setToolTip(_("Make a new key: anything using the old one stops working"))
-        row.addWidget(new, 1, 3)
+        buttons.addWidget(new)
+        row.addLayout(buttons, 2, 1)
         cv.addLayout(row)
         crow = QHBoxLayout()
-        copy = QPushButton(_("Copy an example link"))
+        copy = WrapButton(_("Copy an example link"))
         copy.setToolTip(_("A link that plays a random sound, paste it into a Stream Deck "
                           "website / API-request button, or open it to try it"))
         crow.addWidget(copy)
@@ -611,19 +617,16 @@ class AddonsPage(Page):
     def _remove_pocket(self, btn):
         """Uninstall Onion Pocket, after asking: its server stops, and its card on
         Settings → Remote turns back into *Get Onion Pocket*."""
-        from PySide6.QtWidgets import QMessageBox
-
         from soundboard.addons import modules, pocketaddon
+        from soundboard.ui.kit import modalframe
         info = self._pocket_info()
         if info is None:
             return
-        if QMessageBox.question(
+        if not modalframe.confirm(
                 self.dlg, _("Remove Onion Pocket?"),
                 _("Remove the Onion Pocket add-on from Onion Board? Phones won't be able to play "
                   "your pads any more. Paired phones are kept for when you get it again.\n\nYou "
-                  "can get it again from Settings → Remote any time."),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                  "can get it again from Settings → Remote any time."), _("Remove")):
             return
         try:
             self.mw.remctl.remove_remote_addon(info)
@@ -665,17 +668,13 @@ class AddonsPage(Page):
         if lay is None:
             return
 
-        class Relay(QObject):
-            found = Signal(object)
-            done = Signal(object)
-
         btn = QPushButton()
         btn.setObjectName("primary")
         btn.hide()
         row = _button_row()
         row.addWidget(btn)
         lay.addLayout(row)
-        found = Relay(card)
+        found = _PocketRelay(card)
         state = {}
 
         def show(offer):
@@ -725,7 +724,7 @@ class AddonsPage(Page):
             state["release"] = busy.hold(btn, _("Updating Onion Pocket…"))
             netlog.cause(pocketaddon.FEATURE, "You clicked to update Onion Pocket "
                                               "(Settings > Remote)")
-            relay = Relay(mw)   # the main window's: it's swapped in even if Settings closes
+            relay = _PocketRelay(mw)   # the main window's: it's swapped in even if Settings closes
             relay.done.connect(lambda new: finish(new, relay))
             threading.Thread(target=lambda: relay.done.emit(pocketaddon.get(offer=offer)),
                              daemon=True, name="onion-pocket-update").start()
@@ -755,9 +754,6 @@ class AddonsPage(Page):
         from soundboard.online import netlog
         from soundboard.addons import pocketaddon
 
-        class Relay(QObject):
-            done = Signal(object)
-
         card, cv = self._card(_("Onion Pocket: your pads on your phone"),
                               _("Scan a code with your phone's camera and tap a pad on the phone "
                                 "to play it here. iPhone or Android, in the browser: nothing to "
@@ -766,7 +762,7 @@ class AddonsPage(Page):
         row = _button_row()
         row.addWidget(get)
         cv.addLayout(row)
-        relay = Relay(card)
+        relay = _PocketRelay(card)
 
         def finish(info):
             if not qt_valid(card):

@@ -62,6 +62,13 @@ folder) when no other JavaScript engine is installed. https://github.com/quickjs
 Its licence is reproduced at the end of this file.
 
 {RULE}
+RNNoise  --  BSD-3-Clause
+{RULE}
+Clean mic takes background noise out of your mic with RNNoise's rnnoise.dll (the
+app's rnnoise folder), built from Xiph's source and model. https://github.com/xiph/rnnoise
+Its licence is reproduced at the end of this file.
+
+{RULE}
 Country outlines
 {RULE}
 The Radio tab's map draws Natural Earth's country outlines (public domain), shipped
@@ -72,6 +79,20 @@ PyInstaller bootloader  --  GPL-2.0-or-later with the PyInstaller exception
 {RULE}
 The exception allows distributing the bundled program under any licence.
 https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt
+
+{RULE}
+MinGW-w64 runtime  --  GCC Runtime Library Exception, ZPL-2.1, MIT and BSD
+{RULE}
+The mic effect (the app's directmic\\obmic.dll), the audio maths (dsp\\obdsp.dll),
+the mic helper (obmichelper.exe) and
+the bootloader of OnionBoard.exe and obmichelper.exe are built with MinGW-w64's GCC
+(the WinLibs build, https://winlibs.com) and statically link its runtime:
+- libstdc++ and libgcc: GPL-3.0 with the GCC Runtime Library Exception 3.1, which
+  allows distributing the compiled program under any licence. https://gcc.gnu.org
+- winpthreads: MIT, with parts under BSD-3-Clause (Lockless Inc.)
+- the MinGW-w64 C runtime: ZPL-2.1, with parts under BSD, MIT and other notices.
+  https://www.mingw-w64.org
+Their licences are reproduced at the end of this file.
 """
 
 
@@ -115,13 +136,15 @@ def section(dist: md.Distribution) -> str:
 def main() -> None:
     dest = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "dist" / "THIRD-PARTY-NOTICES.txt"
     parts = ["Onion Board includes the following third-party software.\n",
-             "Onion Board itself is MIT licensed with the Commons Clause (free to use\n"
-             "and share, not to sell); see LICENSE.txt.\n", EXTRA]
+             "Onion Board itself is open source under the GNU GPL version 3 or later;\n"
+             "see LICENSE.txt.\n", EXTRA]
     backgrounds = ROOT / "assets" / "backgrounds"
     parts += ["CC0 voice backgrounds\n", (backgrounds / "README.md").read_text("utf-8"),
               (backgrounds / "credits.json").read_text("utf-8")]
     parts += [section(d) for d in closure(ROOTS)]
-    for name in ("QuickJS-ng-MIT.txt", "LGPL-3.0.txt", "GPL-3.0.txt"):
+    for name in ("QuickJS-ng-MIT.txt", "RNNoise-BSD-3.txt", "DeepFilterNet-MIT.txt",
+                 "GCC-runtime-exception-3.1.txt", "winpthreads.txt", "MinGW-w64-runtime.txt",
+                 "LGPL-3.0.txt", "GPL-3.0.txt"):
         parts += [f"{RULE}\n{name}\n{RULE}\n", (ROOT / "licenses" / name).read_text("utf-8")]
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text("\n".join(parts), encoding="utf-8")

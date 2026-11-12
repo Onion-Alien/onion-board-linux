@@ -64,7 +64,10 @@ def _keep_width(btn):
     # while it shows (_restore lets go again)
     if btn.property("min_w_before") is None:
         btn.setProperty("min_w_before", btn.minimumWidth())
-    btn.setMinimumWidth(max(btn.minimumWidth(), btn.sizeHint().width()))
+    # (never wider than it is: a WrapButton on two lines would push its page wider)
+    hint = btn.sizeHint().width()
+    btn.setMinimumWidth(max(btn.minimumWidth(), min(hint, btn.width()) if btn.isVisible()
+                            else hint))
 
 
 def _set_label(btn, text: str, serial: int):
@@ -82,10 +85,12 @@ def _set_label(btn, text: str, serial: int):
         try:
             if btn.property(_SERIAL) != serial or not btn.isVisible():
                 return
-            need = btn.sizeHint().width()
+            # (the words too: a style sheet's max-width holds the size hint down, so on a
+            # 24 px icon button the hint "fitted" and "✓ Found 19 devices" showed as "d 19")
+            need = max(btn.sizeHint().width(), btn.fontMetrics().horizontalAdvance(text))
             parent = btn.parentWidget()
             pinned = btn.minimumWidth()
-            if btn.width() < need and pinned < need:
+            if btn.width() < need and pinned < need <= btn.maximumWidth():
                 # _keep_width pinned the old label's width, and a set minimum overrides
                 # the hint the layout would grow it to: ask for the new label's room
                 btn.setMinimumWidth(need)
@@ -292,14 +297,18 @@ def open_url(url, btn=None, window: QWidget | None = None, opened: str = "",
     copied by hand."""
     q = url if isinstance(url, QUrl) else QUrl(url)
     try:
-        ok = QDesktopServices.openUrl(q)
+        if q.isValid():
+            ok = QDesktopServices.openUrl(q)
+        else:   # (QUrl refuses some apps' own links: "-" in discord://-/… isn't a host name)
+            from soundboard.ui.kit import weblinks
+            ok = weblinks.open_clean(str(url))
     except OSError:
         ok = False
     if ok:
         if btn is not None:
             flash(btn, opened or _("✓ Opened"))
         return True
-    where = q.toLocalFile() if q.isLocalFile() else q.toString()
+    where = q.toLocalFile() if q.isLocalFile() else q.toString() or str(url)
     toast(window or (btn.window() if btn is not None else None),
           _("{message}: <b>{link}</b>", message=failed or _("Couldn’t open it"),
             link=html.escape(where)), "warn", 8000)

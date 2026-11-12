@@ -5,19 +5,27 @@ Some picks open a few follow-up ticks under them (More sounds > Memes, ...); Few
 opens a "What bugs did you hit?" line. The picks go out with the anonymous usage count
 (usage.improve: names from fixed lists, and the typed words with anything personal
 taken out), so they're counted only when that's on. They go with a one-off random
-session, never this PC's ID, and the box says so. The form only opens in the browser,
-like before (feedback.py)."""
+session, never this PC's ID, and the box says so, beside Send. The form only opens in
+the browser, like before (feedback.py).
+
+It's a small modal on the shared frame (kit/modalframe.py). Bun sits in its header by the
+heading taking notes (ui/bun/notebun.py): each tick and each letter typed, he writes a bit
+more in his notebook; on Send he shuts it, bows and a heart floats up."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QLabel, QLineEdit,
+                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 import shiboken6
 
 from soundboard import __version__
 from soundboard.core import feedback, usage
 from soundboard.i18n import _
-from soundboard.ui.kit import busy, fit, icons
+from soundboard.ui.bun.notebun import LETTER, LINE, NoteBunny
+from soundboard.ui.kit import busy, icons
+from soundboard.ui.kit.modalframe import MASCOT, ModalDialog
+
+
 
 
 def picks() -> list[tuple[str, str]]:
@@ -58,39 +66,50 @@ def follow_ups() -> dict[str, list[tuple[str, str]]]:
     }
 
 
-def _title(text: str) -> QLabel:
-    lab = QLabel(text)
-    f = lab.font()
-    f.setPointSizeF(f.pointSizeF() * 1.3)
-    f.setBold(True)
-    lab.setFont(f)
-    return lab
-
-
-class FeedbackDialog(QDialog):
+class FeedbackDialog(ModalDialog):
+    KEEP_OPEN = True   # a click outside doesn't close it: it would lose work
     def __init__(self, cfg, parent=None):
-        super().__init__(parent)
-        fit.watch(self)   # grows to fit its text (ui/kit/fit.py)
+        # modal like every card (ModalDialog): a click on the page behind it went through
+        # and did things there (opened the browser, switched tabs) with the box still open.
+        # It doesn't stop the sounds: what plays keeps playing, hotkeys still work
+        super().__init__(parent, _("What would you improve?"), width=480)
         self.cfg = cfg
         self.sent = False
         self.setWindowTitle(_("Send feedback"))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(18, 16, 18, 14)
+        f = self.frame
+        self.heading = f.heading
+        self.hint = f.subtitle
+        self.hint.setText(_("Tick all that fit."))
+        self.hint.setVisible(True)
+        # Bun in the mascot's place (the header's first item), as tall as a card's
+        # mascot, taking notes; the body's words start past him, on the title's line
+        self.bun = NoteBunny(height=MASCOT)
+        f.set_picture(self.bun)
         self.pages = QStackedWidget()
         self.pages.addWidget(self._ask_page())
         self.pages.addWidget(self._thanks_page())
-        v.addWidget(self.pages)
+        f.add_widget(self.pages)
+        f.close_btn.setAutoDefault(False)   # (Enter is Send, never the ✕)
+        self.focus_first(self.send_btn)
+
+    def _thanks_footer(self):
+        """The thanks page's buttons in place of the picks' (taken out of the row, not
+        hidden in it: a hidden button left the row's room to the others, not its stretch)."""
+        for w in (self.send_btn, self.cancel_btn, self.shield, self.anon_note):
+            self.frame.footer.removeWidget(w)
+            w.hide()
+        self.form_btn = self.frame.add_button(_("Open the feedback form"), primary=True)
+        self.form_btn.clicked.connect(self.open_form)
+        self.done_btn = self.frame.add_button(_("Done"))
+        self.done_btn.clicked.connect(self.accept)
+        self.focus_first(self.form_btn)
 
     # ------------------------------------------------------------------ page 1
     def _ask_page(self) -> QWidget:
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
-        v.addWidget(_title(_("What would you improve?")))
-        hint = QLabel(_("Tick all that fit."))
-        hint.setObjectName("hint")
-        v.addWidget(hint)
         self.boxes: dict[str, QCheckBox] = {}
         self.more: dict[str, QWidget] = {}        # what opens under a ticked pick
         self.sub_boxes: dict[str, QCheckBox] = {}   # "sounds/memes"
@@ -100,6 +119,7 @@ class FeedbackDialog(QDialog):
         for key, text in picks():
             box = self.boxes[key] = QCheckBox(text)
             box.toggled.connect(self._changed)
+            box.clicked.connect(self._noted)
             v.addWidget(box)
             subs = more.get(key, [])
             line = {"other": self.other, "bugs": self.bugs_text}.get(key)
@@ -111,36 +131,25 @@ class FeedbackDialog(QDialog):
             pv.setSpacing(2)
             for sub, sub_text in subs:
                 sb = self.sub_boxes[f"{key}/{sub}"] = QCheckBox(sub_text)
+                sb.clicked.connect(self._noted)
                 pv.addWidget(sb)
             if line is not None:
                 pv.addWidget(line)
             panel.setVisible(False)
             v.addWidget(panel)
-        row = QHBoxLayout()
-        cancel = QPushButton(_("Cancel"))
-        cancel.clicked.connect(self.reject)
-        self.send_btn = QPushButton(_("Send"))
-        self.send_btn.setObjectName("primary")
-        self.send_btn.setDefault(True)
+        # the footer: Send and Cancel bottom-right, the main one first; what Send does
+        # with the picks (usage.improve) said beside it, where people decide
+        self.send_btn = self.frame.add_button(_("Send"), primary=True)
         self.send_btn.clicked.connect(self.send)
-        # bottom-right, the main one first
-        row.addStretch(1)
-        row.addWidget(self.send_btn)
-        row.addWidget(cancel)
-        v.addSpacing(6)
-        v.addLayout(row)
-        # what Send does with the picks (usage.improve): said where people decide
-        note = QHBoxLayout()
-        note.setSpacing(6)
-        shield = QLabel()
-        icons.set_label_icon(shield, "shield", size=14)
+        self.cancel_btn = self.frame.add_button(_("Cancel"))
+        self.cancel_btn.clicked.connect(self.reject)
+        self.shield = QLabel()
+        icons.set_label_icon(self.shield, "shield", size=14)
         self.anon_note = QLabel(_("Anonymous: not linked to you or this PC."))
-        self.anon_note.setObjectName("hint")
-        self.anon_note.setWordWrap(True)
-        note.addWidget(shield, 0, Qt.AlignmentFlag.AlignTop)
-        note.addWidget(self.anon_note, 1)
-        v.addSpacing(2)
-        v.addLayout(note)
+        self.anon_note.setObjectName("muted")
+        foot = self.frame.footer
+        foot.insertWidget(0, self.shield, 0, Qt.AlignmentFlag.AlignVCenter)
+        foot.insertWidget(1, self.anon_note, 0, Qt.AlignmentFlag.AlignVCenter)
         self._changed()
         return w
 
@@ -148,7 +157,11 @@ class FeedbackDialog(QDialog):
         line = QLineEdit()
         line.setPlaceholderText(placeholder)
         line.setMaxLength(limit)
+        line.textEdited.connect(lambda _t: self.bun.write(LETTER))
         return line
+
+    def _noted(self, *_args):
+        self.bun.write(LINE)
 
     def chosen(self) -> list[str]:
         """The ticked picks, and the ticked follow-ups of those ("sounds/memes")."""
@@ -184,6 +197,10 @@ class FeedbackDialog(QDialog):
         assert stack_layout is not None   # QStackedWidget owns its layout
         stack_layout.invalidate()
         self.pages.updateGeometry()
+        card = self.frame.layout()
+        assert card is not None   # the frame's own
+        card.invalidate()
+        card.activate()
         self.updateGeometry()
         lay = self.layout()
         assert lay is not None   # made in __init__
@@ -196,12 +213,16 @@ class FeedbackDialog(QDialog):
         self.sent = usage.improve(self.cfg, self.chosen(), self.other.text(),
                                   self.bugs_text.text())
         self.not_sent.setVisible(not self.sent)
+        self.bun.finish()
         # the stack is as tall as its tallest page: let the short thanks page shrink it
         form = self.pages.widget(0)
         assert form is not None   # the form, then the thanks
         form.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.heading.setText(_("Thanks, that helps!"))
+        self.hint.hide()
         self.pages.setCurrentIndex(1)
-        self.resize(self.width(), self.minimumSizeHint().height())
+        self._thanks_footer()
+        self._fit_height()
         self.form_btn.setFocus()
 
     # ------------------------------------------------------------------ page 2
@@ -209,7 +230,6 @@ class FeedbackDialog(QDialog):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
-        v.addWidget(_title(_("Thanks, that helps!")))
         more = QLabel(_("Want to tell me more, or get a reply? The feedback form takes a "
                         "minute and needs no account."))
         more.setWordWrap(True)
@@ -219,17 +239,6 @@ class FeedbackDialog(QDialog):
         self.not_sent.setObjectName("hint")
         self.not_sent.setWordWrap(True)
         v.addWidget(self.not_sent)
-        row = QHBoxLayout()
-        done = QPushButton(_("Done"))
-        done.clicked.connect(self.accept)
-        self.form_btn = QPushButton(_("Open the feedback form"))
-        self.form_btn.setObjectName("primary")
-        self.form_btn.clicked.connect(self.open_form)
-        row.addStretch(1)
-        row.addWidget(self.form_btn)
-        row.addWidget(done)
-        v.addSpacing(6)
-        v.addLayout(row)
         return w
 
     def form_url(self) -> str:
@@ -242,7 +251,7 @@ class FeedbackDialog(QDialog):
 
 
 def ask(cfg, parent=None) -> FeedbackDialog:
-    """Show the box (not modal: the board keeps playing). Returns it, for tests."""
+    """Show the box (modal, not waited on: what plays keeps playing). Returns it, for tests."""
     dlg = FeedbackDialog(cfg, parent)
     dlg.show()
     dlg.raise_()

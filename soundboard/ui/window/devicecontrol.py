@@ -16,13 +16,14 @@ from PySide6.QtCore import QTimer
 
 from soundboard.audio import appaudio
 from soundboard.ui.kit import theme
-from soundboard.mic import directmic
+from soundboard.mic import cableformat, directmic
 from soundboard.audio import engine as eng
 from soundboard.audio.engine import is_virtual as is_virtual_cable
 from soundboard.audio.engineparts import LITE_BLOCK_S
 from soundboard.i18n import _, ngettext
 from soundboard.core.pollthread import PollThread
 from soundboard.ui.kit import busy
+from soundboard.ui.settings import lite
 from soundboard.ui.window.controller import Controller
 
 if TYPE_CHECKING:
@@ -41,9 +42,24 @@ GONE_CHECKS, GONE_WAIT_S = 4, 6
 
 
 def _listed(name: str, names) -> bool:
-    """`name` (as the app saved it) is one of `names` (Windows' own), spacing aside."""
-    squash = " ".join(name.split()).lower()
+    """`name` (as the app saved it) is one of `names` (Windows' own), spacing aside.
+    A second copy's " #2" (devicelist.copy_of) isn't part of Windows' name."""
+    squash = " ".join(eng.copy_of(name)[0].split()).lower()
     return any(" ".join(n.split()).lower() == squash for n in names)
+
+
+def _is_cable(name: str | None) -> bool:
+    """A virtual cable, which nobody can listen on: what's played into it only comes
+    out of its mic end. Not Voicemeeter: people hear themselves through its mixer."""
+    return is_virtual_cable(name) and "voicemeeter" not in (name or "").lower()
+
+
+def _listen_outputs(names) -> list[str]:
+    """What the Output box offers: every output but the virtual cables."""
+    return [n for n in names if not _is_cable(n)]
+
+
+LITE_SWAP_MS = 300   # the window's repaint for lite mode is over by then, or the timer waits for it
 
 
 class DeviceControl(Controller):
@@ -51,14 +67,19 @@ class DeviceControl(Controller):
 
     def __init__(self, mw: MainWindow):
         super().__init__(mw)
+        self.start_s = 0.0   # how long the start's _init_devices took (usage.ready)
         # (PySide takes properties and signals as keywords; the stubs don't know)
         self._dev_retry = QTimer(mw, singleShot=True, interval=100, timeout=self._dev_pump)   # pyright: ignore[reportCallIssue]
+        self._lite_swap = QTimer(mw, singleShot=True, interval=LITE_SWAP_MS)   # pyright: ignore[reportCallIssue]
+        self._lite_swap.timeout.connect(self._lite_swap_due)
         self._recover_n, self._recover_at = 0, 0.0   # see _recover_devices
         self._default_at = 0.0   # when Windows' default was last looked at (_default_tick)
         self._default_asking = False   # ...and a thread is asking it now
         self._default_poll = PollThread("default-output")
         self._dev_waiting: list = []   # device changes waiting their turn (_when_devices_free)
         self._gone_n = 0   # checks in a row that found the failing device unplugged
+        self._cable_fixing = False   # Windows is being moved off the cable (_fix_cable_default)
+        self._cable_gave_up = False   # ...and it didn't work: not tried again this run
 
     def refresh_devices(self) -> str:
         """Re-scan the sound devices and reopen the streams. Returns a short result
@@ -218,20 +239,25 @@ class DeviceControl(Controller):
             self._say_back_on_mic()
         self._device_job(lambda: e.reopen_all, reopened)   # (on the device thread)
 
+    def lite_block_soon(self):
+        """Lite mode was just switched: its audio block a moment later (LITE_SWAP_MS), once
+        the window has repainted for it. A new stream has nothing queued yet, so that
+        work beside the swap made the callbacks late enough to hear a hole."""
+        self._lite_swap.start()
+
+    def _lite_swap_due(self):
+        self.set_lite_block(lite.on())
+
     def set_lite_block(self, on: bool):
-        """Lite mode's bigger audio block (engineparts.LITE_BLOCK_S) on or off: every
-        stream reopens with it, as after an audio buffering change."""
+        """Lite mode's bigger audio block (engineparts.LITE_BLOCK_S) on or off: the
+        streams change to it with the sounds going on (Engine.change_block)."""
         e = self.mw.engine
         seconds = LITE_BLOCK_S if on else 0.0
         if seconds == e.block_s:
             return
 
-        def plan():
-            def work():
-                e.set_block(seconds)
-                e.reopen_all()
-            return work
-        self._device_job(plan, lambda _: self.mw.statusctl._update_status())
+        self._device_job(lambda: lambda: e.change_block(seconds),
+                         lambda _: self.mw.statusctl._update_status())
 
     def _say_back_on_mic(self):
         """After a restart or an audio buffering change: tell them the board is on the
@@ -241,17 +267,20 @@ class DeviceControl(Controller):
             mw.toast(_("Your sounds are back on your mic."), "ok")
 
     def _init_devices(self):
+        t0 = time.monotonic()
         self._pick_devices()
         self._devices_opened(self._open_devices(self._device_plan()))
+        self.start_s = time.monotonic() - t0   # (the start's devices_s, usage.ready)
 
     def _reopen_devices(self):
         """_init_devices for a click (the setup guide closing): the boxes now, the
-        streams on the device thread (_device_job), so the window never waits on them."""
+        streams on the device thread (_device_job), so the window never waits on them.
+        Only what changed: closing a guide with no device changed cut the sound."""
         self._pick_devices()
 
         def plan():   # the config as it is when its turn comes
             devices = self._device_plan()
-            return lambda: self._open_devices(devices)
+            return lambda: self._open_devices(devices, changed_only=True)
         self._device_job(plan, lambda ends: self._devices_opened(ends or []))
 
     def _pick_devices(self):
@@ -264,6 +293,15 @@ class DeviceControl(Controller):
         c = mw.cfg
         if c.mic_device and is_virtual_cable(c.mic_device):
             c.mic_device = None   # was set to the cable: fall back to the real mic
+        if c.route == "device" and c.main_device and not is_virtual_cable(c.main_device):
+            # picked when the route's box still offered real outputs: nobody in a call
+            # hears those. Into the mic, and the device keeps getting its copy
+            if c.main_device != c.mon_device and c.main_device not in c.also_send:
+                c.also_send = [*c.also_send, c.main_device]
+            log.info("send to others through: %s moved to Also play on", c.main_device)
+            c.route = "mic"
+        if _is_cable(c.mon_device):
+            c.mon_device = None   # the same for the headphones: worked out again below
         # only the cable route picks the cable for you: another device stays the one
         # picked by hand, even while it's unplugged (it's retried until it's back)
         if c.route == "cable" and (not c.main_device
@@ -280,7 +318,7 @@ class DeviceControl(Controller):
             c.mic_device = dflt if dflt and not is_virtual_cable(dflt) else \
                 next(iter(ins), None)
         mw.routectl._fill_combo(mw.cb_main, outs, c.main_device)
-        mw.routectl._fill_combo(mw.cb_mon, outs, c.mon_device)
+        mw.routectl._fill_combo(mw.cb_mon, _listen_outputs(outs), c.mon_device)
         mw.routectl._fill_combo(mw.cb_mic, ins, c.mic_device)
         mw.routectl._show_route()
 
@@ -294,24 +332,30 @@ class DeviceControl(Controller):
         mw = self.mw
         c = mw.cfg
         main = mw.routectl._main_name()
-        return {"mic": c.mic_device, "main": main, "tap": mw.routectl._tap_name(),
-                "mon": c.mon_device, "obs": mw.routectl._obs_name(c.obs_device),
+        return {"mic": c.mic_device, "main": main, "mon": c.mon_device,
+                "obs": mw.routectl._obs_name(c.obs_device),
                 "copies": mw.routectl._copy_names(), "vm": eng.virtual_mic_for(main)}
 
-    def _open_devices(self, plan: dict) -> list:
+    def _open_devices(self, plan: dict, changed_only: bool = False) -> list:
         """_init_devices' slow part (any thread; the app's recoveries run it on the
         device thread): open the streams and ask Windows for the cable's format.
-        Returns the ends of the cable in use (cableformat.CableEnd)."""
+        Returns the ends of the cable in use (cableformat.CableEnd). `changed_only`:
+        streams already open on the right device stay open."""
         mw = self.mw
         e = mw.engine
         with eng.DEVICES:   # all of them, or none if the app quit meanwhile
             if getattr(mw, "_shut_down", False):   # (not set yet while starting)
                 return []
-            e.set_mic_device(plan["mic"])
-            e.set_main_device(plan["main"])
-            e.set_tap_device(plan["tap"])
-            e.set_mon_device(plan["mon"])
-            e.set_obs_device(plan["obs"])
+            def stale(key: str, stream) -> bool:
+                return not changed_only or stream is None or e.names[key] != plan[key]
+            if stale("mic", e.mic_stream):
+                e.set_mic_device(plan["mic"])
+            if stale("main", e.main_stream):
+                e.set_main_device(plan["main"])
+            if stale("mon", e.mon_stream):
+                e.set_mon_device(plan["mon"])
+            if stale("obs", e.obs_stream):
+                e.set_obs_device(plan["obs"])
             e.set_copy_devices(plan["copies"])
         return mw.micctl._cable_ends(plan["main"], plan["vm"])
 
@@ -382,12 +426,13 @@ class DeviceControl(Controller):
 
     def _default_tick(self):
         """The timer's look at Windows' default output (a COM call): only while the
-        headphones follow it, as nothing else uses the answer (picking a device by hand
-        looks again), and every few seconds rather than constantly while the window is
-        in the tray or minimised. Asked on a thread (it took ~5 ms of the UI thread every
-        1.5 s); the answer comes back through default_found."""
+        headphones follow it or the sounds go into VB-Cable (_fix_cable_default), as
+        nothing else uses the answer (picking a device by hand looks again), and every
+        few seconds rather than constantly while the window is in the tray or minimised.
+        Asked on a thread (it took ~5 ms of the UI thread every 1.5 s); the answer comes
+        back through default_found."""
         mw = self.mw
-        if not mw.cfg.mon_follows_default or self._default_asking:
+        if not (mw.cfg.mon_follows_default or self._watch_cable()) or self._default_asking:
             return
         now = time.monotonic()
         if not mw._ui_live and now - self._default_at < DEFAULT_POLL_IDLE_S:
@@ -408,8 +453,59 @@ class DeviceControl(Controller):
     def _on_default_found(self, name):
         mw = self.mw
         self._default_asking = False
+        if self._fix_cable_default(name):
+            return
         if mw.cfg.mon_follows_default:   # not picked by hand meanwhile
             self._follow_default_output(name)
+
+    def _watch_cable(self) -> bool:
+        """The sounds go into VB-Cable and nobody said Windows may play into it too."""
+        c = self.mw.cfg
+        return (not c.cable_default_ok and not self._cable_gave_up
+                and cableformat.is_cable_input(c.main_device))
+
+    def _fix_cable_default(self, now: str | None) -> bool:
+        """Windows made VB-Cable's "CABLE Input" its default output (it does that by
+        itself: installing the cable, a headset unplugged). Then everything the PC plays
+        goes into the cable mic, so the whole call hears it, and closing the app doesn't
+        stop it. Windows goes back on the output it had before (else the headphones),
+        unless "Keep the cable" was picked. True when it's being handled."""
+        mw = self.mw
+        c = mw.cfg
+        if self._cable_fixing or not self._watch_cable() or not cableformat.is_cable_input(now):
+            return False
+        back = next((n for n in (mw._default_out, c.mon_device)
+                     if n and not is_virtual_cable(n)), None)
+        if back is None:
+            return False
+        assert now is not None
+        self._cable_fixing = True
+        log.info("Windows' default output is the cable %r: back to %r", now, back)
+
+        def work():   # COM, on the default-output thread
+            ok = cableformat.set_default_output(back)
+            busy.emit(mw.device_step, lambda: self._cable_default_fixed(now, back, ok))
+        self._default_poll.run(work)
+        return True
+
+    def _cable_default_fixed(self, cable: str, back: str, ok: bool):
+        mw = self.mw
+        self._cable_fixing = False
+        if not ok:
+            self._cable_gave_up = True
+            mw.toast(_("Windows plays your PC's sound into the virtual cable, so everyone in "
+                       "your call hears it. Set your output back to your headphones in "
+                       "Windows' sound settings."), "warn", ms=15000)
+            return
+
+        def keep():
+            mw.cfg.cable_default_ok = True
+            mw._save_now()
+            self._default_poll.run(lambda: cableformat.set_default_output(cable))
+        mw.toast(_("Windows had switched your PC's sound to the virtual cable, so everyone "
+                   "in your call heard it. It's back on {name} now.",
+                   name=html.escape(back)), "ok", ms=12000,
+                 action=(_("Keep the cable"), keep))
 
     def _follow_default_output(self, *found: str | None):
         """Windows' default output changed (headphones → speakers): the headphones
@@ -465,7 +561,9 @@ class DeviceControl(Controller):
             return
         log.info("Windows' default output changed: headphones %r -> %r", c.mon_device, name)
         c.mon_device = name
-        mw.routectl._fill_combo(mw.cb_mon, [d["name"] for d in eng.list_devices("output")], name)
+        mw.routectl._fill_combo(mw.cb_mon,
+                                _listen_outputs(d["name"] for d in eng.list_devices("output")),
+                                name)
         mw._save_now()
         e = mw.engine
 

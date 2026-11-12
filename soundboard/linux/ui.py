@@ -32,7 +32,7 @@ OUTPUTS_AFTER_MS = 800   # at start-up, the outputs open this long after the win
 # "allow these shortcuts?" dialog opens on top of them (portal.may_bind)
 BIND_AFTER_MS = 1500
 # the engine's output setters held back at start-up, and the name each one sets
-_OUTPUT_SETTERS = ("set_main_device", "set_tap_device", "set_mon_device", "set_obs_device")
+_OUTPUT_SETTERS = ("set_main_device", "set_copy_devices", "set_mon_device", "set_obs_device")
 _KEYS = {"set_main_device": "main", "set_mon_device": "mon", "set_obs_device": "obs"}
 _held: list | None = None   # (setter, device name) while the app's window is being built
 # why keyboard hotkeys don't work everywhere (linux/keys.Hotkeys.why), in words, for
@@ -60,9 +60,24 @@ def _open_held(win, held):
     e = win.engine
     for n, name in held:
         key = _KEYS.get(n)
-        if (e.names.get(key) if key else getattr(e, "tap_name", None)) is None:
+        if not (e.names.get(key) if key else e.copy_names):
             getattr(e, n)(name)
     win.statusctl._update_status()
+
+
+def _swap(owner, name: str, new):
+    """Put `new` in place of owner.name. A replacement that wraps the original fails by
+    itself if upstream moved it; one that doesn't would just add a method nothing calls,
+    with the Windows one still running: so it stops the app's import, and every test,
+    instead."""
+    if not hasattr(owner, name):
+        raise AttributeError(f"linux/ui.py replaces {owner.__name__}.{name}: gone upstream?")
+    setattr(owner, name, new)
+
+
+def _games_get_the_key(box) -> bool:
+    from soundboard.i18n import _
+    return box.text() == _("Games get the key too")
 
 
 def describe_action(win, action: str) -> str:
@@ -135,7 +150,6 @@ def patch_main_window(cls):
         # links (linux/appaudio.recording_apps); upstream only on Windows
         if getattr(self, "listeners", 0) is None and appaudio.supported()[0]:
             self.listeners = voicesdk.Listeners()
-            self._cable_watch = voicesdk.Listeners()
             if not self._voice_timer.isActive():   # (a Wayland desktop: no game watcher)
                 self._voice_timer.start(mainwindow.VOICE_POLL_MS)
 
@@ -154,27 +168,6 @@ def patch_main_window(cls):
             return None
         cables = [eng.virtual_mic_for(o) for o in eng.virtual_outputs()]
         return tuple(dict.fromkeys(d for d in (directmic.SOURCE_DESC, *cables) if d))
-
-    def _cable_tip(self):
-        """Upstream's tip, for Linux: the sounds are in Onion Board's mic (Default),
-        not in the user's own mic, so that's where to point the app."""
-        from soundboard.audio import engine as eng
-        from soundboard.mic import voicesdk
-        from soundboard.linux import directmic
-        mw = self.mw
-        c = mw.cfg
-        watch = getattr(mw, "_cable_watch", None)
-        if c.cable_tip_done or mw.engine.tap is None or watch is None:
-            return
-        apps = set(voicesdk.VOICE_APPS.values())
-        heard = [h for h in watch.poll(eng.virtual_mic_for(mw.engine.tap_name))
-                 if h in apps]
-        if heard:
-            c.cable_tip_done = True
-            mw._save_now()
-            mw.toast(f"{heard[0][1]} still uses the virtual cable as its mic. It still "
-                       "hears you, but you can set its input back to Default (or "
-                       f"“{directmic.SOURCE_DESC}”): your sounds are in it now.")
 
     def install_cable(self):
         mw = self.mw
@@ -263,7 +256,6 @@ def patch_main_window(cls):
     cls.__init__ = __init__
     DeviceControl._init_devices = _init_devices
     AppSetupControl._heard_device = _heard_device
-    MicControl._cable_tip = _cable_tip
     RouteControl.set_route = set_route
     cls.shutdown = shutdown
     # upstream starts load_triggers' timer while the window is being built and the
@@ -271,13 +263,71 @@ def patch_main_window(cls):
     # PC the timer fired first (AttributeError at every start on the Fedora VM)
     cls._shut_down = False
     # ...and it never asks for attention (triggers brought over from Windows)
-    cls._nudge_triggers = lambda self, index: None
-    MicControl.install_cable = install_cable
-    MicControl.open_windows_mic = open_windows_mic
+    _swap(cls, "_nudge_triggers", lambda self, index: None)
+    # ...and + More tabs doesn't offer it
+    from soundboard.ui.window.tabcontrol import TabControl
+    orig_more_tabs = TabControl._more_tab_keys
+    TabControl._more_tab_keys = lambda self: [k for k in orig_more_tabs(self) if k != "triggers"]
+    _swap(MicControl, "install_cable", install_cable)
+    _swap(MicControl, "open_windows_mic", open_windows_mic)
     from soundboard.ui.voice.voicepanel import SpeechPanel
     patch_speech_panel(SpeechPanel)
     from soundboard.ui.sounds.overlay import OverlayWindow
     patch_overlay(OverlayWindow)
+    from soundboard.ui.window.ffmpegcontrol import FfmpegControl
+    patch_ffmpeg(FfmpegControl)
+
+
+def patch_ffmpeg(cls):
+    """FFmpeg comes from the distribution (linux/ffmpegget.py): nothing to get, whatever
+    the network or the download switch say. The bar says what to install, and its button
+    looks again. No try by itself at each start (a "Getting FFmpeg" flash, then a toast)."""
+    from soundboard.i18n import _
+    from soundboard.linux import ffmpegget as lffmpeg
+    from soundboard.online import ffmpegget
+    from soundboard.ui.kit import busy, worker
+    orig_show_bar = cls.show_bar
+    orig_on_answer = cls.on_answer
+
+    def fix_clicked(self, btn, force: bool = False):
+        if self.checking or busy.is_busy(btn):
+            return
+        self.checking = True
+        self._asked = busy.hold(btn, _("Checking…"))
+        worker.run(lambda: (ffmpegget.check(), None), self.mw.bridge.ffmpeg, "ffmpeg-check",
+                   error=(None, None), owner=self.mw)
+
+    def on_answer(self, h, err):
+        orig_on_answer(self, h, err)
+        release = getattr(self, "_asked", None)
+        if release is None:
+            return
+        self._asked = None
+        release(None)
+        if h is not None and h.state == ffmpegget.OK:
+            self.not_now = False
+            self.mw.toast(html.escape(_("FFmpeg works now (version {version}).",
+                                        version=h.version) if h.version
+                                      else _("FFmpeg works now.")), "ok")
+        else:
+            self.mw.toast(html.escape(lffmpeg.install_words()), "warn", 8000)
+
+    def show_bar(self):
+        orig_show_bar(self)
+        h = self.health
+        if not self.bar.isHidden() and h is not None:
+            self.bar.set_text(_("FFmpeg is missing, so M4A, AAC and video files won't play and "
+                                "videos can't be saved.") if h.state == ffmpegget.MISSING else
+                              _("FFmpeg won't start ({error}), so M4A, AAC and video files "
+                                "won't play and videos can't be saved.",
+                                error=h.why or _("no reason given")),
+                              lffmpeg.install_words())
+            self.fix_btn.setText(_("Check again"))
+
+    cls.may_get = lambda self: False
+    cls.fix_clicked = fix_clicked
+    cls.on_answer = on_answer
+    cls.show_bar = show_bar
 
 
 def patch_overlay(cls):
@@ -351,9 +401,21 @@ def patch_setup_wizard(cls):
         # nothing is downloaded: the switch for setup downloads doesn't apply
         self.btn_cable.setEnabled(True)
         self.btn_cable.setToolTip("")
-        if self.btn_cable.text().startswith("⬇") or self.btn_cable.text() == "Install the cable":
+        from soundboard.i18n import _
+        if self.btn_cable.text().startswith("⬇") or self.btn_cable.text() == _("Install the cable"):
             self.btn_cable.setText(MAKE)
         self.btn_restart.hide()   # never needed on Linux
+        # Offline mode: upstream hides the button (the installer is a download) and says
+        # to use the mic instead; here it makes the cable with no network at all
+        from soundboard.online import net
+        if (net.offline() and self.win.cfg.route == "cable" and self._proc is None
+                and not self.cable_ok()):
+            self.btn_cable.setText(MAKE)
+            self.btn_cable.show()
+            self.btn_recheck.hide()
+            self.cable_status.setText(_("<b style='color:{colour}'>Only you can hear your sounds "
+                                        "so far.</b> Install the driver on your mic, or the "
+                                        "free virtual cable.", colour=_bad_colour()))
 
     def install_cable(self):
         # on the mic route this is "Use the virtual cable instead", as upstream's
@@ -369,12 +431,26 @@ def patch_setup_wizard(cls):
             self.cable_status.setText(f"<span style='color:{_bad()}'>{html.escape(FAILED)}"
                                       "</span>")
 
-    cls.recheck_cable = recheck_cable
-    cls.install_cable = install_cable
+    _swap(cls, "recheck_cable", recheck_cable)
+    _swap(cls, "install_cable", install_cable)
     # Windows' RunOnce entry that reopens the guide after the cable's restart: no
     # restart here, and no registry
-    from soundboard.ui.setup import setupwizard
-    setupwizard.resume_after_restart = lambda on: None
+    from soundboard.ui.setup import cablestep
+    if not hasattr(cablestep, "resume_after_restart"):
+        raise AttributeError("linux/ui.py replaces cablestep.resume_after_restart: gone upstream?")
+    cablestep.resume_after_restart = lambda on: None
+    # the guide's "Your tabs" switches: no Triggers (hidden: patch_main_window)
+    from soundboard.ui.setup import lookstep
+    lookstep.OPTIONAL_TABS = tuple(k for k in lookstep.OPTIONAL_TABS if k != "triggers")
+    # the guide's Discord check looks for Discord by its program's name: no .exe here
+    from soundboard.ui.setup import chatguide
+    chatguide.DISCORD_EXES = (*chatguide.DISCORD_EXES, "discord", "discordptb", "discordcanary",
+                              "discorddevelopment")
+
+
+def _bad_colour() -> str:
+    from soundboard.ui.setup.setupwizard import _bad
+    return _bad()
 
 
 def _hide_option(box):
@@ -400,19 +476,90 @@ def _hide_option(box):
 def patch_settings(cls):
     """Privacy & security: no "Virtual cable download" switch, the app makes its own
     cable and downloads nothing for it. Add-ons & help: no Onion Watch card (there's
-    no Triggers tab on Linux). `cls` is SettingsDialog; its pages get the patches."""
+    no Triggers tab on Linux). Audio: no "Don't ask for admin each time" (the helper is
+    Windows': linux/michelper.py). `cls` is SettingsDialog; its pages get the patches."""
     from soundboard.ui.settings.addons import AddonsPage
     from soundboard.ui.settings.keys import KeysPage
     from soundboard.ui.settings.privacy import PrivacyPage
+    from soundboard.ui.setup.audiorecovery import RecoveryCard
+    orig_tabs = cls._tabs
+
+    def _tabs(self):   # Tabs: no switch for Triggers (hidden: patch_main_window)
+        w = orig_tabs(self)
+        _hide_option(self.tab_boxes["triggers"])
+        return w
+
+    cls._tabs = _tabs
+    orig_card_init = RecoveryCard.__init__
+
+    def card_init(self, *a, **k):
+        orig_card_init(self, *a, **k)
+        self.helper.hide()
+        self.helper_hint.hide()
+
+    RecoveryCard.__init__ = card_init
     orig_switches = PrivacyPage._switches_card
 
     def _switches_card(self, *a, **k):
         card = orig_switches(self, *a, **k)
-        if (box := self.dlg.net_boxes.get("setup_downloads")) is not None:
-            _hide_option(box)
+        for key in ("setup_downloads", "ffmpeg_download"):   # (both from the system or made here)
+            if (box := self.dlg.net_boxes.get(key)) is not None:
+                _hide_option(box)
         return card
 
     PrivacyPage._switches_card = _switches_card
+    orig_ffmpeg_sync = PrivacyPage._ffmpeg_sync
+
+    def _ffmpeg_sync(self):
+        """Updates' FFmpeg row: it comes from the distribution, so what to install, and
+        a button that looks again; upstream's offers a download."""
+        orig_ffmpeg_sync(self)
+        button = getattr(self.dlg, "btn_ffmpeg", None)
+        if button is None:
+            return
+        from soundboard.i18n import _
+        from soundboard.linux import ffmpegget as lffmpeg
+        from soundboard.online import ffmpegget
+        from soundboard.ui.kit import busy, icons
+        h = ffmpegget.last()
+        if h is None:
+            note = ""   # (being checked: the answer comes back here)
+        elif h.state == ffmpegget.OK:
+            note = _("M4A, AAC and video files play, and videos can be saved. Your distribution "
+                     "keeps FFmpeg up to date.")
+        elif h.state == ffmpegget.MISSING:
+            note = " ".join((_("M4A, AAC and video files need FFmpeg."), lffmpeg.install_words()))
+        else:
+            note = _("It's installed but won't start ({error}), so M4A, AAC and video files "
+                     "won't play. Install ffmpeg again from your distribution's software app "
+                     "or package manager, then press Check again.",
+                     error=h.why or _("no reason given"))
+        self.dlg.ff_note.setText(note)
+        if not busy.is_busy(button):
+            button.setText(_("Check again"))
+            button.setToolTip("")
+            icons.set_icon(button, "reload")
+
+    PrivacyPage._ffmpeg_sync = _ffmpeg_sync
+    orig_tools = PrivacyPage._tools_card
+
+    def _tools_card(self):
+        """Updates' Helper programs: FFmpeg is the distribution's, so it doesn't update
+        with the app as upstream's card says."""
+        card = orig_tools(self)
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QLabel
+
+        from soundboard.i18n import _
+        hint = card.findChild(QLabel, "hint", Qt.FindChildOption.FindDirectChildrenOnly)
+        if hint is not None:
+            hint.setText(_("The programs the app uses to download and play sounds. Your "
+                           "distribution keeps FFmpeg up to date. The others update with the "
+                           "app, to the exact versions it was tested with. Only yt-dlp can "
+                           "update sooner, if you let it."))
+        return card
+
+    PrivacyPage._tools_card = _tools_card
     cls = AddonsPage
     orig_addons = cls._addons_card
 
@@ -431,7 +578,7 @@ def patch_settings(cls):
         w = orig_hotkeys(self)
         from PySide6.QtWidgets import QCheckBox
         for box in w.findChildren(QCheckBox):   # "Keys in games": a grab always takes it
-            if box.text() == "Games get the key too":
+            if _games_get_the_key(box):
                 card = box
                 while card is not None and card.objectName() != "card":
                     card = card.parentWidget()

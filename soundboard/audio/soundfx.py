@@ -12,6 +12,22 @@ stays readable and new keys can be added without a migration:
      "reverse": False,
      "start": 0.0,        seconds into the original where the sound starts (trim)
      "end": 0.0,          seconds into the original where it ends; 0 = the very end
+     "splices": [[s, e]], parts of the original marked in Edit sound (seconds), in
+                          the order they were made; [] = none
+     "joined": False,     True: the sound is its splices back to back, and start /
+                          end only span them (what older versions play instead)
+     "parts": [{...}],    each splice's own settings, in the splices' order: any of
+                          speed, pitch, tape, eq, gain_db, reverse, effects, live,
+                          "volume" (0..2), "fade_in" / "fade_out" (seconds) and the
+                          level each fade starts from / ends at ("fade_in_from" /
+                          "fade_out_to", 0..1 of its volume, 0 = silence) and the
+                          level at each fade's top corner ("fade_in_to" /
+                          "fade_out_from", 0..1 of its volume, 1 = full; the
+                          middle slopes from one to the other), or its volume
+                          "line" (volumeline: it plays instead of those, which
+                          then follow it for older versions); {} =
+                          as it is. Used when they're joined (join), before the rest
+                          of the sound's settings; older versions leave them out
      "effects": {type: {"on": bool, param: value, ...}},   any voicefx effect,
                                                             modules' included
      "voice": {"name": str,                     a voice laid over the sound, before
@@ -25,8 +41,8 @@ stays readable and new keys can be added without a migration:
                                                  the rest: a stage each time a pad was
                                                  saved from them (with_live)
 
-The trim is applied first, to the original, so the file itself is never cut and
-the trim can be moved or undone at any time.
+The trim (or the joined splices) is applied first, to the original, so the file
+itself is never cut and the trim can be moved or undone at any time.
 
 Speed and pitch are independent: pitch is a high-quality resample (which also
 changes length), then a phase vocoder stretches the result to the length the
@@ -44,7 +60,7 @@ import math
 import numpy as np
 import soxr
 
-from soundboard.audio import dsp, eq, livefx
+from soundboard.audio import dsp, eq, livefx, volumeline
 from soundboard import voicefx
 from soundboard.audio.engine import SR
 
@@ -56,21 +72,22 @@ PITCH_RANGE = (-24.0, 24.0)
 GAIN_RANGE = (-24.0, 36.0)
 MAX_TRIM_S = 24 * 3600.0
 MIN_TRIM_S = 0.05     # the shortest trimmed sound
+MAX_SPLICES = 20      # parts marked on one sound
+JOIN_S = 0.004        # each joined splice ramps in and out over this long (no click)
 TAIL_S = 3.0          # room left for echo / reverb tails (trimmed back to the sound)
 BLOCK = 2048          # effects run in blocks like they do on the mic
 
 
 def neutral() -> dict:
     return {"speed": 1.0, "pitch": 0.0, "tape": False, "eq": [0.0] * len(eq.BANDS),
-            "gain_db": 0.0, "reverse": False, "start": 0.0, "end": 0.0, "effects": {},
-            "voice": {}, "live": []}
+            "gain_db": 0.0, "reverse": False, "start": 0.0, "end": 0.0, "splices": [],
+            "joined": False, "parts": [], "effects": {}, "voice": {}, "live": []}
 
 
 MAX_LIVE = 4   # Live controls stages on one sound (a copy of a copy of a copy…)
 
 
 MAX_VOICE_NAME = 60
-NOT_IN_VOICE = frozenset({"cleanup"})   # a mic's room noise clean-up: nothing to clean here
 AI_PITCH = (-12.0, 12.0)
 
 
@@ -85,7 +102,7 @@ def clean_voice(raw) -> dict:
         return {}
     spec = voicefx.clean_spec({"effects": raw.get("effects")})["effects"]
     effects = {t: cfg for t, cfg in spec.items()
-               if cfg.get("on") and t in voicefx.REGISTRY and t not in NOT_IN_VOICE}
+               if cfg.get("on") and t in voicefx.REGISTRY}
     got = raw.get("ai")
     ai: dict = got if isinstance(got, dict) else {}
     ai_id = _line(ai.get("id"), 80)
@@ -104,6 +121,77 @@ def clean_voice(raw) -> dict:
     if not out:
         return {}
     return {"name": _line(raw.get("name")), "effects": effects, **out}
+
+
+def clean_splices(raw) -> list[list[float]]:
+    """[[start, end], ...] in range, each at least MIN_TRIM_S long, at most MAX_SPLICES;
+    anything else in the list is dropped."""
+    out: list[list[float]] = []
+    for part in raw if isinstance(raw, list) else []:
+        try:
+            a, b = (float(v) for v in part)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not (math.isfinite(a) and math.isfinite(b)):
+            continue
+        a, b = sorted((min(max(a, 0.0), MAX_TRIM_S), min(max(b, 0.0), MAX_TRIM_S)))
+        if b - a >= MIN_TRIM_S:
+            out.append([round(a, 3), round(b, 3)])
+        if len(out) == MAX_SPLICES:
+            break
+    return out
+
+
+# a splice's own settings (parts): the sound's that work on one part, and these
+PART_FX = ("speed", "pitch", "tape", "eq", "gain_db", "reverse", "effects", "live")
+MAX_FADE_S = 10.0     # a sound's fade (config.MAX_FADE_S)
+PART_FADE_S = 3600.0  # a splice's: as long as the splice (this only keeps it a number)
+VOLUME_RANGE = (0.0, 2.0)
+
+
+def clean_part(raw) -> dict:
+    """One splice's own settings, in range, only the ones that change something
+    ({} = it plays as it is)."""
+    raw = raw if isinstance(raw, dict) else {}
+    base, f = neutral(), clean({k: raw[k] for k in PART_FX if k in raw})
+    out = {k: f[k] for k in PART_FX if f[k] != base[k]}
+    if eq.design(f["eq"], SR) is None:
+        out.pop("eq", None)
+    if not _active_effects(f):
+        out.pop("effects", None)
+    for k, lo, hi, none in (("volume", *VOLUME_RANGE, 1.0), ("fade_in", 0.0, PART_FADE_S, 0.0),
+                            ("fade_out", 0.0, PART_FADE_S, 0.0), ("fade_in_from", 0.0, 1.0, 0.0),
+                            ("fade_out_to", 0.0, 1.0, 0.0), ("fade_in_to", 0.0, 1.0, 1.0),
+                            ("fade_out_from", 0.0, 1.0, 1.0)):
+        try:
+            v = float(raw.get(k, none))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        v = round(min(max(v, lo), hi), 3) if math.isfinite(v) else none
+        if abs(v - none) >= 1e-3:
+            out[k] = v
+    line = volumeline.clean(raw.get("line"))
+    if line:
+        out["line"] = line
+    return out
+
+
+def clean_parts(raw, n: int) -> list[dict]:
+    """`n` splices' own settings (one each, {} where there's none); [] when none has any."""
+    got = raw if isinstance(raw, list) else []
+    out = [clean_part(got[i]) if i < len(got) else {} for i in range(n)]
+    return out if any(out) else []
+
+
+def splice_alone(fx: dict | None, i: int) -> dict:
+    """The sound's settings for just splice `i`, with its own settings and fades: how it
+    plays on its own (and as a pad of its own)."""
+    f = clean(fx)
+    if not 0 <= i < len(f["splices"]):
+        return f
+    a, b = f["splices"][i]
+    part = f["parts"][i] if i < len(f["parts"]) else {}
+    return clean(dict(f, start=a, end=b, splices=[[a, b]], parts=[part], joined=True))
 
 
 def clean(fx: dict | None) -> dict:
@@ -126,6 +214,10 @@ def clean(fx: dict | None) -> dict:
     out["end"] = num("end", 0.0, MAX_TRIM_S)
     if out["end"] and out["end"] <= out["start"] + MIN_TRIM_S:
         out["end"] = 0.0   # nothing (or next to nothing) left: keep the whole sound
+    out["splices"] = clean_splices(fx.get("splices"))
+    out["joined"] = bool(fx.get("joined", False)) and bool(out["splices"])
+    if out["splices"] and fx.get("parts"):
+        out["parts"] = clean_parts(fx.get("parts"), len(out["splices"]))
     out["tape"] = bool(fx.get("tape", False))
     out["reverse"] = bool(fx.get("reverse", False))
     g = fx.get("eq")
@@ -168,6 +260,68 @@ def with_live(fx: dict | None, speed: float, pitch: float, keep: bool,
     return clean(f), capped
 
 
+def live_merged(stages: list) -> dict:
+    """A sound's Live controls stages as one set of knobs: the dB ones added up, the
+    others the strongest (each kept in its knob's range)."""
+    out: dict[str, float] = {}
+    for q in livefx.PARAMS:
+        vals = [float(st[q.key]) for st in stages or [] if q.key in st]
+        if vals:
+            v = sum(vals) if q.unit.strip() == "dB" else max(vals)
+            out[q.key] = min(max(v, q.lo), q.hi)
+    return livefx.clean(out)
+
+
+# Edit sound's effects that Live controls have a knob for: (effect, knob, its amount,
+# that amount at the knob's top)
+LIVE_LIKE = (("reverb", "reverb", "mix", 1.0), ("echo", "echo", "mix", 1.0),
+             ("distortion", "crunch", "drive", 36.0))
+NO_LIVE_VIEW: tuple = (1.0, 0.0, {})
+
+
+def live_view(fx: dict | None) -> tuple[float, float, dict]:
+    """What a sound's own effects put on Live controls' knobs: (speed, pitch, knobs),
+    the knobs from its Live controls stages and its Reverb, Echo and Distortion."""
+    f = clean(fx)
+    amounts = live_merged(f["live"])
+    for etype, knob, key, top in LIVE_LIKE:
+        cfg = f["effects"].get(etype)
+        if not cfg or not cfg.get("on") or etype not in voicefx.REGISTRY:
+            continue
+        default = next((q.default for q in voicefx.REGISTRY[etype].params if q.key == key), 0)
+        amount = float(cfg.get(key, default)) / top
+        amounts[knob] = min(1.0, amounts.get(knob, 0.0) + amount)
+    return round(f["speed"], 3), round(f["pitch"], 2), livefx.clean(amounts)
+
+
+def live_split(fx: dict | None) -> tuple[dict, tuple | None]:
+    """A sound's settings as (what has to be baked in, what can run live on the
+    playing sound: a livefx.Stage, None when there's nothing). Live: the speed and
+    pitch (read faster and shifted, as Live controls do), its Live controls stages,
+    the boost; baked: the rest, the trim, reverse, EQ, voice effects and voice."""
+    f = clean(fx)
+    speed = f["speed"]
+    semis = f["pitch"] if f["tape"] else f["pitch"] - 12.0 * math.log2(speed)
+    stage = (speed, round(semis, 4), tuple(f["live"]), 10 ** (f["gain_db"] / 20))
+    base = dict(f, speed=1.0, pitch=0.0, tape=False, live=[], gain_db=0.0)
+    if (abs(speed - 1) < 1e-3 and abs(semis) < 1e-3 and not f["live"]
+            and abs(f["gain_db"]) < 1e-3):
+        return base, None
+    return base, stage
+
+
+def live_delta(saved: dict | None, fx: dict | None) -> tuple | None:
+    """The live stage that turns a sound baked with `saved` into one that sounds like
+    `fx`, when they differ only in speed, pitch and boost (a Nightcore pad sped up a
+    bit more); else None. Bakes like `fx` would for those."""
+    a, b = clean(saved), clean(fx)
+    (ab, sa), (bb, sb) = live_split(a), live_split(b)
+    if key(ab) != key(bb) or a["live"] != b["live"]:
+        return None
+    sa, sb = sa or livefx.NO_STAGE, sb or livefx.NO_STAGE
+    return (sb[0] / sa[0], round(sb[1] - sa[1], 4), (), sb[3] / sa[3])
+
+
 def _active_effects(fx: dict) -> list[str]:
     return [t for t, cfg in fx["effects"].items() if cfg.get("on") and t in voicefx.REGISTRY]
 
@@ -205,7 +359,7 @@ def _say(x: np.ndarray, voice: dict, cancel=None, progress=None) -> np.ndarray:
 
 def is_trimmed(fx: dict | None) -> bool:
     f = clean(fx)
-    return f["start"] >= 1e-3 or f["end"] >= 1e-3
+    return f["start"] >= 1e-3 or f["end"] >= 1e-3 or f["joined"]
 
 
 def is_neutral(fx: dict | None) -> bool:
@@ -214,7 +368,7 @@ def is_neutral(fx: dict | None) -> bool:
     return (not is_trimmed(f) and abs(f["speed"] - 1) < 1e-3 and abs(f["pitch"]) < 1e-3
             and abs(f["gain_db"]) < 1e-3 and not f["reverse"]
             and eq.design(f["eq"], SR) is None and not _chain(f) and not f["voice"]
-            and not f["live"])
+            and not f["live"] and not any(f["parts"]))
 
 
 def key(fx: dict | None) -> str:
@@ -222,8 +376,10 @@ def key(fx: dict | None) -> str:
     if is_neutral(fx):
         return ""
     f = clean(fx)
-    for k in ("start", "end", "voice", "live"):   # sounds without these keep the keys (and
-        if not f[k]:                         # caches) they had
+    if not f["joined"] and not any(f["parts"]):   # only marked, they change nothing that plays
+        f["splices"], f["parts"] = [], []
+    for k in ("start", "end", "splices", "joined", "parts", "voice", "live"):   # sounds without
+        if not f[k]:                         # these keep the keys (and caches) they had
             del f[k]
     text = json.dumps(f, sort_keys=True)
     return hashlib.blake2b(text.encode(), digest_size=6).hexdigest()
@@ -235,10 +391,14 @@ def summary(fx: dict | None) -> str:
         return ""
     f = clean(fx)
     bits = []
-    if is_trimmed(f):
+    if f["joined"]:
+        bits.append(f"{len(f['splices'])} splices joined")
+    elif any(f["parts"]):
+        bits.append("splice effects")
+    elif is_trimmed(f):
         bits.append(f"trimmed {fmt_s(f['start'])}–{fmt_s(f['end']) if f['end'] else 'end'}")
     if abs(f["speed"] - 1) >= 1e-3:
-        bits.append(f"{f['speed']:.2g}x" + (" tape" if f["tape"] else ""))
+        bits.append(f"{round(f['speed'], 3):g}x" + (" tape" if f["tape"] else ""))
     if abs(f["pitch"]) >= 1e-3:
         bits.append(f"{f['pitch']:+g} st")
     if eq.design(f["eq"], SR) is not None:
@@ -263,8 +423,15 @@ def fmt_s(s: float) -> str:
 
 
 def trim(x: np.ndarray, fx: dict | None) -> np.ndarray:
-    """The part of (n, 2) audio at SR that the trim keeps (all of it if untrimmed)."""
+    """The part of (n, 2) audio at SR that the trim keeps (all of it if untrimmed), or
+    its joined splices back to back. Splices with settings of their own that aren't
+    joined play where they are, in the trim, the rest of it as it is (in_place)."""
     f = clean(fx)
+    if f["joined"]:
+        return join(x, f["splices"], f["parts"])
+    if any(f["parts"]):
+        spans, parts = in_place(f, len(x) / SR)
+        return join(x, spans, parts)
     a = min(int(round(f["start"] * SR)), len(x))
     b = int(round(f["end"] * SR)) if f["end"] else len(x)
     b = min(max(b, a), len(x))
@@ -273,16 +440,192 @@ def trim(x: np.ndarray, fx: dict | None) -> np.ndarray:
     return x[a:b]
 
 
-def preview_part(x: np.ndarray, fx: dict | None, seconds: float) -> tuple[np.ndarray, dict]:
+def own(y: np.ndarray, part: dict, scale: float) -> np.ndarray:
+    """A splice's float32 audio (`scale` = full volume) with its own settings: its
+    effects (no longer than its speed makes it: a tail would move what comes after),
+    volume and fades."""
+    f = clean({k: part[k] for k in PART_FX if k in part})
+    if not is_neutral(f):
+        n = max(1, int(round(len(y) / f["speed"])))
+        y = render(y / F32(scale), f)[:n] * F32(scale)
+    vol = float(part.get("volume", 1.0))
+    if abs(vol - 1.0) >= 1e-3:
+        y = y * F32(vol)
+    # its volume line (or the one its fades and their levels make)
+    line = part_line(part)
+    if line:
+        env = volumeline.gain(line, np.arange(len(y)) / SR, len(y) / SR)
+        y = y * env[:, None]
+    return y
+
+
+def part_line(part: dict) -> list[list[float]]:
+    """A splice's volume line ([]: flat at full): its own, or its fades' (older
+    settings: fade_in / fade_out and the four levels)."""
+    if part.get("line"):
+        return volumeline.clean(part["line"])
+    return volumeline.clean(volumeline.from_fades(
+        float(part.get("fade_in", 0.0)), float(part.get("fade_out", 0.0)),
+        (float(part.get("fade_in_from", 0.0)), float(part.get("fade_in_to", 1.0)),
+         float(part.get("fade_out_from", 1.0)), float(part.get("fade_out_to", 0.0)))))
+
+
+def in_place(f: dict, length: float) -> tuple[list[list[float]], list[dict]]:
+    """Cleaned settings `f` of a `length`-second sound whose splices aren't joined, as the
+    parts that play, in file order, with each one's own settings: what the trim keeps,
+    cut where the splices are, so a splice's effects are heard when the sound plays
+    through it and nowhere else. Splices that overlap: the earlier one keeps the overlap."""
+    end = f["end"] if 0 < f["end"] <= length else length
+    at = min(max(f["start"], 0.0), end)
+    spans: list[list[float]] = []
+    parts: list[dict] = []
+    own_fx = f["parts"]
+    for a, b, i in sorted((a, b, i) for i, (a, b) in enumerate(f["splices"])):
+        a, b = max(a, at), min(b, end)
+        if b - a < MIN_TRIM_S:
+            continue
+        if a - at >= MIN_TRIM_S:
+            spans.append([at, a])
+            parts.append({})
+        else:   # (too little before it to play on its own: it goes with this one)
+            a = at
+        spans.append([a, b])
+        parts.append(own_fx[i] if i < len(own_fx) else {})
+        at = b
+    if end - at >= MIN_TRIM_S or not spans:
+        spans.append([at, end])
+        parts.append({})
+    else:
+        spans[-1][1] = end
+    return spans, parts
+
+
+def join(x: np.ndarray, splices: list[list[float]],
+         own_fx: list[dict] | None = None) -> np.ndarray:
+    """The parts of (n, 2) audio at SR, back to back in the order given, each with its
+    own settings (`own_fx`: soundfx's "parts", see own) and ramped in and out over
+    JOIN_S where it meets another (a cut mid-wave clicks). The ends of the whole stay
+    as cut, like a trim's. All of it if no part falls in the sound."""
+    parts = []
+    scale = 32767.0 if x.dtype == np.int16 else 1.0
+    for i, (a, b) in enumerate(splices):
+        a, b = min(int(round(a * SR)), len(x)), min(int(round(b * SR)), len(x))
+        if b - a >= int(MIN_TRIM_S * SR):
+            part = own_fx[i] if own_fx and i < len(own_fx) else {}
+            parts.append(own(x[a:b].astype(F32), part, scale) if part else x[a:b])
+    if not parts:
+        return x
+    if len(parts) == 1:
+        y = parts[0]
+        if x.dtype == np.int16 and y.dtype != np.int16:
+            return np.round(np.clip(y, -32768, 32767)).astype(np.int16)
+        return y
+    ramp = np.linspace(0.0, 1.0, int(JOIN_S * SR), endpoint=False, dtype=F32)[:, None]
+    n = len(ramp)
+    out = []
+    for i, part in enumerate(parts):
+        y = part.astype(F32) if part.dtype != F32 else part.copy()
+        if i:
+            y[:n] *= ramp[:len(y)]
+        if i < len(parts) - 1:
+            y[-n:] *= ramp[::-1][-len(y[-n:]):]
+        out.append(y)
+    y = np.concatenate(out)
+    if x.dtype == np.int16:   # (a splice's own boost can go past full scale)
+        return np.round(np.clip(y, -32768, 32767)).astype(np.int16)
+    return y
+
+
+def kept_parts(fx: dict | None, length: float) -> list[tuple[float, float]]:
+    """The parts of a `length`-second sound that play (seconds into the file), in the
+    order they play before Play backwards: the joined splices, or the trim (cut where
+    splices with settings of their own are: in_place)."""
+    f = clean(fx)
+    if f["joined"]:
+        parts = [(min(a, length), min(b, length)) for a, b in f["splices"]]
+        parts = [(a, b) for a, b in parts if b > a]
+        if parts:
+            return parts
+    elif any(f["parts"]):
+        return [(a, b) for a, b in in_place(f, length)[0]]
+    end = f["end"] if 0 < f["end"] <= length else length
+    return [(min(max(f["start"], 0.0), end), end)]
+
+
+def time_at(fx: dict | None, length: float, frac: float) -> float:
+    """Where in the file (seconds) a sound with effects `fx` is when it has played
+    `frac` (0..1) of itself (speed stretches it evenly; effect tails aren't counted)."""
+    parts = kept_parts(fx, length)
+    rates = _rates(fx, len(parts), length)
+    heard = [(b - a) / r for (a, b), (r, _back) in zip(parts, rates)]
+    frac = min(max(frac, 0.0), 1.0)
+    left = (1.0 - frac if clean(fx)["reverse"] else frac) * sum(heard)
+    for i, ((a, b), (r, back)) in enumerate(zip(parts, rates)):
+        if left < heard[i] or i == len(parts) - 1:   # (where two meet: the next's start)
+            into = min(left * r, b - a)
+            return b - into if back else a + into
+        left -= heard[i]
+    return parts[-1][1]
+
+
+def _rates(fx: dict | None, n: int, length: float) -> list[tuple[float, bool]]:
+    """(speed, backwards) of each of the `n` parts that play (kept_parts): a splice's own."""
+    f = clean(fx)
+    own_fx = f["parts"] if f["joined"] else []
+    if not f["joined"] and any(f["parts"]):
+        own_fx = in_place(f, length)[1]
+    out = []
+    for i in range(n):
+        p = own_fx[i] if i < len(own_fx) else {}
+        out.append((float(p.get("speed", 1.0)), bool(p.get("reverse", False))))
+    return out
+
+
+def frac_at(fx: dict | None, length: float, t: float) -> float:
+    """The share (0..1) of a sound with effects `fx` played when it's at `t` seconds into
+    the file: the inverse of time_at. A time it doesn't play goes to the start of the
+    next part that does (the first, past the last)."""
+    parts = kept_parts(fx, length)
+    rates = _rates(fx, len(parts), length)
+    heard = [(b - a) / r for (a, b), (r, _back) in zip(parts, rates)]
+    total = sum(heard) or 1.0
+    before, at = 0.0, None
+    for (a, b), (r, back), h in zip(parts, rates, heard):
+        if a <= t <= b:
+            at = before + ((b - t) if back else (t - a)) / r
+            break
+        before += h
+    if at is None:   # not played: from where the next part starts
+        later = [(a, i) for i, (a, _b) in enumerate(parts) if a > t]
+        i = min(later)[1] if later else 0
+        at = sum(heard[:i])
+    frac = min(max(at / total, 0.0), 1.0)
+    return 1.0 - frac if clean(fx)["reverse"] else frac
+
+
+def moved_frac(old_fx: dict | None, new_fx: dict | None, length: float, frac: float) -> float:
+    """A sound playing with `old_fx`, `frac` of the way through, goes on with `new_fx`:
+    from the same spot in the file when that still plays, else from the start of the
+    next part that does (Edit sound changed its trim or splices while it played)."""
+    return frac_at(new_fx, length, time_at(old_fx, length, frac))
+
+
+def preview_part(x: np.ndarray, fx: dict | None, seconds: float,
+                 at: float = 0.0) -> tuple[np.ndarray, dict]:
     """(the part of `x` that plays first with these effects, about `seconds` of it as
     heard, the effects to render that part with): a long sound's preview renders just
     this, not the whole sound (a 2-hour song's pitch shift took minutes before the
-    preview played). Reversed, the end plays first."""
+    preview played). Reversed, the end plays first. `at`: from that share (0..1) of
+    the way through instead of the start (the preview moved there)."""
     f = clean(fx)
     part = trim(x, f)
+    if f["reverse"]:
+        part = part[:max(1, int(round(len(part) * (1.0 - at))))]
+    else:
+        part = part[min(int(len(part) * at), max(len(part) - 1, 0)):]
     n = max(1, int(seconds * f["speed"] * SR))
     part = part[-n:] if f["reverse"] else part[:n]
-    return part, dict(f, start=0.0, end=0.0)
+    return part, dict(f, start=0.0, end=0.0, splices=[], parts=[], joined=False)
 
 
 # --------------------------------------------------------------------------- streaming
@@ -531,7 +874,7 @@ def _effects(pieces, fx: dict, skip: set):
     if not spec and not fx["live"]:
         yield from pieces
         return
-    stages = [(livefx.LiveFx(SR), st) for st in fx["live"]]
+    stages = [(livefx.LiveFx(SR, st), st) for st in fx["live"]]
     chain = []
     for kind, t, cfg in spec:
         cls = voicefx.REGISTRY[t]
@@ -679,18 +1022,37 @@ def _preset(**kw) -> dict:
     return f
 
 
-# name -> full settings (applied over everything in the Edit dialog)
+def from_live(p: dict) -> dict:
+    """A Live controls preset (livefx.PRESETS or one of yours) as a sound's settings, the
+    way a pad saved from Live controls with it on plays: its speed and pitch (record-style
+    as tape), its knobs as the sound's Live controls stage."""
+    t = livefx.tuning(p)
+    speed, pitch, keep = t if t is not None else (1.0, 0.0, True)
+    stage = livefx.clean(p)
+    return clean(_preset(speed=speed, pitch=pitch, tape=not keep and abs(speed - 1) > 1e-3,
+                         live=[stage] if stage else []))
+
+
+def to_live(fx: dict | None) -> dict | None:
+    """A sound's settings as a Live controls preset ({speed, pitch, keep, knobs}), or None
+    when they hold what Live controls can't play (the trim, the equalizer, a boost,
+    backwards, an effect card, a voice, more than one stage)."""
+    f = clean(fx)
+    if (is_trimmed(f) or eq.design(f["eq"], SR) is not None or abs(f["gain_db"]) >= 1e-3
+            or f["reverse"] or _active_effects(f) or f["voice"] or len(f["live"]) > 1):
+        return None
+    return {"speed": round(f["speed"], 3), "pitch": round(f["pitch"], 2),
+            "keep": 0 if f["tape"] else 1, **(f["live"][0] if f["live"] else {})}
+
+
+# name -> full settings (applied over everything in the Edit dialog). Live controls'
+# presets first, the same settings as theirs (from_live): one Nightcore, not two
 PRESETS: dict[str, dict] = {
     "None (original)": neutral(),
+    **{name: from_live(p) for name, p in livefx.PRESETS.items()},
     "Deep fried 🔊":     _preset(gain_db=24, eq=[12, 12, 8, 6, 10, 10, 6],
                                 effects={"distortion": {"on": True, "drive": 30,
                                                         "tone": 9000, "level": 1}}),
-    "Bass boosted":      _preset(gain_db=6, eq=[12, 10, 3, 0, 0, 0, 0]),
-    "Slowed + reverb":   _preset(speed=0.8, tape=True,
-                                effects={"reverb": {"on": True, "size": 0.85,
-                                                    "tone": 5000, "mix": 0.35}}),
-    "Nightcore":         _preset(speed=1.25, tape=True),
-    "Chipmunk":          _preset(pitch=8),
     "Demon":             _preset(pitch=-8, effects={"reverb": {"on": True, "size": 0.6,
                                                                "tone": 3000, "mix": 0.25}}),
     "Fast (same pitch)": _preset(speed=1.5),

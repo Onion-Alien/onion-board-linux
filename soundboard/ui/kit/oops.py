@@ -4,8 +4,7 @@ the app and open it again; still broken, report it), with a Try again button and
 "Report a problem" (which only opens the bug form in the browser, feedback.py).
 
 `OopsPanel` sits in a page in place of what couldn't be shown (search results, the
-store's list, the radio's stations, a voice that won't switch on). The tours' red card
-(coach.py) says the same words with `with_hint()`.
+store's list, the radio's stations, a voice that won't switch on).
 
 `tone=""` is the same card without the red, for "nothing here yet" (no program making
 sound to share): nothing broke, so it isn't shown as an error.
@@ -17,7 +16,8 @@ import re
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QBoxLayout, QFrame, QHBoxLayout, QLabel, QPushButton,
+                               QVBoxLayout, QWidget)
 
 from soundboard.i18n import _
 
@@ -25,7 +25,9 @@ log = logging.getLogger(__name__)
 
 BUN_H = 72        # sad Bun's height on the card
 COMPACT_BUN_H = 56   # ... and beside the words (compact)
-BUN_REST_S = 30.0    # he sulks this long, then holds still
+BUN_REST_S = 3.5     # he sulks this long (two kicks), then holds still: every frame
+#   of a kick is drawn afresh, and at 30 s that starved the audio on a slower PC
+#   with the sounds and voices going (each showing of the card, for all of it)
 MAX_W = 420       # the card's width at most
 MIN_W = 320       # ... and at least, when it's only a title and a line
 
@@ -120,7 +122,7 @@ class OopsPanel(QFrame):
         self.what.setWordWrap(True)
         self.what.setAlignment(align)
         v.addWidget(self.what)
-        row = QHBoxLayout()
+        row = self._row = QHBoxLayout()
         row.setContentsMargins(0, 4, 0, 0)
         row.setSpacing(8)
         if not compact:
@@ -137,6 +139,10 @@ class OopsPanel(QFrame):
         if compact:   # Try again first, where the eye starts
             row.removeWidget(self.btn_report)
             row.insertWidget(1, self.btn_report)
+        # too narrow for both side by side (a squeezed Radio map, a long translation):
+        # one over the other, Try again on top (_fit_buttons)
+        self._stacked = (QBoxLayout.Direction.TopToBottom if compact
+                         else QBoxLayout.Direction.BottomToTop)
         v.addLayout(row)
         self.set_tone(tone)
 
@@ -181,17 +187,34 @@ class OopsPanel(QFrame):
         self.bun.setVisible(room >= self._words_h() + bun)
         # at least as tall as its words wrap at its width: centred in a page, a card
         # got the height of its size hint (the words on fewer, wider lines), and narrow
-        # they were drawn on top of each other once Bun stepped out. The words only:
-        # Bun is squeezed out first, so a shorter page still fits.
+        # they were drawn on top of each other once Bun stepped out, and with him there
+        # he was cut off at the top. He's only there when `room` has space for him, so a
+        # shorter page still fits.
         self.setMinimumHeight(0)
-        self.setMinimumHeight(self._words_h() if self.width() > 0 else 0)
+        self.setMinimumHeight(self.height_for(max(200, min(MAX_W, self.width())))
+                              if self.width() > 0 else 0)
+
+    def _fit_buttons(self, w: int):
+        """Try again and Report a problem side by side when they fit in width `w`,
+        else one over the other (cut off at the card's edge, they were)."""
+        shown = [b for b in (self.btn_retry, self.btn_report) if not b.isHidden()]
+        m = self._lay.contentsMargins()
+        need = (sum(b.sizeHint().width() for b in shown)
+                + self._row.spacing() * (len(shown) - 1) + m.left() + m.right())
+        if self.compact:
+            need += self.bun.sizeHint().width() + self._lay.spacing()
+        side = len(shown) < 2 or need <= w
+        want = QBoxLayout.Direction.LeftToRight if side else self._stacked
+        if self._row.direction() != want:
+            self._row.setDirection(want)
 
     def resizeEvent(self, e):   # noqa: N802 - Qt
         super().resizeEvent(e)
-        try:   # a new width wraps the words again: Bun and the height fitted to it
+        try:   # a new width: the buttons side by side or stacked, and the words wrap again
+            self._fit_buttons(e.size().width())
             if self._room is not None and e.size().width() != e.oldSize().width():
                 self.fit_height(self._room)
-        except Exception:  # noqa: BLE001 - never raise from a Qt override (AGENT-RULES)
+        except Exception:  # noqa: BLE001 - never raise from a Qt override
             log.exception("oops: card resize")
 
     def _words_h(self) -> int:
@@ -202,7 +225,8 @@ class OopsPanel(QFrame):
         return h
 
     def height_for(self, w: int) -> int:
-        """How tall it is at width `w` (the words wrap)."""
+        """How tall it is at width `w` (the words wrap, the buttons may stack)."""
+        self._fit_buttons(w)
         lay = self._lay
         lay.activate()
         return (lay.totalHeightForWidth(w) if lay.hasHeightForWidth()
@@ -240,7 +264,7 @@ class _Page(QWidget):
         super().resizeEvent(e)
         try:
             self.panel.fit_height(self.height() - 32)
-        except Exception:  # noqa: BLE001 - never raise from a Qt override (AGENT-RULES)
+        except Exception:  # noqa: BLE001 - never raise from a Qt override
             log.exception("oops: resize")
 
 

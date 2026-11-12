@@ -63,7 +63,7 @@ The full list. The [README](../README.md) has the short version and how to get s
   pad. Pads with effects show **FX**; *Reset* goes back to the original. The
   original file is never changed.
 - **Your mic on or off:** send your voice with the sounds, or sounds only.
-- **Where your sounds go** (Setup → Devices → *Send my sounds to*, also in
+- **Where your sounds go** (Setup → Your mic → *How your sounds get in*, also in
   Settings → Audio): **straight into your mic** (the default: one click and one
   Windows permission prompt, then Discord and games hear your sounds through the mic they already use,
   with nothing to pick there; voice changer, mic volume, gate, ducking and mute all
@@ -77,7 +77,7 @@ The full list. The [README](../README.md) has the short version and how to get s
   sounds, and the stream output if you set one). With another device the app never puts
   the cable back, never asks you to install it, and the header pill gets a tick once
   it's sending. With nowhere nothing nags. The choice is per PC and isn't in backups.
-- **Stream output for OBS** (Setup → Devices → *Also play on* → a device set to *Clean,
+- **Stream output for OBS** (Setup → Speakers and headphones → *Also play on* → a device set to *Clean,
   for streaming*; one at a time, with its volume and *Include my voice* under it): what others hear,
   without the voice chat shaping, on a device of its own (a second virtual cable such
   as VB-Cable A+B, or any output you don't listen on). In OBS add it as an *Audio
@@ -88,9 +88,14 @@ The full list. The [README](../README.md) has the short version and how to get s
   effects while it plays** (the `1x` button: 0.25×–2×, ±12 semitones, keep the pitch
   or not, plus bass, treble, muffle, reverb, echo, distortion and presets on every
   sound playing). That's for listening and isn't saved; use Effects to keep a version.
-- **Cards or a list:** two icons at the top right of the Sounds, Apps and Voice tabs.
-  The list fits many more on the screen: sounds as one-line rows, each program on one
-  line, voices as a small picture beside the name. Each tab remembers its choice.
+- **Cards or a list:** two icons at the top right of the Sounds and Apps tabs. The list
+  fits many more on the screen: sounds as one-line rows, each program on one line. Each
+  tab remembers its choice.
+- **Simple or Advanced voices:** the switch at the top right of the Voice tab's voices.
+  Simple shows a picture and a name; Advanced shows bigger cards that also say what
+  each voice does: a voice changer voice's pitch shift and main effects, an AI voice's
+  kind, pitch in Hz and how much deeper or brighter it is, a language's download size.
+  One setting for all three cards, remembered.
 - **Any window size:** less important controls tuck away as it gets smaller and come
   back when it grows. Small enough (below roughly 440 × 380) it becomes a mini
   player with your pads and the play / stop controls, down to 260 × 120.
@@ -134,7 +139,8 @@ The full list. The [README](../README.md) has the short version and how to get s
   call in another app) to whoever's listening, without touching any other program.
   Each program is a card with its level, a **Send** switch, its own volume, *Hear it
   myself* and **Record** (waits for the program to make a sound, then adds it to your
-  Sounds as a pad). Programs you switched on are picked up again next time they run.
+  Sounds as a pad). Each time Onion Board starts, nothing is sent until you switch
+  it on.
   Under each card, the **Clip editor** keeps that program's last minute as a live
   waveform: freeze it, drag across the bit you want, Space to hear it, **Send** to
   play it to others, or **Save** to keep it in *Saved clips* at the bottom of the tab
@@ -145,9 +151,27 @@ The full list. The [README](../README.md) has the short version and how to get s
   controls change the pitch and effects of every program you send. A closed editor
   doesn't listen or keep anything. A program you removed comes back, settings and
   all, from *Forgotten programs*.
+- **Clean mic** (the Voice tab's first tab): fans, keyboards and other background noise
+  taken out of your mic while you talk, inside Onion Board and before your sounds are
+  mixed in, so the sounds are never touched (that's why Discord's and games' own noise
+  suppression can stay off). On this PC, with or without a voice on, and it stays on from
+  last time; its chip in the Voice tab's bottom bar turns it off. Turning on a voice
+  (any of the Voice tab's, from anywhere) switches it on too, unless *Turn on Clean mic
+  with a voice* is off in Settings > Audio; a voice going off leaves it. Strength: *Light*
+  (noise turned well down, your voice most natural), *Normal* (RNNoise, about 5% of one
+  CPU core, ~30 ms) or *Strong* (DeepFilterNet: nearly everything but your voice goes,
+  about twice Normal's CPU; a one-time ~50 MB download the first time it's picked, which
+  *Remove Strong's download* takes off again). It also filters out deep rumble (desk
+  bumps, low hum) and, on Normal and Strong, turns your mic down between your words. *Mic
+  settings* (the cog) is laid out like a voice chat app's: presets *Normal*, *Loud room*,
+  *Just my voice* and *Quiet room*, *Input volume*, *Input sensitivity* (automatic, or
+  your own level on a live bar), *Noise suppression* (Off, Light, Normal, Strong) and
+  *Automatic gain control*. *Right now* shows your mic and the cleaned mic side by side;
+  *Hear the difference* records 5 seconds and plays them as they were and cleaned, in
+  your headphones only.
 - **Voice tab:** voice changer (25 ready voices, from Deep, High and Male voice and
   Demon to Autotune, Talkbox, Masked caller, Dark lord, a Dalek and a singing monk; pitch with a natural-sound mode and a
-  voice-size control, autotune, mic clean-up (noise gate + hiss removal), monster growl,
+  voice-size control, autotune, monster growl,
   robot / talkbox, harmony, ring modulator, helmet, shout blowout, radio with walkie-talkie
   clicks, flanger, wobble (vibrato and tremolo), echo, reverb (with pre-delay and early reflections),
   distortion (oversampled, so it crunches without fizz), a studio polish (de-esser,
@@ -169,9 +193,9 @@ The full list. The [README](../README.md) has the short version and how to get s
   press *Start talking as the voice* and each sentence you say is spoken by a
   computer voice instead of yours. Speech recognition runs on your PC (the first time, the Voice tab's *Install speech
   recognition* button downloads it, about 300 MB; needs Python 3.12+).
-  *Speak in* makes the voice say it in one of 35 languages (Chinese, Spanish,
+  *Speak in* makes the voice say it in one of 30 languages (Chinese, Spanish,
   French, German, Japanese, Portuguese…): talk in your own language and it's translated on
-  your PC. Each language is an add-on you download only if you pick it (65–196 MB), and it needs that
+  your PC. Each language is an add-on you download only if you pick it (67–259 MB), and it needs that
   language's Windows voice (Settings → Speech → Add voices, free).
 - **Triggers tab:** plays a sound when a picture shows up in your game: a
   game's "YOU DIED", a rare spawn, a queue popping. It's the
@@ -206,11 +230,12 @@ The full list. The [README](../README.md) has the short version and how to get s
   sound equally loud.
 - **7-band equalizer** on your voice, your sounds, or both, with presets.
 - **Test mode:** *Hear what they hear* plays your mic plus the sounds exactly as others
-  get them (its button stays lit while it's on).
-- **Connect your chat** (Setup tab): *Make it sound clean in Discord* (Bun sets Discord
+  get them (its button stays lit while it's on): the send mix itself, about 20 ms behind
+  them, with previews and anything only you listen to on top.
+- **Set up your voice apps** (Setup tab): the Discord card's *Discord mode* (Bun sets Discord
   up himself, see *Discord set-up* below), *Set up game voice chat*, *Zoom, Teams or a
   browser call*, *Game has no microphone setting?*, and the *Step-by-step guide* with Bun
-  (your mic and headphones, where your sounds go, then Discord). **Also play on** (Setup → Devices)
+  (your speakers and mic, the driver on your mic, a look and language, your tabs and switches, then Discord). **Also play on** (Setup → Speakers and headphones)
   gives extra outputs a copy of what others hear, each with a − to remove it.
 - **Search the web for sounds** from the Sounds tab: Enter in *Search sounds* lists
   results (thumbnail, title, length) in place of the pads, from YouTube, YouTube
@@ -219,8 +244,6 @@ The full list. The [README](../README.md) has the short version and how to get s
   audio is downloaded, via [yt-dlp](https://github.com/yt-dlp/yt-dlp)). Instagram
   and most other sites have no search without an account, so paste a link to the
   video instead.
-  The Search button's menu also has **Trending on Myinstants**: the meme sounds people
-  play most there right now (the ones for your country), with nothing to type.
   YouTube's m4a/webm audio needs FFmpeg, like a dropped m4a file does. Settings →
   Updates → *Helper programs* lists FFmpeg, yt-dlp, the JavaScript engine and Tor,
   with *Update now* and *Reinstall* for when downloads start failing, and an
@@ -240,8 +263,10 @@ The full list. The [README](../README.md) has the short version and how to get s
   chops up your sounds (Custom profile, noise suppression, echo cancellation, automatic
   gain and sensitivity off). Discord has to be closed while he writes: if it's open, he
   asks first, closes it, and opens it again on its voice settings. A copy of its settings
-  folder is kept first. *Put Discord back* (Settings → Audio → Mic effect) undoes it,
-  and *Put Discord back for talking on close* does it whenever Onion Board closes. On the
+  folder is kept first. Discord's own noise suppression stays off: *Clean mic* on the
+  Voice tab takes the background noise out of your voice instead, without touching your
+  sounds. *Put Discord back* (Settings → Audio → Mic effect) undoes it,
+  and *Turn Discord mode off when I close Onion Board* does it whenever Onion Board closes. On the
   virtual cable you still pick *CABLE Output* as Discord's mic; its guide shows where. With *Straight into my mic*, an app that opens your mic
   in "raw" mode (and so skips your sounds) is named in a warning bar too.
 - **Your language:** Settings → Appearance → *Language* opens a searchable list of English
@@ -262,11 +287,12 @@ The full list. The [README](../README.md) has the short version and how to get s
   - **Connection:** direct, a proxy or Tor, *Network activity*, and *Keep an app log*
     (off stops `onionboard.log` being written and deletes it).
   - **Data & quality:** download sizes, radio quality and search extras.
-  - **General:** the window (*Keep window on top*, *Play pads with one click*), tips,
+  - **General:** *Play pads with one click*, tips,
     starting with Windows, backups and *Start over* (*Reset* just the parts you pick,
     with a restore point first; *Restore points* undoes it).
   - **Tabs:** switch the Radio, Apps, Triggers or Voice tab off so it doesn't load at all.
-  - **Appearance:** 32 themes in four groups, switched live, Halloween first: Classic (Dark, Light,
+  - **Appearance:** 33 themes in four groups, switched live, the season's limited edition first (Halloween in
+    October, Fireworks in November): Classic (Dark, Light,
     true-black Midnight, High Contrast…), Colourful, Wild (Synthwave, Hacker, Amber
     Terminal…) and Meme (Flashbang, Deep Fried, Retro 98, Comic Sans…); your own
     highlight colour, how live tabs show (a tint or a dot), the language, the
@@ -310,7 +336,8 @@ The full list. The [README](../README.md) has the short version and how to get s
   code with your phone's camera and your pads show up in its browser (iPhone or
   Android, nothing to install); a tap plays the sound on the PC. It has its own key
   (*Forget phones* makes a new one), only answers phones on your home network, and
-  can play, stop and mute sounds, never touch your mic. Meant for your home Wi-Fi,
+  can play and stop sounds, run the radio, the voice changer and the live effects, and switch
+  your mic on or off, but it can never hear your mic or read your files. Meant for your home Wi-Fi,
   not public Wi-Fi. When a newer Onion Pocket is out, its card offers *Update Onion
   Pocket to …*: one click and the new one runs, phones still paired.
 - **Privacy:** Settings → Privacy & security has a switch for each thing the app
@@ -319,7 +346,7 @@ The full list. The [README](../README.md) has the short version and how to get s
   **Tor** (*Get Tor* downloads the Tor Project's own, checked first), and never
   quietly goes direct if that fails. **Network activity** (Settings → Connection)
   lists every connection the app makes and why. By itself it only checks for updates
-  and sends an anonymous daily count (version, tabs opened, and a random ID that shows how people use the app over time); each has its own switch.
+  and sends an anonymous daily count (version, tabs opened, and a random ID that shows how people use the app over time), plus one log if the mic's set-up fails while that count is on; each has its own switch.
   Little touches that follow the time of day read your PC's clock and never send it.
 - **Runs in the background:** closing the window keeps it in the tray (hotkeys and
   the overlay keep working; right-click the tray icon for *Open Onion Board*, *Stop
@@ -346,7 +373,7 @@ Straight into your mic (the default):
 
 Onion Board puts a small Windows audio effect on your mic (like Equalizer APO or
 Soundpad do). It hands Onion Board your clean voice, and puts back what you send:
-your processed voice plus your sounds, about 20 ms later. Close Onion Board and your
+your processed voice plus your sounds, about 30 ms later. Close Onion Board and your
 mic is just your mic again.
 
 It works with Equalizer APO on the same mic, whichever went on first: your EQ still
@@ -365,6 +392,7 @@ The virtual cable is a free audio driver that works like a pipe: Onion Board pla
 into one end, and Discord or the game uses the other end as a microphone. You hear
 the sounds in your own headphones separately.
 
-Setup → Devices → **Send my sounds to** picks between these, any other output by name
-(Voicemeeter, a mixer, a capture card, OBS) or *Nobody* (your headphones and the
-stream output only).
+Setup → Your mic picks between these: **Driver** (into the mic picked there), **Virtual cable**
+(with a *Send to* box when there's more than one), or **Nobody** (your headphones and the stream
+output only). A device picked by hand earlier (Voicemeeter) shows as **Other device** while it's in use. Real outputs (a mixer, a capture card, OBS) go under
+**Also play on**.

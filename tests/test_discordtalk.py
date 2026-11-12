@@ -68,6 +68,25 @@ def test_batch_value_round_trip():
 
 # ---------------------------------------------------------------- putting it back
 
+def test_settings_read_right_across_a_log_block_edge(tmp_path):
+    """Settings written across one of the log's 32 kB blocks have a header in the middle:
+    the scan took the copy before them, so Discord mode's switch showed the old state."""
+    make_db({**SOUND, "padding": "x" * 9000})
+    for i in range(12):   # each ~9 kB: more than one edge
+        store = dt.read_store("discord")
+        store["default"]["noiseCancellation"] = bool(i % 2)
+        store["default"]["echoCancellation"] = bool(i % 2)
+        assert dt.write_store("discord", store, tmp_path / "bk")
+        assert dt.read_store("discord") == store
+        assert settings().krisp is bool(i % 2)
+    log = (dc._appdata() / "discord" / "Local Storage" / "leveldb" / "000003.log").stat()
+    assert log.st_size > 2 * dc.LOG_BLOCK
+
+
+def test_unframed_leaves_what_isnt_a_log_alone():
+    assert dc._unframed(b'not a log at all {"default":{}}') == b'not a log at all {"default":{}}'
+
+
 def test_sound_mode_is_put_back_to_discords_defaults(tmp_path):
     f = make_db(SOUND)
     assert not dt.talking(settings())
@@ -81,7 +100,7 @@ def test_sound_mode_is_put_back_to_discords_defaults(tmp_path):
     assert len(recs) == 2
     seq = struct.unpack_from("<Q", recs[-1])[0]
     assert seq == 901                                  # above the manifest's 900
-    assert list((tmp_path / "bk" / "discord").iterdir())   # a copy kept first
+    assert list((tmp_path / "bk" / "discord").glob("*.json"))   # the old settings kept first
 
 
 def test_saved_talking_settings_win_over_the_defaults(tmp_path):
@@ -90,7 +109,24 @@ def test_saved_talking_settings_win_over_the_defaults(tmp_path):
     dt.restore(saved, tmp_path / "bk", running=set())
     s = settings()
     assert s.profile == "VOICE_ISOLATION" and s.echo
-    assert not s.agc                                   # not in the saved ones: as it was
+    assert s.agc and s.krisp   # not in the saved ones: Discord's defaults, not set_up's
+
+
+def test_put_back_turns_on_what_discord_had_never_written(tmp_path):
+    """Discord only writes a voice setting once it's changed, so how you talk was saved
+    without echo cancellation, noise suppression and gain control (all at Discord's
+    default, on). set_up turned them off: putting back turns them on again, not "already
+    set up for talking"."""
+    make_db({"activeInputProfile": "CUSTOM", "inputDeviceId": "default"})
+    res = dt.set_up({}, tmp_path / "bk", on_mic=True, running=set(), headphones=True)
+    saved = res["talk"]
+    assert "echoCancellation" not in saved["discord"]
+    s = settings()
+    assert not s.echo and not s.krisp and not s.agc
+    assert dt.to_restore(saved) == ["discord"]
+    dt.restore(saved, tmp_path / "bk", running=set(), only={"discord"}, always=True)
+    s = settings()
+    assert s.echo and s.krisp and s.agc
 
 
 def test_studio_is_left_for_custom(tmp_path):
@@ -164,7 +200,171 @@ def test_quitting_hands_an_open_discord_to_the_helper(window, monkeypatch):  # n
     assert started == []
     window.cfg.discord_restore = True
     window.alertctl.discord_quit()
-    assert started == [["discord"]]
+    assert started == []   # a Discord this app never wrote to is left as it is
+    from soundboard.sounds.library import APP_DIR
+    (APP_DIR / "discord-backup" / "discord").mkdir(parents=True)   # (set up once)
+    asked = []
+    monkeypatch.setattr(dt, "restore", lambda saved, root, **k: asked.append(k) or ["discord"])
+    window.alertctl.discord_quit()
+    assert started == [["discord"]] and asked == [{"only": ["discord"]}]
+
+
+def _helper_job(monkeypatch, tmp_path, pending=("discord",)) -> list:
+    """The job a quit leaves for the helper, in a fake app folder; its wait (the event
+    loop) ends at once. Returns the notifications it shows."""
+    from PySide6 import QtWidgets
+
+    from soundboard.core import bootmark
+    from soundboard.ui.kit import theme
+
+    class App:   # no second QApplication in the test run, no event loop
+        instance = staticmethod(QtWidgets.QApplication.instance)   # conftest asks
+
+        def __init__(self, *a):
+            pass
+
+        def setQuitOnLastWindowClosed(self, on):
+            pass
+
+        def exec(self):
+            return 0
+
+        def quit(self):
+            pass
+    shown = []
+
+    class Tray:
+        MessageIcon = QtWidgets.QSystemTrayIcon.MessageIcon
+
+        def __init__(self, *a, **k):
+            self.messageClicked = self
+
+        def connect(self, *a):
+            pass
+
+        def setToolTip(self, *a):
+            pass
+
+        def show(self):
+            pass
+
+        def hide(self):
+            pass
+
+        def showMessage(self, title, *a):
+            shown.append(title)
+    monkeypatch.setattr(QtWidgets, "QApplication", App)
+    monkeypatch.setattr(QtWidgets, "QSystemTrayIcon", Tray)
+    monkeypatch.setattr(theme, "app_icon", lambda: None)
+    monkeypatch.setattr(bootmark, "app_dir", lambda: tmp_path)
+    # the wait (its own loop) ends at once; the notification is shown in this process
+    # instead of by a second one (the fake QApplication above, no event loop)
+    monkeypatch.setattr(dt, "_wait", lambda app, saved, pending: 0)
+    monkeypatch.setattr(dt, "_start_notifier", dt._show_notification)
+    dt.job_path(tmp_path).write_text(json.dumps({"saved": {}, "pending": list(pending)}),
+                                     "utf-8")
+    return shown
+
+
+def test_the_uninstaller_puts_discord_back_at_once(monkeypatch, tmp_path):
+    """The uninstaller can't leave the helper waiting (it's removing its exe): `--now`
+    puts back a closed Discord and ends, or says one is still open (exit code 2)."""
+    f = make_db(SOUND)
+    before = (f / "000003.log").read_bytes()
+    monkeypatch.setattr(dt, "running_clients", lambda: {"discord"})
+    _helper_job(monkeypatch, tmp_path)
+    assert dt.cli(["--now"]) == 2 == dt.STILL_OPEN
+    assert (f / "000003.log").read_bytes() == before   # never into an open Discord
+    assert not dt.job_path(tmp_path).exists()           # nothing left to wait for it
+
+    monkeypatch.setattr(dt, "running_clients", lambda: set())
+    _helper_job(monkeypatch, tmp_path)
+    assert dt.cli(["--now"]) == 0
+    s = settings()
+    assert s.krisp and s.echo and s.agc
+    assert not dt.job_path(tmp_path).exists()
+
+
+def test_the_helper_started_again_by_the_installer_says_nothing(monkeypatch, tmp_path):
+    """After an update the installer starts the helper it stopped again (`--quiet`): it
+    goes on waiting for Discord, without a second notification."""
+    told = _helper_job(monkeypatch, tmp_path)
+    assert dt.cli(["--quiet"]) == 0
+    assert told == []
+    assert dt.job_path(tmp_path).exists()   # still waiting: the job's kept
+    assert dt.cli([]) == 0
+    assert told == ["Discord is still set up for sounds"]
+
+
+def test_the_helper_waits_without_qt_and_puts_discord_back_once_it_closes(monkeypatch,
+                                                                          tmp_path):
+    """The waiting helper is a plain loop: no Qt, no window (with Qt it sat at ~80 MB
+    for up to 12 hours). Discord open: another look every HELPER_POLL_S; closed: put
+    back, the job dropped, done. The notification is a short-lived copy's job."""
+    f = make_db(SOUND)
+    before = (f / "000003.log").read_bytes()
+    still_open = [{"discord"}, {"discord"}]
+    monkeypatch.setattr(dt, "running_clients",
+                        lambda: still_open.pop() if still_open else set())
+    monkeypatch.setattr(dt, "board_running", lambda: False)
+    slept = []
+    monkeypatch.setattr(dt, "_sleep", slept.append)
+    dt.job_path(tmp_path).write_text(json.dumps({"saved": {}, "pending": ["discord"]}),
+                                     "utf-8")
+    assert dt._wait(tmp_path, {}, ["discord"]) == 0
+    assert slept == [dt.HELPER_POLL_S] * 2             # waited while it was open
+    assert (f / "000003.log").read_bytes() != before   # put back once it had closed
+    assert not dt.job_path(tmp_path).exists()
+    assert dt._helper_cmd(dt.ARG, dt.NOTIFY)[-2:] == [dt.ARG, dt.NOTIFY]
+
+
+def test_the_helper_never_loads_qt_or_numpy(tmp_path):
+    """`main.py --discord-restore` starts the helper before the app's own imports, and
+    what its wait uses (the process list, the app's mutex) loads neither Qt nor numpy:
+    it sits there for up to 12 hours, so it has to stay a few MB."""
+    import os
+    import subprocess
+    import sys
+    import textwrap
+    from pathlib import Path
+    from soundboard.core import singleinstance
+    assert dt.instance_name() == singleinstance.INSTANCE_NAME
+    main = str(Path(dt.__file__).resolve().parents[2] / "main.py")
+    code = textwrap.dedent(f"""
+        import atexit, runpy, sys
+        def report():
+            from soundboard.mic import discordtalk as dt
+            dt.running_clients(); dt.board_running()
+            heavy = {{m.split('.')[0] for m in sys.modules}}
+            print('HEAVY', sorted(heavy & {{'PySide6', 'shiboken6', 'numpy', 'sounddevice'}}))
+        atexit.register(report)
+        sys.argv = [{main!r}, '--discord-restore']
+        runpy.run_path({main!r}, run_name='__main__')
+        """)
+    env = dict(os.environ, ONIONBOARD_PROFILE_DIR=str(tmp_path))   # (no job there: ends)
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                         text=True, timeout=60, env=env)
+    assert "HEAVY []" in out.stdout, out.stdout + out.stderr
+    assert "no job" in (tmp_path / "discord-restore.log").read_text("utf-8")
+
+
+def test_the_installer_stops_the_helper_and_starts_it_again():
+    """The helper runs the exe, so Windows listed it as Onion Board still open on the
+    installer's Preparing to Install page: the installer stops it first (PrepareToInstall
+    runs before that check) and starts it again once the files are in; the uninstaller
+    stops it and puts Discord back at once."""
+    from pathlib import Path
+    iss = (Path(__file__).resolve().parents[1] / "installer" / "OnionBoard.iss").read_text(
+        "utf-8")
+    def body(head):   # a procedure of the script, to its end
+        rest = iss[iss.index(head):]
+        return rest[:rest.index("\nend;")]
+    assert "StopDiscordHelper" in body("function PrepareToInstall(")
+    assert "StartDiscordHelper" in body("procedure CurStepChanged(")
+    assert "'--discord-restore --quiet'" in iss
+    unins = body("procedure CurUninstallStepChanged(")
+    assert "StopDiscordHelper" in unins and "'--discord-restore --now'" in unins
+    assert unins.index("StopDiscordHelper") < unins.index("--uninstall-count")
 
 
 def test_put_back_by_hand_also_does_a_half_set_discord(tmp_path):
@@ -253,6 +453,59 @@ def test_set_up_saves_how_you_talk_then_clears_what_chops_sounds(tmp_path):
     assert dt.talking(settings())
 
 
+def test_set_up_keeps_echo_cancellation_on_speakers(tmp_path):
+    """Speakers, or never asked: echo cancellation stays on (the mic hears the
+    speakers); the rest goes off as on headphones. Put back on quit all the same."""
+    make_db(TALK)
+    res = dt.set_up({}, tmp_path / "bk", on_mic=True, running=set())
+    assert res["done"]
+    s = settings()
+    assert s.echo and not s.krisp and not s.agc and not s.auto
+    assert not dt.talking(s) and not s.problems(True)
+    dt.restore(res["talk"], tmp_path / "bk", running=set())   # quitting
+    assert dt.talking(settings())
+
+
+def test_set_up_on_speakers_turns_echo_cancellation_back_on(tmp_path):
+    """Set up before (echo cancellation off), now on speakers: it goes back on."""
+    make_db(SOUND)
+    res = dt.set_up({}, tmp_path / "bk", on_mic=True, running=set())
+    assert res["done"] and settings().echo
+    f = make_db(SOUND)   # on headphones a Discord set up for sounds is left alone
+    before = (f / "000003.log").read_bytes()
+    res = dt.set_up({}, tmp_path / "bk", on_mic=True, running=set(), headphones=True)
+    assert res["done"] == [] and (f / "000003.log").read_bytes() == before
+
+
+def test_set_echo_changes_only_echo_cancellation(tmp_path):
+    make_db(SOUND)
+    res = dt.set_echo(False, tmp_path / "bk", running=set())
+    assert [n for n, _b, _a in res["done"]] == ["Discord"]
+    s = settings()
+    assert s.echo and not s.krisp and not s.agc
+    store = dt.read_store("discord")
+    assert store["default"]["modeOptions"]["threshold"] == -50   # the rest as it was
+    assert dt.set_echo(False, tmp_path / "bk", running=set())["done"] == []   # right
+    assert dt.set_echo(True, tmp_path / "bk", running={"discord"})["running"] == ["discord"]
+    dt.set_echo(True, tmp_path / "bk", running=set())
+    assert not settings().echo
+
+
+def test_set_echo_leaves_a_discord_set_for_talking(tmp_path):
+    f = make_db(TALK)
+    before = (f / "000003.log").read_bytes()
+    assert dt.set_echo(True, tmp_path / "bk", running=set())["done"] == []
+    assert (f / "000003.log").read_bytes() == before
+
+
+def test_studio_on_the_cable_is_left_alone_on_speakers(tmp_path):
+    """Studio has no echo cancellation of its own: on the cable it's the clean choice."""
+    f = make_db(dict(SOUND, activeInputProfile="STUDIO"))
+    before = (f / "000003.log").read_bytes()
+    assert dt.set_up({}, tmp_path / "bk", on_mic=False, running=set())["done"] == []
+    assert (f / "000003.log").read_bytes() == before
+
+
 def test_set_up_keeps_talking_settings_already_saved(tmp_path):
     make_db(TALK)
     res = dt.set_up({"discord": {"echoCancellation": True}}, tmp_path / "bk", on_mic=True,
@@ -263,7 +516,7 @@ def test_set_up_keeps_talking_settings_already_saved(tmp_path):
 def test_set_up_leaves_a_right_discord_alone(tmp_path):
     f = make_db(SOUND)
     before = (f / "000003.log").read_bytes()
-    res = dt.set_up({}, tmp_path / "bk", on_mic=True, running=set())
+    res = dt.set_up({}, tmp_path / "bk", on_mic=True, running=set(), headphones=True)
     assert res["done"] == [] and res["running"] == []
     assert (f / "000003.log").read_bytes() == before
 
@@ -274,3 +527,93 @@ def test_set_up_never_writes_into_a_running_discord(tmp_path):
     res = dt.set_up({}, tmp_path / "bk", on_mic=True, running={"discord"})
     assert res["running"] == ["discord"] and res["done"] == []
     assert (f / "000003.log").read_bytes() == before
+
+
+TOKEN_KEY = b"_https://discord.com\x00\x01token"
+TOKEN = b"\x01\"mfa.FAKE-LOGIN-TOKEN\""
+
+
+def _with_token(f):
+    """A login entry in the same log, the way Discord keeps it next to the voice settings."""
+    log_path = f / "000003.log"
+    data = log_path.read_bytes()
+    log_path.write_bytes(data + dt.frame(dt.batch_put(501, TOKEN_KEY, TOKEN), len(data)))
+
+
+def test_a_write_keeps_only_the_voice_settings(tmp_path):
+    """Each write used to keep a copy of Discord's log (its login among it): now only
+    the MediaEngineStore JSON it replaces, and nothing else from the folder."""
+    f = make_db(SOUND)
+    _with_token(f)
+    (f / "000005.ldb").write_bytes(b"someone's login")
+    dt.restore({}, tmp_path / "bk", running=set())
+    [kept] = list((tmp_path / "bk" / "discord").iterdir())
+    assert kept.suffix == ".json"
+    raw = kept.read_bytes()
+    assert b"FAKE-LOGIN-TOKEN" not in raw and b"token" not in raw and b"login" not in raw
+    assert json.loads(raw) == {"default": SOUND, "stream": {}}   # as it was before
+    assert b"FAKE-LOGIN-TOKEN" in (f / "000003.log").read_bytes()   # Discord's own: as is
+
+
+def test_the_kept_voice_settings_put_discord_back(tmp_path):
+    make_db(SOUND)
+    dt.restore({}, tmp_path / "bk", running=set())
+    assert dt.talking(settings())
+    [kept] = list((tmp_path / "bk" / "discord").glob("*.json"))
+    assert dt.write_store("discord", json.loads(kept.read_text("utf-8")), tmp_path / "bk")
+    assert dt.read_store("discord") == {"default": SOUND, "stream": {}}
+    assert not dt.talking(settings())
+
+
+def test_only_a_few_recent_voice_settings_are_kept(tmp_path):
+    import os
+    import time
+    make_db(SOUND)
+    bk = tmp_path / "bk" / "discord"
+    bk.mkdir(parents=True)
+    stale = bk / "20200101-000000-000000000.json"
+    stale.write_text("{}", "utf-8")
+    os.utime(stale, (time.time() - 30 * 86400,) * 2)
+    for _ in range(5):
+        dt.write_store("discord", {"default": SOUND}, tmp_path / "bk")
+    kept = list(bk.glob("*.json"))
+    assert len(kept) == dt.BACKUPS and stale not in kept
+
+
+def test_old_copies_of_discords_files_are_removed(tmp_path, caplog):
+    """What older versions kept (a folder per write, the log or the whole Local Storage
+    in it) goes on the first write or the next start; anything else there stays."""
+    import logging
+    bk = tmp_path / "bk"
+    for client, stamp in (("discord", "20261020-101010"), ("discordcanary", "20261021-111111")):
+        old = bk / client / stamp
+        old.mkdir(parents=True)
+        (old / "000003.log").write_bytes(TOKEN)
+        (old / "000005.ldb").write_bytes(TOKEN)
+    (bk / "discord" / "notes").mkdir()                       # not one of ours: left
+    (bk / "discord" / "20261020-101010-000000001.json").write_text("{}", "utf-8")
+    with caplog.at_level(logging.INFO, logger=dt.log.name):
+        assert dt.drop_old_copies(bk) == 2
+    assert sorted(p.name for p in (bk / "discord").iterdir()) == \
+        ["20261020-101010-000000001.json", "notes"]
+    assert list((bk / "discordcanary").iterdir()) == []
+    assert (bk / "discordcanary").is_dir()   # still marks a Discord this app wrote to
+    assert "FAKE" not in caplog.text and "removed 2 old copies" in caplog.text
+    assert dt.drop_old_copies(bk) == 0 and dt.drop_old_copies(tmp_path / "none") == 0
+    old = bk / "discord" / "20261022-121212"                 # ...and on a write
+    old.mkdir()
+    (old / "000003.log").write_bytes(TOKEN)
+    make_db(SOUND)
+    dt.restore({}, bk, running=set())
+    assert not old.exists()
+
+
+def test_the_board_removes_old_copies_once_it_starts(window, monkeypatch):  # noqa: F811
+    from soundboard.sounds.library import APP_DIR
+    old = APP_DIR / "discord-backup" / "discord" / "20261020-101010"
+    old.mkdir(parents=True)
+    (old / "000003.log").write_bytes(TOKEN)
+    monkeypatch.setattr(window.alertctl._discord_poll, "run", lambda fn: fn())
+    monkeypatch.setattr(window.alertctl, "_on_discord", lambda res: None)
+    window.alertctl._discord_tick()
+    assert not old.exists() and (APP_DIR / "discord-backup" / "discord").is_dir()

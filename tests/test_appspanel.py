@@ -1,7 +1,7 @@
 """The Apps tab's logic with the Windows capture stood in by fakes: rows follow the
 programs that are running, Send starts a capture that feeds the engine, programs
-are remembered and picked up again when they restart, and a capture that fails
-says so and isn't remembered."""
+are remembered with their volume and sent again when they restart (never after the
+app does), and a capture that fails says so and isn't remembered."""
 import numpy as np
 import pytest
 
@@ -364,7 +364,9 @@ def test_clearing_an_error_line_takes_the_red_off(qapp):
     assert row.sub.property("tone") == "" and row.sub.text() != "It failed"
 
 
-def test_remembered_programs_start_from_the_config_and_auto_send(qapp, monkeypatch):
+def test_remembered_programs_start_from_the_config_with_nothing_sent(qapp, monkeypatch):
+    """A new launch never sends a program by itself: whatever was sent last time, the
+    app quit (or the PC restarted) since. The card and its volume are kept."""
     monkeypatch.setattr(appaudio, "AppCapture", FakeCapture)
     FakeCapture.made, FakeCapture.fail, FakeCapture.slow = [], False, False
     cfg = Config()
@@ -375,6 +377,10 @@ def test_remembered_programs_start_from_the_config_and_auto_send(qapp, monkeypat
         assert row.app is None and row.vol.value() == 0.8 and row.chk_hear.isChecked()
         assert not row.btn_send.isEnabled()
         t._on_apps([music()])
+        assert not row.sending and row.capture is None and t.engine.aux == ()
+        t._on_apps([music()])
+        assert not row.sending and not t.is_active()
+        row.btn_send.setChecked(True)            # only when you say so
         assert row.sending and row.capture is not None
         assert row.src.vol == 0.8 and row.src.monitor is True
         t.stop_all()                             # Stop all switches it off but keeps it
@@ -467,6 +473,8 @@ def test_a_program_can_go_to_the_stream_only(qapp, monkeypatch):
         row = t.rows["music.exe"]
         assert row.to == "stream" and not row.cb_to.isHidden()   # set: stays in sight
         t._on_apps([music()])
+        assert not row.sending                       # a new launch: nothing sent yet
+        row.btn_send.setChecked(True)
         assert row.sending and not row.src.live and row.src.stream
     finally:
         t.shutdown()
@@ -491,14 +499,14 @@ def test_send_off_does_not_wait_for_the_capture_to_end(tab):
     assert getattr(second, "joined", None) is not None and tab.capctl._stopping == []
 
 
-def test_hidden_tab_stops_rereading_when_there_is_nothing_to_watch(tab, qapp, monkeypatch):
+def test_hidden_tab_stops_rereading_when_there_is_nothing_to_watch(tab, qapp):
     """Shown: the list is re-read every 1.5 s. Hidden: every 5 s while a program is
-    on the list, including an unused card's idle deadline, not at all otherwise."""
+    remembered or in use, not at all for cards nobody is using."""
     tab._on_apps([music()])
     tab.show()
     assert tab.timer.isActive() and tab.timer.interval() == appspanel.REFRESH_MS
     tab.hide()
-    assert tab.timer.isActive() and tab.timer.interval() == appspanel.REFRESH_HIDDEN_MS
+    assert not tab.timer.isActive()                # an unused card: nothing to watch
     tab.show()
     tab.rows["music.exe"].btn_send.setChecked(True)
     tab.hide()
@@ -507,15 +515,40 @@ def test_hidden_tab_stops_rereading_when_there_is_nothing_to_watch(tab, qapp, mo
     tab._on_apps([music()])
     assert tab.timer.isActive()
     tab._on_send(tab.rows["music.exe"], False)     # Send off: forgotten
-    tab._on_apps([music()])                        # unused: still watching for idle timeout
-    assert tab.timer.isActive()
+    tab._on_apps([music()])                        # the next re-read: nothing left to watch
+    assert "music.exe" in tab.rows
+    assert not tab.timer.isActive()
+
+
+@pytest.mark.parametrize("using", ["record", "clip"])
+def test_hidden_tab_keeps_rereading_for_a_recording_or_clip(tab, qapp, using):
+    tab._on_apps([music()])
+    tab.show()
     row = tab.rows["music.exe"]
-    # a second past the deadline: (t + 600) - t comes out 599.99… for some clock values
+    if using == "record":
+        row.btn_rec.setChecked(True)
+    else:
+        tab.capctl._on_clip(row, True)
+    tab.hide()
+    assert tab.timer.isActive() and tab.timer.interval() == appspanel.REFRESH_HIDDEN_MS
+
+
+def test_showing_the_tab_again_drops_cards_that_went_quiet_while_hidden(tab, qapp, monkeypatch):
+    """Hidden, unused cards aren't re-read; their idle deadline is applied as soon as
+    the tab is shown again, not after the next 1.5 s tick."""
+    tab._on_apps([music()])
+    tab.show()
+    tab.hide()
+    assert not tab.timer.isActive()
+    row = tab.rows["music.exe"]
     later = row.last_sound_at + appspanel.IDLE_SECONDS + 1
     monkeypatch.setattr(appspanel.time, "monotonic", lambda: later)
+    asked = []
+    monkeypatch.setattr(tab.lister, "refresh", lambda *a, **k: asked.append(a))
+    tab.show()
+    assert asked == [()] and tab.timer.interval() == appspanel.REFRESH_MS
     tab._on_apps([], {100: "music.exe"})
     assert not tab.rows
-    assert not tab.timer.isActive()
 
 
 def test_level_watcher_pauses_behind_a_game(qapp, monkeypatch):
@@ -560,7 +593,7 @@ def test_card_names_are_bold_without_a_style_sheet_and_tips_change_only_when_nee
     lbl.resize(80, 20)
     lbl.show()
     qapp.processEvents()
-    assert lbl.toolTip().startswith("A window title")
+    assert lbl.toolTip().startswith("<p>A window title")   # (plain text: plaintext.py)
     set_tips = []
     real = appspanel.ElidedLabel.setToolTip
     appspanel.ElidedLabel.setToolTip = lambda self, t: (set_tips.append(t), real(self, t))
@@ -996,8 +1029,9 @@ def test_a_program_remembered_by_name_only_takes_the_first_folder_seen(tab):
     tab.cfg.apps["player.exe"] = {"vol": 0.5, "monitor": False}   # by an older version
     tab._on_apps([player(100, "Music"), player(200, "Tools")])
     row = tab.rows["player.exe"]
+    assert not row.sending and tab.cfg.apps["player.exe"]["path"] == r"c:\music\player.exe"
+    row.btn_send.setChecked(True)
     assert row.sending and row.capture.pid == 100
-    assert tab.cfg.apps["player.exe"]["path"] == r"c:\music\player.exe"
     assert not tab.rows[r"c:\tools\player.exe"].sending
 
 
@@ -1024,7 +1058,8 @@ def test_forgetting_and_bringing_back_a_second_program_of_a_name(tab, monkeypatc
     assert key not in tab.cfg.apps_hidden and key in tab.cfg.apps_paths
     assert "player.exe" not in tab.cfg.apps        # the other one is left as it was
     tab._on_apps([player(100, "Music"), player(200, "Tools")])
-    assert tab.rows[key].sending and not tab.rows["player.exe"].sending
+    assert key in tab.rows and not tab.rows[key].sending   # back on the list, switched off
+    assert not tab.rows["player.exe"].sending
 
 
 def test_card_buttons_say_which_program_they_are_for(qapp):
@@ -1164,3 +1199,13 @@ def test_card_menu_has_a_keyboard_way(tab, monkeypatch):
     assert all(sc.context() == Qt.WidgetWithChildrenShortcut for sc in keys.values())
     keys["Shift+F10"].activated.emit()
     assert len(seen) == 1
+
+
+def test_card_size_sits_after_the_buttons_not_at_the_far_edge(tab, qapp):
+    tab.resize(1400, 500)
+    tab.show()
+    tab.btn_add_cat.show()
+    tab.size_label.show()
+    qapp.processEvents()
+    gap = tab.size_label.x() - tab.btn_add_cat.geometry().right()
+    assert 0 < gap < 40

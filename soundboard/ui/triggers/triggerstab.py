@@ -26,16 +26,15 @@ import logging
 import threading
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QBoxLayout, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+from PySide6.QtWidgets import (QBoxLayout, QHBoxLayout, QLabel, QProgressBar,
                                QPushButton, QVBoxLayout, QWidget)
 
-from soundboard.addons import modules, watchaddon
+from soundboard.addons import addonmarks, modules, watchaddon
 from soundboard.online import net, netlog
 from soundboard.ui.kit import theme
 from soundboard.core import updates, usage
 from soundboard.i18n import _, ngettext
 from soundboard.ui.voice import art
-from soundboard.ui.settings import lite
 from soundboard.ui.kit import busy, icons
 from soundboard.style.owl import OwlWidget
 from soundboard.ui.kit.panel import Flow, HoverCard, ShownStack, hint_label
@@ -88,6 +87,7 @@ class TriggersTab(QWidget):
     _progress = Signal(int, int)           # from the download thread (done, total)
     _step = Signal(str)                    # from it too: what it's doing, with no number
     _finished = Signal(object, str, bool)  # ModuleInfo | None, error, was an update
+    _auto_done = Signal(object, object, str)  # Offer, ModuleInfo | None, error (auto_update)
 
     def __init__(self, host, dirs=None, defer: bool = False):
         """`host` is the BoardHost; `dirs` where to look for the add-on (tests).
@@ -110,6 +110,7 @@ class TriggersTab(QWidget):
         self._progress.connect(self._on_progress)
         self._step.connect(self._on_step)
         self._finished.connect(self._on_finished)
+        self._auto_done.connect(self._on_auto_done)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -241,7 +242,7 @@ class TriggersTab(QWidget):
         # (no dancing to what's playing: he sleeps in his bed until clicked, then
         # idles until the tab's left)
         self.hoot = OwlWidget(HOOT_PX, HOOT_BEGS, HOOT_JOY, left=side, right=side,
-                              rest_after_s=lite.rest_s(HOOT_REST_S), sleeps=True)
+                              rest_after_s=HOOT_REST_S, sleeps=True)
         self.hoot.clicked.connect(lambda: (usage.used("hoot-talk"),
                                            self.btn_get.setFocus(Qt.FocusReason.OtherFocusReason)))
         row.addWidget(self.hoot, 0, Qt.AlignmentFlag.AlignCenter)
@@ -264,6 +265,7 @@ class TriggersTab(QWidget):
         h = QHBoxLayout(self.update_bar)
         h.setContentsMargins(0, 8, 0, 0)
         self.update_text = hint_label("")
+        self.update_text.setTextFormat(Qt.TextFormat.PlainText)   # release notes: GitHub's text
         h.addWidget(self.update_text, 1)
         self.btn_update = QPushButton(_("Update"))
         self.btn_update.setObjectName("primary")
@@ -487,7 +489,8 @@ class TriggersTab(QWidget):
             except Exception as e:  # noqa: BLE001 - offline, 404, bad zip…
                 log.info("getting Onion Watch failed: %s", e)
                 busy.emit(self._finished, None, watchaddon.friendly(e), update)
-        threading.Thread(target=run, daemon=True, name="onion-watch").start()
+        threading.Thread(target=addonmarks.marked(addonmarks.WATCH, run), daemon=True,
+                         name="onion-watch").start()
 
     def cancel(self):
         self._cancel = True
@@ -575,11 +578,8 @@ class TriggersTab(QWidget):
                          "get it again from the Triggers tab any time.", n) if n else
                 _("Remove the Onion Watch add-on from Onion Board?\n\nYou can get it again "
                   "from the Triggers tab any time."))
-        return QMessageBox.question(
-            self, _("Remove Onion Watch?"), text,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
-        ) == QMessageBox.StandardButton.Yes
+        from soundboard.ui.kit import modalframe
+        return modalframe.confirm(self, _("Remove Onion Watch?"), text, _("Remove"))
 
     def remove(self):
         """Uninstall Onion Watch, after asking: its tab is closed and Hoot is back."""
@@ -640,6 +640,50 @@ class TriggersTab(QWidget):
         self.btn_later.setText(_("Later"))
 
         self.update_bar.show()
+
+    def auto_update(self, offer: watchaddon.Offer):
+        """A newer Onion Watch, installed by itself (the start's update check with
+        *Install updates by themselves* on: soundboard.addons.autoupdate): Update's
+        download, on a thread, with nothing to click. A copy that's running keeps
+        running until the restart (the bar says so); one not loaded yet loads the new
+        one. If it fails, the bar offers Update as before."""
+        if self._busy:
+            return
+        info = self.info or watchaddon.installed(self._dirs)
+        if info is None or not watchaddon.removable(info, self._base()):
+            self.offer_update(offer)   # (one shipped with the app: the app's update)
+            return
+        self._busy = True
+        base = self._base()
+
+        def run():
+            try:
+                new = watchaddon.install(watchaddon.fetch(offer), base)
+                busy.emit(self._auto_done, offer, new, "")
+            except Exception as e:  # noqa: BLE001 - offline, 404, bad zip…
+                log.info("updating Onion Watch by itself failed: %s", e)
+                busy.emit(self._auto_done, offer, None, watchaddon.friendly(e))
+        threading.Thread(target=addonmarks.marked(addonmarks.WATCH, run), daemon=True,
+                         name="onion-watch-auto").start()
+
+    def _on_auto_done(self, offer, info, error: str):
+        self._busy = False
+        if info is None:
+            self.offer_update(offer)
+            return
+        log.info("Onion Watch %s was installed by itself", info.version)
+        if self.panel is not None:   # the old one runs till the restart: say so
+            self.offer = None
+            self.update_text.setText(_("Onion Watch {version} is installed. Restart "
+                                       "Onion Board to start using it.",
+                                       version=info.version))
+            self.btn_update.hide()
+            self.btn_later.setText(_("OK"))
+            self.update_bar.show()
+        else:
+            self.info = info
+            if self.pending and self.isVisible():   # its load waited for the install
+                self.load()
 
     # ------------------------------------------------------------------ for the board
     def needs_nudge(self) -> bool:

@@ -11,6 +11,11 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--firewall-rule"]:
     from soundboard.online.firewall import cli
     sys.exit(cli(sys.argv[2:]))
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--uninstall-cleanup"]:
+    # the uninstaller's tidy-up of what's outside the app's folder (soundboard.core.uninstallclean)
+    from soundboard.core.uninstallclean import cli as uninstall_cleanup_cli
+    sys.exit(uninstall_cleanup_cli(sys.argv[2:]))
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--direct-mic"]:
     # the admin copy that installs / removes the mic effect (soundboard.mic.directmic), no app
     from soundboard.mic.directmic import cli as direct_mic_cli
@@ -25,6 +30,18 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--render-worker"]:
     # the app's helper that renders a slow sound's effects (soundboard.audio.renderworker)
     from soundboard.audio.renderworker import child_main as render_main
     sys.exit(render_main())
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--line-helper"]:
+    # the app's helper that puts the computer voice's lines through the voice changer
+    # (soundboard.voicefx.linehelper)
+    from soundboard.voicefx.linehelper import child_main as line_main
+    sys.exit(line_main())
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--discord-restore"]:
+    # the helper that waits, for hours, to put Discord back once it closes
+    # (soundboard.mic.discordtalk): only what that needs, no Qt and no sound library
+    from soundboard.mic.discordtalk import cli as discord_restore_cli
+    sys.exit(discord_restore_cli(sys.argv[2:]))
 
 from soundboard.core import installmark  # noqa: E402  (os, sys and time only)
 
@@ -41,6 +58,9 @@ if __name__ == "__main__" and not (set(sys.argv[1:]) & set(bootmark.ONE_OFF)):
     # a breadcrumb before the heavy import below, so a crash while it loads is counted
     from soundboard import __version__  # noqa: E402
     bootmark.start(__version__)
+    # Bun on screen now, not after the heavy import below: the copy that runs only
+    from soundboard.core import earlystart  # noqa: E402
+    earlystart.show(sys.argv, bootmark.app_dir())
 
 try:
     from soundboard.core.app import main  # noqa: E402

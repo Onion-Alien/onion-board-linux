@@ -10,9 +10,10 @@ import pytest
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import (QApplication, QLabel, QPushButton, QStyle,
+from PySide6.QtWidgets import (QApplication, QLabel, QPushButton, QStyle, QWidget,
                                QStyleOptionButton)
 
+from soundboard.ui.kit.plaintext import plain_tip
 from soundboard import voicefx
 
 from soundboard.ui.window import responsive
@@ -498,6 +499,23 @@ def test_stopping_one_of_two_keeps_the_others_chip(window):
     assert list(w._chips) == ["s1"] and not w.playing_row.isHidden()
 
 
+def test_a_chips_stop_sits_midway_between_its_name_and_its_end(window):
+    """The ■ sat well right of the middle: the name's padding and a gap on its left,
+    only the chip's margin on its right."""
+    w = window
+    two_playing(w)
+    w.show()
+    QApplication.processEvents()
+    chip = w._chips["s0"]
+    name = chip.findChild(QPushButton, "chipname")
+    stop = chip.findChild(QPushButton, "chipstop")
+    # 6: the name's left padding
+    words_end = name.x() + 6 + name.fontMetrics().horizontalAdvance(name.text())
+    left = stop.geometry().center().x() - words_end
+    right = chip.width() - stop.geometry().center().x()
+    assert right - 4 <= left <= right, (left, right)
+
+
 def test_a_double_click_on_a_now_playing_chips_stop_stops_only_that_one(window):
     """The row is remade after a ■ and another sound's ■ can slide in under the mouse:
     the double click's second press used to stop that one too."""
@@ -550,19 +568,101 @@ def test_the_strip_says_when_the_mic_is_muted(window):
     assert w.mic_lbl.text() == "My mic" and w._deck_tabs[0].toolTip() == "My mic"
 
 
-def test_muted_with_the_mic_on_the_rail_button_keeps_a_word(window):
-    """Muted while your mic still goes out, "Only your mic" didn't fit the rail's
-    button and it lost its word: "Mic only" then."""
+def test_ticking_others_hear_it_moves_nothing_in_the_rail(window, qapp):
+    """Mic muted is wider than My mic: the new width threw away what had given way and fitted
+    the whole window again, so a rail still compact from a smaller window opened out and
+    everything in it moved. Now the words share one width, and nothing is fitted again."""
     w = window
-    rail = w.rail.output
-    w.btn_air.setProperty("voiceonly", True)
-    w.btn_air.setChecked(False)
-    rail.refresh()
-    fm = rail.mute.fontMetrics()
-    room = rail.mute.width() - rail._px(rail.PAIR_ICON) - rail._px(10)
-    if fm.horizontalAdvance(" Only your mic") > room >= fm.horizontalAdvance(" Mic only"):
-        assert rail.mute.text().strip() == "Mic only"
-    assert rail.mute.text().strip() in ("Only your mic", "Mic only", "")
+    w.tabs.setCurrentIndex(0)   # Sounds
+    w.resize(1700, 900)
+    w.show()
+    qapp.processEvents()
+    fit = w.fitctl._fit
+    step = next(i for i, s in enumerate(fit.steps) if s[2] == w.rail.compact)
+    fit._apply(step, True)   # as a smaller window left it
+    fit._at[step] = (w.width(), w.height(), False)
+    qapp.processEvents()
+
+    def geometry():
+        qapp.processEvents()
+        kids = [w.rail, *w.rail.findChildren(QWidget)]
+        return ([(c.mapTo(w, QPoint(0, 0)), c.size()) for c in kids if c.isVisibleTo(w)],
+                w.mic_lbl.width(), w.chk_mic.mapTo(w, QPoint(0, 0)))
+
+    assert w.chk_mic.isChecked() and w.rail._compact
+    before = geometry()
+    w.chk_mic.setChecked(False)   # the box, the hotkey and the remote all come through here
+    assert w.mic_lbl.text() == "Mic muted" and geometry() == before
+    w.chk_mic.setChecked(True)
+    assert w.mic_lbl.text() == "My mic" and geometry() == before
+    w.mini_mic.setChecked(False)
+    assert w.mic_lbl.text() == "Mic muted" and geometry() == before
+    w.mini_mic.setChecked(True)
+    assert geometry() == before and w.rail._compact
+
+
+class _Widths:
+    """Font metrics where only the `fits` words fit: the same answer on any PC's fonts."""
+    def __init__(self, room: int, fits: set[str]):
+        self.room, self.fits = room, fits
+
+    def horizontalAdvance(self, text: str) -> int:
+        return self.room if text.strip() in self.fits else self.room + 1
+
+
+def _rail_room(rail, button) -> int:
+    return button.width() - rail._px(rail.PAIR_ICON) - rail._px(10)
+
+
+def test_muted_rail_button_keeps_a_word_too_long_ones_give_way(window, monkeypatch):
+    """A translation of "Muted" too wide for its half left no word on the button in
+    either state: the shorter "Off" then."""
+    rail = window.rail.output
+    fits = {"On", "Muted", "Off"}
+    room = _rail_room(rail, rail.mute)
+    monkeypatch.setattr(rail.mute, "fontMetrics", lambda: _Widths(room, fits))
+    rail._words()
+    assert rail.mute.text().strip() == "On"
+    window.btn_air.setChecked(False)
+    assert rail.mute.text().strip() == "Muted"
+    fits.discard("Muted")
+    rail._words()
+    assert rail.mute.text().strip() == "Off"
+    window.btn_air.setChecked(True)
+    assert rail.mute.text().strip() == "On"
+    fits.discard("Off")     # the shortest doesn't fit: no word in either state
+    rail._words()
+    assert rail.mute.text() == ""
+
+
+def test_muted_with_the_mic_on_the_rail_button_keeps_a_word(window, monkeypatch):
+    """Muted while your mic still goes out it says so, never "Off": "Only your mic",
+    then "Mic only", then "Mic"."""
+    rail = window.rail.output
+    window.btn_air.setChecked(False)
+    window.btn_air.setProperty("voiceonly", True)   # (after: the switch resets it)
+    fits = {"On", "Only your mic", "Mic only", "Mic", "Off"}
+    room = _rail_room(rail, rail.mute)
+    monkeypatch.setattr(rail.mute, "fontMetrics", lambda: _Widths(room, fits))
+    for word in ("Only your mic", "Mic only", "Mic"):
+        rail._words()
+        assert rail.mute.text().strip() == word
+        fits.discard(word)
+
+
+def test_stop_all_too_long_for_the_rail_button_says_all(window, monkeypatch):
+    """A translation of "Stop all" too wide for its half left a bare square, which
+    looks like stopping one sound: the shorter "All", then "Stop"."""
+    rail = window.rail.output
+    fits = {"Stop all", "All", "Stop"}
+    room = _rail_room(rail, rail.stop)
+    monkeypatch.setattr(rail.stop, "fontMetrics", lambda: _Widths(room, fits))
+    for word in ("Stop all", "All", "Stop"):
+        rail._words()
+        assert rail.stop.text() == word
+        fits.discard(word)
+    rail._words()
+    assert rail.stop.text() == ""
 
 
 def test_stop_all_turns_the_voice_changer_off_but_the_say_bars_stop_doesnt(window):
@@ -618,7 +718,7 @@ def test_up_next_is_one_chip_whose_list_reaches_every_queued_sound(window, monke
     rows = [r for r in rows if r is not None]
     assert len(rows) == 13
     tenth = rows[9]
-    assert tenth.findChildren(QPushButton)[0].toolTip() == "Boom"   # its whole name
+    assert tenth.findChildren(QPushButton)[0].toolTip() == plain_tip("Boom")   # whole name
     w.playctl.select("s1")
     tenth.findChildren(QPushButton)[-1].click()                    # the 10th's ✕
     assert len(w.playctl._queue) == 12 and w.playctl._queue[9] == "s1"
@@ -633,6 +733,7 @@ def test_up_next_is_one_chip_whose_list_reaches_every_queued_sound(window, monke
 def test_up_next_names_fill_the_room_their_row_gives_them(window, monkeypatch):
     """A long name is cut with "…" once, at the width its row really has: it was cut
     to a width worked out ahead, ~50 px short, a gap before its ▶."""
+    from soundboard.ui.kit.plaintext import plain_tip
     from soundboard.ui.window.upnext import _Name
     w = window
     w.resize(1200, 760)
@@ -657,7 +758,7 @@ def test_up_next_names_fill_the_room_their_row_gives_them(window, monkeypatch):
         assert fm.horizontalAdvance(shown) <= room
         one_more = name.full[:len(shown)] + "…"   # one letter more: wouldn't fit (no gap)
         assert fm.horizontalAdvance(one_more) > room
-        assert name.toolTip() == name.full
+        assert name.toolTip() == plain_tip(name.full)   # web text: never read as markup
 
 
 def test_up_next_list_shrinks_when_sounds_are_taken_out_while_open(window, monkeypatch):
@@ -799,6 +900,25 @@ def test_pad_menu_is_short_grouped_and_shows_the_hotkey(window, monkeypatch):
     assert w.meta("s0").hotkey == ""
 
 
+def test_pad_menu_nests_subcategories_under_their_category(window, monkeypatch):
+    """Hovering a main category opens its subcategories; the top list stays short."""
+    w = window
+    w.cfg.categories = ["Memes", "Plain"]
+    w.cfg.subcategories = {"Memes": ["Fails"]}
+    w.meta("s0").tags = []
+    menu_pick(monkeypatch, ["Categories", "Memes", "Fails"])
+    w.padctl.pad_menu("s0", None)
+    assert {"Memes", "Memes / Fails"} <= set(w.meta("s0").tags)
+    menu_pick(monkeypatch, ["Categories", "Memes", "Memes"])   # the category itself, on top
+    w.padctl.pad_menu("s0", None)
+    assert not {"Memes", "Memes / Fails"} & set(w.meta("s0").tags)
+    asked = []
+    monkeypatch.setattr(w.catctl, "new_subcategory", lambda *a: asked.append(a))
+    menu_pick(monkeypatch, ["Categories", "Memes", "New subcategory"])
+    w.padctl.pad_menu("s0", None)
+    assert asked == [("Memes", "s0")]
+
+
 def test_pad_menu_has_the_sites_entries_only_for_downloads(window, monkeypatch):
     """A sound from YouTube (TikTok, SoundCloud) gets Open on YouTube, Copy link and
     Details under the site's name; any other sound doesn't."""
@@ -832,7 +952,7 @@ def test_pad_menu_has_the_sites_entries_only_for_downloads(window, monkeypatch):
     menu_pick(monkeypatch, ["YouTube", "Details"])
     w.padctl.pad_menu("s0", None)
     [d] = dialogs
-    assert d.btn_open.text() == "Open on YouTube" and d.btn_open.toolTip() == LINK
+    assert d.btn_open.text() == "Open on YouTube" and d.btn_open.toolTip() == plain_tip(LINK)
     d.close()
 
 
@@ -871,21 +991,24 @@ def test_a_global_hotkey_taken_off_a_sound_is_said_out_loud(window, monkeypatch)
     assert not [t for t in toasts if t[1] == "warn"]
 
 
-def test_pad_keys_rename_edit_delete_and_find(window, monkeypatch, qapp):
+def test_pad_keys_rename_edit_delete_and_find(window, monkeypatch, qapp, modal_answers):
     """F2 renames the pad the keyboard is on, Alt+Enter opens Edit, Delete removes it
     (nothing picked), Ctrl+F lands in the search box."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QInputDialog
     w = window
     w.show()
     w.tabs.setCurrentWidget(w.sounds_page)
     pad = w.pads["s0"]
     pad.setFocus()
     qapp.processEvents()   # the tab shown: a shortcut on a hidden widget doesn't fire
-    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("Big boom", True)))
+    modal_answers.add("ask_text", "Big boom")
     QTest.keyClick(pad, Qt.Key_F2)
+    assert modal_answers.seen[0][:2] == ("ask_text", "Rename sound")
     assert w.meta("s0").name == "Big boom" and pad.meta.name == "Big boom"
+    w.activateWindow()   # (offscreen, nothing gives the window back its turn after a card)
+    qapp.processEvents()
+    assert pad.hasFocus()   # the keys carry on where they were
     edited = []
     pad.edit.disconnect()   # (wired to the real Edit sound when the pad was made)
     pad.edit.connect(edited.append)
@@ -927,6 +1050,9 @@ def test_duplicate_and_show_file(window, monkeypatch):
 
 def test_transport_time_is_blank_until_a_sound_is_picked(window):
     w = window
+    w.show()
+    w.resize(1400, 760)   # room for it: the row is fitted when it shows
+    QApplication.processEvents()
     assert w.np_time.text() == "" and w.mini_time.text() == ""
     assert w.np_time.isHidden()   # blank: the seek line takes its room
     w.playctl.select("s0")
@@ -987,6 +1113,22 @@ def test_the_hotkey_box_warns_about_a_bare_letter_only_when_games_lose_it(window
     assert d.result_combo is None and "games" in d.hint.text()
     press_w(d)                                # again: use it anyway
     assert d.result_combo == "w"
+
+
+def test_the_hotkey_box_words_use_the_cards_width(window, qapp):
+    """Its hint wrapped in a half-width column ("Works globally, even / while in-game.")
+    with an empty gap beside it: the words fill the body's width on one line."""
+    from soundboard.ui.settings.settings import HotkeyDialog
+    d = HotkeyDialog(window.hotkeys, window, pads=False)
+    d.show()
+    qapp.processEvents()
+    try:
+        body = d.frame.heading.width()   # the title's line: where the words may run
+        assert d.hint.width() >= body - 8
+        assert d.hint.height() < 2 * d.hint.fontMetrics().lineSpacing()   # one line
+    finally:
+        d.reject()
+        d.deleteLater()
 
 
 def test_switching_tab_lets_go_of_a_picked_sound_that_isnt_playing(window, monkeypatch, calls):
@@ -1086,3 +1228,24 @@ def test_live_save_button_only_where_there_is_a_pad(qapp):
         b = SpeedPitchButton(what)
         assert hasattr(b, "save_btn") == has
         b.deleteLater()
+
+
+def test_a_wide_window_shows_the_playing_sounds_whole_name(window):
+    """The first chip says the whole name when the row has room for it (a wide window
+    left most of the row empty beside a name cut at 150 px), is cut again when the
+    window gets narrow, and never raises the window's minimum width."""
+    w = window
+    long = "Hadone - How To Fake Success (Extended Mix) [Official Audio]"
+    w.meta("s0").name = long
+    two_playing(w)
+    name = w._chips["s0"].findChild(QPushButton, "chipname")
+    w.show()
+    w.resize(1700, 900)
+    QApplication.processEvents()
+    w.playctl._fit_chip_name()
+    assert name.text() == long
+    w.resize(600, 900)
+    QApplication.processEvents()
+    w.playctl._fit_chip_name()
+    assert name.text() != long and name.text().endswith("…")
+    assert name.minimumWidth() < name.fontMetrics().horizontalAdvance(long)

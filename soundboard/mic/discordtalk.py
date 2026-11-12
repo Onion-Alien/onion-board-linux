@@ -2,11 +2,15 @@
 closed.
 
 To let sounds through, Discord's voice clean-up has to be off (discordcfg: noise
-suppression, echo cancellation, automatic gain, automatic input sensitivity). `set_up`
-switches it off (SOUND), after remembering how Discord was set while you only talked
+suppression, automatic gain, automatic input sensitivity). `set_up` switches it off
+(`sound`), after remembering how Discord was set while you only talked
 (`snapshot`, saved in the config). Left that way after Onion Board closes, a plain
 voice comes through noisy and up and down, so on quit those settings go back
 (`restore`; Settings → Audio → Mic effect's Put Discord back does it by hand).
+
+Echo cancellation goes off only for someone on headphones (config hear_on): on
+speakers it's what keeps the PC's sound out of the mic, so it stays on (sounds dip a
+little instead). `set_echo` changes just that one when the answer changes.
 
 Discord keeps its settings in memory while it runs and writes over its files, so they
 can only be changed while it's closed. On quit: Discord closed, they're put back at
@@ -19,8 +23,10 @@ storage). A put is one more record appended to the database's log file, in Level
 own format (32 kB blocks, CRC-32C per fragment, a write batch with a sequence number
 above everything already stored), which LevelDB replays the next time Discord opens
 it. Only while Discord's LOCK file can be locked (no Discord has it open), only if the
-log reads cleanly to its end, after a copy of the folder is kept (BACKUPS of them), and
-checked by reading it back. Anything off: nothing is written.
+log reads cleanly to its end, after the voice settings it replaces are kept (BACKUPS
+of them, the MediaEngineStore JSON alone), and checked by reading it back. Anything
+off: nothing is written. Nothing else in Discord's files is kept, copied or logged:
+the same folder holds its login.
 """
 from __future__ import annotations
 
@@ -28,6 +34,7 @@ import copy
 import json
 import logging
 import os
+import re
 import shutil
 import struct
 import sys
@@ -35,15 +42,25 @@ import time
 from pathlib import Path
 
 from soundboard.mic import discordcfg
+_varint = discordcfg._varint
 
 log = logging.getLogger(__name__)
 
 ARG = "--discord-restore"
+NOW = "--now"        # the uninstaller: put back what it can and end (cli)
+QUIET = "--quiet"    # the installer, starting it again: no notification
+STILL_OPEN = 2       # NOW's exit code: a Discord is still open, not put back
+NOTIFY = "--notify"  # the short-lived copy of the helper that shows the notification
+NOTIFY_S = 25.0      # ...and how long it stays for it (shown 15 s, hidden at 20)
 KEY = b"_https://discord.com\x00\x01MediaEngineStore"   # Chromium: "_" origin \0 \1 name
 BLOCK = 32768        # LevelDB log block
 HEADER = 7           # crc32c (4), length (2), type (1)
 FULL, FIRST, MIDDLE, LAST = 1, 2, 3, 4
-BACKUPS = 3          # copies of each client's folder kept
+BACKUPS = 3          # each client's voice settings kept from before a write
+BACKUP_DAYS = 14     # ...and for this long at most
+# what older versions kept there: a copy of Discord's files (its login among them), in
+# a folder per write named by its time. Removed on sight (drop_old_copies).
+OLD_COPY = re.compile(r"\d{8}-\d{6}")
 HELPER_MAX_S = 12 * 3600
 HELPER_POLL_S = 3.0
 CLOSE_WAIT_S = 10.0   # set_up's Discord closing: how long it may take to go
@@ -61,7 +78,8 @@ DEFAULT_TALK = {"noiseCancellation": True, "echoCancellation": True,
                 "automaticGainControl": True, "bypassSystemInputProcessing": False,
                 "modeOptions.autoThreshold": True, "modeOptions.vadUseKrisp": True}
 # what sounds need (discordcfg's measurements): the Custom profile with every clean-up
-# off, and Voice Activity's sensitivity set by hand (Push to Talk is left as it is).
+# off (echo cancellation only on headphones: `sound`), and Voice Activity's sensitivity
+# set by hand (Push to Talk is left as it is).
 # Clean both straight into the mic and on the cable. The slider at THRESHOLD_DB: low
 # enough that sounds open it, high enough that keyboard clicks and room noise don't.
 THRESHOLD_DB = -65
@@ -72,11 +90,23 @@ SOUND = {"activeInputProfile": "CUSTOM", "noiseCancellation": False,
          "modeOptions.threshold": THRESHOLD_DB}
 
 
+def sound(headphones: bool) -> dict:
+    """SOUND for how you hear the call: on speakers echo cancellation stays on (it
+    keeps what the PC plays out of the mic)."""
+    return dict(SOUND, echoCancellation=not headphones)
+
+
+def echo_wrong(s: discordcfg.Settings, headphones: bool) -> bool:
+    """Echo cancellation isn't how `headphones` wants it (and counts: Studio has none)."""
+    return s.profile.upper() != "STUDIO" and s.echo == headphones
+
+
 # ---------------------------------------------------------------- what "talking" is
 
 def talking(s: discordcfg.Settings) -> bool:
-    """Discord set for a plain voice: some of its clean-up on."""
-    return (s.krisp or s.suppression or s.echo or s.agc
+    """Discord set for a plain voice: some of its clean-up on. Echo cancellation alone
+    isn't it: set up for sounds on speakers keeps it on."""
+    return (s.krisp or s.suppression or s.agc
             or s.profile == "VOICE_ISOLATION")
 
 
@@ -98,9 +128,10 @@ def snapshot(store: dict) -> dict:
 
 def target(saved: dict | None, store: dict) -> dict:
     """What to put back: the saved talking settings, else Discord's defaults (and off
-    Studio, where Discord ignores them all)."""
+    Studio, where Discord ignores them all). A key Discord hadn't written yet when they
+    were saved was at its default: that goes back too, not what set_up wrote there."""
     if saved:
-        return dict(saved)
+        return {**DEFAULT_TALK, **saved}
     t: dict[str, bool | str] = dict(DEFAULT_TALK)
     if snapshot(store).get("activeInputProfile") == "STUDIO":
         t["activeInputProfile"] = "CUSTOM"
@@ -216,17 +247,6 @@ def frame(record: bytes, offset: int) -> bytes:
         first = False
         if last:
             return bytes(out)
-
-
-def _varint(b: bytes, i: int) -> tuple[int, int]:
-    v = shift = 0
-    while True:
-        c = b[i]
-        i += 1
-        v |= (c & 0x7F) << shift
-        if not c & 0x80:
-            return v, i
-        shift += 7
 
 
 def _put_varint(v: int) -> bytes:
@@ -350,13 +370,52 @@ def _unlock(f):
     f.close()
 
 
-def _backup(folder: Path, client_dir: str, backup_root: Path) -> Path:
-    dest = backup_root / client_dir / time.strftime("%Y%m%d-%H%M%S")
-    shutil.copytree(folder, dest, ignore=shutil.ignore_patterns("LOCK"), dirs_exist_ok=True)
-    old = sorted(p for p in (backup_root / client_dir).iterdir() if p.is_dir())
-    for p in old[:-BACKUPS]:
-        shutil.rmtree(p, ignore_errors=True)
+def _backup(store: dict | None, client_dir: str, backup_root: Path) -> Path | None:
+    """The voice settings a write replaces (the MediaEngineStore JSON, nothing else),
+    for going back by hand: `<client>/<time>.json`. Never Discord's files themselves:
+    they hold its login too. The client's folder is made even with nothing to keep: it
+    marks a Discord this app has written to (alertcontrol's quit)."""
+    folder = backup_root / client_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    drop_old_copies(backup_root)
+    if store is None:
+        return None
+    dest = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}.json"
+    dest.write_text(json.dumps(store, separators=(",", ":"), ensure_ascii=False), "utf-8")
+    old = sorted(folder.glob("*.json"), key=lambda p: (_mtime(p), p.name))
+    stale = time.time() - BACKUP_DAYS * 86400
+    for p in old[:-BACKUPS] + [p for p in old[-BACKUPS:] if p != dest and _mtime(p) < stale]:
+        p.unlink(missing_ok=True)
     return dest
+
+
+def drop_old_copies(backup_root: Path) -> int:
+    """Remove the copies of Discord's files older versions kept here (OLD_COPY folders,
+    its login possibly among them). Only those: nothing else is looked at. Returns how
+    many went."""
+    gone = 0
+    try:
+        clients = [p for p in backup_root.iterdir() if p.is_dir()]
+    except OSError:
+        return 0
+    for c in clients:
+        try:
+            old = [p for p in c.iterdir() if p.is_dir() and OLD_COPY.fullmatch(p.name)]
+        except OSError:
+            continue
+        for p in old:
+            shutil.rmtree(p, ignore_errors=True)
+            gone += not p.exists()
+    if gone:
+        log.info("removed %d old copies of Discord's files", gone)
+    return gone
+
+
+def _mtime(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def write_store(client_dir: str, store: dict, backup_root: Path,
@@ -385,7 +444,7 @@ def write_store(client_dir: str, store: dict, backup_root: Path,
             return False
         seq = max(manifest_sequence(edits), log_sequence(records)) + 1
         value = encode_value(json.dumps(store, separators=(",", ":"), ensure_ascii=False))
-        _backup(folder, client_dir, backup_root)
+        _backup(read_store(client_dir, appdata), client_dir, backup_root)
         with open(log_path, "ab") as f:
             f.write(frame(batch_put(seq, KEY, value), len(data)))
             f.flush()
@@ -419,7 +478,7 @@ def read_store(client_dir: str, appdata: Path | None = None) -> dict | None:
             st = f.stat()
         except OSError:
             continue
-        store = (discordcfg._latest_store(data) if f.suffix == ".log"
+        store = (discordcfg._latest_store(discordcfg._unframed(data)) if f.suffix == ".log"
                  else discordcfg._table_store(f, data, st))
         if store is not None:
             return store
@@ -429,8 +488,8 @@ def read_store(client_dir: str, appdata: Path | None = None) -> dict | None:
 # ---------------------------------------------------------------- on quit
 
 def running_clients() -> set[str]:
-    from soundboard.audio import appaudio
-    names = {n for _p, n in appaudio._process_table().values()}
+    from soundboard.audio.appprocs import _process_table   # (not appaudio: the helper
+    names = {n for _p, n in _process_table().values()}      # stays small)
     return {c for c, exe in EXES.items() if exe in names}
 
 
@@ -492,10 +551,10 @@ def restore(saved: dict, backup_root: Path, appdata: Path | None = None,
 
 
 def set_up(saved: dict, backup_root: Path, on_mic: bool, appdata: Path | None = None,
-           running: set[str] | None = None) -> dict:
-    """Set every installed Discord that needs it for sounds (SOUND). First, how each one
-    is set while you talk is remembered (unless `saved` already has it), so it can go
-    back on quit. Returns {"done": [(name, before, after)], "running": [folders still
+           running: set[str] | None = None, headphones: bool = False) -> dict:
+    """Set every installed Discord that needs it for sounds (`sound(headphones)`). First,
+    how each one is set while you talk is remembered (unless `saved` already has it), so
+    it can go back on quit. Returns {"done": [(name, before, after)], "running": [folders still
     open, nothing written], "talk": {folder: snapshot to save}, "failed": [names]}."""
     if running is None:
         running = running_clients()
@@ -504,14 +563,15 @@ def set_up(saved: dict, backup_root: Path, on_mic: bool, appdata: Path | None = 
         try:
             s = discordcfg.read_client(client_dir, name, appdata)
             store = read_store(client_dir, appdata)
-            if s is None or store is None or not s.problems(on_mic):
+            if s is None or store is None or not (s.problems(on_mic, headphones)
+                                                  or echo_wrong(s, headphones)):
                 continue   # not installed, unreadable, or already right for sounds
             if client_dir in running:
                 out["running"].append(client_dir)
                 continue
-            if talking(s) and not saved.get(client_dir):
+            if (talking(s) or s.echo) and not saved.get(client_dir):
                 out["talk"][client_dir] = snapshot(store)
-            new = apply(store, SOUND)
+            new = apply(store, sound(headphones))
             try:
                 ok = write_store(client_dir, new, backup_root, appdata,
                                  what="set up for sounds")
@@ -524,6 +584,40 @@ def set_up(saved: dict, backup_root: Path, on_mic: bool, appdata: Path | None = 
                 out["failed"].append(name)
         except Exception:  # noqa: BLE001 - never let one client stop the rest
             log.warning("setting up %s failed", client_dir, exc_info=True)
+            out["failed"].append(name)
+    return out
+
+
+def set_echo(headphones: bool, backup_root: Path, appdata: Path | None = None,
+             running: set[str] | None = None) -> dict:
+    """The headphones-or-speakers answer changed: echo cancellation to match in each
+    Discord that's set up for sounds (one set for talking is left as you have it).
+    Returns set_up's {"done", "running", "failed"}."""
+    if running is None:
+        running = running_clients()
+    out: dict = {"done": [], "running": [], "talk": {}, "failed": []}
+    for client_dir, name in discordcfg.CLIENTS:
+        try:
+            s = discordcfg.read_client(client_dir, name, appdata)
+            store = read_store(client_dir, appdata)
+            if s is None or store is None or talking(s) or not echo_wrong(s, headphones):
+                continue
+            if client_dir in running:
+                out["running"].append(client_dir)
+                continue
+            new = apply(store, {"echoCancellation": not headphones})
+            try:
+                ok = write_store(client_dir, new, backup_root, appdata,
+                                 what="echo cancellation " + ("off" if headphones else "on"))
+            except Locked:
+                out["running"].append(client_dir)
+                continue
+            if ok:
+                out["done"].append((name, s, discordcfg.parse(new, name)))
+            else:
+                out["failed"].append(name)
+        except Exception:  # noqa: BLE001 - never let one client stop the rest
+            log.warning("setting %s's echo cancellation failed", client_dir, exc_info=True)
             out["failed"].append(name)
     return out
 
@@ -553,15 +647,20 @@ def close_clients(client_dirs, wait_s: float = CLOSE_WAIT_S) -> bool:
     return False
 
 
+def instance_name() -> str:
+    """The app's single-instance mutex name: singleinstance.INSTANCE_NAME, read the same
+    way here because that module loads Qt, which this helper never does."""
+    return os.environ.get("ONIONBOARD_INSTANCE", "OnionBoard.App")
+
+
 def board_running() -> bool:
     """Onion Board is open again (its single-instance mutex exists)."""
     if sys.platform != "win32":
         return False
     import ctypes
-    from soundboard.core.singleinstance import INSTANCE_NAME
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.OpenMutexW.restype = ctypes.c_void_p
-    h = k32.OpenMutexW(0x00100000, False, f"Local\\{INSTANCE_NAME}")   # SYNCHRONIZE
+    h = k32.OpenMutexW(0x00100000, False, f"Local\\{instance_name()}")   # SYNCHRONIZE
     if h:
         k32.CloseHandle(ctypes.c_void_p(h))
         return True
@@ -574,53 +673,45 @@ def job_path(app_dir: Path) -> Path:
 
 def start_helper(app_dir: Path, saved: dict, pending: list[str]) -> bool:
     """Hand the clients still running to the helper (a process of its own, no window)."""
-    import subprocess
     try:
         job_path(app_dir).write_text(json.dumps({"saved": saved, "pending": pending}),
                                      "utf-8")
-        if getattr(sys, "frozen", False):
-            cmd = [sys.executable, ARG]
-        else:
-            main = Path(__file__).resolve().parents[2] / "main.py"
-            exe = Path(sys.executable)
-            pyw = exe.with_name("pythonw.exe")
-            cmd = [str(pyw if pyw.is_file() else exe), str(main), ARG]
-        flags = 0
-        if sys.platform == "win32":
-            flags = (subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
-                     | subprocess.CREATE_NEW_PROCESS_GROUP)
-        subprocess.Popen(cmd, creationflags=flags, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        _spawn(_helper_cmd(ARG))
         return True
     except OSError:
         log.warning("couldn't start the Discord helper", exc_info=True)
         return False
 
 
+def _helper_cmd(*args: str) -> list[str]:
+    """This program (the exe, or main.py under pythonw) run with `args`."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, *args]
+    main = Path(__file__).resolve().parents[2] / "main.py"
+    exe = Path(sys.executable)
+    pyw = exe.with_name("pythonw.exe")
+    return [str(pyw if pyw.is_file() else exe), str(main), *args]
+
+
+def _spawn(cmd: list[str]) -> None:
+    """Start `cmd` as a process of its own: no window, not ended with this one."""
+    import subprocess
+    flags = 0
+    if sys.platform == "win32":
+        flags = (subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+                 | subprocess.CREATE_NEW_PROCESS_GROUP)
+    subprocess.Popen(cmd, creationflags=flags, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+
+
 # ---------------------------------------------------------------- the helper
 
-def cli(_rest: list[str]) -> int:
-    """`--discord-restore`: says Discord is still set for sounds (a notification), then
-    puts it back as soon as it closes. Ends when that's done, when Onion Board opens
-    again (it takes over), or after HELPER_MAX_S."""
-    from soundboard.core.bootmark import app_dir
-    app = app_dir()
-    logging.basicConfig(filename=str(app / "discord-restore.log"), filemode="w",
-                        level=logging.INFO, format="%(asctime)s %(message)s")
-    try:
-        job = json.loads(job_path(app).read_text("utf-8"))
-        saved, pending = dict(job.get("saved") or {}), list(job.get("pending") or [])
-    except (OSError, ValueError):
-        log.info("no job")
-        return 0
-    from soundboard import i18n
-    i18n.startup(app)
-    from soundboard.i18n import _
+def _notify(qapp):
+    """The tray notification that Discord is still set for sounds; None if it can't."""
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
-    qapp = QApplication(sys.argv[:1])
-    qapp.setQuitOnLastWindowClosed(False)
-    tray = None
+    from PySide6.QtWidgets import QSystemTrayIcon
+
+    from soundboard.i18n import _
     try:
         from soundboard.ui.kit.theme import app_icon
         tray = QSystemTrayIcon(app_icon(), parent=qapp)   # not a widget: no window
@@ -634,33 +725,102 @@ def cli(_rest: list[str]) -> int:
               "Cancellation and Automatic Gain Control."),
             QSystemTrayIcon.MessageIcon.Information, 15000)
         QTimer.singleShot(20000, tray.hide)
+        return tray
     except Exception:  # noqa: BLE001 - no notification: still put it back
         log.warning("no notification", exc_info=True)
-    start = time.monotonic()
+        return None
 
-    def tick():
-        nonlocal pending
+
+def cli(rest: list[str]) -> int:
+    """`--discord-restore`: says Discord is still set for sounds (a notification), then
+    puts it back as soon as it closes. Ends when that's done, when Onion Board opens
+    again (it takes over), or after HELPER_MAX_S.
+
+    The wait is a plain loop (_wait): no Qt, no window, a few MB for the hours it can
+    sit there. The notification needs Qt, so a copy of the helper shows it
+    (`--notify`, _show_notification) and ends NOTIFY_S later.
+
+    The installer stops a waiting helper before it replaces the files, then starts it
+    again with QUIET (no second notification). The uninstaller runs it with NOW: put
+    back whatever's closed and end at once, exit code STILL_OPEN when a Discord is
+    still open (the uninstaller then says how to put it back by hand)."""
+    from soundboard.core.bootmark import app_dir
+    app = app_dir()
+    if NOTIFY in rest:   # (before the log below: that one is the waiting helper's)
+        return _show_notification(app)
+    logging.basicConfig(filename=str(app / "discord-restore.log"), filemode="w",
+                        level=logging.INFO, format="%(asctime)s %(message)s")
+    try:
+        job = json.loads(job_path(app).read_text("utf-8"))
+        saved, pending = dict(job.get("saved") or {}), list(job.get("pending") or [])
+    except (OSError, ValueError):
+        log.info("no job")
+        return 0
+    if NOW in rest:
+        left = []
+        try:
+            left = restore(saved, app / "discord-backup", only=set(pending))
+        except Exception:  # noqa: BLE001 - the uninstall goes on regardless
+            log.exception("putting it back failed")
+        log.info("put back at once; still open: %s", ", ".join(left) or "none")
+        job_path(app).unlink(missing_ok=True)   # the app is going: nothing will wait
+        return STILL_OPEN if left else 0
+    if QUIET not in rest:   # QUIET: told once already (the installer started it again)
+        _start_notifier(app)
+    return _wait(app, saved, pending)
+
+
+def _start_notifier(app_dir: Path) -> None:
+    """The notification, from a copy of this helper that ends NOTIFY_S later: Qt is
+    loaded there, never in the process that waits for Discord to close."""
+    try:
+        _spawn(_helper_cmd(ARG, NOTIFY))
+    except OSError:   # no notification: still put it back
+        log.warning("couldn't start the notification", exc_info=True)
+
+
+def _show_notification(app_dir: Path) -> int:
+    """`--discord-restore --notify`: show the notification, keep it up, end."""
+    logging.basicConfig(filename=str(app_dir / "discord-notify.log"), filemode="w",
+                        level=logging.INFO, format="%(asctime)s %(message)s")
+    from soundboard import i18n
+    i18n.startup(app_dir)
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    qapp = QApplication(sys.argv[:1])
+    qapp.setQuitOnLastWindowClosed(False)
+    tray = _notify(qapp)
+    if tray is None:
+        return 1
+    QTimer.singleShot(int(NOTIFY_S * 1000), qapp.quit)
+    qapp.exec()
+    tray.hide()
+    return 0
+
+
+_sleep = time.sleep   # (replaced by the tests)
+
+
+def _wait(app_dir: Path, saved: dict, pending: list[str]) -> int:
+    """Every HELPER_POLL_S: Discord still open, wait on; closed, put it back and end.
+    Also ends when Onion Board opens again (it takes over) or after HELPER_MAX_S."""
+    start = time.monotonic()
+    while True:
         try:
             if board_running():
                 log.info("Onion Board is open again: it takes over")
             elif time.monotonic() - start > HELPER_MAX_S:
                 log.info("gave up waiting for Discord to close")
             elif set(pending) <= running_clients():   # all still open: wait
-                return
+                _sleep(HELPER_POLL_S)
+                continue
             else:
-                pending = restore(saved, app / "discord-backup", only=set(pending))
+                pending = restore(saved, app_dir / "discord-backup", only=set(pending))
                 if pending:
-                    return
+                    _sleep(HELPER_POLL_S)
+                    continue
                 log.info("done")
-            job_path(app).unlink(missing_ok=True)
+            job_path(app_dir).unlink(missing_ok=True)
         except Exception:  # noqa: BLE001
             log.exception("helper failed")
-        qapp.quit()
-
-    timer = QTimer()
-    timer.timeout.connect(tick)
-    timer.start(int(HELPER_POLL_S * 1000))
-    qapp.exec()
-    if tray is not None:
-        tray.hide()
-    return 0
+        return 0

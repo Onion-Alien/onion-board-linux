@@ -7,6 +7,7 @@ MainWindow makes one ``SettingsControl`` (``MainWindow.setctl``); everything her
 the UI thread."""
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -14,17 +15,19 @@ from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 from shiboken6 import isValid as qt_valid
 
 from soundboard.control import remote
-from soundboard.audio.engine import is_virtual as is_virtual_cable
 from soundboard.ui.settings.settings import SettingsDialog
-from soundboard.ui.settings import routewarn
 from soundboard.ui.window.controller import Controller
-from soundboard.ui.kit.crashdialog import free_dialog, rehome_crash_reports
+from soundboard.ui.kit import fit
+from soundboard.ui.kit.crashdialog import free_dialog as _free_dialog, rehome_crash_reports
+from soundboard.ui.setup.cardhome import give_back
 from soundboard.ui.sounds.dialogs import EditDialog
-from soundboard.ui.window.routecontrol import ROUTE_DEVICE
+from soundboard.ui.sounds.speedpitch import SpeedPitchButton
 from soundboard.ui.triggers.triggerstab import TriggersTab
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
+
+log = logging.getLogger(__name__)
 
 SETTINGS_ROOM = QSize(480, 520)   # what Settings opened from the mini player grows it to
 REBUILD_MS = 2000   # after a Settings that can't be kept closes, a new one is made ahead
@@ -49,6 +52,13 @@ def _polish(w: QWidget, size=None):
             lay.activate()
 
 
+
+def free_dialog(dlg):
+    """A closed Settings (or Edit sound) freed, Setup's Your mic card home first if it
+    was still visiting (it stays in a closed Settings until Setup shows: cardhome)."""
+    give_back(dlg)
+    _free_dialog(dlg)
+
 class SettingsControl(Controller):
     """The Settings page of one MainWindow (``mw``)."""
 
@@ -60,6 +70,7 @@ class SettingsControl(Controller):
         self._spare_editor: EditDialog | None = None   # a closed one, reused (edit)
         self._settings_kept: SettingsDialog | None = None   # closed Settings, reused
         self._settings_kept_print = None
+        self._warms: list | None = None   # warm_first_opens' steps still to do
 
     def open_settings(self, page: str | None = None):
         """Settings as a page in the window, in the tabs' place (the rail stays, its
@@ -81,6 +92,7 @@ class SettingsControl(Controller):
             # nothing it shows changed since it closed: the same one, as it was left
             if dlg is not None and qt_valid(dlg) \
                     and self._settings_print() == self._settings_kept_print:
+                dlg.counting = True   # (one made ahead counts from its first real open)
                 dlg.show_page(page or "audio")
                 if getattr(dlg, "dev_combos", None):
                     dlg.audio._sync_devices()
@@ -90,8 +102,6 @@ class SettingsControl(Controller):
                 dlg = SettingsDialog(mw, page or "audio", lazy=True)
                 dlg.finished.connect(lambda _r, d=dlg: self._settings_closed(d))
             self._settings_dlg = dlg
-            # (what "Send my sounds to" was: a new pick is checked on the way out)
-            self._route_at_open = (mw.cfg.route, mw.cfg.main_device)
             mw._content.addWidget(dlg)
         mw._content.setCurrentWidget(dlg)
         mw.fitctl._fit_body_top()
@@ -103,11 +113,18 @@ class SettingsControl(Controller):
         finally:
             self._opening_settings = False
         mw.rail.select_foot(mw.gear)
+        mw.newctl.follow()   # (Sounds out of sight, or back)
         mw.transctl._show_transport()
         # (Escape is for it now; fresh, not the back arrow: the mini player's swap
         # handed the focus on to it, ringed)
         if fresh or not _holds_focus(dlg):
             dlg.categories.setFocus(Qt.FocusReason.OtherFocusReason)
+        return dlg
+
+    def open_audio(self, tab: str):
+        """Settings → Audio on one of its tabs (AudioTabs.keys)."""
+        dlg = self.open_settings("audio")
+        dlg.audio_tabs.open_tab(tab)
         return dlg
 
     def _board_counts(self, on: bool):
@@ -118,7 +135,7 @@ class SettingsControl(Controller):
         policy = QSizePolicy.Policy.Preferred if on else QSizePolicy.Policy.Ignored
         mw._tabs_area.setSizePolicy(policy, policy)
         if hasattr(mw.fitctl, "_fit"):
-            mw.fitctl._refit()
+            mw.fitctl._refit(hop=True)
 
     def _grow_for_settings(self):
         """Settings asked for from the mini player: the window grows to the smallest
@@ -158,6 +175,7 @@ class SettingsControl(Controller):
         mw.fitctl._fit_body_top()
         self._board_counts(True)
         mw.rail.select_foot(None)
+        mw.newctl.follow()   # (Sounds out of sight, or back)
         mw.transctl._show_transport()
         if had_focus:   # (not left on a page that's gone)
             mw._focus_sounds_page(mw.tabs.currentIndex())
@@ -177,7 +195,6 @@ class SettingsControl(Controller):
             # from scratch (80-140 ms, seconds on a busy PC)
             QTimer.singleShot(REBUILD_MS, self._prebuild_settings)
         mw.hkctl.register_hotkeys()   # in case a capture was cancelled
-        self._check_route_pick()
 
     @staticmethod
     def _settings_reusable(dlg) -> bool:
@@ -191,45 +208,11 @@ class SettingsControl(Controller):
         c = mw.cfg
         state = {f.name: getattr(c, f.name) for f in fields(c)
                  if f.name not in mw.SETTINGS_PRINT_SKIP and not f.name.startswith("stats_")}
+        state["radio"] = bool(c.radio.get("count_plays"))   # (the one thing it shows of it)
         for key, cb in (("~mic", mw.cb_mic), ("~mon", mw.cb_mon), ("~route", mw.cb_route)):
             state[key] = (
                 [cb.itemData(i) for i in range(cb.count())], cb.currentIndex())
         return repr(sorted(state.items()))
-
-    def _check_route_pick(self):
-        """Leaving Settings with "Send my sounds to" newly on a device that isn't a
-        virtual cable (speakers, a headset): asks whether that's meant, since Discord
-        and games don't hear it. Only for a new pick, so OBS and mixer users who chose
-        it on purpose aren't asked every time."""
-        mw = self.mw
-        c = mw.cfg
-        before = getattr(self, "_route_at_open", None)
-        self._route_at_open = None
-        if before == (c.route, c.main_device) or not c.main_device \
-                or not routewarn.needs_warning(c.route, c.main_device, c.mon_device):
-            return
-        # (the picker already lists the outputs: no device call here)
-        names = [mw.cb_route.itemData(i) or "" for i in range(mw.cb_route.count())]
-        cables = [n[len(ROUTE_DEVICE):] for n in names
-                  if n.startswith(ROUTE_DEVICE) and is_virtual_cable(n[len(ROUTE_DEVICE):])]
-        box = self._route_warning = routewarn.RouteWarning(c.main_device, bool(cables), mw)
-
-        def done(code, dev=c.main_device):
-            self._route_warning = None
-            QTimer.singleShot(0, lambda: free_dialog(box))   # (not inside finished)
-            # (still that device: not changed elsewhere while it was up)
-            if mw.cfg.main_device != dev or mw.cfg.route != "device":
-                return
-            if code == routewarn.MIC:
-                mw.routectl.set_route("mic", by_hand=True)
-            elif code == routewarn.CABLE:
-                # on the cable, then Setup: it shows the cable working, or installing it
-                mw.routectl.set_route("cable", cables[0] if cables else None, by_hand=True)
-                mw.tabs.setCurrentWidget(mw.setup_page)
-                if not cables:
-                    mw.micctl.install_cable()
-        box.finished.connect(done)
-        box.open()
 
     def preload_dialogs(self):
         """Behind the loading screen: Settings (its first page) and an Edit sound are
@@ -259,7 +242,7 @@ class SettingsControl(Controller):
         if (self._settings_dlg is not None or self._settings_kept is not None
                 or getattr(mw, "_quitting", False) or not qt_valid(mw)):
             return
-        dlg = SettingsDialog(mw, "audio", lazy=True)
+        dlg = SettingsDialog(mw, "audio", lazy=True, count=False)   # counted when opened
         dlg.hide()
         dlg.finished.connect(lambda _r, d=dlg: self._settings_closed(d))
         _polish(dlg, mw._content.size())
@@ -309,6 +292,114 @@ class SettingsControl(Controller):
             mw.tabs.setCurrentIndex(before)
             mw.tabs.blockSignals(False)
             mw.setUpdatesEnabled(True)
+
+    def warm_first_opens(self, early: bool = False) -> bool:
+        """Behind the loading screen: what took 10-300 ms more the first time it opened
+        than the next, laid out and drawn once while hidden (Qt styles, lays out and
+        caches a widget's drawing on its first show), in small steps. `early`: one step
+        that doesn't need the window up, while the sounds load (wait_for_sounds: that
+        time is free); returns whether one ran. Otherwise every step left, the window up.
+        Nothing is shown, so nothing a first show starts runs: no stations or store
+        list loaded, no count sent, no sound played."""
+        mw = self.mw
+        if getattr(mw, "_quitting", False) or not qt_valid(mw):
+            return False
+        if self._warms is None:
+            self._warms = [*self._edit_voice_steps(), *self._live_controls_steps(),
+                           (True, self._warm_small), (False, self._warm_tabs),
+                           (False, self._warm_editor)]
+        if not early and (not mw.isVisible() or self.settings_open()):
+            return False
+        ran = False
+        for step in [s for s in self._warms if s[0] or not early]:
+            self._warms.remove(step)
+            try:
+                step[1]()
+            except Exception:  # noqa: BLE001 - only a head start: the first open still works
+                log.warning("couldn't get %s ready ahead", step[1].__name__, exc_info=True)
+            ran = True
+            if early:
+                break
+            remote.answer_waiting()   # a Stream Deck press meanwhile: between them
+        return ran
+
+    def _edit_voice_steps(self):
+        """The Voice tab's Edit voice window (~220 ms the first time), in three steps:
+        made at the size it opens at in the window it opens in (VoiceFxPanel.open_tweak),
+        styled and laid out, drawn."""
+        fx = getattr(getattr(self.mw, "voice", None), "fx", None)
+        dlg = getattr(fx, "dlg", None)
+        if fx is None or dlg is None:
+            return []
+
+        def place_edit_voice():
+            if dlg.isVisible():   # (opened meanwhile: the steps have nothing to do)
+                return
+            if dlg.parentWidget() is not fx.window():
+                dlg.setParent(fx.window(), dlg.windowFlags())
+            fit.resize_on_screen(dlg, fx._dlg_size or fx.DLG_SIZE, fx.screen())
+
+        def lay_out_edit_voice():
+            if not dlg.isVisible():
+                _polish(dlg)
+
+        def draw_edit_voice():
+            if not dlg.isVisible():
+                dlg.grab()
+        return [(True, f) for f in (place_edit_voice, lay_out_edit_voice, draw_edit_voice)]
+
+    def _warm_tabs(self):
+        """Radio, Voice and the Store, laid out at the tabs' size and drawn while hidden:
+        never shown, as Radio's and the Store's first show loads their lists online."""
+        mw = self.mw
+        size = mw.tabs.currentWidget().size()
+        for page in (mw.radio_page, mw.voice, mw.store):
+            if page is not None and not page.isVisible():
+                _polish(page, size)
+                page.grab()
+
+    def _warm_editor(self):
+        """The Edit sound made ahead (prebuild_editor): drawn once while hidden."""
+        d = self._spare_editor
+        if d is not None and qt_valid(d) and not d.isVisible():
+            _polish(d, d.size())
+            d.grab()
+
+    def _live_controls_steps(self):
+        """Live controls' pop-up on Sounds, Radio and Apps, one step each: laid out as it
+        opens and drawn while hidden (never opened: opening it counts it)."""
+        mw = self.mw
+        steps = []
+        btns = [b for b in (mw.speed_btn, getattr(mw.radio, "fx_btn", None),
+                            getattr(mw.apps, "fx_btn", None))
+                if isinstance(b, SpeedPitchButton)]   # (a tab switched off has none)
+        for btn in btns:
+            def warm_live_controls(btn=btn):
+                pop = btn.pop
+                if pop.isVisible():
+                    return
+                btn._fit_head()
+                pop.create()   # (its own window: never winId(), see fit.resize_on_screen)
+                _polish(pop)
+                pop.adjustSize()
+                pop.grab()
+            steps.append((True, warm_live_controls))
+        return steps
+
+    def _warm_small(self):
+        """The About menu and a toast, each 10-20 ms the first time."""
+        mw = self.mw
+        from soundboard.ui.kit import toast
+        mw.aboutctl._fill_about_menu()
+        mw.about_menu.create()
+        _polish(mw.about_menu)
+        mw.about_menu.adjustSize()
+        mw.about_menu.grab()
+        t = toast._Toast(mw, toast._stack_for(mw))
+        t.hide()
+        _polish(t)
+        t.grab()
+        t.deleteLater()
 
     def _preload_next_page(self):
         """One more of the kept Settings' pages built (~20-60 ms each), while it's closed."""

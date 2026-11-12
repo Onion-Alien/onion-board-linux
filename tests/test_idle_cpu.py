@@ -117,7 +117,7 @@ def test_ui_tick_goes_over_only_the_pads_showing_a_sound(window, monkeypatch):  
     assert pad.progress == 0.5 and pad.paused
     looked.clear()
     window.tickctl._tick_visuals({}, now)                     # it stopped
-    assert looked == ["s0"] and pad.progress is None and pad.bands is None
+    assert looked == ["s0"] and pad.progress is None
     looked.clear()
     window.tickctl._tick_visuals({}, now)
     assert looked == []
@@ -172,8 +172,11 @@ def test_unfocused_playback_keeps_visible_meters_at_full_pace(window, monkeypatc
     window.tickctl._wake()  # playback starts while the game already has focus
     assert window.timer.interval() == tickcontrol.TICK_MS
 
-    window.tickctl._tick_busy = False
+    window.tickctl._tick_busy = False   # behind a game, nothing moving: the background pace
     window.tickctl._set_tick_rate()
+    assert window.timer.interval() == tickcontrol.TICK_IDLE_MS
+    monkeypatch.setattr(appstate, "active", lambda: True)   # back in front: 10 a second
+    qapp.applicationStateChanged.emit(Qt.ApplicationActive)
     assert window.timer.interval() == tickcontrol.TICK_QUIET_MS
     monkeypatch.setattr(window, "isMinimized", lambda: True)
     window.tickctl._tick_busy = True
@@ -236,10 +239,12 @@ def test_what_others_hear_shows_your_voice_before_the_mic_effect(window, monkeyp
 
 
 def test_unticking_others_hear_it_warns_when_the_mic_effect_isnt_on(window, monkeypatch):  # noqa: F811
-    from PySide6.QtWidgets import QMessageBox
+    from soundboard.ui.kit import modalframe
 
-    shown, attached = [], []
-    monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.text()))
+    attached, shown = [], []
+    monkeypatch.setattr(modalframe.ModalDialog, "exec",   # closed, as with Esc
+                        lambda dlg: shown.append(dlg.windowTitle()) or 0)
+    monkeypatch.setattr(modalframe, "_opened", lambda dlg: None)   # (answered in exec)
     monkeypatch.setattr(window.micctl, "attach_mic", lambda *a, **k: attached.append(1))
     works = [False]
     monkeypatch.setattr(directmic, "works", lambda _s: works[0])
@@ -256,14 +261,17 @@ def test_unticking_others_hear_it_warns_when_the_mic_effect_isnt_on(window, monk
 
 
 def test_mute_warning_can_be_turned_off_for_good(window, monkeypatch):  # noqa: F811
-    from PySide6.QtWidgets import QMessageBox
+    from PySide6.QtWidgets import QCheckBox
 
+    from soundboard.ui.kit import modalframe
     shown = []
 
     def answer(box):
-        shown.append(box.text())
-        box.checkBox().setChecked(True)              # Don't show this again
-    monkeypatch.setattr(QMessageBox, "exec", answer)
+        shown.append(box.windowTitle())
+        box.findChild(QCheckBox).setChecked(True)   # Don't show this again
+        return 0
+    monkeypatch.setattr(modalframe.ModalDialog, "exec", answer)
+    monkeypatch.setattr(modalframe, "_opened", lambda dlg: None)   # (answered in exec)
     monkeypatch.setattr(directmic, "works", lambda _s: False)
     window.cfg.route = "mic"
     window.routectl._warn_mute_does_nothing(False)

@@ -50,11 +50,13 @@ def test_the_app_and_the_addon_list_the_same_voices():
 
 
 def test_new_voices_use_only_speakers_the_released_model_has():
-    """The first released model (ai-voices 0.1.0) holds only the speakers its six
-    voices used: a new built-in voice must be a blend of those, so it works without
-    downloading a new model."""
+    """The released model holds only the speakers its voices use: a new built-in voice
+    must be a blend of those, or come with a new ai-voices release (old downloads leave
+    out a voice whose speakers they lack, sync)."""
     first_six = {171, 60, 85, 188, 80, 5, 156, 151, 127, 29, 108, 27, 136, 53, 18, 110, 141}
-    assert all_speakers() <= first_six
+    added_0_3_0 = {189, 24, 118, 109, 147, 22, 96, 112, 128, 51, 170, 93, 17, 3, 196,
+                   120, 68, 184, 2, 133, 167, 193, 174}
+    assert all_speakers() <= first_six | added_0_3_0
 
 
 def test_pitch_words_and_tag_lines():
@@ -132,6 +134,17 @@ def test_sync_doesnt_write_into_a_copy_that_isnt_installed(tmp_path):
                                       write=False)] == \
         [v["id"] for v in avl.BUILT_IN] + [me["id"]]
     assert (folder / "voices.json").read_bytes() == before
+
+
+def test_a_copy_that_isnt_installed_hides_voices_its_older_model_cant_make(tmp_path):
+    # the voice list is newer than the model downloaded into the copy: picking Moose
+    # failed in the helper, which kept playing the voice before it
+    old = {5, 18, 27, 29, 53, 60, 80, 85, 108, 110, 127, 136, 141, 151, 156, 171, 188}
+    folder = addon_copy(tmp_path, old)
+    ids = [v["id"] for v in avl.sync(folder, [], write=False)]
+    assert "moose" not in ids and "kiwi" not in ids and "squeak" in ids and "bear" in ids
+    assert ids == [v["id"] for v in avl.BUILT_IN
+                   if all(s in old for s, _w in v["mix"])]
 
 
 def test_your_voices_are_kept_and_deleted_ones_can_come_back(app_dir):
@@ -219,7 +232,6 @@ def test_make_your_own_voice_from_two_others(qapp, app_dir):
 
 def test_your_voice_can_have_its_own_picture(qapp, app_dir, monkeypatch):
     from PySide6.QtGui import QColor, QImage
-    from soundboard.ui.voice import aivoicebrowser
     from soundboard.ui.voice.aivoicebrowser import AiVoiceEditor
     src = app_dir / "wide.png"
     img = QImage(300, 100, QImage.Format.Format_RGB32)
@@ -230,15 +242,15 @@ def test_your_voice_can_have_its_own_picture(qapp, app_dir, monkeypatch):
         assert d.b_pic_clear.isHidden()                 # none yet: My own mix's
         d.save_picture()
         assert not avl.picture_path(d.vid).exists()     # nothing picked: nothing written
-        monkeypatch.setattr(aivoicebrowser.QFileDialog, "getOpenFileName",
-                            lambda *a, **k: (str(src), ""))
+        from soundboard.ui.voice import voicepics      # Pick a picture: a file of yours
+        monkeypatch.setattr(voicepics, "ask", lambda parent: (True, QImage(str(src))))
         d.b_pic.click()
         assert not d.b_pic_clear.isHidden()
         d.reject()                                      # Cancel: not kept
         assert not avl.picture_path(d.vid).exists()
         d.accept()                                      # Save: a square PNG by its id
         kept = QImage(str(avl.picture_path(d.vid)))
-        assert (kept.width(), kept.height()) == (aivoicebrowser.PIC_SAVED,) * 2
+        assert (kept.width(), kept.height()) == (voicepics.SAVED,) * 2
         v = avl.Store().put(d.result_voice())
         assert v is not None and v["emoji"] == ""
         again = AiVoiceEditor(avl.BUILT_IN, v, FakePreviewer())
@@ -292,7 +304,8 @@ def test_card_shows_every_voice_as_a_card_under_its_kind(qapp, app_dir, monkeypa
         p.bar.choose("women")
         g = p._tile_grid
         order = sorted(shown(), key=lambda vid: (g.getItemPosition(g.indexOf(p._tile[vid]))))
-        assert order == ["onyx", "ivy", "sage", "nana", "nova", "zoe", "pixie"]   # lowest first
+        assert order == ["onyx", "ivy", "sage", "nana", "luna", "vera", "nova", "poppy",
+                         "willow", "zoe", "hazel", "daisy", "pixie"]   # lowest first
         p.bar.choose("mine")
         # none of yours yet: just the card that makes one
         assert shown() == [] and not p.make_tile.isHidden()
@@ -351,7 +364,7 @@ def test_card_makes_changes_and_deletes_your_own_voices(qapp, app_dir, monkeypat
     try:
         p.b_make.click()                                # made, and picked
         assert made["id"] in p._tile and p.current_voice() == made["id"]
-        assert not p.b_edit.isHidden() and not p.b_delete.isHidden()
+        assert p.b_edit.isHidden() and p.b_delete.isHidden()   # on its right-click
         p.bar.choose("mine")
         assert [vid for vid, b in p._tile.items() if not b.isHidden()] == [made["id"]]
         p.b_delete.click()                              # gone: back to the first voice
@@ -389,13 +402,12 @@ def test_card_makes_your_own_voices_with_a_copy_shipped_with_the_app(qapp, app_d
         p.deleteLater()
 
 
-def test_voices_sort_into_who_and_how_high():
-    kinds = {v["id"]: (avl.who(v), avl.pitch_band(v)) for v in avl.BUILT_IN}
-    assert kinds["bear"] == ("men", "low") and kinds["riley"] == ("men", "mid")
-    assert kinds["sage"] == ("women", "mid") and kinds["pixie"] == ("women", "high")
-    assert kinds["river"][0] == kinds["squeak"][0] == kinds["titan"][0] == "other"
+def test_voices_sort_into_who():
+    kinds = {v["id"]: avl.who(v) for v in avl.BUILT_IN}
+    assert kinds["bear"] == kinds["riley"] == "men"
+    assert kinds["sage"] == kinds["pixie"] == "women"
+    assert kinds["river"] == kinds["squeak"] == kinds["titan"] == "other"
     assert avl.who(mine(tags=["Woman"])) == "women" and avl.who(mine()) == "other"
-    assert avl.pitch_band({"pitch_hz": "junk"}) == "low"
 
 
 
@@ -434,13 +446,14 @@ def test_card_works_like_the_voice_changer(qapp, app_dir, monkeypatch):
         assert p.is_on() and p.b_start.text() == "On"
         assert not p.picked.isHidden() and p.picked_name.text() == "Bear"
         assert not p.lbl_state.isHidden()             # starting…: says so under the words
-        p.btn_tweak.click()                           # Edit voice: the pitch, in a pop-up
-        assert p.tweak_pop is not None and p.tweak_pop.isVisible()
-        assert p.chk_auto.window() is p.tweak_pop and p.sl_pitch.isVisible()
-        p.tweak_pop.close()
-        p.set_view("list")                            # the voice changer's list view
-        assert all(b.listed for b in p._tile.values()) and p.make_tile.listed
-        assert p.view_toggle.view() == "list"
+        asked = []
+        p.edit_wanted.connect(lambda: asked.append(1))
+        p.btn_tweak.click()                           # Edit voice: the Voice tab opens it
+        assert asked == [1]
+        p.set_view("advanced")                        # the voice changer's Advanced
+        assert all(b.detailed for b in p._tile.values()) and p.make_tile.detailed
+        assert p.view_toggle.view() == "advanced"
+        assert p._tile["bear"].detail == "Masculine · 88 Hz · deeper 1"
         p.b_start.setChecked(False)
         assert not p.is_on() and p.b_start.text() == "Off"
         assert p.picked.isHidden() and p.lbl_state.isHidden()

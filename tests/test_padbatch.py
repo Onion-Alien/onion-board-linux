@@ -10,6 +10,7 @@ from soundboard.i18n import _
 from soundboard.sounds.library import PAD_COLORS, SoundMeta
 from soundboard.ui.kit.widgets import Pad
 from test_mainwindow import window as main_window  # noqa: F401  (the real MainWindow)
+from soundboard.ui.kit import modalframe
 
 
 @pytest.fixture
@@ -67,6 +68,38 @@ def test_bulk_colour_menu_marks_shared_value_and_applies_choice(window, colors):
     actions[1].trigger()
     assert all(window.meta(sid).color == PAD_COLORS[1] for sid in ("s0", "s1"))
     assert [a.text() for a in actions if a.isChecked()] == [COLOUR_NAMES[PAD_COLORS[1]]]
+
+
+def test_bulk_category_menu_keeps_subcategories_in_a_submenu(window):
+    # the top level lists main categories only; hovering one opens its subcategories
+    window.cfg.categories = ["Memes", "test"]
+    window.cfg.subcategories = {"Memes": ["test"]}
+    window.selection.picked = {"s0"}
+    menu = QMenu(window)
+    window.selection._fill_cats(menu)
+    top = [a for a in menu.actions() if a.isCheckable()]
+    assert [a.text() for a in top] == ["Memes", "test"]
+    assert top[0].menu() is not None and top[1].menu() is None
+    inside = [a.text() for a in top[0].menu().actions() if a.isCheckable()]
+    assert inside == ["Memes", "test"]   # the category itself, then its subcategories
+
+
+def test_bulk_submenu_item_files_the_sounds_in_the_subcategory(window):
+    window.cfg.categories = ["Memes"]
+    window.cfg.subcategories = {"Memes": ["Fails"]}
+    window.selection.picked = {"s0"}
+    menu = QMenu(window)
+    window.selection._fill_cats(menu)
+    sub = next(a for a in menu.actions()[0].menu().actions() if a.text() == "Fails")
+    sub.trigger()
+    tags = window.meta("s0").tags
+    assert "Memes" in tags and "Memes / Fails" in tags
+    # reopened, the title lights up and the subcategory is ticked
+    menu = QMenu(window)
+    window.selection._fill_cats(menu)
+    title = menu.actions()[0]
+    assert title.isChecked()
+    assert next(a for a in title.menu().actions() if a.text() == "Fails").isChecked()
 
 
 def test_bulk_menu_starts_with_its_actions_not_a_blank_section(window, monkeypatch):
@@ -167,15 +200,33 @@ def test_batch_colour_volume_fades_and_category(window):
     assert not any(m.tags for m in w.cfg.sounds)
 
 
-def test_batch_delete_asks_first_then_undoes_in_one_go(window, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def test_batch_volume_and_fades_ask_on_the_card(window, modal_answers):
+    """The bar's Volume and Fades ask for a number on the shared card; Cancel changes
+    nothing."""
     w = window
-    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Cancel)
+    w.selection.select_all()
+    modal_answers.add("ask_number", 80)
+    w.selection.ask_volume()
+    assert modal_answers.seen[-1][:2] == ("ask_number", "Volume")
+    assert all(m.volume == 0.8 for m in w.cfg.sounds)
+    modal_answers.add("ask_number", 1.5).add("ask_number", 0.3)
+    w.selection.ask_fades()
+    assert all(m.fade_in == 1.5 and m.fade_out == 0.3 for m in w.cfg.sounds)
+    modal_answers.add("ask_number", None)                   # Cancel on the first: no change
+    w.selection.ask_volume()
+    modal_answers.add("ask_number", 2.0).add("ask_number", None)   # Cancel on Fade out
+    w.selection.ask_fades()
+    assert all(m.volume == 0.8 and m.fade_in == 1.5 for m in w.cfg.sounds)
+
+
+def test_batch_delete_asks_first_then_undoes_in_one_go(window, monkeypatch):
+    w = window
+    monkeypatch.setattr(modalframe, "confirm", lambda *a, **k: False)
     add_sounds(w, "A", "B")
     w.selection.picked = {"s1"}
     w.selection.delete()                           # said no: nothing removed
     assert len(w.cfg.sounds) == 4 and w.selection.picked == {"s1"}
-    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Yes)
+    monkeypatch.setattr(modalframe, "confirm", lambda *a, **k: True)
     before = [m.id for m in w.cfg.sounds]
     w.selection.picked = {"s1", "x1"}
     w.selection.delete()

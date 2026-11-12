@@ -2,6 +2,1208 @@
 
 Changes not released yet are in [changelog.d/](changelog.d/), one file per change.
 
+## 2.9.5 — 2026-11-12
+
+- The installer's *Where did you hear about Onion Board?* page has an optional box next to
+  YouTube, Reddit and Google for which channel, subreddit or search it was.
+- Straight into my mic now runs on mics that only offer 16, 24 or 32-bit sound (some USB
+  mics through Intel's Smart Sound Technology): it used to load and then never run there,
+  so the mic card said Not running. Click Repair on the mic card once after updating.
+- The app opens sooner: the check for a newer version asks GitHub while the window is
+  being built, instead of making the loading screen wait for the answer afterwards (up to
+  4 seconds when GitHub is slow to answer).
+- Straight into my mic no longer tries to set itself up inside EaseUS VoiceWave's virtual
+  mic, which never runs it: it says at once to use the virtual cable, without the admin
+  prompt and the minute of sound restarts.
+- A failed mic set-up's log now has one verdict on top, and names more causes: an older
+  copy of the mic effect, the effect refusing the mic's sound format, the audio engine not
+  loading it (also when the set-up can't look inside it), Equalizer APO in its place, and
+  a mic that wouldn't open with it.
+- Hotkeys that stopped working part-way through a session now come back by themselves.
+  If they can't, Onion Board says so instead of quietly ignoring your keys.
+- The same hotkey written two ways no longer says another program is using it.
+- Straight into my mic: when the whole PC is busy for a moment, the sound to others is no
+  longer restarted on top of it, which made a short hold-up about four times longer.
+- Setting up, updating or taking off the mic effect no longer fills the log with warnings
+  about sound devices stopping while Windows' audio restarts for it.
+- Picking a big photo as a sound's picture (Edit > Look) no longer freezes the window: it's
+  read already shrunk, in the background, and dropping one on a pad is faster too.
+
+## 2.9.4 — 2026-11-11
+
+- Fix: the anonymous usage count no longer counts every voice changer settings change (each step of a slider drag) as another use; it counts once per switch-on or voice picked.
+- Setting up the mic effect on Krisp's virtual mic now says at once to use the virtual
+  cable, without an admin prompt or restarting Windows' sound: Windows never runs the
+  effect in it.
+- Mic set-up: a program that hangs while Windows' sound restarts (ASUS's AURA SYNC
+  lighting service) no longer stops the set-up from working. Onion Board ends it and
+  starts it again with the sound.
+- AI voices 0.4.1: the same voices in about a sixth less time a call (the model does the
+  same sums in a third fewer steps); reach it with the add-on's Update.
+- Fix: a hotkey held with Ctrl+Alt (a number pad key, or a letter on keyboards where AltGr
+  types one) no longer also types into the search or rename box when it has the cursor.
+- Get Tor (Settings > Connection) now downloads Tor 16.0.1, the current release, from the
+  Tor Project's main download site instead of the older 16.0 from its archive.
+- Privacy: the random ID for one start of the app is now kept on your PC while the app runs
+  (deleted at a normal quit), so a freeze report from a start that was ended counts as that
+  start's in the anonymous usage count, not the next one's.
+- The usage count (when *Count me in* is on) now says which of the app's own voices was
+  switched on, voice changer and AI voices, so the popular kinds get more and better ones.
+  A voice you made or imported is only counted as "your own", never by name. It also says
+  which part of the app a phone remote was used for (pads, radio, voice…), never which
+  sound or station.
+- A long song no longer cuts out your headphones and what others hear for seconds at a time
+  on a busy PC that is short of memory: the next few seconds of it are read in ahead, every
+  second, instead of only once a minute.
+- Setting up the mic effect on NVIDIA Broadcast's, Voicemod's or AudioRelay's virtual mic
+  now says at once to use the virtual cable, without an admin prompt or restarting
+  Windows' sound: Windows never runs the effect in those mics.
+- Fix: a mic set-up step that took over five minutes and finished at just the wrong moment
+  no longer looks unanswered (Windows then asked for permission and did it a second time).
+- *Hear what they hear* uses about half the CPU it did: your headphones now play the mix
+  that goes to others instead of making the same mix a second time. You hear it about
+  20 ms later than before (what others get is unchanged); previews and the radio or
+  programs only you listen to are added on top, without the voice chat shaping.
+- AI voices use about a fifth less CPU while you talk, with the same sound: the voice
+  model does the same sums in far fewer steps. It comes with the add-on's next update.
+- The pitch changer, Natural sound and Voice size, and sounds played sped up use less CPU
+  (the same sound): the pitch changer's search for where to join the voice back together
+  runs as native code, the voice-shape step takes about a third of the time it did, and
+  filters on stereo sound run up to three times as fast.
+- The Singing monk uses about half the CPU it did, and the animal voices up to half while
+  their recordings aren't downloaded yet, with the same sound.
+- Robot, Studio polish and Distortion use less CPU (about half for Robot and Studio
+  polish, and a third less for Distortion and the sounds' Distortion knob), with the same
+  sound.
+- Setting up *Straight into my mic* on another app's virtual mic (Voicemod, NVIDIA Broadcast) no longer restarts Windows' audio three more times because that mic sends silence: it says it can't work there about a minute sooner.
+- When Windows' Smart App Control blocks Onion Board's mic part, the mic card now says so and
+  offers the virtual cable as its one button, instead of a Repair (and Reinstall) that only
+  puts back a file Smart App Control blocks too.
+- Onion Board does less while it sits open with nothing playing: behind a game its window
+  updates 4 times a second instead of 10, the glowing button and loading bars hold still,
+  and the header logo's shine no longer redraws the window behind it.
+- Less CPU while you send sounds and your voice: the limiter that keeps what others hear
+  from clipping, the voice leveler, and the stretch that keeps the radio and programs in
+  time with the output now run as native code, and the mic's own path skips some
+  needless work. Everything sounds the same.
+- Clean mic, Bit crusher, Chorus and Wobble use less CPU: their maths runs in the built-in
+  C++ audio code now, with the same sound.
+- Voice effects and the live sound effects use a little less CPU: a filter that isn't
+  changing skips the set-up it used to redo every block (same sound, to the bit).
+- Sounds played faster or slower (the speed slider, Nightcore) and the voice and music
+  pitch changer use less CPU: the step that reads the sound at its new speed now runs as
+  native code, which sounds the same. About a quarter less audio work with a sped-up song
+  and effects on.
+- Fixed a rare crash while the app was starting, on a slow start.
+- The installer is about 40 MB smaller again: the app's three helper programs are now plain
+  copies of the app, which the installer stores once. Task Manager tells them apart by their
+  file names (OnionBoardDownloads.exe, OnionBoardSounds.exe, OnionBoardVoice.exe) on its
+  Details tab.
+- The mic set-up no longer gives up as "stuck" when Windows' audio stops answering after its
+  audio restart: a mic check that hangs counts as a mic that won't open, so the set-up
+  restarts Windows' audio once more within a minute instead of waiting five.
+- Picking a pad or clicking *Video* no longer freezes the window for seconds on a busy PC
+  while it starts looking for the pad's video.
+- With a pop-up card open (like the voice bar's Effects), hovering or adding an effect no
+  longer cuts your sound for a moment on a slower PC: the card's shadow is drawn once
+  instead of again on every change inside the card.
+
+## 2.9.3 — 2026-11-10
+
+- After a restart, a mic effect that no longer ran could still look like it was running (its
+  last sign of life from before the restart read as brand new), so the mic card hid the
+  problem. Mic logs now say "before the last restart" instead of a negative time.
+- When Windows stops the mic set-up before it can change anything (code 5), Onion Board now
+  says so and points to the virtual cable, instead of naming a folder with no log in it.
+- The *Restart my PC* button no longer freezes the window ("Not responding") while
+  Windows starts the restart, on a PC short of memory.
+- The mic card no longer says "Not running" (and sends no mic log) while the set-up is
+  still putting Onion Board on your mic.
+
+## 2.9.2 — 2026-11-10
+
+- No mic report is sent any more when the mic effect stopped for a moment and started again
+  by itself (its mic stream restarting), and the report can read the effect's state while
+  Onion Board runs.
+- On a virtual mic made by another app (NVIDIA Broadcast's, for one), where Windows won't run
+  Onion Board, setting up the mic effect now says so and points to the virtual cable, instead
+  of "Restart your PC", and gives up about 40 seconds sooner.
+- Fix: the mic set-up log no longer says the audio engine crashed when Windows only noted it
+  using a lot of memory.
+
+## 2.9.1 — 2026-11-10
+
+- The mic card no longer says "Not running" while Onion Board is working on your mic
+  (it could while the board was reopening its sound), and no mic report is sent then.
+
+## 2.9.0 — 2026-11-10
+
+- Tor no longer fails to start on a busy PC with "couldn't talk to tor.exe (The file isn't
+  there any more.)". It now waits for Tor to finish writing its login file.
+- Starting the app no longer counts Edit sound and Settings as opened in the anonymous usage
+  count: they're built ahead behind the loading screen, and now only a real open counts.
+  Switching Settings to another page also counts it once instead of twice.
+- Edit voice, Edit sound, the Voice tab and a few smaller windows open faster the first
+  time: they're made ready in the background right after the loading screen.
+- The first pad press is a little quicker: its "now playing" notice is made ready behind
+  the loading screen.
+- The first voice you pick in the voice changer no longer makes a tiny gap in your mic:
+  the voices are warmed up behind the loading screen.
+- Live controls no longer opens a second button on the taskbar when you open it.
+- The first speed, pitch or effect change on a playing sound no longer stutters: the
+  audio maths that cost a little the first time are now warmed up behind the loading
+  screen, so the first toggle is as quick as every one after it.
+- Opening Settings and going back to a tab other than Setup is quicker: the Your mic card
+  no longer moves out and back each time (on a slower PC every move was a short stall).
+- Coming back to the Radio tab after a while on another tab no longer makes the sound
+  stutter for a few seconds on a slower PC while the map draws itself again.
+- Opening the Effects card for the first time no longer logs a Windows warning: the
+  cards' soft shadow now fits inside its window.
+- In a short window, Custom modes stays below the app's title bar (its middle scrolls),
+  like the setup guides.
+- The Effects card on the Voice tab opens at its full height at once (it grew right after
+  opening, which logged a Windows warning every time).
+- A click outside the Effects card on the Voice tab only closes it again: it no longer
+  also picks the voice under the click (and drops the effect you just added).
+- Reset, Restore points, the setup guides, Custom modes and other boxes on the card look
+  lost the empty band under their title.
+- Cards stay inside the app's window: a card too tall for it scrolls instead of covering
+  the window's title bar or running onto the taskbar, and Custom modes puts its list above
+  the form in a narrow window.
+- The setup guide with no speakers or mic plugged in says what to do once, not three times,
+  and hides the test sound button when there's nothing to play it on.
+- The guide's "Installed and connected" line shows one tick, not two.
+- The rows in Custom modes and Recently deleted no longer start right at the row's edge.
+- Copying a built-in mode gives its notes in your language too, in full, not just its name.
+- In Custom modes, the low-cut setting is now called "Bass cut", so it doesn't read like
+  the "Sub-bass" slider above it in any language.
+- The player bar shows a sound's whole name when it fits. On screens set to 125 % or
+  150 % it cut short names like "Recording 1" to "Recording…", as if still recording.
+- Task Manager now shows the app's helpers by name ("Onion Board download helper",
+  "Onion Board sound helper", "Onion Board voice helper") instead of more "Onion Board"s.
+- The setup guide's first step fits a 1080p screen at 150 % again with one or two
+  devices: the test-sound button and "Send my voice too" now sit beside the tiles, so the
+  mic's "Hearing you!" line is no longer cut off at the bottom. "None found" no longer
+  wraps into a narrow column.
+- Custom modes: the picked mode uses the theme's colours instead of Windows blue, and the
+  ⓘ opens a card that explains what a mode is.
+- "Game has no microphone setting?" shows its steps as numbered rows, like the other guides.
+- The "Got a new mic or headset later?" note in the setup guide has more room between its lines.
+- The last plain Windows boxes use the new card look, with a button that says what it does
+  instead of Yes / OK: Rename sound, Delete for good, the selection bar's Volume and Fades,
+  Save as new pad, saving a preset or a voice combo, Picture from a link, Delete info,
+  throwing a recording away, renaming an Apps category and closing during a download.
+- The hotkey picker's words use the card's whole width instead of a narrow column.
+- Saving a recording shows one "Added" message instead of two.
+- The "Sound modes: what each one does" card and the "Copy a built-in mode" box are solid
+  again: the page behind them no longer shows through. The card also stays inside a narrow
+  window instead of running past its edge.
+- A click outside a pop-up card (like Effects on the Voice tab) only closes it: it no longer
+  also clicks what's under it. Send feedback now keeps the page behind it from being clicked.
+- Setup guides, What's new, Reset, Restore points, Custom modes and other boxes on the card
+  look have one title and one ✕, not the window's title bar on top of the card's. Drag one
+  by its header.
+- Pop-up cards lost the square shadow that stuck out past their rounded corners.
+- The setup guides and boxes have one look now: the Discord, game, call, Steam, streamer and
+  Twitch guides, What's new, Reset, Restore points, the cable and driver questions and the
+  sound modes help. Bun sits small in the header next to the title and a ✕, steps are
+  numbered down one edge, and the main button is always bottom right.
+- A long guide scrolls on a short screen instead of squeezing its words over each other.
+- The Voice and Store tabs' windows and pop-ups share the new card look: Custom voices, Add
+  a voice server, both picture pickers, Make your own voice, Share a sound and Share a voice
+  get a small Bun beside a clear title, with their buttons bottom right and the main one
+  first. Effects, a background sound's settings, Said lines and Long text are rounded cards
+  with a shadow and a close button, next to the button that opened them.
+- The Voice tab's yes / no questions and name boxes (delete a download, remove speech
+  recognition, download a language, import a code, save or rename a voice or a combo, a
+  picture from a link) say what they do on their button instead of Yes / OK, and deleting
+  ones use the red button.
+- Opening Settings with voices on no longer freezes the window for a moment on a slower PC:
+  the voices' bars stay where they are instead of moving out of their cards and back on
+  every switch into Setup or Settings.
+- With something playing, the mic effect's feed now takes your voice 30 ms at a time, not
+  every 10 ms: no later for others, about a quarter less CPU with everything on, and on a
+  slower PC half as many holes in what others hear.
+- Clean mic uses much less CPU: about a third of what it did on a slower PC. Its noise
+  remover (RNNoise) is now built for speed, with the model's 8-bit weights; it cleans the same.
+- Questions, notes and name boxes all over the app (remove a sound, delete a category,
+  updates, backups, the crash report, feedback, Keep running?) now share one card look:
+  a title, plain words under it and buttons that say what they do, never Yes / No.
+- The Sounds tab's windows and pop-ups share the new card look: Record a sound, Recently
+  deleted, Delete all sounds, Files not added, a pack's preview, Combine splices, the voice
+  picker, Source info, Add effect and Splices get a small Bun (or the pack's or video's
+  picture) beside a clear title, and their buttons bottom right with the main one first.
+- Edit sound shows the sound's name as its title.
+- Delete all sounds says what it does on its button instead of Yes.
+- Recently deleted's list has rows in the theme's colours instead of a bright blue one.
+- The radio's Live controls pop-up was light grey with white words in dark themes.
+- A tab's About this tab card has a new look: Bun (or Hoot) and the title in a header with a
+  one-line summary, then a few short points with icons and a Got it button, in every theme.
+  The other help cards (mic tips, when to use the cable, Discord) use the same frame.
+- Fixed: the Apps tab could lose track of whether a program it captures was still
+  running, because a start-up timing check changed how a shared Windows call is made.
+- Settings → About no longer has the *Invite a friend* and *Support Onion Board* cards.
+  Invite links people already sent still greet their friend on the first start.
+- The anonymous usage count's problem reports are easier to fix from: each error now has
+  its whole stack (library code as module and function names only, never a file or
+  folder), the thread it happened on and the errors that led to it, and each event says
+  how far into the run it happened and in what order, plus how long the start, downloads
+  and the mic effect's set-up took. Still no messages, paths, names or devices, and times
+  of day stay rounded to 10 minutes (SECURITY.md lists every field).
+- Fixed: when your mic stopped opening after Onion Board was put on it, it stayed broken in
+  every app. Onion Board now comes off that mic again so it works, and says so.
+- Fixed: the mic set-up could say Windows didn't start Onion Board on your mic when it had,
+  on PCs where its log file can't be written.
+- Adding or dropping a big folder of sounds no longer freezes the window while the app
+  looks through it.
+- Saving a crash report no longer freezes the window for a moment while it asks which
+  Windows you have.
+- Searching and adding from YouTube now works on PCs whose antivirus web protection or
+  school / work network checks secure connections: it uses Windows' certificates there,
+  as a browser does. A secure connection something still blocks, or one the site dropped,
+  is now said in plain words instead of the downloader's own text.
+- Updating AI voices keeps its Python and packages instead of setting them up again from
+  scratch, so it's quicker, and an update that fails (offline, a proxy, an antivirus)
+  leaves AI voices working.
+- Closing the setup guide or the Discord guide while Bun set Discord up no longer
+  shows an error at the end: the What changed box opens on the main window.
+- A crash report now names the line the crash happened on. When Windows had raised one of its
+  harmless codes just before, the report could name the line of that code instead.
+- The On Air card's Voice and Connection boxes have more room round their buttons:
+  a gap under the box's name and around the highlight, so it no longer touches either.
+- Fixed: on a PC that had been on (or asleep) for more than about 25 days, the mic effect
+  without a cable never started and an "out of bounds for uint64" error came back every 5 s.
+- *Custom voices* looks tidier: a card each for adding a voice server and for voice packs,
+  with their buttons in full (some words were cut off), and Done at the bottom right.
+- Closing Onion Board while Discord is open: the small helper that waits to put Discord's
+  voice clean-up back now takes a few MB while it waits, not about 80 MB (it can wait for
+  hours). The "Discord is still set up for sounds" notification is unchanged.
+- The Discord card on the Setup tab now asks whether you hear calls on headphones or
+  speakers. Changing it there sets Discord's echo cancellation to match.
+- Add-ons now update by themselves with the app: with *Install updates by themselves* on,
+  a newer Onion Watch, Onion Pocket or AI voices is downloaded and installed as the app
+  starts (AI voices waits while one of its voices is on), and a downloaded language
+  that has no voice of its own yet gets it.
+- Spamming Alt+Tab no longer makes your mic cut out for the people you talk to: the
+  window used to redraw itself completely every time it gained or lost focus.
+- The phone remote and the control API get the popular radio stations again after the station directory was down for a moment at start-up, instead of an empty list until ↻ was pressed on the Radio tab.
+- With Tor on, when the radio station list drops the connection, the Radio tab no longer says
+  "Check your internet": Onion Board tries other Tor routes, then says the list didn't answer
+  over Tor and offers to search (or load the list) without Tor.
+- Fixed a crash on a slow start when Discord's settings were read before the Setup page was ready.
+- Sound effects and voices use less CPU: reverb, echo, the compressor, the filters and the parts many voices share now run as native code, which sound the same.
+- Going between Setup, Settings and your other tabs is quicker: the window no longer works out what fits all over again on each switch, and Settings no longer rebuilds itself just because you changed a volume or picked a voice.
+- The Setup tab has a Discord card: one switch, Discord mode, lets your sounds and voice
+  effects through, with Clean mic's switch beside it, instead of a button lower down.
+- Community: the first time it opens, a loading screen shows while its cards are made a few
+  at a time. Making them all at once locked the whole window for a second or more on a slower
+  PC. Switching to another list no longer holds the window either.
+- The window freezes less when you switch tabs or a feature changes its status: the side
+  bar laid itself out again in full many times over for one change.
+- Mic effect: fixed a tiny burst of your raw mic reaching others about once a second with nothing playing, which got past noise removal. Your voice now goes out about 30 ms later instead of 20 to 30.
+- The Hear it myself box, the time and the volume no longer vanish from the player bar
+  because of a longer sound name. The name is cut with "…" instead, and its tooltip has it all.
+- Settings, the Count me in window, the privacy page, the README and the website now say
+  plainly that a failed mic set-up sends one log, and what's in it. They used to say the
+  anonymous count was the only thing sent, and that your name is never sent.
+- The computer voice with the voice changer on no longer breaks up your mic on a slower PC: its lines now render in a helper process.
+- A playing pad now shows only how far the sound has got: its lit edge and the fill. The
+  moving bars, the small level meter on its left edge and its flash are gone, so sounds
+  playing cost far less. The meter at the bottom of the window still shows the level.
+- Move a sound to another category: right-click a pad, *Move to category*, pick one (it leaves
+  the category you're looking at). Or drag the pad onto a category's tab. Several picked pads
+  move together from their right-click menu too.
+- A long error on the search page's red card no longer cuts Bun off at the top: the card
+  grows to fit, and on a short page Bun steps out and the words stay whole.
+- The anonymous usage count now sends events with real fields and levels instead of one string each: how many times a feature was used, the chain of Onion Board's own code behind an error, and rough times to the nearest 10 minutes. Still no names, messages or file paths of yours. Details in `SECURITY.md`.
+- The anonymous usage count now also says which lines of Onion Board's own code logged a
+  warning or an error (the place and the error's type, never the line's text), and when a
+  run started and roughly how long it ran. *Count me in* switches it all off, as before.
+- With Tor on, a site that drops the connection no longer says "Check your internet
+  connection": Onion Board tries other Tor routes, then says the site didn't answer over
+  Tor and offers to try without Tor.
+- Buttons no longer stay gone in a big window: after making the window small and opening
+  Setup with a voice's bar showing, Say's Stop and the bottom strip could stay hidden until
+  the app restarted.
+- Opening Setup at a new window size takes half as long: the window was working out its
+  layout twice.
+- The app now says when it sends a log of a failed mic set-up: on the mic card, in Count me in's
+  list and in its setting. Untick Count me in and it sends none.
+- When the mic effect fails to set up or won't run on your mic, the app now sends a log of why, by itself, so these failures can actually be fixed. It names your mic and its device, never you or your PC. It follows *Count me in* and Offline mode; SECURITY.md lists all of it.
+- The anonymous usage count now goes to this project's own server instead of GoatCounter,
+  and sends less: the random ID stays on your PC and only a short tag made from it goes.
+  Your IP address isn't kept. *Count me in* works the same and can still be switched off.
+- When Windows won't start Onion Board on your mic (error 8, or "Not running"), the message
+  now says so plainly and the mic card has a Use the cable button next to Repair.
+- Sound effects left on (reverb, echo, distortion, bass and the rest) no longer use CPU while
+  nothing is playing. They used to keep working on silence, about four times the app's normal
+  idle use on a slower PC. Tails still ring out in full and sounds start the same.
+- *Update AI voices* now gets a newer add-on when there is one, then sets it up again. It
+  used to only run the install, so a copy already installed never got a new voice model.
+- AI voices 0.4.0: the normal (20 ms) model keeps 16 seconds of your speech as context instead
+  of 4, the same trained voices. In a matched test on one recording, Bear said one word more
+  clearly. It adds no 16 second wait and takes up to about 10% more CPU while you talk. *Use
+  less CPU* keeps the 4 second model, now about 10% lighter, and a PC too slow for the normal
+  one now gets that model by itself (about 40 ms more delay).
+- Settings, Audio: the Re-scan button on Speakers and headphones now sits right after the title, the same as on Your mic and the Setup tab.
+- Tabs on the side menu now move only after you hold the mouse button on one for a second,
+  so a quick click, a double-click or a sloppy click never moves a tab by accident.
+- The On and Stop all buttons keep a word in every language: where "Muted" or "Only your mic" was too long, both state words used to vanish, leaving bare icons.
+- Share a voice: the Share button now comes before Cancel.
+- Use less CPU on the Voice tab, Card size on the Apps tab and Re-scan on the Setup tab now
+  sit right next to what they belong to, not alone at the far right.
+- The Your mic card on the Setup tab has its own Re-scan button.
+- Stop all no longer loses its word in languages where it's too long for the button (Chinese, for one): it says "All" beside the square instead.
+- The usage count now includes which answer people give to the first close question.
+- The first time you press the window's ✕, Onion Board now asks whether to keep running in the tray or close fully, so nobody finds it still running later without knowing why.
+- Fix: setting up the mic effect could end in "Windows didn't start it yet" (code 8) on a PC where the effect only needed a few more seconds to start.
+- Usage count: a Myinstants search that fails now says why (blocked, no connection, timed
+  out) in every language, instead of "another reason".
+- Store: very big like counts stay short and the cards stay lined up (337k, 1.2M).
+
+## 2.8.2 — 2026-11-05
+
+- Switching Lite mode with a sound playing no longer leaves a short hole in it: the audio
+  changes over just after the window has repainted. The first switch after starting the
+  app could also stop every sound for over a second; that's fixed too.
+- Edit voice always fits the screen, title bar included, so its bottom row (Undo, Reset,
+  Save as a voice, Done) no longer ends up under the task bar on a small screen.
+- The mini player's status no longer reads "Outpu…" at its narrowest: it shows its icon
+  alone, with the words in its tooltip.
+- Adding a folder no longer crashes when something in it can't be read by Windows, such as
+  a link made by WSL: that one entry is skipped and the rest are added. The same goes for
+  sound pack folders and the sounds folder.
+- Hungarian and Czech: a shorter word on the bottom bar's Listen button, so Settings > Audio
+  fits a 440 px window.
+- Settings > Data: a long "Save videos in" folder wraps at its slashes in a narrow window
+  instead of being cut off. Copying it still gives the real path.
+- Free packs: a pack's zip imported as a file and the same pack added from the Free packs
+  page are now one pack, whichever comes first. Its sounds no longer land twice, and only
+  one copy is kept.
+- Quick-type box: pressing Enter gives the keyboard back to the program you were in, as Esc
+  already did.
+- The bottom mixer bar comes back after the mini player at any size it fits, instead of
+  staying hidden until the window is 800 px wide.
+- Settings > Audio fits narrow windows: long buttons, tick boxes and headings wrap
+  instead of running past the edge, in every language.
+- The first search on Settings > Audio no longer leaves a big gap under Who's listening.
+- The levels strip keeps My mic, Others hear it and My headphones at a normal window size
+  while the Voice only chip shows (the percent boxes make room), and gets everything back
+  when the chip goes, with no resize.
+- The Your mic box shows all of "Pick your mic" with no mic plugged in (it could read "Pick
+  your m"), and of a saved mic's name when that mic is unplugged.
+- With no mic, the guide's last step no longer sends you Back to an Install driver button that
+  isn't there: it says to plug one in, use the virtual cable, or finish now.
+- Recently deleted now keeps every removed sound for its 30 days, however many there are:
+  deleting a big board used to keep only the newest 200. Bringing back or deleting for good
+  many at once no longer freezes the window.
+- Say that again now repeats the last line you heard, also when that was an older line
+  played again from the Said lines list.
+- Stop all now ends Test voice too, instead of leaving the test running and its button pressed.
+- Mic effect: a mic where the effect never starts in either slot now keeps it in the endpoint slot, so raw-stream apps can still get it and the app no longer offers an update for it.
+- Right-click the All tab to delete all sounds. It asks twice, and they still go to Recently deleted.
+- Settings fits a narrow window in more languages: long tick boxes, button rows and the *How your sounds get in* switch now wrap instead of running off the right edge.
+- Free sound packs are safe to spam: one click adds a pack, once. While it downloads and imports its button does nothing, and once it is on your board the button is Remove, until you take it off.
+- A pack that only partly downloads no longer goes wrong: its card says "Add failed: 17 of 30 worked" and Retry fetches just the missing sounds, with no copies of the ones you have. Failed downloads try again by themselves, waiting longer each time.
+- Removing a free pack also removes its tab once nothing else is in it.
+- The next launch cleans up boards this already hit: the empty category tabs and the second copies of pack sounds go (copies land in Recently deleted, and your own tabs stay).
+- An AI voice's Edit voice now has the same on/off switch as the voice changer's. Test voice on an AI voice that's off runs it just for the test, then it goes off again.
+- Clearer names in Setup and Settings: *Devices* is now *Speakers and headphones*, its *Output (Speaker)* row is *Play on*, and the second *Your mic* card in Settings is *Send my mic*.
+- Home run with Bun: a foul ball now flies up and away from you, not off behind you.
+- Edit sound: a splice's effects now play when the sound plays through that splice, not only when splices are combined, and the rest of the sound stays as it was.
+- Edit sound: with Live controls on, the main track's sliders and presets are the same settings as Live controls, so both always read and sound the same. Bringing Nightcore back to 1.00x and Bass 0 now plays the plain song, instead of normal speed with the pitch still up, and nothing opposite gets saved on the sound.
+- Edit sound: Reset effects and Preset None now also take Live controls' speed, pitch and effects off. The Preset box reads what you hear, and a preset from the list no longer stacks on Live controls (1.69x).
+- Edit sound: a splice's settings are its own under Live controls too: it reads and plays as you set it, and keeps that when the main track goes plain.
+- Edit sound: Undo and Redo bring back changes to Live controls made in the window.
+- Edit sound: clicking a preset off on a splice goes back to that splice's own settings, not another splice's.
+- Edit sound: the banner's times follow a splice's edge while it's dragged, and the zoom buttons' + and − sit in the middle.
+- A sound's Categories menu is much shorter: it lists main categories, and hovering one
+  opens its subcategories in their own menu.
+- The words on the On Air card's lines (Clean mic, Voice changer, Languages...) now sit level
+  with their icons, not a pixel or two under them.
+- Dropdowns no longer show the last theme's text after you switch theme (pale, almost invisible rows on a light theme).
+- Warnings, errors and Remove buttons are easier to read on cards in many themes, and the Voice tab's search and + icons follow the theme.
+- Ticking Others hear it no longer moves the side menu or the box itself. The My mic / Mic muted
+  label keeps one width now, so the window is not fitted again each time.
+- Switching Lite mode or Audio buffering while a sound plays no longer cuts the sound and
+  makes it jump, and leaves Straight into my mic alone.
+- Closing the setup guide with no device changed no longer restarts the audio.
+- Languages: a language no voice can read yet (the AI voices add-on is still coming in,
+  or Windows has no voice for it) now waits instead of starting. Your real voice stays on,
+  it says what it needs, and it turns on by itself once the voice is in. Before, your mic
+  was muted and every line failed with "this voice can't read that text".
+- Settings' *Send my mic to others* box now follows *Others hear it*, the mini player's mic
+  button, the hotkey and the remote, so the two can't show different things.
+- On Driver, your sounds now go only into your mic. CABLE Output used to get a full copy as well, whenever VB-Cable was installed, while the card said "Your sounds go into your mic". If a voice app is still set to CABLE Output, set it back to your normal mic, or pick Virtual cable. (Before the mic is set up, the cable still carries your sounds, and the card says so.)
+- Setup guide: opening "Other ways" no longer flashes a scroll bar and moves the page, the
+  status card has no empty band under its words, moving between steps is smoother (the look
+  step's previews are painted once, not on every frame of the fade), and the "Setting up"
+  button's mic can be seen on light themes.
+- The import's card no longer covers the Headphones or speakers box when you set up
+  Discord while your other soundboard's sounds come in: it stays on the main window.
+- A stray Space or Enter, or a click outside, no longer answers that box or closes the
+  Close Discord question.
+- *Keep window on top* is gone. Switching it off also greyed out the window's X button.
+- Removing the virtual cable no longer leaves you stuck. Picking Virtual cable afterwards
+  now says your PC needs a restart first and has a Restart button, the no-mic card stops
+  sending you to it until then, restarting the app no longer forgets it, and there's no
+  more "device not found" error for a cable that isn't installed.
+- The Radio tab no longer keeps a slower PC's CPU busy (up to 140% of a core) once a station has zoomed the map in, playing or stopped: the town names could ask for another repaint for ever.
+- Edit voice has a big **Test voice** button: you hear the voice in your headphones, and
+  nobody else hears your mic until you stop.
+- Edit voice has the voice changer's on/off switch too.
+- Make your own voice now stays on only while its window is open or if you save it. Closing
+  without saving puts back the voice you had; what you made stays as My own mix.
+- Radio: the map, Record, volume and the rest no longer vanish from a big window and stay gone after something asked for more height than the window had.
+- Settings → Audio is split into tabs: Mic and speakers, Who's listening, Voices and Sound
+  driver. The same settings, fewer on screen at once. Search still finds them on any tab.
+- A brand-new install no longer saves an error report on its very first start.
+- Free sounds opens a page of cards in half the time, so the window no longer sticks on a
+  slower PC.
+- A stalled Windows Explorer no longer freezes the window when the taskbar preview's
+  buttons change.
+- Mic effect: on a mic whose driver never starts an effect in its endpoint slot (some
+  virtual mics), the set-up no longer fails with "Windows didn't start it yet": it
+  moves to the mic's stream slot, which most apps record through, and stays there.
+- Control API: `/api/status` also says what's changing your mic (`voices_on`: the voice changer,
+  an AI voice, a language) and whether others can hear your sounds yet (`setup_ok`), so a phone
+  remote can show them.
+- Add-on installs: a step that failed on a connection problem, or on a file an antivirus was still
+  scanning, is tried again by itself, and a failed install now says why (which site it couldn't
+  reach, an antivirus, a secure connection that failed, a full disk) instead of "exit code 1".
+- Add-on and other downloads no longer fail with "leads to your home network" behind a VPN app in
+  fake IP mode.
+- Fixed a rare crash when a screen reader or another tool that reads the window was running: writing down a harmless Windows error could bring the app down.
+- Crash reports no longer blame a thread that was only waiting when another one crashed.
+- Setup: your mic and how your sounds get in are now one card at the top: pick your mic, then Driver, Virtual cable or Nobody. Install, Reinstall and Remove are in that card. Devices only has your output and Also play on. Old settings keep working: a device picked by hand (like Voicemeeter) shows as Other device while it is in use.
+- The Setup tab has one Step-by-step guide button now, in Connect your chat, and that card is
+  always there.
+- No more pop-up about an old mic part at every start, and no "still uses the virtual cable"
+  message. The update stays one click away on the Setup tab.
+- Virtual cable and Nobody now have the same one status box as the driver: no more diagram, and the
+  mic box says where your voice comes from.
+- Connect your chat is now called Set up your voice apps.
+- The setup guide is simpler: pick your speakers and mic, press Install driver, done. Its
+  words are shorter, Discord's manual steps fold away under Bun's one button, and with no
+  mic the guide opens the virtual cable and lets you carry on instead of asking for one.
+- Setup is quieter: no more dimmed first-run and tab tours, no language bar and no
+  "Enjoying Onion Board?" bar. What's new is now a small note with a button, and
+  "Set up for it?" asks once per app.
+- No more little boxes flashing up around the loading screen when the app starts: the More tabs button and the mic badge each showed for a moment as a window of their own.
+- A small window's side bar hides More tabs and Help and community, so the tabs have the room.
+- In a small, wide window the player bar is one slim row, the same height as the big window's bar.
+- Fixed: the side bar's arrow could disappear and its edge stop dragging after opening it in a window too small for it.
+- The top bar's and player bar's buttons no longer go missing in a window with plenty of
+  room, and no longer wait for you to drag an edge: they come back by themselves.
+- Hear what they hear and Voice only are no longer cut off when your sounds stop reaching your mic while the app is open.
+- On Direct, the Virtual cable tile no longer says it's installed, or offers Remove, when only Voicemeeter is there.
+- Devices is simpler, in Setup and Settings → Audio: Input lists your mics, Output every output but VB-Cable, and Send my sounds to lists your mics, your virtual cables and Nobody, with a badge saying whether the sound effect is on the mic. Picking one moves the Direct | Virtual cable switch. Re-scan is an icon on the card.
+- Send my sounds to no longer offers speakers, TVs or mixers, since nobody in a call hears those. One saved there moves to Also play on, and your sounds go into your mic.
+- The Virtual cable side of Send your sounds has its own Remove button. Removing the cable while you're on it moves your sounds to your mic.
+- On VB-Cable's 16 channel end, the app now finds CABLE Output and tells you to pick it in Discord.
+- Setting Discord up with it open: Discord comes back afterwards, on its voice settings. Opening it failed with "Couldn't open Discord" and an empty link, and so did the guide's **Open Discord** button.
+- Voice tab: a language always has its own row, with pause and ✕, whoever speaks it. The
+  pill for it in the bottom bar is gone, so nothing shows a language twice.
+- Voice tab: *Save what's on* moved from beside the tabs, where it looked like one more
+  tab, to just above the voices' rows, and shows when more than one voice is on.
+- Voice tab: each voice's row has its pause and stop right after its name, before
+  *Effects* and *Edit voice*, instead of at the far end of the row.
+- The focus ring on the side bar's tabs no longer loses part of its bottom line at 125% and
+  150% display scale.
+- The Output box no longer lists virtual cables: nobody can listen on one. A cable saved there goes back to a real output. Voicemeeter stays.
+- Languages: Remove speech recognition says to turn off Speak another language first while a language is on (it did nothing when clicked).
+- Community: Share a sound turns back on once the store is back up, also when its start-up list or one sound's download was the call that failed (it stayed greyed out until a restart).
+- Your own voices can have a picture: right-click one (voice changer or AI voices) and pick **Change picture…**, or click its picture in Edit voice. Pick one of the app's pictures, a picture file, or paste one you copied.
+- An AI voice's **Save as a voice** now makes one of your own AI voices, under AI voices > Mine, with its effects and its picture (it used to land in the voice changer's list).
+- The **Mine** row moves to the top of the voice changer and AI voices once you have a voice of your own.
+- Your voice combos have their own **Voice combos** tab, each card showing what's in it (voice changer voice, AI voice, language), with a **+ Save what's on** card; the tab shows once you've saved one (**Save what's on** beside the Voice tab's tabs makes the first). The thin My voice combos row is gone.
+- The voice changer's **My own mix** card is now a **+ Make your own voice** card like AI voices' one: a click turns your own mix on and opens Edit voice.
+- Fix: closing a dropdown or menu whose button was removed while it was open no longer logs an error.
+- Saying a line again from Said lines (the play button, Say picked, or "say that again") no longer adds a copy of it to the list.
+- The Setup tab's "Install the free virtual cable" button (and the Virtual cable switch) now install the cable quietly with the guide's checklist, instead of opening a console and VB-Audio's own installer window.
+- The ■ on a Now playing chip sits midway between the name and the chip's end, no longer far from the name.
+- Resizing the window by dragging its edge is smooth and light: while the edge moves, the
+  window shows a still picture of itself and lays out once when you stop or let go, so the
+  sound cards no longer jump between columns under the mouse, and it uses far less CPU.
+- The Voice tab's typed-line box keeps what you said: its clock icon lists every line (newest first) to say again, copy, save as a sound, search, or tick a few and say them in order. Up and Down in the box bring back earlier lines.
+- A Long text box (the expand icon in the typed-line box) for longer text: each line is said in turn, or just the words you mark.
+- Two new hotkeys under Mic and voice: Say what I copied (copy text anywhere, press the key, it's said) and Quick-type box (a small box on top of what you're in; type, Enter, and you're back).
+- The control API's /api/say can now say what's copied (?clipboard=1), say the last line again (?again=1), and takes the text as a POST body in plain text too, so a Stream Deck plug-in or AutoHotkey script doesn't have to put it in the URL.
+- Cat no longer plays a recording of a person saying "meow": every meow is a real cat now.
+- Switching tabs no longer makes the tab bar's buttons jump after it had packed them closer for a moment.
+- The Now playing chip shows the whole name of the first sound when the window has room for it, and still cuts it short in a narrow window.
+- Radio: the "N popular stations: click a dot on the map…" line under the map is gone, so the map and the station list get that row back.
+- Advanced voice, AI voice and language cards are only as tall as their words, with no
+  empty space at the bottom. The voice changer and AI voices cards lost their intro line.
+- Stop all now really takes the voices off the screen: their bars on the Voice tab and their red lines in the On Air card go (Voices ON still brings them back). Clean mic is the one thing it leaves on, even when a voice switched it on.
+- The Languages tab's remove button is now called Remove speech recognition and only shows while speech recognition is installed (leftover languages from an older install no longer bring it up).
+- Setting Discord up now asks once whether you hear calls on headphones or speakers. On speakers, Discord's echo cancellation stays on, so your PC's sound doesn't go into your mic. Change it in Settings > Audio > Discord.
+- Fixed: Put Discord back could leave Discord's echo cancellation, noise suppression and automatic volume off and say it was already set up for talking.
+- The tray menu's Voice changer menus stay open when you click a row (Clean mic, a favorite voice, turn the voice changer on or off): the ticks update in place, so you can try voices one after another.
+- The setup line on the On Air card shows its warning icon the first time something needs setup (it could appear without it, with the words looking off-centre).
+- The mic update card's corners are round again (they showed square in light and some coloured themes).
+- The tray's Voice changer menu is now Clean mic, Favorites (your starred voices, in a Voice changer menu and an AI voices menu, one of each on at a time) and Turn voices off; what's on shows under Favorites.
+- Edit sound's Advanced view fits small screens: the window can be dragged to any size, and when the screen is too short the whole view scrolls instead of pushing Save and Cancel off the bottom.
+- Edit sound's Speed & loudness and Effects columns show whole instead of scrolling for their last line or two (the window opens taller when the screen has room).
+- On a small screen (1366 x 768 at 125 %) the window no longer opens wider than the screen, Settings' page list shows its scroll bar for the pages below it, and Setup from the mini player stays on the screen.
+- A maximized window no longer stays squeezed (toolbar and player bar shrunk to icons): whatever gave way is tried again by itself once the window is idle.
+- Clicking the back arrow in Settings no longer shows a border round it.
+- Sound no longer cuts out for a moment when you Alt+Tab on a busy PC: the app now really runs above normal priority.
+- Hoot on the Triggers tab moves again when Lite mode is turned off, without a restart.
+- Importing a board twice at once (the installer's box and the menu) now brings the sounds in one at a time instead of decoding two long sounds side by side
+- Languages: removed Czech, Danish, Hungarian, Indonesian and Polish, which could never
+  work: pressing Yes downloaded them, then failed with "the download isn't a translation
+  model". The other 30 languages were each downloaded and tested.
+- Offline mode now also hides the Community tab, From a link in the Add menu and on pictures,
+  Share to the store, the Twitch card, and Clean mic's Strong and Free sound packs until
+  they're downloaded, instead of leaving buttons that could only fail.
+- Radio map: the station dots now get bigger as you zoom in, so they are easy to see and click at the closest zoom.
+- Re-scan on the Setup tab no longer shows a chopped-off "d 19" in its small button.
+- Sounds no longer go into a Voicemeeter input nobody picked when the driver is off the mic.
+- The same thing is now called the driver everywhere, and Setup says the right thing
+  about a new mic: pick it and the driver moves to it.
+- The left menu's icons and rows no longer jump when you open it, shut it or drag its edge.
+- Notices in the corner could be seen but not clicked once Edit voice had been opened: the
+  ✕ and buttons like Undo did nothing, and hovering didn't hold them up. They work again.
+- Pop-up notices no longer blink off for a moment just as they start to fade away.
+- Picking another voice now takes the Effects off (rain, a crowd, an echo...), so they
+  don't carry over from voice to voice.
+- New *Reset effects* button in the Effects pop-up, with an Undo. Right-clicking a voice
+  bar's Effects button has it too.
+- Animal, Fart and Drum kit voices now download their sounds from Onion Board's own
+  website, so they get ready much faster the first time (Pig could take over 20 seconds).
+- Edit sound: a left-click on the big waveform now only selects (a splice, or the whole
+  sound off it) and leaves the play line alone, even with the play line right there. To
+  move where it plays, click or drag the time ruler, or drag the play line.
+- Edit sound: selecting a splice or the whole sound on the big waveform no longer makes
+  the waveform jump in size.
+
+## 2.8.1 — 2026-11-03
+
+- Apps tab: a program no longer starts sending by itself when Onion Board starts. Each
+  launch begins with nothing sent. A program you switch on is still sent again if it
+  restarts while Onion Board runs (closed to the tray counts as running).
+- On the virtual cable, Windows sometimes makes "CABLE Input" its speakers by itself
+  (installing the cable, a headset unplugged). Then everything your PC plays went into
+  your mic, and closing the app didn't stop it. The app now puts Windows back on the
+  speakers it had and says so, with a "Keep the cable" button if you meant it.
+- Voice tabs: switching a voice on or off no longer pushes the other tabs sideways.
+- Pads no longer lift off the board when you drag them while it is sorted A–Z, Newest or Most played: dragging to reorder works in "My order" only.
+- AI voices and Speak another language work on a new PC: they no longer fail with "aren't fully installed" or stop their install when Windows hasn't got Microsoft's C++ runtime. Ones already installed get it the next time they start.
+- Stop all no longer leaves the voices it turned off as red lines in the side panel's Voice box: they just go. The Voices switch still brings them back.
+- Edit sound: the volume line works like an automation clip, for the whole sound and every splice, in Simple and Advanced. Click the line to add a point, drag points anywhere, drag the small circle between two points to curve it, right-click a point to remove it. Fades can be as long as you like; the Fade sliders still set them. The trim handles' grips moved to the bottom.
+- After double-clicking the title bar or an edge to resize the window, the search button and the cards / list switch no longer stay hidden until an edge is dragged.
+- Edit sound: the start and end dots of the sound's fade line sit a little inside its handles, so each has its own grab (the handle's knob only moves the handle).
+- The anonymous usage count now also counts a free pack's Add (so one left before it all came still counts), a failed pack download, the Voice tab's Simple / Advanced switch, custom voice servers added or picked, and Edit sound moving on to the pad you play. Never which sounds, addresses or voices.
+- Edit sound (Advanced): the whole sound's fade line has four dots of its own, like a splice's: where the fade in starts, its top, the fade out's top and where it ends, each dragged up or down on its own. A sound can start or end above silence and slope from one level to another. Sideways from an end dot still moves the trim handle. Older versions play it with the plain fades.
+- AI voices get the full Edit voice window (a card's right-click Edit voice, or the bar's
+  button): every voice changer effect, Undo, Redo, Reset and Save as a voice, with the AI
+  voice's pitch on top. Each AI voice keeps its own effects, and the voice changer's still
+  go on top of them.
+- Voice tabs that are on (green dot) no longer get extra space before their icon.
+- The tray's Voice changer menu now also has Clean mic and your starred AI voices, so you can switch them on without opening the window. Turn off there turns off AI voices too.
+- Edit voice: opening it again from a voice's right-click menu after changing that voice now shows your changes, and Reset puts the voice back on your mic (it showed a clean copy, and Reset left "My own mix" on).
+- Edit voice: an effect card's own Reset puts it back the way the voice has it, and once nothing's changed any more the voice shows by its name again instead of "My own mix".
+- Fix: a stuck extra download at the end of setup (FFmpeg, live voice-to-speech or Tor) could
+  hang a silent install or update for good. Each one now stops after 10 minutes (live voice
+  20) and is listed as skipped, with where to add it later.
+- Send your sounds: the switch reads Direct | Virtual cable, the card is called Send your sounds on both sides, and Settings → Audio's Mic effect card is now Sound driver (fewer "mic"s on one screen).
+- With the virtual cable installed, the Virtual cable tile under Direct is gone: the switch on top is the way to it (a spare cable still shows its Remove).
+- Fix: clicking Edit sound's waveform no longer moves the start or end handle to the click. Only dragging a handle moves it; a click elsewhere lets go of a picked splice and moves where it plays, and the Simple view's playhead can be dragged too.
+- Edit sound now switches to the sound you click on the board, once the one it shows has stopped playing. It loads that sound's saved settings; unsaved changes to the old one are dropped.
+- Fix: Remove on a voice in the left bar's Voice box (right-click) now turns it off and takes it off the Voice tab's bottom bar too, also when it was paused. A paused language kept its row there, looking on again, and so did its row's ✕. Clean mic paused from its row now shows red in the Voice box, like the voices.
+- Settings → Audio: switching between My mic and Virtual cable now changes "Send my sounds to" right away, My mic no longer lists the cable, and the Mic effect card hides on the virtual cable at once (it took up to 5 seconds).
+- The switch now reads My mic | Virtual cable: the default way first.
+- A line typed in the Say bar while a language is on is now translated and spoken in that
+  language's voice, like what you say out loud. Before, it was read out as typed, in the
+  normal voice.
+- Downloading a language now gets its voice working by itself: when AI voices were set up
+  before the language voices came, they are updated on their own (with a note under the
+  language) instead of asking you to press Update AI voices on another tab.
+- The Voice tab's Add-ons tab is gone: it only listed add-ons that already show up where
+  they're used. Custom voices (a TTS server on your PC, Piper voice packs) open from the
+  new Custom voices button at the top of AI voices, whether or not AI voices are installed.
+- Each voice server is a card at the top of AI voices: click it and it reads your typed
+  lines, click again to turn it off.
+- Add a voice server: pick Kokoro, AllTalk, openedai-speech or another, press Find voices
+  and tick the ones you want. Each becomes a card (no more one address per voice by hand).
+- Fix: resizing Edit sound's Advanced view between three columns and tabs froze slower PCs for seconds. It now only shows and hides the pages (about 70 times faster), and the tabs sit over a card like the columns.
+
+## 2.8.0 — 2026-11-02
+
+- A tab's first-visit tip no longer keeps the window redrawing while it sits there (it used a lot of CPU on slower PCs)
+- Voice > Languages: the Install speech recognition button keeps all its words in a narrow window
+- The Voice tab's cards-or-list switch is now Simple / Advanced. Advanced shows bigger
+  cards that say what each voice does: a voice changer voice's pitch shift and main
+  effects, an AI voice's kind, pitch in Hz and how much deeper or brighter it is, and a
+  language's download size. A list view chosen before opens as Advanced.
+- Setup's Virtual cable | My mic switch now always switches, never with Windows' admin
+  prompt, and moves both boxes with it. My mic goes straight onto the mic Onion Board is
+  already on. When it isn't on your mic yet, the card says so and its button sets it up.
+  Before, the switch ran the set-up every time and could bounce back to the cable with
+  "Couldn't put Onion Board on your mic", or show My mic while your sounds still went
+  into the cable.
+- Send my sounds to lists only what others hear you through: your mic, each virtual
+  cable once, and Nobody. Speakers, mixers and capture cards are picked from Setup's
+  Another device instead, which lists every device; one you picked before stays.
+- AI voices no longer show voices the downloaded voice model can't play. Picking one used to
+  keep the voice you had before while saying you sounded like the new one.
+- Clean mic turned on by a voice goes off again when the voice goes off; one you turned on yourself stays on.
+- Voices that need a download (Cat, Dog, Farm, Fart, Drum kit and the other animals) now download first and only then go on, from every way of picking one (a click, Random voice, hotkeys, the remote, combos, switching on). Until then the voice you had stays on and the card shows how far the download got; clicking it again cancels, and a failed download changes nothing and says why.
+- My mic set to (none) no longer shows "Your sounds go into your mic": the card says no mic is picked, with a button to pick one.
+- Closing Onion Board while it was still bringing your sounds over from another soundboard (the installer's box) no longer loses the rest: the next start carries on where it stopped.
+- The player bar no longer stays stripped to play, stop and skip after the window was made small (or went to the mini player) and back: the sound name, speed and volume come back when there is room.
+- A free Myinstants pack's sounds stay in the pack's order on the board when some of them came early.
+- Settings > Audio starts with the Send your sounds card from Setup (Virtual cable or My
+  mic, whether your mic and the virtual mic are connected, the step-by-step guide).
+- The *Virtual mic* line on the Setup tab no longer sits in a box of its own, and the
+  box around it has even space above and below.
+- In a short window the side bar keeps its open / shut arrow and its drag edge: shut, it couldn't be opened again.
+- Clicking a voice that needs a download (Cat, Farm, Fart, Drum kit...) now waits for it, showing "Downloading…", instead of playing a stand-in sound until it came.
+- With Voicemeeter installed, ticking VB-Cable in the installer (or "Use the cable" in Setup) now really installs it: Voicemeeter's devices were taken for the cable, so nothing was installed
+- *Count me in* no longer says it never sends your IP address: any web request carries one, so the line now says it never sends your name or device info.
+- The privacy page now says the usage count includes where in the app an error happened, and the website no longer makes a promise about IP addresses that any web request can't keep.
+- Animal voices and the Singing monk get a *How many calls* (notes) slider: a call every syllable, or just one a sentence. The animals also get *Call length*: a call stretched up to 4 times as long at the same pitch.
+- Voices that need a download to work (Cat, Dog, Goat, Duck, Pig, Sheep, Cow and Farm) are no longer offered while the app can't download voices (Offline mode, or the voices switch in Settings > Privacy): not as cards, in search, in Mix in a voice, in Random voice or to the remote control. They come back as soon as downloads are allowed again; a voice that's already on stays on.
+- Hoot's wings now go in front of what he wears round his neck when he begs, and his firework burst and sparkler fit inside his picture.
+- Five new voices: Critter chatter (every syllable a cute gibberish blip), Fart (every
+  syllable a real fart), Drum kit (every syllable a real drum hit, picked by how you say
+  it, and a crash cymbal when you stop), Whistle and Kazoo (your tune, whistled or buzzed
+  through a kazoo). Fart and Drum kit download their public-domain recordings (about
+  1 MB and 0.5 MB) the first time you pick them.
+- Goat, Duck, Pig, Sheep, Cow and Farm get their tile pictures.
+- Setup guide: when your mic finishes setting up, the status card no longer shrinks a little and nudges the animation under it.
+- New voice: Farm. Every syllable you say is a different farm animal (goat, duck, pig, sheep or cow), with the odd cowbell and braying donkey.
+- The pink theme is now called Bubblegum.
+- New voices: Virtual idol (a bright, glassy virtual pop singer snapped onto the notes) and 80s robot (synth-pop vocoder singing with a wide chorus, an echo and a hall), in Robots & sci-fi.
+- Turning on a voice (the voice changer, an AI voice or a language) now switches Clean mic on too, so the voice comes out without background noise. Turning the voice off leaves Clean mic as it is, and Clean mic switched off by hand stays off until the next voice. Settings > Audio > Clean mic turns this off.
+- The 8-bit voice has its own picture.
+- The TV, anime, sports and gaming sound packs are smaller.
+- Five new voices: Goat, Duck, Pig, Sheep and Cow. Every syllable you say comes out as a real bleat, quack, oink, baa or moo (public-domain recordings, downloaded the first time you pick one).
+- Animal voices are voices, not add-ons: Edit voice shows an animal's card only while that animal is the voice, and Randomize never adds one.
+- New voice: 8-bit, an old game console (a little higher, snapped to notes, a chip buzz under your words, crushed to a few bits).
+- New effect in Edit voice: Bit crusher (Bits, Sample rate, Mix), under Character.
+- The Effects pop-up can add Autotune and Bit crusher on top of any voice.
+- Fix: the window could freeze for seconds to minutes when Windows changed a setting (the taskbar preview buttons were redrawn each time).
+- Fix: on a PC short of memory, the app no longer freezes when it gives memory back from the tray.
+- The first-run tour now suggests sound effects (airhorn, applause, vine boom) instead of your favourite song.
+- Settings > About says to use only sounds you are allowed to use, and that free packs linking to a site download from it, with the sounds belonging to their owners.
+- The gaming sounds pack now has 69 sounds.
+- Free sound packs: a links pack now says its sounds belong to their owners, and the pack rules say what a links pack is (the project stores none of its sounds; an owner can ask for a link to be removed).
+- The meme sounds pack now has 87 sounds.
+- Importing another soundboard again with nothing new no longer deletes an empty category of yours that has the board's name.
+- The box for naming a new category or subcategory opens at its button's size, so the row and the pads below no longer jump.
+- The mouse's back side button goes back, as in a browser: out of Free sound packs, Settings and search results, and a step back in the setup guide.
+- Community opens at once, and so does every category and order in it: the first page of every list comes in one small download as the app starts and is kept for the next launch. Only Play, Add, a search, Show more and Refresh still wait on the store.
+- Setup: picking Voicemeeter (or another virtual device without its own mic end) under "Send my sounds to" now shows "sending" instead of "Virtual mic not connected" and a wrong "that's a normal speaker" warning.
+- Setup: picking "My mic" from another device now says to click Yes on Windows' prompt while it's set up, and says so when the prompt got a No, instead of quietly going back to the old device.
+- Fixed: starting Voicemeeter while Onion Board was open could freeze its window for seconds (every virtual device read the whole device list again).
+- Six new voices: Nightcore (a full-on squeaker, far higher than Chipmunk), Slowed + reverb,
+  Cat and Dog (every syllable you say comes out as a real meow or bark), Ear destroyer
+  (blown out as loud as it goes, and silent between your words) and Glitch (stutters, skips
+  and cut-outs). Cat and Dog download their public-domain recordings (about 1.4 MB) the
+  first time you pick them.
+- New effects in Edit voice: Cat, Dog and Glitch, and Distortion's new "Only while I talk"
+  switch. The Pitch slider now goes up to +24.
+- Community: picking another category or order keeps the cards on screen, faded, until the new list comes, instead of the whole list flashing to a loading page.
+- The twelve new AI voices (Moose, Bjorn, Hank, Finn, Luna, Vera, Poppy, Willow, Hazel,
+  Daisy, Milo and Kiwi) have their own pictures on the AI voices card.
+- Twelve new AI voices: Moose, Bjorn, Hank, Finn, Luna, Vera, Poppy, Willow, Hazel,
+  Daisy, Milo and Kiwi. They use speakers the voice model didn't carry before, so they
+  show up once AI voices is updated to 0.3.0 (the Voice tab offers the update).
+- A tab's first-time tip no longer starts on a tab you've already clicked around in:
+  the Voice tab's switched you back to Voice changer and your click on Clean mic
+  was lost. It comes the next time you open the tab.
+- The window's first size fits smaller screens: on a 768 px high screen its bottom
+  row (Settings, My mic) was under the taskbar.
+- Edit sound: after Save, the window grows for the "Applying the effects" bar instead
+  of squashing the waveform under the Start / End row.
+- The player bar's song name now ends in "…" when the window is narrower, instead of
+  being cut off mid-letter.
+- Settings > Audio no longer shows an "Also play on" label with nothing next to it
+  when there's no other device to add.
+- Searching Settings for "CPU" now finds Lite mode.
+- Less CPU with the window open and nothing playing: Bun in the Edit sound window and
+  the Live controls pop-up stops mixing 10 seconds after your last change (any change
+  wakes him), the header logo's glow holds still at rest and only breathes with a sound,
+  and a quiet room no longer keeps the meters updating at full speed.
+- Opening Onion Board from the tray icon no longer shows a white window for a moment before the board appears.
+- Free sound packs: a Myinstants pack's sounds now go on your board one by one as they download, not all at the end. It still counts as one pack, so removing or resetting it takes them all.
+- Free sound packs: a pack you press Add on keeps downloading when you go back to your sounds, switch tabs or open Settings, and its sounds still land on your board. Opening the packs page again shows it still going.
+- *Trending on Myinstants* is gone from the Search online menu: the Community tab already shows popular sounds.
+- Settings: on the virtual cable, the Mic effect card no longer lists a mic it isn't on ("Not installed, In use"); one line says how to send your sounds into your mic instead.
+- Edit sound: the player bar shows in the Advanced view only; Simple is back to its old size.
+- Languages: the Computer voice list of Windows voices is gone. Each language speaks
+  with its own voice, and a Windows voice picked there before isn't used any more.
+- Community: Play on any sound (an upload or a link) plays it like a pad on the Sounds tab: in the player bar where you can pause, seek and stop it, heard by others, and stopping the sound that was playing. Uploads used to play only in your headphones, and links played over your sounds.
+- The Now playing chip shows the new name when one Community sound or link plays over another.
+- Voice changer: Edit voice on a voice card opens the editor for that voice without turning it on; the voice you had on (or none) stays as it was.
+- Edit sound: the Start and End boxes show minutes and seconds (2:14.70) like the timeline, instead of 134.70 s. Type either way.
+- Edit sound shows Live controls' speed, pitch and effects: with Nightcore on in Live
+  controls, Edit sound reads 1.30x and Bass +3 with Nightcore lit, the same as Live
+  controls. A change there still goes to that sound only, and Save keeps only the
+  sound's own settings.
+- AI voices: the "Others now hear …" line after the AI voice stops now shows in the language you picked, not the one that was on when the app started.
+- Edit sound: each of a splice's fade dots moves on its own (dragging the fade-out's top dot no longer moves the fade-in's), and a splice's fades can be as long as the splice, not just 10 s.
+- Setup: with the virtual cable installed, a "Virtual cable | My mic" switch sits on top of Send your sounds, and the cable view no longer offers "Put my sounds into my mic".
+- Setup: the icons in Send your sounds line up with their text.
+- Edit sound: with Add splices on, a click inside a splice now selects it instead of starting a new splice, and its fade dots stay visible.
+- Edit sound: a selected splice gets Fade in and Fade out buttons in the top row (one click adds a fade, another takes it off).
+- Esc no longer closes the setup guide (closing it by accident skipped the whole set-up for good); its X still does.
+- The setup guide now really ignores clicks and keys made while a first launch had the PC frozen (the earlier fix let the Esc through on a real PC).
+- A first launch that froze the PC for a while no longer closes or skips the setup guide by itself: clicks and keys made while it was stuck are ignored.
+- Free sound packs: a links pack whose sounds still can't be downloaded after all their tries (no connection, Myinstants down or busy) says so, and its missing sounds are asked for again by themselves 2 hours later (and every 2 hours after that while they keep failing, as long as the app runs).
+- Speak another language: right after start, a language whose own voice can't be read yet (no AI voices add-on, or an older one) is read by a Windows voice, instead of naming its own voice and saying nothing until the add-ons were refreshed.
+- Free sound packs: the "TV & movies" filter button no longer reads "TV _movies".
+- Speak another language: each language now comes with its own voice (a Piper voice that
+  speaks it properly), downloaded with the language; an English Windows voice used to read
+  Chinese out. A language you downloaded before keeps working with a Windows voice that
+  speaks it, until you press Download the voice. The language voices need the newest AI
+  voices add-on: without it, a Windows voice reads them, and Said by names it.
+- Picking a language is all it takes: its voice speaks for you straight away. The extra
+  "Computer voice" row and its Start button are gone.
+- AI voices lists each downloaded language's voice under Languages: click one to speak
+  that language with it.
+- Settings > About fits a narrow window in every language again: a long button label
+  (German's "Onion Board auf GitHub einen Stern geben") goes onto two lines instead of
+  pushing the cards under the scroll bar.
+- The side bar no longer squeezes the On Air card for a moment after the window grows back from a short size.
+- With several voices on (Clean mic, the voice changer, a computer voice), their bars
+  no longer take the whole Voice tab on a smaller window: they move to the end of their
+  cards instead, so the voice list keeps room for at least two rows of voices.
+- Edit sound: with an unsaved trim, the player's time and seek bar now count through the
+  part that plays (0.6s / 1.0s) instead of racing through the whole file's length.
+- Settings > Audio > Mic effect no longer offers to put the mic effect on a virtual
+  cable's end (CABLE Output, Voicemeeter): it records your own sounds, so the effect
+  has no place there. One that already has it is still listed, to take it off.
+- When FFmpeg can't be downloaded at start-up because the connection dropped or a server
+  was busy, Onion Board now tries again quietly for a few minutes, and at once when the PC
+  is back online, before showing the FFmpeg bar.
+- When Onion Board was closed in the middle of installing an add-on (AI voices, speech
+  recognition, a translation language, Onion Watch or Onion Pocket), the next start asks
+  whether to install it again.
+- Edit sound (Advanced): click a splice and the Speed & loudness, Effects and Equalizer
+  columns change just that part (a banner says which; Back to the whole sound returns).
+  Its own settings are heard when the splices play combined. Each splice also has a level
+  line over its waveform: drag its dots for a fade in or out, the splice's volume, and the
+  level a fade starts from. Right-click a splice to play it, edit its effects, save it as
+  a new pad or copy it to the clipboard as a sound file. Scrolling over the waveform
+  zooms.
+- The Simple | Advanced switch looks like one switch now.
+- Edit sound no longer shows a squashed layout for a moment when it opens.
+- The Radio map zooms smoothly: it no longer freezes for up to a second while you scroll
+  in. Stations piled on one spot fan out a few scroll steps in, so you don't have to zoom
+  all the way to click one, and the dots stay a small fixed size instead of growing into
+  blobs. Country names sit on top of the dots, so they stay readable.
+- A sound being added from the internet when Onion Board was closed, crashed or lost power
+  no longer leaves a half-written or unused file in your sounds folder: the next start
+  takes it out, so adding it again gets its own name back (not "Name (2)").
+- A download cut off that way no longer leaves its half-downloaded file in the temp folder
+  for a day: the next start removes it.
+- A language download cut off by a dropped connection now says the connection dropped, not that the checksum was wrong; removing a language also deletes what a download stopped by a crash or End task left behind.
+- The speech model: a download stopped by a crash or End task no longer leaves its unfinished part on the disk for good, and when downloading it fails at Start the voice says to check your internet instead of showing a long error and suggesting another model.
+- When the app closed (End task, a crash, the power) while it was getting FFmpeg, Tor or
+  an add-on's Python, the half-downloaded files stayed on disk for good once that helper
+  came from somewhere else (up to 115 MB for FFmpeg). The next start clears them, and a
+  copy an update had moved aside is put back instead of being lost.
+- In the side bar's On Air card, a click on Clean mic, the voice changer, AI voices or
+  Languages switches it off without leaving the tab you're on: its line stays, in red,
+  and another click switches it back on as it was. Right-click it to open it on the
+  Voice tab, or Remove it.
+- Clean mic now has a bar on the Voice tab while it's on, like a voice's: its preset by
+  name ("Quiet room (Clean mic)"), Edit for its Mic settings, and a pause and a ✕. Pause
+  turns it off with the bar kept, so one click brings it back.
+- The computer voice (a Windows voice, or a voice from a voice server) has its own bar
+  on the Voice tab like the voice changer's and the AI voice's: its name and kind,
+  Effects, Edit voice, pause and ✕. The Effects (rain, an echo, board sounds) now play
+  on its lines too, with the voice changer off.
+- Bun swings his hammer and wrench from a short arm with his fist at the end, and the head lands flat on the board.
+- On the shut side bar, the On Air card's icons sit in a small box per group (Voice,
+  Connection, the rest), as the open card's panels do.
+- New sounds are easy to find: sounds that land on the board while you're on another tab
+  (a download, a queue, an import) show as "3 new" on the Sounds tab, with a small arrow
+  while more are still coming in, and each new card glows until the mouse goes over it
+  or you leave Sounds.
+- Bun's hammer arm now bends at the elbow: his upper arm stays put and his forearm swings the hammer or wrench.
+- Send feedback has Bun in it now: he takes notes in his notebook as you tick and type, then bows when you send. The "Anonymous" line sits beside Send instead of on its own row.
+- Each voice's bar on the Voice tab has a pause button and an X. Pause turns just that
+  voice off and keeps its bar, dimmed, with a play button to bring it back; X turns it
+  off for good. The voices' chips beside the Voices switch are gone (their bars show
+  them); Clean mic, the language and an AI voice that's still starting keep a chip.
+- The Effects on top of your voice (rain, wind, a crowd, an echo, sounds from your
+  board) now play on an AI voice too, with the voice changer on or off, and the AI
+  voice's bar has the same Effects button as the voice changer's. Both buttons open one
+  list and show the same count.
+- Each voice bar says what kind of voice it is after the name: "Robot (Voice changer)",
+  "Atlas (AI voice)".
+- Free sound packs is a page on the Sounds tab now, with a search box (it searches the
+  sounds inside each pack too), filter chips and smaller cards. *Preview* opens a small
+  window of pads to hear a few of a pack's sounds first; they load in the background as
+  soon as the page opens, so they play at once.
+- A pack can be a list of Myinstants links: *Add* downloads each sound from there and
+  says how many were skipped because they're gone.
+- With a voice changer voice and an AI voice both on, the Voice tab shows both their
+  bars, one over the other, on every tab, instead of only the bar of the tab you're on.
+  Both bars have the same buttons: the voice's picture, name and Edit voice. Hear it,
+  Make your own voice, and changing or deleting your own AI voice are on a voice card's
+  right-click (and the + card under Mine).
+- Small pop-ups (rename, save preset, yes/no questions…) no longer flash white for a moment when they open.
+- A left click anywhere else in the app now closes a small pop-up, the same as Cancel, instead of playing the Windows error sound. Pop-ups holding work you'd lose (editing a sound, forms, recording, the setup guide) still stay open.
+- Voice servers you added (Voice tab → Add-ons → Custom voices) each get a row: whether
+  the server answers (Online / Offline), an on / off switch that makes it the voice for
+  your typed lines, its settings in a fold, and a picture: one of the app's voice
+  pictures or one from a link. Servers are checked once when the voices load and again
+  when you press Refresh, never on a timer.
+- Bun shows up in more windows. In Edit sound he sits at his DJ desk (mixing along while
+  the sound plays) and puts it away to snip when you trim or twist a knob when you change
+  an effect, in both views. He mouths into the mic while you record, with a red light on.
+  In Recently deleted he digs a sound you bring back out of his bin and holds it up with a
+  tick, and drops one you delete for good in the bin with him. He runs with a parcel
+  while a sound pack downloads, and unwraps a present in What's new. In Lite mode he's a
+  still picture.
+- Edit voice has Reset, Undo and Redo: Reset takes the voice back to how it was when you
+  picked it, and Undo (Ctrl+Z) brings your changes back. The top says which voice you're
+  changing ("Robot, changed"), and Save as a voice sits next to Done.
+- Mix in a voice, in Edit voice, puts two voices together (Robot + Demon): the other
+  voice's effects that yours doesn't have get switched on.
+- Right-click a voice card for Edit voice. The AI voices' cards get a right-click menu
+  too: Hear it, Edit voice, and a hotkey that turns that AI voice on.
+- The On Air card's lines are left-aligned now, in the same place whatever else is
+  on: before, a long line pushed the short ones over.
+- Bun's arm now swings up and down with his hammer and wrench instead of staying still while the tool turns.
+- Bun's hammer and wrench now throw their sparks and sawdust when they hit, not when they're raised.
+- The anonymous usage count (*Count me in*) also says which of the newer parts are used:
+  Edit sound's Undo / Redo, its player, the waveform's seek and zoom and splices, Update
+  or Reset on your own Live controls preset, Star on GitHub, an On Air group folded, and
+  the mic helper switched off. Names only, never what you edited.
+- Community: you can now vote on every sound once a day, and your votes add up over the days, so
+  a sound you keep liking keeps climbing. *Community uploads* (only the sounds people shared
+  here, none brought in from other sites) moved up next to Trending, Most liked and Newest.
+- A dialog no longer opens with its first button ringed as if it was already picked:
+  the focus ring shows only when you move with Tab or the arrow keys, and hovering a
+  button in a dialog now shows clearly.
+- Drop-downs and text boxes in cards light up their edge when the mouse is on them
+  (they didn't change at all before).
+- The radio's Popular / Favorites / Recent switches show the mouse in the light themes
+  (hovering turned them the page's own white).
+- Settings' page list no longer shows a scroll bar for a few pixels.
+- The side bar's On Air card puts its lines in panels, like the On and Stop all
+  buttons over them: Voice (Clean mic, the voice changer, AI voices, Languages,
+  Add-ons), Connection (Offline, a proxy or Tor, a phone remote) and one for the rest
+  (Lite mode). Each line is still one click to its page.
+- The anonymous usage count (*Count me in*) now says which language the app is showing
+  and whether you picked it, plus Windows' own language as one of the 32 the app comes
+  in, so we can see which translations people need. Language codes only.
+- Onion Board is now fully open source, under the GNU GPL v3 or later (it was MIT with the
+  Commons Clause). Releases made before this keep their old license.
+- The Settings menu's icons and words are the same size, weight and colour as the main
+  sidebar's, instead of bigger and brighter.
+- Edit sound's big waveform works like a seek bar: click or drag its time ruler, or drag the
+  pink playhead, to move the playing sound (or its preview) there.
+- Changing the trim or splices while a sound plays now carries on from the same spot when
+  that's still kept, and jumps to the start of what's kept (the next splice) when it was cut,
+  instead of going on from a random spot. The preview follows the changes too.
+- Fireworks' texture mixes big, medium and small bursts, and cards next to each other no
+  longer show the same part of a big texture (fireworks, cobwebs) lined up.
+- Edit sound's Simple view is one page instead of four tabs: at the top, everything on the
+  sound as a chip with an x that takes it off (whatever was set, in Advanced or Live
+  controls too), then the name, colour and picture, the hotkey and how it plays, the trim,
+  speed, volume and Live controls' effect sliders. Fades, wait first and cooldown are under
+  More options; the pitch, presets, voices, effect cards and equalizer are in Advanced.
+- Live controls and Edit sound share one set of speed, pitch, volume and effect sliders and
+  presets, so they work and read the same. Edit sound's Preset list has Live controls'
+  presets (one Nightcore, not two), and a preset you save in Edit sound shows in Live
+  controls' My presets too when Live controls can play it.
+- Each tab can have its own hotkey: right-click a tab, then Hotkey > Change (or Set hotkey).
+  Ctrl+1... still jump to the tabs by default, but a tab you give another key stops using its
+  Ctrl+number, so it no longer clashes with a pad on the same key. Turn into Bun left that
+  menu (it's still under Bun at the rail's foot, in the tray and on the mini player).
+- Changing a playing sound in Edit sound is heard at once: speed, pitch, volume, boost and
+  the Live controls effects no longer wait on "Applying to the playing sound". Save still
+  makes the finished version. A trim, Play backwards, the EQ and voice effects are still
+  applied first.
+- The lines in the side bar's On Air card (Clean mic, the voice changer, Tor, Lite
+  mode…) have room round them now: hovering or Tab-focusing one no longer runs its
+  highlight into On / Stop all, the line next to it or the card's edge.
+- Edit sound's Advanced view has Live controls' options: speed, pitch, volume and boost
+  sliders you can type a value into, quick speed and volume buttons, and the Bass, Treble,
+  Muffle, Reverb, Echo and Distortion sliders with the Nightcore, Slowed + reverb, Bass
+  boosted, Chipmunk, Deep voice and Underwater presets. They sound the same as in Live
+  controls.
+- "Tape mode" is now "Keep pitch when changing speed", the same words as Live controls.
+- The scroll bars in Edit sound no longer flash on and off when an effect is turned on.
+- New limited-edition Fireworks theme for November: a night sky in gold and pink with
+  fireworks across the panels. Bun turns night-blue with a sparkler and a glow-stick
+  collar (Hoot too), and now and then puts on a little firework show. Use it before the
+  end of November and it's yours to keep.
+- Edit sound's Advanced view can cut a sound into splices: turn on Add splices, click where a
+  part starts and where it ends, and it's splice 1; click twice again for splice 2, and so on.
+  Each one is numbered on the waveform and names itself when you point at it. The Splices
+  button lists every splice's times with a button to play it on its own and one to remove it,
+  and Combine splices makes the sound play them back to back (cutting out everything else).
+  Save keeps it, Save a copy makes it a new pad, and your file itself is never cut.
+- Fixed: a download that failed because the disk is full now says so ("The disk is full.")
+  instead of "the downloader ran into a problem", and doesn't suggest a newer downloader.
+- Fixed: getting FFmpeg failed with "access denied" when an antivirus was still scanning the
+  new ffmpeg.exe; it now waits a few seconds for it.
+- Playlists found by a YouTube search say how many videos they have ("8 videos") on
+  their card, so a short one is easy to tell from a huge one before opening it.
+- Edit sound: a window opened for the next sound no longer shows the last one's
+  "Deleted … Undo" row, and its Preset list has presets saved in another Edit window.
+- Edit sound: the effects line says 1.25x when the speed is 1.25x (it said 1.2x).
+- Edit sound: clicking Save a copy now adds the edited copy and leaves the original as it
+  was (it saved the edits onto the original and made no copy).
+- Fixed: on a busy PC short of memory the window could freeze for 10-30 seconds while
+  Windows was slow to list the sound devices, or when settings were saved after a quiet
+  spell.
+- Live controls: change one of your presets after picking it and Save preset turns into
+  Update, saving the change into it. Its menu also has Reset (back to how it was saved)
+  and Save as a new preset.
+- Edit sound has the player now: play / pause, stop, skip, the seek line, Sounds for
+  others, Hear it myself, the Now playing chips and Stop all, over Save. A big Edit sound
+  window no longer hides the only way to pause the song.
+- Uninstalling no longer asks for Windows' permission a second time over the mic helper's
+  folder, and deleting your data now removes ProgramData's folder too. Installing again
+  before restarting no longer loses the mic helper at that restart.
+- The credits of the Arabic, German, Spanish, Hebrew, Hindi, Italian, Japanese, Korean,
+  Russian, Swedish, Turkish and Ukrainian translation models now say their licence (MIT or
+  CC0, from Argos Translate) and that each includes a Stanza tokenizer (Apache-2.0).
+- Settings → About has a "Star Onion Board on GitHub" button next to Source code.
+- Edit sound has an Advanced view (the Simple | Advanced switch next to its tabs): a bigger
+  window with the waveform big across the top (a time ruler, zoom with the buttons or
+  Ctrl+scroll, the fades drawn where they happen) and Speed & loudness, Effects and the
+  Equalizer side by side. Effects lists only the ones that are on, with Add effect to pick
+  more. It remembers which view you used last.
+- Edit sound has Undo and Redo for the trim, effects and fades (Ctrl+Z, and Ctrl+Shift+Z or
+  Ctrl+Y).
+- Edit sound's Preset and Voice boxes now line up.
+- Live controls show a playing sound's unsaved Edit sound changes while they're what plays
+  (they showed its saved effects until Save).
+- Before it changes Discord's voice settings, the app now keeps only those settings, not
+  a copy of Discord's settings file (which can hold your Discord login). Copies older
+  versions kept are deleted when the app starts.
+- Uninstalling now asks whether to delete your sounds and settings too (No keeps them;
+  Yes puts them in the Recycle Bin), and removes Onion Pocket's firewall rule.
+- The installer now says before it adds FFmpeg through winget, the FFmpeg download bar
+  says where it comes from and how to switch it off, and the VB-Cable box says it's
+  VB-Audio's driver and not open source.
+- The privacy page and SECURITY.md now say exactly what the app reads and writes in
+  Discord's settings, and where the copy it keeps before a change is.
+- When Bun sets Discord up for your sounds and turns its noise filter off, it now turns on
+  Clean mic in its place, so background noise still stays out of your voice. The Discord,
+  game, Zoom/Teams and Steam guides point to Clean mic too.
+- New privacy page (docs/PRIVACY.md): what the app sends, how to turn each part off,
+  what it changes on your PC and how to remove it all.
+- Where Onion Board tells you to switch off Discord's, a game's or a meeting app's noise
+  suppression, it now says Clean mic on the Voice tab takes out the noise instead.
+- Edit sound: Reset effects on a playing pad that was saved with effects no longer gets stuck at "Applying to the playing sound: 0%".
+- Edit sound: the trim's waveform shows where the sound is playing now.
+- Live controls show what's playing: the song's own effects from Edit sound (speed, pitch, bass, reverb, echo…) plus Live controls' own, which stay on for the next song.
+- The Categories menu on a pad now shows a subcategory as "Parent › name", so one with the same name as a category no longer looks like a broken copy of it.
+- When the mic effect can't start on your mic, the log now says what was in the way: its
+  file taken away (often an antivirus), Windows' Audio enhancements switched off, or no
+  log ever written. A failed add-on install logs the last lines its step printed.
+- Save your own presets: Live controls has a Save preset button and a My presets row
+  (one click puts back the speed, pitch, effects and volume; right-click to rename or
+  delete, with Undo), and Edit sound → Effects has Save as preset, with yours in the
+  Preset list for every sound.
+- A pasted playlist link (YouTube, a SoundCloud set and other sites) now shows its videos
+  as cards with Add all, instead of saying "That's a playlist". Up to the first 30 videos.
+- YouTube search results have a Videos / Playlists switch beside Back. Open on a playlist
+  shows its videos with Add all, and Back goes back to the playlists.
+- Playlist cards in YouTube search also have Add all, to add every video without opening
+  the playlist.
+- Taking the mic effect off a mic no longer stops halfway with an error, leaving its notes
+  behind.
+- A link you already have in your Sounds no longer counts as a failed download in the
+  anonymous usage count.
+
+## 2.7.3 — 2026-10-30
+
+- Adding a sound you already have now shows you where it is: the board jumps to a tab that
+  has it (All, when it isn't on the one showing) and a yellow ring pulses round it for a few
+  seconds.
+- Live controls: with *Keep pitch* off, a note under Pitch says how much the speed moves the pitch (Nightcore: +4.5 st), and the total with your own pitch on top. The Pitch slider only holds the shift on top, so it read 0 st.
+- A Voice tab that's switched on (Clean mic, the voice changer, an AI voice, another
+  language) shows a small green dot after its name instead of blue words, and the card at
+  the foot of the sidebar lists each one in green under *On* and *Stop all*, one click to
+  its tab. The lines there (Tor, a proxy, Lite mode) now sit centred between the buttons.
+- The laser duel between the two logos on the Triggers page looks like one now: each logo
+  charges up, fires a glowing bolt that knocks the other one into a wobble with a
+  shower of sparks, and in the last round the beams clash in the middle.
+- Live controls: a Volume slider (0 to 400 %) with quick buttons, on the Sounds, Radio and Apps tabs. Over 100 % the loudest bits are rounded off instead of crackling. Presets leave it where it is; Reset puts it back to 100 %. *Save as new pad* keeps it.
+- Fixed: "Make your own voice" (and other windows opened from a card on the Voice tab) drew a black background with unreadable words in light themes like Retro 98.
+- Changing the theme no longer freezes the window for half a second or more on a full
+  board: only what's on screen is restyled at once, the hidden tabs and closed windows
+  just after.
+- The Apps tab no longer re-reads the running programs every 5 seconds after you leave it
+  when no program there is remembered, sent, recorded or clipped. Cards that went quiet are
+  tidied up when you open the tab again.
+- Bun's loading screen comes up about twice as fast when you open Onion Board (half a
+  second instead of over a second, and about 1 s instead of 2 s right after installing),
+  so there's no blank wait that makes it look like nothing happened. Opening it a second
+  time meanwhile still just brings the first one up, with no second loading screen.
+- Fix: a sound pressed right after the app opens, while it's still loading, now plays
+  as soon as it's ready instead of being ignored (pads, hotkeys and the control API).
+- The usage count no longer reports a failed start when Onion Board was opened twice at
+  once (the installer's last page and a double-click on the desktop icon): the copy that
+  quit as the second launch was counted as a start that died.
+- Onion Board no longer says your mic or speakers can't be found right after it starts
+  (and keeps trying every few seconds) when Windows lists the sound devices slowly.
+- Clean mic has Mic settings (the cog next to its switch), laid out like a voice chat
+  app's voice settings: Input volume, Input sensitivity (automatic, or your own level on a
+  live bar), Noise suppression (Off, Light, Normal, Strong) and Automatic gain control,
+  plus presets: Normal, Loud room, Just my voice and Quiet room. They only change your
+  voice, before your sounds are added.
+- The window no longer freezes while Windows is slow to list the sound devices (a slow
+  audio driver, or a headset being plugged in or out): it shows the last list it had
+  and picks up the new one when Windows answers.
+- The anonymous usage count says a little more when a download, a web search, getting
+  FFmpeg, the mic effect's set-up or an add-on install fails for a reason it had no word
+  for: the error's type and the line of the app's code, a web status or Windows error
+  number, or which wait ran out. Never the message, a link, a path or a title.
+- Bun's games: quick draw, rock paper scissors and tic-tac-toe are gone. In their place are
+  three harder ones he picks at random along with Pong: Dodgeball (dodge his throws, hit
+  him while he winds up), Home run (bat at the ball's height, swing on time, leave the
+  ones outside the box) and Whack-a-Bun (20 Buns before 5 get away, never the carrots).
+  He gets quicker as the points go in, so winning takes real play. The Grid Master and
+  Rock Solid achievements now go with Whack-a-Bun and Home run.
+- **Clean mic** also filters out deep rumble (desk bumps, low hum), and on Normal and
+  Strong turns your mic down between your words, so a TV or someone talking across the
+  room doesn't come through while you're quiet. Your words aren't touched, and it adds
+  no delay.
+- *Clean up my mic* is gone from *Edit voice*: **Clean mic** on the Voice tab does that
+  job now, for every voice and with no voice on. If you used the voice changer with
+  *Clean up my mic* on, Clean mic is switched on for you (Normal) the first time you
+  start this version. Saved voices and share codes that still have the old effect load
+  as before, without it.
+- When the setup guide's mic test fails (the mic won't open, or nothing is heard for 10
+  seconds), or putting your sounds into your mic doesn't work, a "Didn't work? Send us a
+  report" button shows under the message. It first shows what the form will be filled
+  with (Windows version, the mic's name, direct or cable, a short error code), then opens
+  the feedback form in your browser. Nothing is sent unless you submit it.
+- The anonymous usage count now says how the setup guide's mic test went (heard you, stayed
+  quiet, wouldn't open, no mic, or Windows' privacy settings keeping apps off the mic), so
+  mics that don't work can be found and fixed. Never the mic's name; off with Usage count.
+- The pause sign on a paused sound is now two tight bars; some fonts spaced them far apart.
+- Live controls: new presets people actually use: Nightcore (1.3x, pitch rises with it), Slowed + reverb, Bass boosted, Chipmunk, Deep voice and Underwater. Blown out, Concert hall, Canyon and Phone call are gone. On the Radio and Apps tabs, Nightcore and Slowed + reverb change the pitch instead of the speed.
+- Fix: when Clean mic isn't in your copy, a small empty box no longer flashes up on
+  screen for a moment while the app starts.
+- Fix: a notice from a job that finished after its window or dialog was closed no longer
+  shows an error; it is just skipped.
+- An invite from a name in Cyrillic, Chinese, Korean or another non-Latin script now
+  greets your friend with that name on their first start (the installer used to turn it
+  into question marks, so no greeting showed).
+- New **Clean mic** tab, first on the Voice tab: it takes fans, keyboards and other
+  background noise out of your mic while you talk, free and on your own PC (about 5% of
+  one CPU core, ~30 ms). Light or Normal; it works with or without a voice on, stays on
+  from last time, and its chip in the Voice tab's bottom bar turns it off. *Hear the
+  difference* records 5 seconds and plays them back as they were and cleaned, in your
+  headphones only.
+
+## 2.7.2 — 2026-10-27
+
+- A big board no longer freezes for seconds when its sounds change with many Onion Watch
+  triggers set up, or when you switch themes: dropdowns are measured once after they're
+  filled, not once per item.
+- Two more freezes on PCs short of memory: checking which game is in front (for *Who's
+  listening*) asked Windows on the window's own thread every few seconds, and one PC
+  sat in it for minutes; it now runs on a helper thread. The anonymous usage count
+  reads its saved problem reports there too, never on the window.
+- The anonymous daily count now says why a fix from the Mic effect card failed (a fixed
+  reason word such as `code-8` or `unverified`, never the message), and counts No to
+  Windows' prompt on its own instead of as a failure.
+- The old website address (onion-alien.github.io/onion-board) shows the whole site again
+  instead of forwarding, so old links work as before, downloads included. onionalien.com
+  stays the main address.
+- Saved clips survive a damaged clip list (a power cut mid-save): they're found again
+  from their files instead of being deleted at the next start.
+- Restarting the app (a language change, a reset) no longer hands the browser and the
+  update installer the old copy's dead connection as your proxy.
+- A sound pack that's too big to import is no longer kept in *My sound packs*.
+- Resetting *Settings* keeps how the app goes online: Tor, a proxy, Offline mode and the
+  features you switched off stay as they are.
+- Restore points no longer keep your API key, Twitch login or proxy, and restoring one
+  never brings back a key you have since changed.
+- The usage count no longer saves up what happened while *Count me in* was off to send
+  once it's back on, and nothing goes out in the moment after you switch it off.
+- A link download that names no size is stopped once it passes the size limit, instead
+  of filling the disk.
+- A very long title or page from a site can no longer freeze the app while it's read.
+- The app log names the proxy's kind only, never its address.
+- Twitch: a sign-in renewed while the link restarted is kept (you were signed out), and
+  Disconnect clears the older copies of your settings too.
+- Auto push-to-talk lets go of the key when the app stops answering, so a frozen app
+  never leaves your game's mic open.
+- The local relay and the control API drop connections that are too slow to send their
+  request, and the control API answers "busy" instead of dropping requests when many
+  local tools call it at once. A web page can no longer lock a phone out of Onion Pocket,
+  and a request that sends the same value twice is refused.
+- Removing an add-on removes its old copies too, so one can't come back by itself.
+- First start no longer moves in another program's `%APPDATA%\Soundboard` folder.
+- Discord set-up keeps a copy of only the file it changes, for two weeks, not of all of
+  Discord's stored data.
+- Installing a Windows voice no longer runs a script file from your temp folder as admin.
+- Onion Pocket no longer starts when Windows can't say whether the network is Public:
+  it's turned away as on a Public network, never taken as a home one.
+- The player's Video button no longer freezes the window for a moment while it checks the
+  video is still there (on a sleeping drive, say), and sound files dragged into the
+  sounds folder no longer make the window stutter while the folder is looked through.
+- A tidy-up under the hood with a few small speed-ups: the live pitch effect no longer
+  copies its history on every audio block, list-view pads and the EQ curve take less
+  work to draw, and the status card no longer redraws twice a second while Tor connects.
+- The installer and the Stream Deck plugin no longer keep the build PC's local time in
+  their files' time stamps.
+- Settings → About has an Invite a friend card: copy a link to the download page with your
+  name or gamertag on it, and the app says who invited them on their first start. The download
+  is counted, but never your name.
+- The website moved to https://onionalien.com/onionboard/ (Onion Watch:
+  https://onionalien.com/onionwatch/). The Website button in Settings > About, the
+  Stream Deck plugin and the README now open it, and the old address forwards there.
+- A sound playing when your headphones switch to a device at another sample rate (Windows'
+  default output moving to SteelSeries Sonar's 96 kHz Gaming device, say) keeps playing
+  there instead of stopping, and a device Windows refuses to start for a moment right
+  after such a switch is tried again at once instead of showing an error.
+- SteelSeries Sonar users: when Windows restarts its audio (a driver or Windows update,
+  another app's installer) while Onion Board is open, Sonar moves your mic to another
+  device, often a silent virtual cable, so Discord stops hearing your voice. Onion Board
+  now notices and sets Sonar's mic and channels back within seconds.
+- Updating while Discord was still open after you'd closed Onion Board no longer lists
+  Onion Board as running, and Discord's voice clean-up still comes back on when Discord
+  closes (the update used to end the small helper that does it). Uninstalling now
+  puts it back at once, or says how to if Discord is still open.
+- Settings > Achievements: every achievement is now worth points by its rarity (Common 10
+  up to Super Rare 200), and your total score shows at the top of the page.
+- The mic helper and the mic effect's admin step can no longer be steered by a folder
+  link another account on the PC puts in Onion Board's shared folders: they work through
+  handles to folders they checked, and a link is removed, never followed. The helper
+  updates once (one Windows prompt).
+- The removal tool no longer follows a link someone put at `%ProgramData%\OnionBoard`.
+- Names and titles from the web, other soundboards, backups and packs always show as the
+  text they are: one that looked like HTML could make Windows contact another server,
+  around the proxy, Tor and Offline mode.
+- A board file from another soundboard that lists sounds on a network share no longer
+  makes Windows connect to that server: those sounds are left out.
+- A custom voice program that's a script (`.bat`, `.cmd`, `.ps1`) or a shell no longer
+  gets the line to say on its command line, where Twitch chat could run commands; use
+  `{text_file}` or the program's input instead.
+- Twitch: a "no such sound" reply posted from your account goes through the blocked words
+  and link rule first and counts for the cooldown, and a viewer's name read out in chat
+  TTS is filtered too. Twitch signing you out also resets *Let the developer see this
+  channel's name*.
+- Backups no longer carry the auto push-to-talk key, Twitch chat rules, the store's vote
+  id, privacy switches or this PC's Discord state, and a sound pack can't take a key every
+  app uses (Space, a letter, Ctrl+C).
+- Onion Pocket's firewall step adds one rule for Onion Board only, not a second one for
+  any program on that port.
+- Quitting only puts back a Discord that Onion Board set up itself.
+- A voice server's key is never sent on to another site by a redirect, and a carrier's
+  NAT or a tailnet (the shared address range) counts as the home network.
+- Live voice no longer writes what you said into its log, and its log goes with the app
+  log when *Keep an app log* is off.
+- Admin steps start Windows' own tools from System32, never by name.
+- The installer's Cancel for the extras stops them again.
+
 ## 2.7.1 — 2026-10-23
 
 - SteelSeries Sonar: with Sonar's Gaming device (a 7.1 device) as your headphones,

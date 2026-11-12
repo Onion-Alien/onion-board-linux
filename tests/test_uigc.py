@@ -69,6 +69,22 @@ def test_the_collector_checks_on_a_timer(qapp):
         c.deleteLater()
 
 
+def test_the_collector_checks_less_often_while_nothing_plays(qapp):
+    """Nothing playing, a pause can't be heard: 2 checks a second instead of 10, and
+    back to 10 on the first check that finds something playing."""
+    quiet = [True]
+    c = uigc.UiCollector(interval_ms=uigc.INTERVAL_MS, quiet=lambda: quiet[0], freeze=False)
+    try:
+        c.check()
+        assert c._timer.interval() == uigc.QUIET_MS
+        quiet[0] = False
+        c.check()
+        assert c._timer.interval() == uigc.INTERVAL_MS
+    finally:
+        c._timer.stop()                        # (not stop(): gc stays off for the suite)
+        c.deleteLater()
+
+
 def test_what_a_thread_held_is_let_go_of_on_the_ui_thread(qapp):
     """A tab switched off while its thread works: the thread's target held the last
     reference, and the tab (with the Qt objects only it held) was freed there."""
@@ -156,6 +172,38 @@ def test_a_deep_sweep_waits_till_the_app_is_in_ram(qapp, monkeypatch):
         assert c.check() == 3 and old() is None
         end, took = uigc.last_deep
         assert 0 <= took < 5 and time.monotonic() - end < 5
+    finally:
+        c._timer.stop()
+        c.deleteLater()
+        gc.unfreeze()
+
+
+def test_a_deep_sweep_waits_after_the_app_comes_back(qapp, monkeypatch):
+    """Back in front from the tray or from behind a game, most of the app is still on
+    disk: an overdue deep sweep on the first tick read it all back (2.7.1: `gc-sweep`,
+    `paging`). Away AWAY_S or more, the next one is a full DEEP_S after coming back."""
+    from PySide6.QtCore import Qt
+    active = Qt.ApplicationState.ApplicationActive
+    inactive = Qt.ApplicationState.ApplicationInactive
+    c = uigc.UiCollector(interval_ms=10**6, warm=lambda: True)
+    try:
+        monkeypatch.setattr(uigc, "DEEP_MAX_S", 0)   # long overdue
+        now = time.monotonic()
+        c._deep_at = now - 10**6                   # (a just-booted PC: monotonic() is small)
+        c.state_changed(inactive, now - 5)             # a quick alt-tab: still due
+        c.state_changed(active, now)
+        assert c.check() == 3
+        c._deep_at = now - 10**6
+        c.state_changed(inactive, now - uigc.AWAY_S - 600)   # an evening in the tray
+        c.state_changed(inactive, now - 60)          # (Hidden after Inactive: the first counts)
+        c.state_changed(active, now)
+        assert c._deep_at == now
+        monkeypatch.setattr(uigc, "DEEP_MAX_S", 3600)
+        assert c.check() != 3                          # back: not yet
+        c._deep_at = now - uigc.DEEP_S - 1
+        assert c.check() == 3                          # DEEP_S later: swept
+        qapp.applicationStateChanged.emit(inactive)   # hooked to Qt's own signal
+        assert c._away_at is not None
     finally:
         c._timer.stop()
         c.deleteLater()

@@ -38,16 +38,6 @@ def test_settings_videos_folder_is_an_icon_button(window):  # noqa: F811
     dlg.close()
 
 
-def test_addons_folder_is_an_icon_button(qapp):
-    from soundboard.ui.voice.voicepanel import ModulesList
-    listed = ModulesList()
-    folder = [b for b in listed.findChildren(QPushButton)
-              if b.objectName() == "iconbutton"]
-    assert len(folder) == 1
-    _assert_icon_only_folder(folder[0])
-    listed.deleteLater()
-
-
 def test_crash_report_folder_is_an_icon_button(qapp):
     from soundboard.core import applog
     from soundboard.ui.kit import crashdialog
@@ -81,7 +71,8 @@ def test_resets_are_one_family(window):  # noqa: F811
     assert rows
     _assert_reset(rows[0].btn_reset)
     from soundboard.ui.sounds.dialogs import EditDialog
-    d = EditDialog(window.meta("s1"), window.hotkeys, window.playctl.preview, window, tab="effects")
+    d = EditDialog(window.meta("s1"), window.hotkeys, window.playctl.preview, window,
+                   advanced=True)
     resets = [b for b in d.findChildren(QPushButton) if b.text() == "Reset"]
     assert resets
     _assert_reset(resets[0])

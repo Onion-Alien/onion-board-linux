@@ -48,6 +48,21 @@ DISCORD_URGENT = {
 }
 
 
+# the Discord problems Clean mic does the job of: its noise removal, switched off
+NOISE = (discordcfg.ISOLATION, discordcfg.KRISP, discordcfg.SUPPRESSION)
+
+
+def clean_mic_note(rich: bool = True) -> str:
+    """The sentence after "turn its noise suppression off": Onion Board's Clean mic
+    does it instead. "" when Clean mic isn't in this copy (no RNNoise)."""
+    from soundboard.voicefx import cleanmic
+    if not cleanmic.available():
+        return ""
+    if rich:
+        return _("Onion Board's <b>Clean mic</b> (Voice tab) takes out the noise instead.")
+    return _("Onion Board's Clean mic (Voice tab) takes out the noise instead.")
+
+
 DISCORD_QUIT_S = 4.0   # the longest quitting waits for Discord's settings to be put back
 
 
@@ -79,6 +94,7 @@ class AlertControl(Controller):
         self._discord_reading = False
         self._discord_poll = PollThread("discord-settings")
         self._talk_seen: set[str] = set()   # Discord folders looked at for how you talk
+        self._old_copies_dropped = False   # older versions' copies of Discord's files
         # the Mic effect card's Put Discord back, asked while Discord was open: done the
         # moment it closes (it won't take changes while it runs)
         self.discord_pending: set[str] = set()
@@ -112,11 +128,14 @@ class AlertControl(Controller):
                     _("Important fix in Onion Watch {version}: {fix}",
                       version=o.version, fix=o.urgent),
                     _("Update Onion Watch"))
-        probs = self.discord_problems()
+        # (Discord mode switched off on purpose: its card says so, no bar about it)
+        probs = [] if mw.cfg.discord_off else self.discord_problems()
         key = "discord " + ",".join(probs)
         if probs and key not in self._urgent_hidden:
-            return key, DISCORD_URGENT[probs[0]].format(
-                name=self.discord_found[0].client), _("Fix Discord")
+            text = DISCORD_URGENT[probs[0]].format(name=self.discord_found[0].client)
+            if probs[0] in NOISE:
+                text = " ".join(filter(None, (text, clean_mic_note(rich=False))))
+            return key, text, _("Fix Discord")
         raw = self._raw_culprits()
         key = "rawmic " + ",".join(a.exe.lower() for a in raw)
         if raw and key not in self._urgent_hidden:
@@ -192,8 +211,8 @@ class AlertControl(Controller):
         mw = self.mw
         if not self.discord_found:
             return []
-        from soundboard.ui.setup.chatguide import raw_skips
-        return self.discord_found[0].problems(raw_skips(mw))
+        from soundboard.ui.setup.chatguide import on_headphones, raw_skips
+        return self.discord_found[0].problems(raw_skips(mw), on_headphones(mw))
 
     def _discord_tick(self):
         """Every DISCORD_POLL_MS: while Discord runs, re-read its settings when its
@@ -205,6 +224,8 @@ class AlertControl(Controller):
         last = self._discord_sig
         seen = set(self._talk_seen)
         pending, saved = set(self.discord_pending), dict(mw.cfg.discord_talk)
+        drop_old = not self._old_copies_dropped
+        self._old_copies_dropped = True
 
         def run():
             found, sig, talk, restored = [], None, {}, []
@@ -212,6 +233,9 @@ class AlertControl(Controller):
                 from soundboard.ui.setup.chatguide import DISCORD_EXES
                 names = {n for _p, n in appaudio._process_table().values()}
                 from soundboard.mic import discordtalk
+                if drop_old:   # once a run: they may hold Discord's login
+                    from soundboard.sounds.library import APP_DIR
+                    discordtalk.drop_old_copies(APP_DIR / "discord-backup")
                 if pending and not names & {discordtalk.EXES[c] for c in pending}:
                     from soundboard.sounds.library import APP_DIR
                     left = discordtalk.restore(saved, APP_DIR / "discord-backup",
@@ -240,15 +264,24 @@ class AlertControl(Controller):
         if found is None:   # unchanged
             return
         self._remember_talk(found, talk)
+        self.set_discord_found(found)
+        app = mw.appsetctl._setup_app
+        if mw.appsetctl._setup_state == "done" and app is not None and app.guide == "discord":
+            mw.appsetctl._show_setup("done", app)   # its ticks, live
+
+    def set_discord_found(self, found: list):
+        """Discord's settings as just read: the bar and Discord's card follow them."""
         before = self.discord_problems()
         self.discord_found = found
         now = self.discord_problems()
         if now != before:
             log.info("Discord settings: %s", now or "fine")
             self._show_urgent()
-        app = mw.appsetctl._setup_app
-        if mw.appsetctl._setup_state == "done" and app is not None and app.guide == "discord":
-            mw.appsetctl._show_setup("done", app)   # its ticks, live
+        # on a slow start the first check answers while the splash pumps events, before
+        # the Setup page (and this card) is built: the card reads discord_found once it is
+        card = getattr(self.mw, "discord_card", None)
+        if card is not None:
+            card.refresh()
 
     def _remember_talk(self, found: list, talk: dict):
         """How you talk in each Discord, as it was set when the board first saw it
@@ -276,10 +309,16 @@ class AlertControl(Controller):
         from soundboard.mic import discordtalk
         from soundboard.sounds.library import APP_DIR
         saved = dict(cfg.discord_talk)
+        backups = APP_DIR / "discord-backup"
+        # only a Discord this app wrote to (each write leaves its backup first): one it
+        # never set up is left exactly as the user has it
+        ours = [d for d, _name in discordcfg.CLIENTS if (backups / d).is_dir()]
+        if not ours:
+            return
         out: list = []
 
         def run():
-            out.append(discordtalk.restore(saved, APP_DIR / "discord-backup"))
+            out.append(discordtalk.restore(saved, backups, only=ours))
         t = threading.Thread(target=run, daemon=True, name="discord-restore")
         t.start()
         t.join(DISCORD_QUIT_S)   # files only, normally well under a second

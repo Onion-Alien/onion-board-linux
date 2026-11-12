@@ -15,9 +15,9 @@ import threading
 import time
 
 import numpy as np
+import shiboken6
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QPushButton,
-                               QVBoxLayout)
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 from soundboard.sim import chatcheck
 from soundboard.mic import directmic, discordcfg
@@ -25,10 +25,12 @@ from soundboard.ui.kit import theme
 from soundboard.core.pollthread import PollThread
 from soundboard.ui.kit import busy, fit, icons, panel
 from soundboard.ui.kit import toast as toastmod
-from soundboard.ui.bun.bunnywidget import BunnyWidget
 from soundboard.ui.kit.crashdialog import free_dialog
-from soundboard.core import errors
+from soundboard.ui.kit.modalframe import ModalDialog
+from soundboard.core import errors, usage
 from soundboard.i18n import _
+from soundboard.ui.setup.wizardkit import (GUIDE_W, SMALL_W, _ok, actions,
+                                           aligned, framed, rich, small_ask, steps)
 
 log = logging.getLogger(__name__)
 # Discord's settings, re-read every 2 s while the guide shows: one kept thread for every
@@ -42,38 +44,83 @@ TAIL_S = chatcheck.MAX_LAG_S + 0.8     # keep listening this long after the test
 CONNECT_S = 6.0                         # how long Windows gets to open the capture
 
 
-def _ok() -> str:
-    return theme.status("ok")
-
-
 def _warn() -> str:
     return theme.status("warn")
 
 
-def _label(text: str, css: str = "font-size:11pt;") -> QLabel:
-    lbl = QLabel(text)
-    lbl.setWordWrap(True)
+def clean_mic(mw):
+    """The Voice tab's Clean mic (voice.cleanmicpanel), or None: the tab switched off
+    (taboff.VoiceOff) or no Clean mic in this copy."""
+    clean = getattr(getattr(mw, "voice", None), "clean", None)
+    return clean if getattr(clean, "ok", False) else None
+
+
+def clean_mic_tip(mw=None) -> str:
+    """With a chat app's cleanup off the room's noise gets through: Clean mic takes it
+    out of the voice only (the sounds are mixed in after it)."""
+    clean = clean_mic(mw)
+    if clean is not None and clean.is_on():
+        return _("<b>Clean mic</b> is on: it takes background noise out of your voice "
+                 "instead, and never touches your sounds.")
+    return _("Want the background noise gone anyway? Turn on <b>Clean mic</b> on Onion "
+             "Board's <b>Voice</b> tab instead: it cleans your voice and never touches your "
+             "sounds.")
+
+
+def _noise_on(s: discordcfg.Settings) -> bool:
+    """Discord's own noise filter on (Krisp, Standard or Voice Isolation; Studio skips it)."""
+    p = s.profile.upper()
+    if p == "STUDIO":
+        return False
+    return bool(p and p != "CUSTOM") or s.krisp or s.suppression
+
+
+def clean_mic_state(mw) -> str:
+    """'was' Clean mic is on, 'off' it's off, '' there's no Clean mic to switch."""
+    clean = clean_mic(mw)
+    return "" if clean is None else "was" if clean.is_on() else "off"
+
+
+def clean_mic_takes_over(mw, before: discordcfg.Settings) -> str:
+    """Bun turned Discord's noise filter off: Clean mic on in its place (as strong as it
+    was set, Normal by default). 'on' switched on now, else clean_mic_state (left off
+    when Discord's filter was off already)."""
+    clean = clean_mic(mw)
+    if clean is not None and not clean.is_on() and _noise_on(before):
+        clean.set_on(True)
+        if clean.is_on():
+            return "on"
+    return clean_mic_state(mw)
+
+
+def open_clean_mic(mw):
+    """The Voice tab, on its Clean mic card."""
+    if not mw.tabctl.tab_on("voice"):
+        return
+    usage.used("clean-mic-open")
+    mw.tabs.setCurrentWidget(mw.voice)
+    mw.voice._open_card("clean")
+
+
+def _result_label() -> QLabel:
+    """A guide's live box (Discord's settings, the check's answer): hidden until it has
+    something to say; the theme's #resultbox look and the body size."""
+    lbl = QLabel("")
+    lbl.setObjectName("resultbox")
     lbl.setTextFormat(Qt.TextFormat.RichText)
-    lbl.setStyleSheet(css)
+    lbl.setWordWrap(True)
+    lbl.hide()
     return lbl
 
 
-def _steps(*items: str) -> str:
-    """A numbered list of guide steps (each one translated whole)."""
-    lis = [f"<li style='margin-bottom:8px'>{t}</li>" for t in items[:-1]]
-    return f"<ol style='margin-left:-20px'>{''.join(lis)}<li>{items[-1]}</li></ol>"
-
-
-def _header(title: str, body: QLabel, bun: BunnyWidget) -> QHBoxLayout:
-    from soundboard.ui.setup.setupwizard import _header as header
-    return header(title, body, bun)
-
-
-def _bun(prop: str) -> BunnyWidget:
-    """Bun beside a guide's intro, the setup guide's size: no taller than the words,
-    so the steps start right under them."""
-    from soundboard.ui.setup.setupwizard import BUN_H, BUN_PAD
-    return BunnyWidget(prop, height=BUN_H, pad=BUN_PAD)
+def _copy_mic(parent: QDialog, vm: str, kept: bool) -> QPushButton:
+    """*Copy the mic name*, for a guide's button row (hidden when it goes straight into the mic)."""
+    copy = QPushButton(_("Copy the mic name"), parent)   # parent: see test_no_flash_windows
+    icons.set_icon(copy, "copy")
+    copy.clicked.connect(lambda: (QApplication.clipboard().setText(vm),
+                                  busy.flash(copy, _("✓  Copied"))))
+    copy.setVisible(not kept)   # straight into the mic: nothing to pick
+    return copy
 
 
 # --------------------------------------------------------------------------- the check
@@ -140,7 +187,13 @@ SETTING_FIXES = {
 }
 
 
-def settings_html(found: list, kept: bool) -> str:
+def on_headphones(mw) -> bool:
+    """They said they hear calls on headphones (config hear_on): Discord's echo
+    cancellation may go off. Speakers, or never asked: it stays on."""
+    return getattr(getattr(mw, "cfg", None), "hear_on", "") == "headphones"
+
+
+def settings_html(found: list, kept: bool, headphones: bool = False) -> str:
     """Discord's own settings as read from its files (soundboard.mic.discordcfg): a ✓, or
     each one that's hurting your sounds and what to switch. '' when none was found."""
     if not found:
@@ -148,7 +201,7 @@ def settings_html(found: list, kept: bool) -> str:
     ok, warn = _ok(), _warn()
     s = found[0]   # the client changed most recently
     name = html.escape(s.client)
-    probs = s.problems(kept and not directmic.endpoint_wide())
+    probs = s.problems(kept and not directmic.endpoint_wide(), headphones)
     if not probs:
         return _("<b style='color:{colour}'>✓ {name}'s settings are right for your "
                  "sounds.</b>", colour=ok, name=name)
@@ -211,73 +264,58 @@ def changes_html(changes: list[tuple[str, str, str]]) -> str:
 class DiscordFixed(QDialog):
     """Discord's settings came right while its guide was open: Bun celebrates, and the
     table says exactly which settings changed, from what to what. the Mic effect card's Put
-    Discord back is under it, and works here too."""
+    Discord back is under it, and works here too. `clean`: Clean mic in place of Discord's
+    noise filter (clean_mic_takes_over: 'on', 'was', 'off', '' not mentioned)."""
     discord_back = Signal(list, list)   # (Discord folders to put back, still open)
 
     def __init__(self, parent, client: str, changes: list[tuple[str, str, str]],
-                 restore: bool, show_me=None, mw=None):
+                 restore: bool, show_me=None, mw=None, clean: str = ""):
         super().__init__(parent)
         self.mw = mw if hasattr(mw, "alertctl") else None   # the main window: its toasts
         title = _("{name} is set up for your sounds", name=client)
         self.setWindowTitle(title)
-        self.setMinimumWidth(480)   # the table on one line a row, not a narrow column
-        self.setMaximumWidth(620)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(18, 18, 18, 18)
-        v.setSpacing(12)
-        head = QHBoxLayout()
-        head.setSpacing(16)
-        col = QVBoxLayout()
-        col.setSpacing(6)
-        top = QLabel(title)
-        top.setObjectName("helptitle")
-        top.setWordWrap(True)
-        col.addWidget(top)
-        col.addWidget(panel.hint_label(_(
-            "Your sounds reach your friends clean now, not muffled or cut off.")))
-        col.addStretch(1)
-        head.addLayout(col, 1)
-        self.bun = BunnyWidget("star", celebrate=True, height=74, pad=5)
-        head.addWidget(self.bun, 0, Qt.AlignmentFlag.AlignTop)
-        v.addLayout(head)
+        self.setMinimumWidth(SMALL_W)
+        f = framed(self, title, _(
+            "Your sounds reach your friends clean now, not muffled or cut off."))
+        self.clean = None
+        if clean:
+            self.clean = rich(f, (
+                _("Bun turned on <b>Clean mic</b> in place of Discord's noise filter: it "
+                  "takes background noise out of your voice and never touches your sounds.")
+                if clean == "on" else clean_mic_tip(mw)), hint=True)
         sec = QLabel(_("What changed in {name}", name=client))
         sec.setObjectName("section")
-        v.addWidget(sec)
-        self.table = _label(changes_html(changes), "")
+        aligned(f, sec)
+        self.table = QLabel(changes_html(changes))
+        self.table.setTextFormat(Qt.TextFormat.RichText)
+        self.table.setWordWrap(True)
         self.table.setObjectName("resultbox")
-        v.addWidget(self.table)
+        aligned(f, self.table)
         if restore:
-            lbl = panel.hint_label(_(
+            rich(f, _(
                 "When Onion Board closes, it turns Discord's noise suppression, echo "
                 "cancellation and automatic volume back on for talking. Don't want that? "
-                "Untick <b>Put Discord back for talking on close</b> on the Setup tab."))
-            lbl.setTextFormat(Qt.TextFormat.RichText)
-            v.addWidget(lbl)
+                "Untick <b>Turn Discord mode off when I close Onion Board</b> on the Setup "
+                "tab."), hint=True)
         # where to undo it, and the very button, working (not a picture of it)
-        back = panel.hint_label(_(
-            "Changed your mind? <b>Put Discord back</b> turns its talking clean-up back on. "
-            "It's in <b>Settings → Audio → Mic effect</b>:"))
-        back.setTextFormat(Qt.TextFormat.RichText)
-        v.addWidget(back)
+        rich(f, _(
+            "Changed your mind? <b>Put Discord back</b> turns its talking clean-up "
+            "back on. It's in <b>Settings → Audio → Sound driver</b>:"), hint=True)
         from soundboard.ui.setup.audiorecovery import DiscordRow
         self.back = DiscordRow(self)
         self.back.button.clicked.connect(self.put_back)
         self.back.button.setVisible(self.mw is not None)
         self.discord_back.connect(self._put_back_done)
-        v.addWidget(self.back)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addStretch(1)
-        ok = QPushButton(_("Nice!"))
-        ok.setObjectName("primary")
-        ok.setDefault(True)
+        aligned(f, self.back)
+        ok = f.add_button(_("Nice!"), primary=True)
         ok.clicked.connect(self.accept)
-        row.addWidget(ok)
+        self.btn_clean = None
+        if clean and self.mw is not None:   # on, to turn it off; off, to turn it on
+            self.btn_clean = f.add_button(_("Open Clean mic"))
+            icons.set_icon(self.btn_clean, "mic")   # the Clean mic card's own
+            self.btn_clean.clicked.connect(lambda: (self.accept(), open_clean_mic(self.mw)))
         if show_me is not None:
-            where = QPushButton(_("Show me"))
-            where.clicked.connect(lambda: (self.accept(), show_me()))
-            row.addWidget(where)
-        v.addLayout(row)
+            f.add_button(_("Show me")).clicked.connect(lambda: (self.accept(), show_me()))
         fit.watch(self)
 
     def put_back(self):
@@ -515,28 +553,104 @@ class ChatCheck(QObject):
 
 # --------------------------------------------------------------------------- dialogs
 
+class HearOnDialog(ModalDialog):
+    """Asked once before Discord is set up: headphones or speakers (config hear_on). On
+    speakers the mic hears everything the PC plays, and Discord's echo cancellation is
+    what keeps that out of the call, so only headphones turn it off. Continue with
+    neither picked counts as speakers for now (asked again next time); Cancel or Esc
+    sets nothing up. Only a real answer closes it: no click outside, and no button or
+    tile waits with the keyboard on it, so a stray Space or Enter answers nothing."""
+    KEEP_OPEN = True   # (modals.closes_on_click_outside)
+
+    def __init__(self, parent=None):
+        # kit's small modal, the same box as every short question (confirm)
+        super().__init__(parent, _("Headphones or speakers?"), mascot="bun", width=SMALL_W)
+        from soundboard.ui.setup.audiorecovery import HearOnTiles
+        f = small_ask(self)
+        f.close_btn.setAutoDefault(False)
+        rich(f, _(
+            "What do you hear your calls on? On speakers your mic hears them too, so "
+            "Discord's echo cancellation stays on to keep your PC's sound out of the "
+            "call."))
+        self.tiles = HearOnTiles("", self)
+        self.tiles.picked.connect(lambda _k: self.accept())   # one click answers it
+        aligned(f, self.tiles)
+        aligned(f, panel.hint_label(_("You can change this later in Settings → Audio.")))
+        go = f.add_button(_("Continue"), primary=True)
+        cancel = f.add_button(_("Cancel"))
+        for b in (go, cancel):
+            b.setDefault(False)
+            b.setAutoDefault(False)
+        go.clicked.connect(self.accept)
+        cancel.clicked.connect(self.reject)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)   # the keyboard starts on the box
+        self.setFocus()                                   # itself: Tab reaches the tiles
+
+    def answer(self) -> str:
+        return self.tiles.current()
+
+
+def ask_hear_on(mw, parent) -> bool:
+    """HearOnDialog, when they were never asked; a picked answer is saved. False when
+    they cancelled (nothing is set up)."""
+    cfg = mw.cfg
+    from soundboard.ui.setup.audiorecovery import HEAR
+    if getattr(cfg, "hear_on", "") in HEAR:
+        return True
+    box = HearOnDialog(parent)
+    ok = box.exec() == QDialog.DialogCode.Accepted
+    key = box.answer()
+    free_dialog(box)
+    if ok and key:
+        cfg.hear_on = key
+        cfg.save()
+    return ok
+
+
 class DiscordSetUp(QObject):
     """Bun sets Discord up for your sounds (discordtalk.set_up), every Discord button's
     one way to do it: the setup guide's last step, the Setup tab, the Fix Discord bar
     and the Discord guide. How you talk there is saved first: it goes back by itself
     when Onion Board closes (if that's on), and Settings → Audio → Mic effect's Put
     Discord back does it any time. Discord's settings can only be written while it's
-    closed: open, it's asked first, closed, and opened again on its voice settings."""
+    closed: open, it's asked first, closed, and opened again on its voice settings.
+    Headphones or speakers is asked first (once: HearOnDialog): echo cancellation only
+    goes off on headphones. `echo_only`: that answer changed in Settings, so only echo
+    cancellation is changed, in a Discord already set up for sounds (discordtalk.set_echo)."""
     _done = Signal(object)
 
-    def __init__(self, mw, parent=None, then=None):
+    def __init__(self, mw, parent=None, then=None, echo_only: bool = False,
+                 quiet: bool = False, after=None):
         """`then`: called once it's over (set up, already right, or left), on the UI
-        thread: what comes next (the cable still has to be picked in Discord)."""
+        thread: what comes next (the cable still has to be picked in Discord).
+        `quiet`: done says so in a toast, not the What changed box (Discord's card: its
+        switch shows it). `after`: called however it ended, even when it never started
+        or the guide took over from `then`."""
         super().__init__(mw)
-        self.mw, self.parent_w, self.then = mw, parent or mw, then
+        self.mw, self._parent, self.then = mw, parent or mw, then
+        self.echo_only = echo_only
+        self.quiet, self.after = quiet, after
         self._on_mic = raw_skips(mw)
+        self._headphones = on_headphones(mw)
         self._closed: list[str] = []   # the Discords closed here: opened again after
         self._done.connect(self._finished)
 
+    @property
+    def parent_w(self):
+        """What its boxes and toasts sit on: the window it was started from, or the main
+        window once that one's gone (a guide or setup step closed while Discord was being
+        set up on a thread: a box on it raised "already deleted")."""
+        return live_parent(self._parent, self.mw)
+
     def start(self):
         if getattr(self.mw, "_discord_setup", None) is not None:
+            if self.after is not None:
+                self.after()
             return   # one at a time (a double click)
         self.mw._discord_setup = self
+        if not self.echo_only and not ask_hear_on(self.mw, self.parent_w):
+            return self._end()   # Cancel: nothing set up
+        self._headphones = on_headphones(self.mw)
         busy.toast(self.parent_w, _("Bun is setting up Discord…"), "busy", 4000,
                    key="discord-setup")
         self._go([])
@@ -553,8 +667,12 @@ class DiscordSetUp(QObject):
         try:
             if close and not discordtalk.close_clients(close):
                 res: dict = {"stuck": True}
+            elif self.echo_only:
+                res = discordtalk.set_echo(self._headphones, APP_DIR / "discord-backup")
+                res["installed"] = discordtalk.installed()
             else:
-                res = discordtalk.set_up(saved, APP_DIR / "discord-backup", self._on_mic)
+                res = discordtalk.set_up(saved, APP_DIR / "discord-backup", self._on_mic,
+                                         headphones=self._headphones)
                 res["installed"] = discordtalk.installed()
         except Exception as e:  # noqa: BLE001 - said, never a stuck "setting up"
             log.exception("setting up Discord failed")
@@ -570,6 +688,8 @@ class DiscordSetUp(QObject):
             self._closed = list(res["running"])
             self._go(self._closed)
             return
+        if self.echo_only:
+            return self._echo_finished(res)
         talk = res.get("talk") or {}
         if talk:   # how they talk, from before: what goes back (discordtalk.restore)
             mw.cfg.discord_talk = {**mw.cfg.discord_talk, **talk}
@@ -596,31 +716,50 @@ class DiscordSetUp(QObject):
             return self._end()
         name, before, after = done[0]
         toastmod.close(self.parent_w, "discord-setup")   # the box says it's done
+        # its noise filter off: Clean mic in its place (left on when Discord is put
+        # back on close: Clean mic is ours, and the next set-up turns Discord's off again)
+        clean = clean_mic_takes_over(mw, before)
+        if self.quiet:
+            busy.toast(self.parent_w,
+                       _("Discord mode is on, and Clean mic took over from Discord's noise "
+                         "filter.") if clean == "on"
+                       else _("Discord mode is on. Your sounds and voice effects get through."),
+                       "ok", 5000, key="discord-setup")
+            return self._end()
         cfg, setctl = mw.cfg, getattr(mw, "setctl", None)
         box = DiscordFixed(self.parent_w, name, setting_changes(before, after),
                            bool(cfg.discord_restore),
-                           (lambda: setctl.open_settings("audio")) if setctl else None,
-                           mw=mw)
+                           (lambda: setctl.open_audio("driver")) if setctl else None,
+                           mw=mw, clean=clean)
         box.exec()
         free_dialog(box)
         self._end()
 
-    def close_box(self):
-        """The question before Discord is closed: (the box, its yes button)."""
-        from PySide6.QtWidgets import QMessageBox
-        box = QMessageBox(QMessageBox.Icon.Question, _("Close Discord for a moment?"), _(
-            "Discord has to close for a few seconds while Bun changes its settings. It "
-            "drops any call you're in. Bun opens it again right after."), parent=self.parent_w)
-        yes = box.addButton(_("Close Discord and set it up"), QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(_("Not now"), QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(yes)
-        return box, yes
+    def _echo_finished(self, res: dict):
+        """set_echo's answer: a toast, Discord opened again if it was closed for it."""
+        if res.get("error") or res.get("stuck") or res.get("failed") or res.get("running"):
+            busy.toast(self.parent_w, _(
+                "Bun couldn't change Discord's echo cancellation. Turn it on or off in "
+                "Discord's Voice & Video settings."), "warn", 6000, key="discord-setup")
+            return self._end()
+        if self._closed:
+            busy.open_url(DISCORD_VOICE_URL, None, self.parent_w,
+                          failed=_("Couldn't open Discord. The link was"))
+        if res.get("done"):
+            busy.toast(self.parent_w, _("Discord's echo cancellation is off now.")
+                       if self._headphones else _("Discord's echo cancellation is on now."),
+                       "ok", 4000, key="discord-setup")
+        else:   # not set up for sounds, or already right: nothing to say
+            toastmod.close(self.parent_w, "discord-setup")
+        self._end()
 
     def _ask_to_close(self) -> bool:
-        box, yes = self.close_box()
-        box.exec()
-        box.deleteLater()
-        return box.clickedButton() is yes
+        """The question before Discord is closed (a click outside isn't an answer)."""
+        from soundboard.ui.kit import modalframe
+        return modalframe.confirm(self.parent_w, _("Close Discord for a moment?"), _(
+            "Discord has to close for a few seconds while Bun changes its settings. It "
+            "drops any call you're in. Bun opens it again right after."),
+            _("Close Discord and set it up"), keep_open=True)
 
     def _vm(self) -> str:
         statusctl = getattr(self.mw, "statusctl", None)
@@ -629,20 +768,29 @@ class DiscordSetUp(QObject):
     def _end(self):
         self.mw._discord_setup = None
         then, self.then = self.then, None
+        after, self.after = self.after, None
         if then is not None:
             then()
+        if after is not None:
+            after()
         self.deleteLater()
 
 
-def set_up_discord(mw, parent=None, then=None):
+def live_parent(parent, mw):
+    """`parent` while Qt still has it, else the main window `mw` (a window closed while
+    something ran in the background)."""
+    return parent if parent is not None and shiboken6.isValid(parent) else mw
+
+
+def set_up_discord(mw, parent=None, then=None, quiet: bool = False, after=None):
     """Set Discord up for sounds (DiscordSetUp). On the cable or a virtual mic, Discord
     still has to be told which mic: its guide follows, saying which."""
     if then is None and not on_mic(mw):
         statusctl = getattr(mw, "statusctl", None)
         vm = getattr(statusctl, "virtual_mic", None)
         if vm:
-            then = lambda: show_guide("discord", parent or mw, mw, vm)  # noqa: E731
-    DiscordSetUp(mw, parent, then).start()
+            then = lambda: show_guide("discord", live_parent(parent, mw), mw, vm)  # noqa: E731
+    DiscordSetUp(mw, parent, then, quiet=quiet, after=after).start()
 
 
 class DiscordGuide(QDialog):
@@ -654,17 +802,14 @@ class DiscordGuide(QDialog):
         fit.watch(self)
         self.mw, self.vm, self.kept = mw, vm, kept
         self.setWindowTitle(_("Discord: make your sounds come through clean"))
-        self.setMinimumWidth(640)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(24, 20, 24, 18)
-        v.setSpacing(12)
-        v.addLayout(_header(_("Discord: sound clean"), _label(_(
+        self.setFixedWidth(GUIDE_W)
+        f = framed(self, _("Discord: sound clean"), scroll=True)
+        rich(f, _(
             "Discord cleans up your mic for <b>talking</b>. Left on, that cleanup treats "
             "music and sound effects as background noise and chops them up, so your "
-            "sounds reach your friends muffled and cut off. Two minutes, once:")),
-            _bun("headphones")))
+            "sounds reach your friends muffled and cut off. Two minutes, once:"))
         mic = f"<b style='color:{_ok()}'>{html.escape(vm)}</b>"
-        v.addWidget(_label(_steps(
+        steps(f, *(
             _("In Discord, click the ⚙ gear next to your name (<b>User Settings</b>) → "
               "<b>Voice &amp; Video</b>."),
             _("<b>Input Device</b>: keep your normal mic ({mic}). Your sounds are already "
@@ -686,14 +831,13 @@ class DiscordGuide(QDialog):
               "while a sound plays). On <b>Voice Activity</b>, turn off <b>Automatically "
               "determine input sensitivity</b> and set the slider to about -65 dB, "
               "or Discord keeps cutting your sounds out, loud ones too."),
+            clean_mic_tip(mw),
             _("Click <b>Let's Check</b> in Discord, then <b>Check Discord</b> below. Onion "
               "Board plays a short test into your mic and listens to what Discord does "
-              "with it."))))
+              "with it.")))
         # Discord's settings as its files have them, kept up to date while open
-        self.settings = _label("", "font-size:10.5pt;")
-        self.settings.setObjectName("resultbox")
-        self.settings.hide()
-        v.addWidget(self.settings)
+        self.settings = _result_label()
+        aligned(f, self.settings)
         self._sig = None
         self._broken = None     # Discord's settings when first seen hurting your sounds
         self._cheered = False   # the "fixed" window has shown
@@ -705,45 +849,30 @@ class DiscordGuide(QDialog):
         self._watch.timeout.connect(self._read_settings)
         self._watch.start()
         self._read_settings()
-        self.result_box = _label("", "font-size:10.5pt;")
-        self.result_box.setObjectName("resultbox")
-        self.result_box.hide()
-        v.addWidget(self.result_box)
-        row = QHBoxLayout()
-        copy = QPushButton(_("Copy the mic name"), self)   # parent: see test_no_flash_windows
-        icons.set_icon(copy, "copy")
-        copy.clicked.connect(lambda: (QApplication.clipboard().setText(vm),
-                                      busy.flash(copy, _("✓  Copied"))))
-        copy.setVisible(not kept)   # straight into the mic: nothing to pick
-        row.addWidget(copy)
+        self.result_box = _result_label()
+        aligned(f, self.result_box)
         opn = QPushButton(_("Open Discord"))
+        icons.set_icon(opn, "link")
         opn.setToolTip(_("Opens Discord's Voice & Video settings"))
         opn.clicked.connect(lambda: busy.open_url(
             DISCORD_VOICE_URL, opn, self, opened=_("✓ Opened Discord"),
             failed=_("Couldn't open Discord: is it installed? Open it yourself: ⚙ User "
                      "Settings → Voice & Video. The link was")))
-        row.addWidget(opn)
         ptt = QPushButton(_("Auto push-to-talk"))
+        icons.set_icon(ptt, "keyboard")
         ptt.clicked.connect(lambda: mw.setctl.open_settings("hotkeys"))
-        row.addWidget(ptt)
-        row.addStretch(1)
         # Bun does it all: the same as every other Discord button (DiscordSetUp)
         auto = self.btn_auto = QPushButton(_("Set it up for me"))
         icons.set_icon(auto, "star")
-        auto.setToolTip(_("Bun saves how Discord is set now, then switches off what chops "
-                          "up your sounds. Settings → Audio → Mic effect puts it back."))
+        auto.setToolTip(_("Bun saves how Discord is set now, then switches off what chops up "
+                          "your sounds. Settings → Audio → Sound driver puts it back."))
         # (the guide stays: on the cable its Input Device step is still to do, and its
         # live list ticks the settings off as Bun changes them)
         auto.clicked.connect(lambda: set_up_discord(mw, self, then=lambda: None))
-        row.addWidget(auto)
-        self.btn_check = QPushButton(_("Check Discord"))
-        self.btn_check.setObjectName("primary")
+        actions(f, _copy_mic(self, vm, kept), opn, ptt, auto)
+        self.btn_check = f.add_button(_("Check Discord"), primary=True)
         self.btn_check.clicked.connect(self.check)
-        row.addWidget(self.btn_check)
-        done = QPushButton(_("Done"))
-        done.clicked.connect(self.accept)
-        row.addWidget(done)
-        v.addLayout(row)
+        f.add_button(_("Done")).clicked.connect(self.accept)
         self._check = ChatCheck(mw.engine, self)
         self._check.done.connect(self._checked)
         self._check.progress.connect(self._progress)
@@ -772,7 +901,7 @@ class DiscordGuide(QDialog):
             return
         self._sig = sig
         self._watch_fixed(found)
-        text = settings_html(found, self.kept)
+        text = settings_html(found, self.kept, on_headphones(self.mw))
         if text == self.settings.text():
             return
         self.settings.setText(text)
@@ -786,7 +915,7 @@ class DiscordGuide(QDialog):
         if not found or self._cheered:
             return
         s = found[0]
-        if s.problems(self.kept and not directmic.endpoint_wide()):
+        if s.problems(self.kept and not directmic.endpoint_wide(), on_headphones(self.mw)):
             if self._broken is None or self._broken.client != s.client:
                 self._broken = s
         elif self._broken is not None and self._broken.client == s.client:
@@ -800,8 +929,8 @@ class DiscordGuide(QDialog):
         setctl = getattr(self.mw, "setctl", None)
         self.fixed = DiscordFixed(
             self, client, changes, bool(getattr(cfg, "discord_restore", False)),
-            (lambda: setctl.open_settings("audio")) if setctl is not None else None,
-            mw=self.mw)
+            (lambda: setctl.open_audio("driver")) if setctl is not None else None,
+            mw=self.mw, clean=clean_mic_state(self.mw))   # they changed it: theirs to turn on
         self.fixed.finished.connect(self.accept)   # nothing left to do in the guide
         self.fixed.open()
 
@@ -845,16 +974,13 @@ class GameGuide(QDialog):
         super().__init__(parent)
         fit.watch(self)
         self.setWindowTitle(_("Game voice chat: make your sounds come through clean"))
-        self.setMinimumWidth(600)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(24, 20, 24, 18)
-        v.setSpacing(12)
-        v.addLayout(_header(_("Game voice chat"), _label(_(
+        self.setFixedWidth(GUIDE_W)
+        f = framed(self, _("Game voice chat"), scroll=True)
+        rich(f, _(
             "Games squeeze voice chat harder than Discord, and many clean up the mic the "
-            "same way. In the game's <b>Audio</b> or <b>Voice chat</b> settings:")),
-            _bun("headphones")))
+            "same way. In the game's <b>Audio</b> or <b>Voice chat</b> settings:"))
         mic = f"<b style='color:{_ok()}'>{html.escape(vm)}</b>"
-        v.addWidget(_label(_steps(
+        steps(f, *(
             _("<b>Microphone / Input device</b>: keep your normal mic ({mic}). Your sounds "
               "are already in it.", mic=mic) if kept else
             _("<b>Microphone / Input device</b>: {mic}. No such setting? Use <b>Game has no "
@@ -863,6 +989,7 @@ class GameGuide(QDialog):
               "cancellation</b>, <b>denoiser</b>, <b>background sound removal</b>, <b>voice "
               "clarity</b> or <b>automatic gain</b>. The AI denoisers (VRChat, Minecraft's "
               "Simple Voice Chat) wipe out music almost completely."),
+            clean_mic_tip(mw),
             _("<b>Push to talk</b> instead of open mic or voice activation, with the same key "
               "under <b>Settings → Hotkeys → Auto push-to-talk</b>: voice activation cuts the "
               "quiet parts of sounds, and some games send only speech on it, never music. "
@@ -872,23 +999,12 @@ class GameGuide(QDialog):
               "open it recognises Vivox and Unity voice chat and shapes your sounds for it by "
               "itself. For <b>Steam voice</b> (CS2, Dota 2), <b>Epic Online Services</b> "
               "(Fortnite) or <b>Low bandwidth</b> (older and console titles), choose "
-              "<b>Advanced</b> and pick it."))))
-        row = QHBoxLayout()
-        copy = QPushButton(_("Copy the mic name"), self)   # parent: see test_no_flash_windows
-        icons.set_icon(copy, "copy")
-        copy.clicked.connect(lambda: (QApplication.clipboard().setText(vm),
-                                      busy.flash(copy, _("✓  Copied"))))
-        copy.setVisible(not kept)   # straight into the mic: nothing to pick
-        row.addWidget(copy)
+              "<b>Advanced</b> and pick it.")))
         ptt = QPushButton(_("Auto push-to-talk"))
+        icons.set_icon(ptt, "keyboard")
         ptt.clicked.connect(lambda: mw.setctl.open_settings("hotkeys"))
-        row.addWidget(ptt)
-        row.addStretch(1)
-        done = QPushButton(_("Done"))
-        done.setObjectName("primary")
-        done.clicked.connect(self.accept)
-        row.addWidget(done)
-        v.addLayout(row)
+        actions(f, _copy_mic(self, vm, kept), ptt)
+        f.add_button(_("Done"), primary=True).clicked.connect(self.accept)
 
 
 class MeetingGuide(QDialog):
@@ -900,19 +1016,16 @@ class MeetingGuide(QDialog):
         fit.watch(self)
         self.setWindowTitle(_("Zoom, Teams and browser calls: make your sounds come through "
                               "clean"))
-        self.setMinimumWidth(600)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(24, 20, 24, 18)
-        v.setSpacing(12)
-        v.addLayout(_header(_("Zoom, Teams and browser calls"), _label(
-            _("Meeting apps clean up the mic for speech and treat music as background "
-              "noise. Your sounds are already in your mic: keep it, and turn that cleanup "
-              "down:") if kept else
-            _("Meeting apps clean up the mic for speech and treat music as background "
-              "noise. Pick the mic below and turn that cleanup down:")),
-            _bun("headphones")))
+        self.setFixedWidth(GUIDE_W)
+        f = framed(self, _("Zoom, Teams and browser calls"), scroll=True)
+        rich(f,
+             _("Meeting apps clean up the mic for speech and treat music as background "
+               "noise. Your sounds are already in your mic: keep it, and turn that cleanup "
+               "down:") if kept else
+             _("Meeting apps clean up the mic for speech and treat music as background "
+               "noise. Pick the mic below and turn that cleanup down:"))
         mic = f"<b style='color:{_ok()}'>{html.escape(vm)}</b>"
-        v.addWidget(_label(_steps(
+        steps(f, *(
             _("<b>Zoom</b>: Settings → Audio → Microphone: {mic}. Untick <b>Automatically "
               "adjust microphone volume</b>, set <b>Background noise suppression</b> to "
               "<b>Low</b>, or pick <b>Original sound for musicians</b> (then turn it on in "
@@ -923,21 +1036,11 @@ class MeetingGuide(QDialog):
             _("<b>In a browser</b> (Google Meet, Discord or Guilded in a web page): the "
               "call's own settings → Microphone: {mic}, and turn off <b>Noise "
               "cancellation</b> / <b>noise suppression</b> where the site has it.", mic=mic),
+            clean_mic_tip(mw),
             _("On the Setup tab, set <b>Who's listening</b> to <b>Voice chat</b>. It picks "
-              "the browser shaping by itself once the call is listening."))))
-        row = QHBoxLayout()
-        copy = QPushButton(_("Copy the mic name"), self)   # parent: see test_no_flash_windows
-        icons.set_icon(copy, "copy")
-        copy.clicked.connect(lambda: (QApplication.clipboard().setText(vm),
-                                      busy.flash(copy, _("✓  Copied"))))
-        copy.setVisible(not kept)   # straight into the mic: nothing to pick
-        row.addWidget(copy)
-        row.addStretch(1)
-        done = QPushButton(_("Done"))
-        done.setObjectName("primary")
-        done.clicked.connect(self.accept)
-        row.addWidget(done)
-        v.addLayout(row)
+              "the browser shaping by itself once the call is listening.")))
+        actions(f, _copy_mic(self, vm, kept))
+        f.add_button(_("Done"), primary=True).clicked.connect(self.accept)
 
 
 def show_guide(which: str, parent, mw, vm: str):
@@ -947,8 +1050,8 @@ def show_guide(which: str, parent, mw, vm: str):
     if kept:
         vm = mw.cfg.mic_device or _("your mic")
     if which == "steam":
-        from soundboard.ui.setup.setupwizard import SteamGuide
-        g = SteamGuide(parent, vm)
+        from soundboard.ui.setup.steamguide import SteamGuide
+        g = SteamGuide(parent, vm, mw)
     elif which == "game":
         g = GameGuide(parent, mw, vm, kept)
     elif which == "meeting":

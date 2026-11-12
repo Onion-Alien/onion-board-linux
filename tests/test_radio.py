@@ -201,38 +201,45 @@ def test_flat_map_hovers_clicks_and_follows_the_playing_station(qapp):
 
 
 
+def _covered(m, which=None):
+    """How many of the dots (`which`, else all) another dot covers, on screen."""
+    xs, ys = m._screen()
+    idx = np.arange(len(xs)) if which is None else np.asarray(which)
+    d = np.hypot(xs[idx, None] - xs[None, idx], ys[idx, None] - ys[None, idx])
+    np.fill_diagonal(d, np.inf)
+    return int((d < (m._r[idx, None] + m._r[None, idx])).any(axis=1).sum())
+
+
 def test_flat_map_moves_dots_apart_instead_of_covering(qapp):
-    """A whole city's stations listed at its centre come apart, zoomed out or in,
-    each its own dot to click; the busiest keeps the spot and a dot alone doesn't move."""
+    """A whole city's stations listed at its centre come apart a few wheel steps in,
+    each its own dot to click; the busiest keeps the spot and a dot alone doesn't move.
+    On the whole world they close up into one spot."""
     pts = [{"id": f"s{i}", "la": 50.0, "lo": 10.0, "k": i} for i in range(20)]
     pts.append({"id": "alone", "la": 40.0, "lo": 0.0, "k": 5})
-    from soundboard.ui.radio.flatmap import FlatMap
+    from soundboard.ui.radio.flatmap import SPREAD_S, FlatMap
     m = FlatMap()
     m.resize(400, 300)
     m.set_points(pts)
-    alone = [d["id"] for d in m._points].index("alone")
-    busiest = [d["id"] for d in m._points].index("s19")
-    for zoom in (1.0, 50.0):
+    ids = [d["id"] for d in m._points]
+    assert not m._off[ids.index("alone")].any()
+    assert not m._off[ids.index("s19")].any()      # the busiest keeps the middle
+    city = [ids.index(f"s{i}") for i in range(20)]
+    width = {}
+    for zoom in (1.0, 4.0, 50.0):
         m.zoom, m.cx, m.cy = zoom, 10.0, 50.0
         m._clamp()
-        dx, dy = m._spread(m._scale(), wait=True)
-        xs, ys = m._screen()
-        r = m._r * m._grow()
-        assert (dx[alone], dy[alone]) == (0, 0)
-        assert (dx[busiest], dy[busiest]) == (0, 0)   # the busiest keeps the middle
-        assert np.hypot(dx, dy).max() <= m._room_size()[1] + 1e-6
-        apart = [all(np.hypot(xs[i] - xs[j], ys[i] - ys[j]) >= r[i] + r[j]
-                     for j in range(21) if j != i) for i in range(21)]
-        # zoomed out there's room near the spot for most; zoomed in, for all
-        assert sum(apart) >= (15 if zoom == 1 else 21)
+        xs, _ys = m._screen()
+        width[zoom] = xs[city].max() - xs[city].min()
+        if m._scale() >= SPREAD_S:
+            assert _covered(m, city) == 0
+    assert width[1.0] < width[4.0] < width[50.0]
     m.grab()
-
 
 
 def test_flat_map_city_clump_keeps_coming_apart_zoomed_in(qapp):
     """A big city's stations all listed at its centre, popular ones among them: the
     further in, the further apart they spread (not one clump the same size at every
-    zoom), and all the way in none covers another."""
+    zoom), and none covers another once they're spread."""
     pts = [{"id": f"s{i}", "la": 40.7, "lo": -74.0, "k": (i * 37) % 400}
            for i in range(150)]
     from soundboard.ui.radio.flatmap import ZOOM_MAX, FlatMap
@@ -243,15 +250,24 @@ def test_flat_map_city_clump_keeps_coming_apart_zoomed_in(qapp):
     for zoom in (8.0, 40.0, ZOOM_MAX):
         m.zoom, m.cx, m.cy = zoom, -74.0, 40.7
         m._clamp()
-        m._spread(m._scale(), wait=True)
-        xs, ys = m._screen()
+        xs, _ys = m._screen()
         width[zoom] = xs.max() - xs.min()
-        if zoom == ZOOM_MAX:
-            r = m._r * m._grow()
-            d = np.hypot(xs[:, None] - xs[None], ys[:, None] - ys[None])
-            np.fill_diagonal(d, np.inf)
-            assert (d >= (r[:, None] + r[None]) - 1e-6).all()
+        assert _covered(m) == 0
     assert width[8.0] < width[40.0] < width[ZOOM_MAX]
+
+
+def test_spreading_the_dots_out_is_one_quick_pass():
+    """The dots' places are worked out once, when the stations come, in one numpy pass:
+    not again per zoom step (which ran for seconds and froze the map mid-zoom)."""
+    from soundboard.ui.radio.mapparts import _sizes, _spread_out
+    rng = np.random.default_rng(3)
+    x, y = rng.normal(0, 300, 3000), rng.normal(0, 200, 3000)
+    r, _hot = _sizes(rng.integers(0, 5000, 3000).astype(float))
+    t = time.perf_counter()
+    off = _spread_out(x, y, r)
+    assert time.perf_counter() - t < 0.1
+    assert off.shape == (3000, 2)
+
 
 def test_flat_map_popular_stations_glow_bigger(qapp):
     """The most played stations are big glowing dots, the more plays the bigger; the
@@ -412,15 +428,41 @@ def test_flat_map_draws_only_the_town_names_that_fit(qapp, monkeypatch):
     real = m._town_pixmap
     monkeypatch.setattr(m, "_town_pixmap", lambda n, dpr: drawn.append(n) or real(n, dpr))
     pm = flatmap.QPixmap(720, 400)
-    monkeypatch.setattr(flatmap, "TOWN_SLICE_S", -1.0)   # no time left: all wait
+    monkeypatch.setattr(flatmap, "TOWN_SLICE_S", -1.0)   # no time left: one, the rest wait
     p = flatmap.QPainter(pm)
-    assert m._paint_towns(p, 1.0) == 0 and drawn == []
+    assert m._paint_towns(p, 1.0) == 1 and len(drawn) == 1
     assert m._towns_later.isActive()                   # ...for the next paint
     monkeypatch.setattr(flatmap, "TOWN_SLICE_S", 10.0)
     shown = m._paint_towns(p, 1.0)
     p.end()
     assert 0 < shown <= flatmap.TOWNS_IN_VIEW
     assert len(drawn) == shown                         # none drawn just to be skipped
+
+
+def test_flat_map_town_names_finish_however_slow_the_pc(qapp, monkeypatch):
+    """The names' time was counted from the top of the list: a slower PC used it all up
+    on names already drawn, drew no new one and asked for another paint, for ever (the
+    Radio tab at 140% of a core, playing or stopped). Every paint draws a new name now,
+    so the paints end."""
+    from soundboard.ui.radio import flatmap
+    from soundboard.ui.radio.flatmap import FlatMap
+    m = FlatMap()
+    m.resize(720, 400)
+    m.set_towns([{"n": f"Town {i}", "la": 50 + (i % 20) * 0.05, "lo": 10 + (i // 20) * 0.05,
+                  "k": 1000 - i} for i in range(400)])
+    m.zoom, m.cx, m.cy = 6.0, 10.5, 50.5
+    monkeypatch.setattr(flatmap, "TOWN_SLICE_S", -1.0)   # never any time left
+    pm = flatmap.QPixmap(720, 400)
+    p = flatmap.QPainter(pm)
+    m._paint_towns(p, 1.0)
+    paints = 1
+    while m._towns_later.isActive() and paints <= flatmap.TOWNS_IN_VIEW:
+        m._towns_later.stop()
+        m._paint_towns(p, 1.0)
+        paints += 1
+    p.end()
+    assert not m._towns_later.isActive()               # no more paints asked for
+    assert paints <= flatmap.TOWNS_IN_VIEW             # one new name a paint at worst
 
 
 def test_bad_coordinates_and_numbers_are_cleaned():
@@ -668,11 +710,12 @@ def test_the_first_few_never_replace_a_full_list_that_came_first(qapp, server, t
     server.slow_over, server.slow_s = -1, 0.0       # every answer as quick
     real_get = RadioDirectory._get
 
-    def full_first(self, path, done, fail, attempt=0, parse=radio.loads_gently):
+    def full_first(self, path, done, fail, attempt=0, parse=radio.loads_gently, **kw):
         if "limit=2&" in path or path.endswith("limit=2"):   # the first few: late
-            QTimer.singleShot(800, lambda: real_get(self, path, done, fail, attempt, parse))
+            QTimer.singleShot(800, lambda: real_get(self, path, done, fail, attempt, parse,
+                                                    **kw))
             return None
-        return real_get(self, path, done, fail, attempt, parse)
+        return real_get(self, path, done, fail, attempt, parse, **kw)
     monkeypatch.setattr(RadioDirectory, "_get", full_first)
     d = RadioDirectory(tmp_path, bases=(server.base,))
     got = []
@@ -713,6 +756,61 @@ def test_a_directory_problem_is_said_in_plain_words(qapp, server, tmp_path):
         assert {k for k, _m in fails} == {"globe", "search"}
         assert all(m == want for _k, m in fails), fails
         assert not any("http" in m or "127.0.0.1" in m or "503" in m for _k, m in fails)
+
+
+def _hang_up_base():
+    """A mirror that takes the connection and closes it at once, as Radio Browser does
+    to some Tor exits."""
+    import socket
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+
+    def run():
+        while True:
+            try:
+                c, _a = srv.accept()
+            except OSError:
+                return
+            c.close()
+    threading.Thread(target=run, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.getsockname()[1]}"
+
+
+def test_with_tor_a_mirror_dropping_the_connection_isnt_blamed_on_the_internet(
+        qapp, server, tmp_path, monkeypatch):
+    """Tor on and every mirror closing Tor's connections: other Tor routes are tried,
+    then "didn't answer over Tor" (the internet is fine), never "check your internet".
+    Only the user's "without Tor" try goes direct."""
+    from soundboard.online import radiodir, tor
+    routes = []
+    monkeypatch.setattr(radiodir, "_on_tor", lambda: True, raising=False)
+    monkeypatch.setattr(radiodir, "_newnym_at", 0.0, raising=False)
+    monkeypatch.setattr(tor, "new_identity", lambda: routes.append(1) or "")
+    srv, base = _hang_up_base()
+    try:
+        d = RadioDirectory(tmp_path, bases=(base, base))
+        fails = []
+        d.failed.connect(lambda kind, msg: fails.append((kind, msg)))
+        d.search("rock")
+        d.load_globe()
+        assert process_events(qapp, lambda: len(fails) >= 2, timeout=20)
+    finally:
+        srv.close()
+    assert {k for k, _m in fails} == {"search", "globe"}
+    assert all(m == radio.directory_silent_over_tor() for _k, m in fails), fails
+    assert "internet" not in fails[0][1] and "radio-browser.info" in fails[0][1]
+    # new routes were asked for, and shared: not one per ask (a search asks 3 at once)
+    from soundboard.online.ytsites import TOR_TRIES
+    assert TOR_TRIES <= len(routes) <= 2 * TOR_TRIES
+    # the without-Tor try goes through the relay's direct login, and gets its answer
+    assert radiodir._the_nam(direct=True).proxy().user() == "direct-" + radio.FEATURE
+    assert radiodir._the_nam().proxy().user() == radio.FEATURE
+    d2 = RadioDirectory(tmp_path / "2", bases=(server.base,))
+    got = []
+    d2.results.connect(lambda q, found: got.append(found))
+    d2.search("rock", direct=True)
+    assert process_events(qapp, lambda: got) and got[0]
 
 
 def test_a_day_old_station_list_shows_at_once_and_is_refreshed_behind_it(
@@ -878,6 +976,44 @@ def test_first_audio_is_sent_once_however_long_the_window_takes(qapp, server):
         assert process_events(qapp, lambda: p.status == "playing", timeout=5)
     finally:
         p.stop()
+
+
+def test_opening_a_stream_never_holds_up_the_window(qapp, monkeypatch):
+    """Qt's setSource ran on the window: on a PC reading the app back from disk it held
+    the window 10-30 s (2.7.1's freeze reports). The player has a thread of its own."""
+    opened = []
+
+    class SlowPlayer(radio.QMediaPlayer):
+        def setSource(self, url):
+            if url.toString():   # (not the halt's empty one)
+                time.sleep(1.0)
+                opened.append((threading.get_ident(), url.toString()))
+            super().setSource(url)
+    monkeypatch.setattr(radio, "QMediaPlayer", SlowPlayer)
+    monkeypatch.setattr(radio.net, "active", lambda: True)   # (no lookup first)
+    p = RadioPlayer()
+    t0 = time.monotonic()
+    p.play(Station(uuid="u", name="S", url="http://127.0.0.1:9/live"))
+    assert time.monotonic() - t0 < 0.5 and p.status == "connecting"
+    assert process_events(qapp, lambda: opened, timeout=10)
+    tid, url = opened[0]
+    assert url == "http://127.0.0.1:9/live" and tid != threading.get_ident()
+    p.shutdown()
+    assert p._thread is not None and not p._thread.isRunning()
+
+
+def test_a_replaced_streams_late_trouble_is_ignored(qapp, monkeypatch):
+    """What Qt sends about a stream already replaced (its end, an error) reaches the
+    window after the new one was asked for: it doesn't count against the new one."""
+    p = RadioPlayer()
+    retried = []
+    monkeypatch.setattr(p, "_retry", retried.append)
+    p.station, p._src = Station(uuid="u", name="S", url="http://x"), 2
+    p._status_of(1, radio.QMediaPlayer.MediaStatus.EndOfMedia)
+    p._failed_of(1, "network")
+    assert retried == []
+    p._failed_of(2, "network")
+    assert retried == ["network"]
 
 
 def test_shutdown_waits_out_a_buffer_being_handed_over(qapp):
@@ -1225,9 +1361,11 @@ def test_tab_plays_into_the_engine_and_clips_to_sounds(qapp, tab, server):
     s.url = server.base + "/stream.wav"
     clips = []
     tab.clip_ready.connect(lambda data, name: clips.append((data, name)))
+    assert tab.info.isHidden()       # nothing playing: no "N popular stations" row
     tab.play(s)
     assert process_events(qapp, lambda: sum(map(len, tab.engine.chunks)) > SR, timeout=15)
     assert tab.btn_play.text() == "Stop" and "Station 0" in tab.info.text()
+    assert not tab.info.isHidden()
     # Radio Browser isn't told what you play unless Settings > Privacy says it may be
     assert not any(h.startswith("/json/url/") for h in server.hits)
     assert tab.cfg.radio["last"]["uuid"] == "uuid-0"
@@ -1333,6 +1471,82 @@ def test_tab_keeps_a_directory_failure_up_until_a_reload_works(tab):
     assert "press ↻" in tab.info.text().lower() and "Finding" not in tab.info.text()
     tab._on_globe_stations(stations)
     assert "press ↻" not in tab.info.text().lower() and tab.list.count() == 5
+
+
+def test_phone_popular_list_tries_the_directory_again_after_a_failure(tab, monkeypatch):
+    """One failed fetch at start-up left a phone with no stations all session (the tab
+    only fetches once): a phone's ask reloads the list, at most once every
+    PHONE_RETRY_S, and gets the stations once the directory answers."""
+    from soundboard.ui.radio import radiosearch
+    stations = tab._globe_list
+    clock = [1000.0]
+    monkeypatch.setattr(radiosearch.time, "monotonic", lambda: clock[0])
+    answers = ["fail", "fail", "ok"]   # the directory: down, still down, back
+    asked = []
+
+    def load_globe(force=False, direct=False):
+        asked.append(force)
+        if answers.pop(0) == "fail":
+            tab._on_failed("globe", radio.directory_unreachable())
+        else:
+            tab._on_globe_stations(stations)
+    monkeypatch.setattr(tab.dir, "load_globe", load_globe)
+    tab._globe_list = []
+    tab._on_failed("globe", radio.directory_unreachable())   # the start-up fetch failed
+    got, loading, err = tab.phone_list("popular")             # asks again: still down
+    assert asked == [True] and got == [] and not loading and err
+    assert "press ↻" in tab.info.text().lower()              # the tab keeps saying so
+    clock[0] += radiosearch.PHONE_RETRY_S - 1
+    assert tab.phone_list("popular")[0] == [] and asked == [True]   # not this soon
+    clock[0] += 1
+    tab.phone_list("popular")                                  # down again
+    assert asked == [True, True]
+    clock[0] += radiosearch.PHONE_RETRY_S
+    got, loading, err = tab.phone_list("popular")             # back
+    assert asked == [True, True, True] and len(got) == 5 and not loading and err == ""
+    tab.phone_list("popular")                                  # the list is in: no more asks
+    clock[0] += radiosearch.PHONE_RETRY_S
+    tab.phone_list("popular")
+    assert len(asked) == 3
+
+
+def test_phone_popular_list_says_loading_while_a_reload_runs(tab, monkeypatch):
+    monkeypatch.setattr(tab.dir, "load_globe", lambda *a, **k: None)   # still on its way
+    tab._globe_list = []
+    tab._on_failed("globe", radio.directory_unreachable())
+    assert tab.phone_list("popular") == ([], True, "")   # reloading: it says loading
+    assert tab._reloading
+    tab._phone_retry_at = float("-inf")
+    assert tab.phone_list("popular") == ([], True, "")   # and doesn't start a second one
+
+
+def test_tab_offers_without_tor_when_the_list_didnt_answer_over_tor(tab, monkeypatch):
+    """The words say Tor, not the internet, and a toast button tries it without Tor;
+    nothing goes direct until that click."""
+    from soundboard.ui.radio import radiomap
+    toasts, asked = [], []
+    monkeypatch.setattr(radiomap.busy, "toast",
+                        lambda _w, text, kind, **kw: toasts.append((text, kind, kw)))
+    monkeypatch.setattr(tab.dir, "search", lambda q, direct=False: asked.append((q, direct)))
+    monkeypatch.setattr(tab.dir, "load_globe",
+                        lambda force=False, direct=False: asked.append(("globe", direct)))
+    msg = radio.directory_silent_over_tor()
+    tab._query = "rock"
+    tab._on_failed("search", msg)
+    (text, kind, kw), = toasts
+    assert kind == "error" and "Tor" in text and "internet" not in text
+    label, click = kw["action"]
+    assert label == "Search this without Tor" and asked == []
+    click()
+    assert asked == [("rock", True)]
+    tab._on_failed("globe", msg)
+    label, click = toasts[-1][2]["action"]
+    assert label == "Try this one without Tor"
+    click()
+    assert asked[-1] == ("globe", True)
+    toasts.clear()
+    tab._on_failed("globe", radio.directory_unreachable())   # no Tor: no such offer
+    assert not any("action" in kw for _t, _k, kw in toasts)
 
 
 def test_tab_filters_by_genre_country_and_quality(tab):
@@ -1822,7 +2036,7 @@ def test_the_radio_being_down_is_sad_bun_on_the_map_and_plain_words(tab):
     assert card.isVisibleTo(tab.flat) and card.bun.sad > 0.5 and card.property("tone") == "error"
     assert not tab.flat._loading.isVisibleTo(tab.flat)   # one Bun: the sad one
     reloads = []
-    tab.dir.load_globe = lambda force=False: reloads.append(force)
+    tab.dir.load_globe = lambda force=False, direct=False: reloads.append(force)
     card.btn_retry.click()            # Try again: the station list once more
     assert reloads == [True] and not tab._globe_error
     tab.flat.set_points([{"id": "u", "lo": 0.0, "la": 0.0, "k": 1}])
@@ -1863,19 +2077,86 @@ def test_stopping_the_tab_silences_what_the_engine_had_buffered(qapp, tab, serve
 
 
 def test_a_narrow_window_hides_the_map_and_stops_pointing_at_it(tab):
-    """Narrow, the map gives way to the station list, but the search box and the line
-    under the list still said "click a dot on the map"."""
+    """Narrow, the map gives way to the station list, but the search box still said
+    "click a dot on the map". (The line under the list says nothing then, at any width:
+    it held a whole row just to say how many stations there are.)"""
     assert "map" not in tab.search.placeholderText()   # this tab is made without a map
-    n = len(tab._globe_list)
     tab._flash_until = 0
     step = next(fn for _cost, axis, fn in tab.fit_steps()
                 if axis == "w" and fn.__name__ == "no_map")
     step(False)                                          # wide: the map shows
-    assert "map" in tab.search.placeholderText() and "map" in tab.info.text()
+    assert "map" in tab.search.placeholderText()
+    assert tab.info.text() == "" and tab.info.isHidden()
     step(True)
     assert tab.globe_box.isHidden()
     assert "map" not in tab.search.placeholderText()
-    assert "map" not in tab.info.text() and f"{n} popular stations" in tab.info.text()
+    assert tab.info.text() == "" and tab.info.isHidden()
     step(False)
     assert not tab.globe_box.isHidden()
-    assert "map" in tab.search.placeholderText() and "map" in tab.info.text()
+    assert "map" in tab.search.placeholderText() and tab.info.isHidden()
+
+
+def test_filter_boxes_follow_a_new_font(qapp):
+    """A theme in another font (Amber Terminal's monospace) cut the boxes to "All
+    countri", "Any quali": they were measured when the theme switched, before a hidden
+    Radio tab had the new font. They're measured again when it reaches them."""
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QComboBox
+
+    from soundboard.ui.radio.radiopanel import QUALITIES, SORTS, _FilterRow
+    boxes = [QComboBox(), QComboBox(), QComboBox()]
+    boxes[0].addItem("All countries")
+    for label, _ in QUALITIES:
+        boxes[1].addItem(label)
+    for label, _ in SORTS:
+        boxes[2].addItem(label)
+    row = _FilterRow(boxes)
+    row.resize(900, 40)
+    row.show()
+    before = [c.maximumWidth() for c in boxes]
+    for c in boxes:
+        c.setFont(QFont("Consolas", 14))   # what the new theme's sheet sets on it
+    assert [c.maximumWidth() for c in boxes] == [row.needs(c) for c in boxes]
+    assert all(a > b for a, b in zip((c.maximumWidth() for c in boxes), before))
+    # hidden (another tab showing) when the font comes: measured once it's shown
+    row.hide()
+    for c in boxes:
+        c.setFont(QFont("Consolas", 18))
+    row.show()
+    assert [c.maximumWidth() for c in boxes] == [row.needs(c) for c in boxes]
+    row.close()
+
+
+def test_flat_map_dots_grow_when_zoomed_far_in(qapp):
+    """Up close the dots were specks: same size up to DOT_GROW_FROM, then bigger, in few
+    enough steps that each size stays one picture drawn once."""
+    from PySide6.QtCore import QPointF
+
+    from soundboard.ui.radio.flatmap import (DOT_GROW_FROM, DOT_GROW_MAX, DOT_GROW_TO, ZOOM_MAX,
+                                             FlatMap)
+    m = FlatMap()
+    m.resize(800, 600)
+    m.set_points(radio.globe_points([Station.from_api(api_station(1, geo_lat=10, geo_long=10))]))
+    m.cx, m.cy = 10.0, 10.0
+    for zoom in (1.0, DOT_GROW_FROM):
+        m.zoom = zoom
+        assert m._dot_r()[0] == m._r[0]
+    sizes = set()
+    last = float(m._r[0])
+    zoom = DOT_GROW_FROM
+    while zoom < DOT_GROW_TO:
+        zoom *= 1.05
+        m.zoom = zoom
+        r = float(m._dot_r()[0])
+        assert r >= last
+        last = r
+        sizes.add(r)
+    assert len(sizes) <= 10
+    m.zoom = ZOOM_MAX
+    assert m._dot_r()[0] == pytest.approx(m._r[0] * DOT_GROW_MAX)
+    m._reveal_wait = False   # (no land in this test: the dots would wait for it)
+    m.grab()   # painted at the grown size...
+    assert any(r == round(m._r[0] * DOT_GROW_MAX * 4) / 4 for _hot, r, _dpr in m._sprites)
+    x, y = m._screen()
+    edge = QPointF(float(x[0]) + float(m._dot_r()[0]) + 3, float(y[0]))
+    assert m._hit(edge) == 0   # ...and clickable at it

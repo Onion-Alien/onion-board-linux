@@ -39,7 +39,7 @@ from collections.abc import Callable
 import shiboken6
 
 from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QPoint,
-                            QPointF, QPropertyAnimation, QRectF, Qt, QTimer)
+                            QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer)
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGraphicsDropShadowEffect,
                                QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton,
@@ -54,11 +54,6 @@ from soundboard.ui.kit.pixels import snap_to_pixels
 log = logging.getLogger(__name__)
 
 TOAST_MS = 4000
-# called with the kind when an "error" or "warn" card shows (coach.py: a tutorial that's
-# up ends at once instead of holding someone on a thing that doesn't work). Not for a
-# card shown with `aside=True`: a problem somewhere else (the mic effect), which the card
-# itself explains, so a tutorial about the board carries on
-PROBLEM_HOOKS: list[Callable[[str], None]] = []
 BUSY_MS = 5 * 60 * 1000   # a "busy" card nobody finished goes eventually
 MAX_SHOWN = 3
 UNDER = 28                # where the text starts: past the icon (18) and a gap (10)
@@ -82,7 +77,7 @@ KINDS = {
 
 
 def animations_on() -> bool:
-    if lite.on():   # Settings > Appearance > Lite mode: never
+    if lite.on():   # Settings > General > Lite mode: never
         return False
     if ANIMATE is not None:
         return ANIMATE
@@ -424,7 +419,10 @@ class _Toast(QWidget):
         self.setGraphicsEffect(fx)
         a = QPropertyAnimation(fx, b"opacity", self)
         a.setDuration(ANIM_MS)
-        a.setStartValue(1.0)
+        # not 1.0: at full opacity Qt paints the toast straight onto a surface already being
+        # painted, its card's shadow effect can't open a painter there, and the toast blinks
+        # off for a frame before the fade starts
+        a.setStartValue(0.999)
         a.setEndValue(0.0)
         a.finished.connect(self._gone)
         self._anims.append(a)
@@ -470,6 +468,23 @@ class _Toast(QWidget):
         self._anims = [x for x in self._anims if x.state() == QAbstractAnimation.State.Running]
         self._anims.append(a)
         a.start()
+
+
+def _area(host: QWidget) -> QRect:
+    """Where the cards may go in `host`: what its ``toast_area()`` says (a strip that
+    covers none of its controls), else all of it, or a card window's panel, not the
+    see-through room round it for its shadow (kit/modalframe.py add_shadow)."""
+    own = getattr(host, "toast_area", None)
+    if callable(own):
+        a = own()
+        if isinstance(a, QRect) and a.isValid():
+            return a
+    r = host.rect()
+    lay = host.layout()
+    if (isinstance(host, QDialog) and lay is not None
+            and host.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)):
+        r = r.marginsRemoved(lay.contentsMargins())
+    return r
 
 
 class _Stack(QObject):
@@ -522,22 +537,27 @@ class _Stack(QObject):
             y = floor()
             if isinstance(y, int):   # (None: no say)
                 return y
-        bottom = host.height() - 8
+        area = _area(host)
+        if callable(getattr(host, "toast_area", None)):
+            return area.bottom() + 1   # (its own strip: the cards stand on its bottom)
+        bottom = area.bottom() + 1 - 8
         if isinstance(host, QDialog):
             buttons = [b for b in host.findChildren(QPushButton)
                        if b.isVisible() and not _in_toast(b)]
             low = [b for b in buttons
-                   if b.mapTo(host, QPointF(0, 0)).y() + b.height() >= host.height() - 70]
+                   if b.mapTo(host, QPointF(0, 0)).y() + b.height() >= area.bottom() + 1 - 70]
             if low:
                 bottom = min(bottom, int(min(b.mapTo(host, QPointF(0, 0)).y() for b in low)) - 2)
         return bottom
 
     def place(self, animate: bool = True):
         host = self.host
-        w = min(WIDTH, max(200, host.width() - 2 * MARGIN)) + 2 * _Toast.PAD
+        area = _area(host)
+        w = min(WIDTH, max(200, area.width() - 2 * MARGIN)) + 2 * _Toast.PAD
         bottom = self._floor()
         rtl = host.isRightToLeft()
-        x = MARGIN - _Toast.PAD if rtl else host.width() - w - MARGIN + _Toast.PAD
+        x = (area.left() + MARGIN - _Toast.PAD if rtl
+             else area.right() + 1 - w - MARGIN + _Toast.PAD)
         heights = {}
         for t in self.toasts:
             t.setFixedWidth(w)
@@ -565,7 +585,7 @@ class _Stack(QObject):
             h = heights[t]
             t.setFixedHeight(h)
             top = bottom - h
-            pos = QPoint(max(0, x), max(0, top))
+            pos = QPoint(max(0, x), max(area.top(), top))
             if animate and t.isVisible():
                 t.glide_to(pos)
             else:
@@ -645,7 +665,7 @@ def _in_toast(w: QWidget | None) -> bool:
 
 def _strip_tags(text: str) -> str:
     from PySide6.QtGui import QTextDocumentFragment
-    return QTextDocumentFragment.fromHtml(text).toPlainText().replace(_BREAK, "")
+    return QTextDocumentFragment.fromHtml(text).toPlainText().replace(BREAK, "")
 
 
 def _stack_for(host: QWidget) -> _Stack:
@@ -663,20 +683,43 @@ def _announce(t: _Toast, text: str):
         pass
 
 
+def prewarm(window: QWidget):
+    """Behind the loading screen: pay the first notice's one-time cost now, so the first
+    pad press (which says what's playing) doesn't. That's building a card's widgets and
+    style, the screen-reader classes PySide makes on first use, and the rich text → plain
+    words step. Builds a card that's never shown or added to the window's stack, then
+    drops it."""
+    try:
+        from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent
+        QAccessible.isActive()
+        del QAccessibleAnnouncementEvent   # imported is enough: PySide builds it then
+        QAccessible.Event.Alert, QAccessible.Role.Notification   # noqa: B018 - their enums
+    except (ImportError, AttributeError, TypeError):
+        pass
+    host = window.window()
+    t = _Toast(host, _stack_for(host))
+    t.set_content(f"<b>{_('Notice')}</b>", "ok", TOAST_MS, None, None)
+    for w in (*t.findChildren(QWidget), t):
+        w.ensurePolished()
+    t.adjustSize()
+    t._timer.stop()
+    t.deleteLater()
+
+
 # a word too long for the card's line (a folder path, a file name) may wrap after these
 # (a zero-width space; Copy and screen readers leave it out)
-_BREAK = "​"
+BREAK = "​"
 _LONG_WORD = re.compile(r"\S{24,}")
 
 
-def _breakable(text: str) -> str:
-    return _LONG_WORD.sub(lambda m: re.sub(r"([\\/._-])", r"\1" + _BREAK, m.group()), text)
+def breakable(text: str) -> str:
+    return _LONG_WORD.sub(lambda m: re.sub(r"([\\/._-])", r"\1" + BREAK, m.group()), text)
 
 
 def titled(title: str, text: str) -> str:
     """A message box's title and plain words (lines kept) as a toast's rich text."""
     import html
-    body = _breakable(html.escape(text, quote=False)).replace("\n", "<br>")
+    body = breakable(html.escape(text, quote=False)).replace("\n", "<br>")
     return f"<b>{html.escape(title, quote=False)}</b><br>{body}" if title else body
 
 
@@ -684,12 +727,12 @@ def show(window: QWidget | None, text: str, kind: str = "", ms: int = TOAST_MS, 
          action: tuple[str, Callable[[], None]] | None = None, key: str | None = None,
          progress: tuple[int, int] | None = None,
          on_close: Callable[[], None] | None = None,
-         picture: QPixmap | None = None, aside: bool = False) -> _Toast | None:
-    """Show ``text`` (rich text) on ``window``, or the dialog in front of it (Settings
-    is modal over the window). Returns the card, or None with no window. ``aside``: a
-    problem away from what's being done (PROBLEM_HOOKS aren't told)."""
-    host = QApplication.activeModalWidget() or window
-    if host is None:
+         picture: QPixmap | None = None, on_window: bool = False) -> _Toast | None:
+    """Show ``text`` (rich text) on ``window``, or the dialog in front of it. Returns the
+    card, or None with no window. `on_window`: on ``window`` whatever's in front, for a
+    job running behind (an import's card covered a small box's buttons)."""
+    host = window if on_window else QApplication.activeModalWidget() or window
+    if host is None or not shiboken6.isValid(host):   # (closed while a job ran)
         return None
     host = host.window()
     if text.startswith("✓ "):
@@ -697,12 +740,6 @@ def show(window: QWidget | None, text: str, kind: str = "", ms: int = TOAST_MS, 
         kind = kind or "ok"
     if kind == "" and text.rstrip().endswith("…"):
         kind = "busy"
-    if kind in ("error", "warn") and not aside:
-        for hook in list(PROBLEM_HOOKS):
-            try:
-                hook(kind)
-            except Exception:  # noqa: BLE001 - a hook never stops the card
-                log.exception("toast problem hook")
     seen = getattr(getattr(host, "bunctl", None), "toast_seen", None)   # Bun says it too
     if callable(seen):
         seen(text, kind)

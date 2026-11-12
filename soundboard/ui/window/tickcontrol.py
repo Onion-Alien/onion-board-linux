@@ -19,24 +19,26 @@ from soundboard.control import winkeys
 from soundboard.audio.groove import Groove
 from soundboard.audio.sendfx import CEILING_DB
 from soundboard.i18n import _
+from soundboard.ui.kit import appstate
 from soundboard.ui.settings import lite
 from soundboard.style.owl import OwlWidget
 from soundboard.ui.bun.bunnywidget import BunnyWidget
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
 from soundboard.ui.window.livedot import set_tab_live
-from soundboard.ui.kit.widgets import loudness, spectrum
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
 
 TICK_MS = 1000 // 24  # the UI timer while the window is on screen (meters, visualisers)
 TICK_QUIET_MS = 100  # on screen with nothing moving: no sound, radio, recording or level
-TICK_IDLE_MS = 250   # ...and while it's in the tray or minimised (push-to-talk, watchdog)
+TICK_IDLE_MS = 250   # ...and while it's in the tray, minimised or behind a game (push-to-talk,
+#                      watchdog; appstate.BG_METER_MS, the other meters' pace behind a game)
 TICK_LITE_MS = 1000 // 15   # lite mode (ui/settings/lite.py): on screen and busy...
 TICK_LITE_QUIET_MS = 200    # ...and quiet (the mic meters still follow, 5 times a second)
 LEVEL_FALL = 0.88     # what the levels keep a tick (at 24 a second: as fast a fall as 0.9 at 30)
 LEVEL_QUIET = 0.003  # a level below this (-50 dB) shows as nothing on the meters
+LEVEL_VOICE = 0.02   # the mic above this (-34 dB) is a voice, not the room: full pace
 RADIO_LAG = 0.1      # seconds between the radio's audio arriving and it being heard
 
 
@@ -49,17 +51,18 @@ class TickControl(Controller):
         self._tick_busy = True            # something moves with the tick (see _busy)
         self._pads_lit: set[str] = set()  # pads showing a sound (see _tick_visuals)
         self._sounds_live = False         # the Sounds tab's live dot is shown
-        self._talk_until = 0.0            # "hearing you" indicator holds until this time
-        self._talk_shown: bool | None = None
         self.groove = Groove()            # what plays, for the mascots on screen (_dance)
         self._tray_since: float | None = None   # hidden or minimised then (_give_back)
         self._given_back = False          # ...and memory was given back since
 
     def _tick_pace(self) -> int:
         mw = self.mw
-        if not mw._ui_live and not mw.overlay.is_open and not mw.bunctl.bun_up():
+        over_game = mw.overlay.is_open or mw.bunctl.bun_up()   # seen with a game in front
+        if not mw._ui_live and not over_game:
             return TICK_IDLE_MS
-        if not self._tick_busy:   # nothing moves: 10 ticks a second instead of 24
+        if not self._tick_busy:   # nothing moves: 10 ticks a second instead of 24...
+            if not appstate.active() and not over_game:   # ...and 4 behind a game, like
+                return TICK_IDLE_MS                        # the other meters there
             return TICK_LITE_QUIET_MS if lite.on() else TICK_QUIET_MS
         # Visible and busy: meters stay smooth even when a game has focus.
         return TICK_LITE_MS if lite.on() else TICK_MS
@@ -80,19 +83,20 @@ class TickControl(Controller):
 
     def _busy(self, playing) -> bool:
         """Something on screen moves with the tick: a sound playing (not paused), the
-        radio, a meter or the mic level still showing. In lite mode the mic alone
-        doesn't count: its meters follow at the quiet pace (most mics hear the room
-        above LEVEL_QUIET, which kept the tick at full pace for as long as the window
-        was open)."""
+        radio, a meter or the mic level still showing. The mic only counts while it
+        hears a voice (LEVEL_VOICE): most mics hear the room above LEVEL_QUIET, which
+        kept the tick at full pace for as long as the window was open; the room's
+        meters follow at the quiet pace. In lite mode the mic doesn't count at all."""
         mw = self.mw
         e = mw.engine
         if (any(not paused for _p, paused in playing.values())
                 or mw.radio.is_active() or bool(e.aux)):
             return True
+        if e.level_play > LEVEL_QUIET:
+            return True
         if lite.on():   # (what others hear is the mic too, with nothing playing)
-            return e.level_play > LEVEL_QUIET
-        return max(e.level_play, e.level_main,
-                   e.level_mic if e.mic_stream is not None else 0.0) > LEVEL_QUIET
+            return False
+        return max(e.level_main, e.level_mic if e.mic_stream is not None else 0.0) > LEVEL_VOICE
 
     def _set_tick_rate(self, *__):
         mw = self.mw
@@ -119,6 +123,9 @@ class TickControl(Controller):
         e = mw.engine
         now = time.monotonic()
         self._tick_n += 1
+        if getattr(mw, "_attaching", False):   # the mic effect's set-up: Windows' audio restarts
+            e.note_audio_restart()
+        e.check_direct()   # straight into the mic: a stopped feed, every tick
         if self._tick_n % max(1, 1000 // mw.timer.interval()) == 0:   # about once a second
             if mw.cfg.route == "mic":
                 mw.micctl._follow_mic_effect()
@@ -230,10 +237,15 @@ class TickControl(Controller):
         on_air = e.sending and (e.any_playing() or e.radio_on_air()
                                 or e.aux_on_air())
         want = mw.cfg.ptt_key if (mw.cfg.ptt_key and on_air) else None
+        if mw._ptt_held:
+            if winkeys.ptt_held() != mw._ptt_held:
+                mw._ptt_held = None   # let go while this thread was stuck: pressed again
+            else:
+                winkeys.ptt_alive()
         if want != mw._ptt_held:
             if not mw.hkctl._release_ptt():
                 return   # still held: try the key-up again next tick
-            if want and winkeys.press(want):
+            if want and winkeys.ptt_down(want):
                 mw._ptt_held = want
 
     def _heard_level(self) -> float:
@@ -252,8 +264,6 @@ class TickControl(Controller):
         mw = self.mw
         e = mw.engine
         mw.transctl._update_playing_background(playing)
-        on_board = mw.tabs.currentWidget() is mw.sounds_page   # no visualiser off-screen
-        shown = mw.isVisible()
         # only the pads playing now and the ones still showing a sound (cleared on the
         # tick after it stops): going over all of them, 30 times a second, cost more
         # than the rest of the tick on a big board with nothing playing
@@ -262,21 +272,8 @@ class TickControl(Controller):
             p = pads.get(sid)
             if p is None:   # not a pad (a preview, the test recording) or gone
                 continue
-            prog, paused = playing.get(sid, (None, False))
-            if prog is not None and not paused and on_board and not p.isHidden():
-                # scrolled out of view: skip the FFT (the next tick after it scrolls
-                # back in catches up)
-                if not (shown and p.visibleRegion().isEmpty()):
-                    data = mw.audio.get(sid)
-                    p.set_levels(spectrum(data, prog, p.n_bands))
-                    p.set_meter(loudness(data, prog, mw.gain_for(p.meta)))
-            elif prog is None and p.bands is not None:
-                p.set_levels(None)
-                p.set_meter(None)
-            if prog != p.progress or paused != p.paused:
-                p.progress, p.paused = prog, paused
-                p.update()
-            if p.progress is not None or p.bands is not None:
+            p.set_playing(*playing.get(sid, (None, False)))
+            if p.progress is not None:
                 lit.add(sid)
         self._pads_lit = lit
         mw.transctl._update_transport(playing)
@@ -293,12 +290,3 @@ class TickControl(Controller):
         mw.mic_meter.set_level(e.level_mic if e.mic_stream else 0.0)
         if mw.card_meter.isVisible():
             mw.card_meter.set_level(e.level_mic if e.mic_stream else 0.0)
-        if mw.voice_meter.isVisible():
-            mw.voice_meter.set_level(e.level_mic if e.mic_stream else 0.0)
-        talking = e.mic_stream is not None and e.level_mic > 0.05
-        if talking:
-            self._talk_until = now + 0.8
-        talking = now < self._talk_until
-        if talking != self._talk_shown:
-            self._talk_shown = talking
-            mw.statusctl._update_flow(talking)

@@ -210,12 +210,11 @@ def test_voice_changer_switch_heads_the_card_and_picked_bar_holds_actions(qapp):
     from soundboard.ui.voice.voicepanel import VoiceFxPanel
     panel = VoiceFxPanel({})
     try:
-        # the switch goes in the card's title row (VoicePanel puts `head` there); the
-        # description comes first in the panel, the picked voice's bar last
+        # the switch goes in the card's title row (VoicePanel puts `head` there); no
+        # description under it (the voices say enough), the picked voice's bar last
         assert panel.btn_power.parentWidget() is panel.head
         layout = panel.layout()
-        assert isinstance(layout.itemAt(1).widget(), QLabel)
-        assert layout.itemAt(1).widget().wordWrap()
+        assert not any("Change your mic live" in w.text() for w in panel.findChildren(QLabel))
         assert panel.btn_tweak.parentWidget() is panel.picked
         assert not hasattr(panel, "btn_hear")   # hearing it: the mixer's one switch
         assert layout.itemAt(layout.count() - 1).widget() is panel.picked
@@ -258,11 +257,24 @@ def test_speech_install_has_pilot_bun_and_the_glowing_button(qapp, monkeypatch):
     inst = panel.speech.installs
     try:
         panel.show()
+        panel.resize(900, panel.height())   # (room for him beside the whole button)
         qapp.processEvents()
         bun = inst.bun_pilot
         assert isinstance(inst.b_install, GlowButton)
         assert bun.isVisibleTo(inst.missing)
         assert at(bun, inst.missing).right() < at(inst.lbl_missing, inst.missing).left()
+        # narrow (a 640 px window): he steps aside rather than the button losing words
+        # ("Install speech recog"), and comes back with the room. The width is just short
+        # of both side by side, from the parts' own sizes (fonts differ by machine)
+        sv, m = inst._sv, inst._sv.contentsMargins()
+        both = m.left() + bun.width() + sv.spacing() + inst._mrow.sizeHint().width() + m.right()
+        panel.resize(panel.width() - inst.missing.width() + both - 10, panel.height())
+        qapp.processEvents()
+        assert not bun.isVisibleTo(inst.missing)
+        assert inst.b_install.width() >= inst.b_install.sizeHint().width()
+        panel.resize(900, panel.height())
+        qapp.processEvents()
+        assert bun.isVisibleTo(inst.missing)
         assert bun._timer.isActive() and not bun.resting()   # just shown: flying
         bun._rest_at = 0.0
         bun._tick()
@@ -281,3 +293,36 @@ def test_speech_install_has_pilot_bun_and_the_glowing_button(qapp, monkeypatch):
         panel.shutdown()
         panel.close()
         panel.deleteLater()
+
+
+def _icon_left(b):
+    """Pixels from the tab's left edge to its icon (the first strongly different column)."""
+    img = b.grab().toImage()
+    dpr = img.devicePixelRatio()
+    mid = img.height() // 2
+    bg = img.pixelColor(int(4 * dpr), mid)
+    for x in range(int(3 * dpr), img.width()):
+        for y in range(mid - int(4 * dpr), mid + int(4 * dpr)):
+            c = img.pixelColor(x, y)
+            diff = (abs(c.red() - bg.red()) + abs(c.green() - bg.green())
+                    + abs(c.blue() - bg.blue()))
+            if diff > 120:
+                return round(x / dpr)
+    return -1
+
+
+def test_a_tab_thats_on_keeps_its_padding_before_the_icon(qapp):
+    """The dot's room goes after the name: centred on the wider tab, half of it
+    showed up as extra space before the icon."""
+    from soundboard.ui.kit import icons
+    from soundboard.ui.voice.voicecards import CARD_ICONS, _VoiceTab
+    b = _VoiceTab("Clean mic")
+    b.setStyleSheet("QPushButton { padding:9px 16px; background:#202020; color:#ffffff;"
+                    " border:none; }")
+    icons.set_icon(b, CARD_ICONS["clean"], size=16)
+    b.resize(b.sizeHint())
+    off = _icon_left(b)
+    b.setProperty("live", True)
+    b.resize(b.sizeHint())
+    assert off > 0
+    assert abs(_icon_left(b) - off) <= 1

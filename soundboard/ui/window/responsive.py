@@ -163,16 +163,41 @@ class Fitter:
         # bumped when the steps change or some are tried again: what applied() gave
         # before may not fit any more (FitControl._fit_setup_tab)
         self.changes = 0
+        # steps that help only their own axis (by apply function): never tried for the
+        # other one in fit's diagonal pass
+        self._own_axis: set[int] = set()
+        # the next fit tries every applied step again, grown or not (retry_all)
+        self._retry_all = False
+        # putting steps back (reset, restore): a step can ask for a refit as it goes (a
+        # voice's bar moving does), which must wait until they're all back. Fitted half
+        # way through, what that fit hid was then forgotten, so it never came back
+        self.undoing = False
+        # what a fit ended on, by where it started (see _start_from_kept). Only asked for on
+        # a hop between tabs (kept_ok), which does the same fits over and over at one size
+        self.kept_ok = False
+        self.where: Callable[[], object] = lambda: None   # the page it's fitted for
+        # called once a fit knows where it starts, before it measures: a part that put
+        # off what a step asked while its size didn't count (VoicePanel.place_bars) does
+        # it now. Each returns whether it changed anything
+        self.before_measure: list[Callable[[], bool]] = []
+        self._kept: dict = {}
+        self._kept_for: tuple | None = None
 
-    def add(self, priority: int, axis: str, apply: Callable[[bool], object]):
+    def add(self, priority: int, axis: str, apply: Callable[[bool], object],
+            cross: bool = True):
         self.reset()
         self.changes += 1
+        if not cross:
+            self._own_axis.add(id(apply))
         self.steps.append((priority, axis, apply))
         self.steps.sort(key=lambda s: s[0])   # stable: same priority keeps its order
 
     def extend(self, steps: list[Step]):
-        for s in steps:
-            self.add(*s)
+        """A tab's steps. Its width steps give up width only: a page too tall for the
+        window took the Radio tab's map and buttons in fit's diagonal pass, for no height
+        gained, and at the same size nothing brought them back."""
+        for priority, axis, apply in steps:
+            self.add(priority, axis, apply, cross=axis != "w")
 
     def remove(self, steps: list[Step]):
         """Drop steps (by their apply function), e.g. those of a panel being replaced.
@@ -194,10 +219,22 @@ class Fitter:
                 del self._at[i]
         self._known = None
 
+    def retry_all(self):
+        """The next fit tries every applied step again, even at a size no bigger than
+        the one it went at: what else needed the room then (the Voice tab while the
+        window was the mini player) may have shrunk since, and the player bar's name,
+        speed and volume stayed hidden at a size they fit. Not on every fit: undoing
+        and redoing steps on each resize step made them flash."""
+        self._retry_all = True
+
     def reset(self):
         """Undo every step (everything shows again)."""
-        for i in sorted(self._at, reverse=True):
-            self.steps[i][2](False)
+        self.undoing = True
+        try:
+            for i in sorted(self._at, reverse=True):
+                self.steps[i][2](False)
+        finally:
+            self.undoing = False
         self._at.clear()
 
     def applied(self) -> dict[int, tuple[int, int, bool]]:
@@ -209,14 +246,18 @@ class Fitter:
         """Back to what applied() gave, on the same steps: the others undone, the
         missing ones applied, nothing measured (fit() checks it after)."""
         where = {id(s[2]): i for i, s in enumerate(self.steps)}
-        for i in sorted(self._at, reverse=True):
-            if id(self.steps[i][2]) not in applied:
-                self.steps[i][2](False)
-                del self._at[i]
-        for i in sorted(where[k] for k in applied if k in where):
-            if i not in self._at:
-                self.steps[i][2](True)
-            self._at[i] = applied[id(self.steps[i][2])]
+        self.undoing = True
+        try:
+            for i in sorted(self._at, reverse=True):
+                if id(self.steps[i][2]) not in applied:
+                    self.steps[i][2](False)
+                    del self._at[i]
+            for i in sorted(where[k] for k in applied if k in where):
+                if i not in self._at:
+                    self.steps[i][2](True)
+                self._at[i] = applied[id(self.steps[i][2])]
+        finally:
+            self.undoing = False
         self._known = None
 
     def need(self) -> QSize:
@@ -263,6 +304,32 @@ class Fitter:
             else:
                 self._apply(i, True)
 
+    def _start_from_kept(self, size: QSize):
+        """A hop between tabs: with the same steps on, the same page, the same size and every
+        layout asking for the same room (not just the window: what isn't the widest now may
+        be with a step undone, and a step kept hidden for nothing stays hidden), a fit ends
+        where it did last time, so it starts from there (the checks below still run, once).
+        Working it out again measured the whole window 20-40 times and undid and redid 40-70
+        steps, for each click through Setup and Settings. Returns what to keep the result
+        under (None: not this fit)."""
+        use, self.kept_ok = self.kept_ok, False
+        if not use or self.live:
+            return None
+        self.need()   # (every layout measured afresh)
+        asked = []
+        for lay in self._layouts or ():
+            least = lay.minimumSize()
+            asked += (least.width(), least.height())
+        now = (size.width(), size.height(), self.changes)
+        if now != self._kept_for:
+            self._kept_for, self._kept = now, {}
+        key = (self.where(), self._retry_all, tuple(asked), frozenset(self.applied().items()))
+        ended = self._kept.get(key)
+        if ended is not None:
+            self._retry_all = False
+            self.restore(ended)
+        return key
+
     def fit(self, size: QSize) -> QSize:
         """Apply as few steps as it takes for the content to fit `size`. Returns
         need() for what it left."""
@@ -273,6 +340,9 @@ class Fitter:
         self._layouts = [] if self.live else self.root.findChildren(QLayout)
         self._known = None
         with hold_updates(self.root):
+            keep_as = self._start_from_kept(size)
+            if any([sync() for sync in self.before_measure]):
+                self._known = None
             new: list[int] = []   # applied by this fit
             for axis in ("h", "w"):   # hiding the mixer (height) narrows the window too
                 for i, (_, ax, _fn) in enumerate(self.steps):
@@ -288,12 +358,15 @@ class Fitter:
             for i in range(len(self.steps)):
                 if self._fits(size):
                     break
-                if i not in self._at:
+                if i not in self._at and id(self.steps[i][2]) not in self._own_axis:
                     self._apply(i, True)
                     self._at[i] = (dim["w"], dim["h"], True)
                     new.append(i)
             self._give_back(new, size)
-            for axis in ("w", "h"):   # grown: bring back what fits again, last-hidden first
+            # grown: bring back what fits again, last-hidden first. Height first: the mixer
+            # needs the width steps still on to come back, and those given back while it
+            # was hidden left it hidden at a size it fits (back from the mini player)
+            for axis in ("h", "w"):
                 for i in sorted((i for i in self._at if self.steps[i][1] == axis),
                                 reverse=True):
                     if i not in self._at:
@@ -302,8 +375,9 @@ class Fitter:
                     grown = dim[axis] > (w if axis == "w" else h)
                     if cross:   # hidden for the other axis: that one growing counts too
                         grown = grown or (dim["h"] > h if axis == "w" else dim["w"] > w)
-                    if not grown:
-                        continue   # no bigger than when it had to go
+                    # no bigger than when it had to go (unless retry_all() asked)
+                    if not grown and (not self._retry_all or i in new):
+                        continue
                     self._apply(i, False)
                     if self._fits(size):
                         del self._at[i]
@@ -331,8 +405,13 @@ class Fitter:
                     self._apply(i, True)
                     self._at[i] = (max(dim["w"], need.width() - 1),
                                    max(dim["h"], need.height() - 1), cross)
+        self._retry_all = False
         try:
-            return self.need()
+            need = self.need()
+            # (not one that doesn't fit: the steps above would take it somewhere else)
+            if keep_as is not None and need.width() <= dim["w"] and need.height() <= dim["h"]:
+                self._kept[keep_as] = self.applied()
+            return need
         finally:
             self._layouts = self._known = None
 

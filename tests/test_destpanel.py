@@ -93,22 +93,23 @@ def test_typing_into_the_empty_editor_makes_a_mode(window):  # noqa: F811
     dlg.accept()
 
 
-def test_copy_builtin_starts_from_its_settings(window, monkeypatch):  # noqa: F811
-    from PySide6.QtWidgets import QInputDialog
+def test_copy_builtin_starts_from_its_settings(window, modal_answers):  # noqa: F811
     steam = destination.BUILTIN_BY_KEY["steam"]
-    monkeypatch.setattr(QInputDialog, "getItem", staticmethod(lambda *a, **k: (steam.label, True)))
+    modal_answers.add("ask_choice", steam.label)
     dlg = CustomDestDialog(window)
     dlg.copy_builtin()
     raw = window.cfg.dest["custom"][0]
     assert raw["ceiling"] == 12000 and raw["key"] not in destination.BUILTIN_BY_KEY
     assert raw["label"].endswith("(copy)")
+    # the name and the notes both as shown (in your language), the notes in full
+    assert raw["label"] == f"{steam.name} (copy)" and raw["note"] == steam.about
+    assert dlg.note.cursorPosition() == 0   # the note's start shows, not its end
     dlg.accept()
 
 
-def test_low_cut_is_edited_and_saved(window, monkeypatch):  # noqa: F811
-    from PySide6.QtWidgets import QInputDialog
+def test_low_cut_is_edited_and_saved(window, modal_answers):  # noqa: F811
     game = destination.BUILTIN_BY_KEY["game"]
-    monkeypatch.setattr(QInputDialog, "getItem", staticmethod(lambda *a, **k: (game.label, True)))
+    modal_answers.add("ask_choice", game.label)
     dlg = CustomDestDialog(window)
     dlg.copy_builtin()
     assert dlg.lowcut.currentData() == game.lowcut
@@ -165,10 +166,10 @@ def test_mode_controller_follows_setup_without_a_duplicate_rail_control(window):
 
 def test_picking_advanced_on_the_rail_opens_its_settings(window, monkeypatch):  # noqa: F811
     opened = []
-    monkeypatch.setattr(window.setctl, "open_settings", lambda page="privacy": opened.append(page))
+    monkeypatch.setattr(window.setctl, "open_audio", opened.append)
     window.mode_btn.pick("advanced")
     QApplication.processEvents()
-    assert opened == ["audio"] and window.cfg.dest["simple"] == "advanced"
+    assert opened == ["listening"] and window.cfg.dest["simple"] == "advanced"
     assert window.engine.dest is None                 # kept the mode it had (Off)
 
 
@@ -201,7 +202,7 @@ def test_what_do_these_do_lists_every_mode(window):  # noqa: F811
 
 def test_game_mode_picks_the_shaping_by_itself(window, monkeypatch):  # noqa: F811
     from soundboard.audio import engine as eng
-    monkeypatch.setattr(eng, "virtual_mic_for", lambda name: "CABLE Output (fake)")
+    monkeypatch.setattr(eng, "virtual_mic_for", lambda name, ins=None: "CABLE Output (fake)")
     toasts = []
     monkeypatch.setattr(window, "toast", lambda text, kind="": toasts.append(text))
     panel = window.dest_panel
@@ -297,7 +298,7 @@ class Heard:
 
 def test_the_program_listening_to_the_cable_beats_the_game_in_front(window, monkeypatch):  # noqa: F811
     from soundboard.audio import engine as eng
-    monkeypatch.setattr(eng, "virtual_mic_for", lambda name: "CABLE Output (fake)")
+    monkeypatch.setattr(eng, "virtual_mic_for", lambda name, ins=None: "CABLE Output (fake)")
     panel = window.dest_panel
 
     class Watch:
@@ -322,7 +323,7 @@ def test_the_program_listening_to_the_cable_beats_the_game_in_front(window, monk
 
 def test_switch_by_itself_follows_whoever_listens(window, monkeypatch):  # noqa: F811
     from soundboard.audio import engine as eng
-    monkeypatch.setattr(eng, "virtual_mic_for", lambda name: "CABLE Output (fake)")
+    monkeypatch.setattr(eng, "virtual_mic_for", lambda name, ins=None: "CABLE Output (fake)")
     toasts = []
     monkeypatch.setattr(window, "toast", lambda text, kind="": toasts.append(text))
     panel = window.dest_panel

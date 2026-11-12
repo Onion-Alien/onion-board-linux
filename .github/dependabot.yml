@@ -1,11 +1,14 @@
 # Keeps the pinned dependencies current; PySide6 in particular carries Chromium
 # security fixes for the Radio tab's globe (see SECURITY.md).
+# No version bumps here: each one's PR starts this private Linux repo's paid workflows.
+# limit 0 turns them off, security alerts stay. Take these lines out at launch (docs/LINUX-PORT.md).
 version: 2
 updates:
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
     # Pins (==) still get bumped; ranges like setuptools>=77 are left alone
     # while the newest release already satisfies them.
     versioning-strategy: increase-if-necessary
@@ -13,11 +16,14 @@ updates:
     directory: /modules/live-voice
     schedule:
       interval: monthly
+    open-pull-requests-limit: 0
   - package-ecosystem: pip
     directory: /scripts/pinbump    # the pin bumpers' attestation checker
     schedule:
       interval: monthly
+    open-pull-requests-limit: 0
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 0

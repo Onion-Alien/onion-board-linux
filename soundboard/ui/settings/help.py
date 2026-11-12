@@ -1,12 +1,14 @@
-"""Settings → Add-ons and About: the add-ons, the version, getting in touch, support and the
+"""Settings → Add-ons and About: the add-ons, the version, getting in touch and the
 disclaimer."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from soundboard.core import usage
 from soundboard.i18n import _, ngettext
-from soundboard.ui.kit import busy, icons
+from soundboard.ui.kit import icons
+from soundboard.ui.kit.wrapbutton import WrapButton
 from soundboard.ui.settings import Page, _button_row
 
 
@@ -15,9 +17,10 @@ DISCLAIMER = _(
     "Onion Board is provided as is, with no warranty: use it at your own risk (the "
     "LICENSE file has the full terms). In plain words:"
     "<ul style='margin-left:-24px'>"
-    "<li><b>Your sounds are on you.</b> It comes with none of its own. Only download, "
-    "play or stream things you have the right to use, and follow the rules of the sites "
-    "you get them from.</li>"
+    "<li><b>Your sounds are on you.</b> Only add, play or stream sounds you're allowed "
+    "to use: your own, ones you have permission for, or free-licence ones, and follow "
+    "the rules of the sites you get them from. Free packs that link to a site (like "
+    "Myinstants) download from that site, and those sounds belong to their owners.</li>"
     "<li><b>Recording people.</b> Instant replay and radio clips record what your PC "
     "plays. Some places need everyone's OK to record a call, so ask first.</li>"
     "<li><b>Voices.</b> Don't use the voice changer or text-to-speech to pretend to be "
@@ -97,7 +100,6 @@ class HelpPage(Page):
         w, v = self._page()
         v.addWidget(self._about_card())
         v.addWidget(self._contact_card())
-        v.addWidget(self._support_card())
         v.addWidget(self._note_card())
         v.addWidget(self._disclaimer_card())
         v.addStretch(1)
@@ -112,17 +114,21 @@ class HelpPage(Page):
         ver = self.dlg.about_version = QLabel(_("Version {version}", version=version_text()))
         ver.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         cv.addWidget(ver)
-        hint = QLabel(_("Free, with no ads and no account. Made by OnionAlien. MIT license with "
-                        "the Commons Clause: use it for anything, share it for free, never sell "
-                        "it."))
+        hint = QLabel(_("Free, with no ads and no account. Made by OnionAlien. Open source under "
+                        "the GNU GPL v3: use it, change it and share it, as long as your version "
+                        "stays open source too."))
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         cv.addWidget(hint)
         row = _button_row()
-        row.addWidget(self._link_button(_("Website"), "https://onion-alien.github.io/onion-board/",
+        row.addWidget(self._link_button(_("Website"), "https://onionalien.com/onionboard/",
                                         "browser"))
         row.addWidget(self._link_button(_("Source code"), f"https://github.com/{REPO}"))
         row.addWidget(self._link_button(_("Licenses"), f"https://github.com/{REPO}#license"))
+        star = self.dlg.star_btn = self._link_button(_("Star Onion Board on GitHub"),
+                                                     f"https://github.com/{REPO}", "star")
+        star.clicked.connect(lambda: usage.used("github-star"))
+        row.addWidget(star)
         cv.addLayout(row)
         return card
 
@@ -141,7 +147,7 @@ class HelpPage(Page):
         discord = self._link_button(_("Join the Discord"), feedback.DISCORD_URL, "speech")
         discord.setObjectName("primary")
         row.addWidget(discord)
-        send = QPushButton(_("Send feedback"))
+        send = WrapButton(_("Send feedback"))
         icons.set_icon(send, "edit")
         send.clicked.connect(self._ask_feedback)
         row.addWidget(send)
@@ -163,28 +169,6 @@ class HelpPage(Page):
         text.setWordWrap(True)
         text.setTextFormat(Qt.TextFormat.RichText)
         cv.addWidget(text)
-        return card
-
-    # ------------------------------------------------------------------ support
-    def _support_card(self):
-        """A link to the GitHub page's Support section: the ways to donate live there,
-        not in the app, so they can change without a release and a copy of the app
-        with someone else's details swapped in is easy to spot."""
-        from soundboard.core.updates import REPO
-        card, cv = self._card(_("Support Onion Board"),
-                              _("Onion Board is free, with no ads and no account. If it made "
-                                "your games or calls more fun, you can chip in. Entirely "
-                                "optional. The button opens the project's GitHub page."),
-                              icon="like")
-        btn = QPushButton(_("♥  Support Onion Board"))
-        btn.clicked.connect(lambda: busy.open_url(
-            f"https://github.com/{REPO}#support-onion-board", btn,
-            opened=_("✓ Opened in your browser, thank you!"),
-            failed=_("Couldn't open your browser. The page is")))
-        row = QHBoxLayout()
-        row.addWidget(btn)
-        row.addStretch(1)
-        cv.addLayout(row)
         return card
 
     def _ask_feedback(self):

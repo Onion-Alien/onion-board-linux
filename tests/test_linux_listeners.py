@@ -173,7 +173,6 @@ def window(qapp, app_dir, monkeypatch):
 
 def test_the_window_watches_who_listens(window):
     assert isinstance(window.listeners, voicesdk.Listeners)
-    assert isinstance(window._cable_watch, voicesdk.Listeners)
     assert window._voice_timer.isActive()
 
 
@@ -184,7 +183,7 @@ def test_straight_into_my_mic_watches_onion_board_mic_not_the_users(window, monk
     window.cfg.route = "mic"
     window.cfg.mic_device = "Blue Yeti Analog Stereo"
     monkeypatch.setattr(eng, "virtual_outputs", lambda: ["Onion Board Cable Input"])
-    monkeypatch.setattr(eng, "virtual_mic_for", lambda o: "Onion Board Cable Output")
+    monkeypatch.setattr(eng, "virtual_mic_for", lambda o, ins=None: "Onion Board Cable Output")
     assert window.appsetctl._heard_device() is None   # not sending into it (yet)
     e.names["main"] = dm.DEVICE
     monkeypatch.setattr(e, "main_stream", object())
@@ -192,17 +191,3 @@ def test_straight_into_my_mic_watches_onion_board_mic_not_the_users(window, monk
     window.cfg.route = "cable"
     window.cfg.main_device = "Onion Board Cable Input"
     assert window.appsetctl._heard_device() == "Onion Board Cable Output"
-
-
-def test_the_cable_tip_points_at_default_on_linux(window, monkeypatch):
-    toasts = []
-    monkeypatch.setattr(window, "toast", lambda text, kind="", *a, **k: toasts.append(text))
-    monkeypatch.setattr(window, "_save_now", lambda: None)
-    monkeypatch.setattr(window.engine, "tap", object())
-    window.engine.tap_name = "Onion Board Cable Input"
-    window.cfg.cable_tip_done = False
-    monkeypatch.setattr(window._cable_watch, "poll", lambda d: (("discord", "Discord"),))
-    window.micctl._cable_tip()
-    assert toasts and "Default" in toasts[0] and "Onion Board Mic" in toasts[0]
-    assert "normal mic" not in toasts[0]
-    assert window.cfg.cable_tip_done

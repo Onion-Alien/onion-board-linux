@@ -1,9 +1,11 @@
-"""The Voice tab: lays out its cards (voice changer, AI voices, Languages, add-ons)
+"""The Voice tab: lays out its cards (Clean mic, voice changer, AI voices, Languages)
 and the tab's bottom bar.
 
-The cards live in their own files: `VoiceFxPanel` (voicefxpanel.py), `SpeechPanel`
-(speechpanel.py) and `AiVoicePanel` (aivoicepanel.py). `VoicePanel` owns the chain
-wiring between them; this file also has the add-ons list.
+The cards live in their own files: `CleanMicPanel` (cleanmicpanel.py), `VoiceFxPanel`
+(voicefxpanel.py), `SpeechPanel` (speechpanel.py) and `AiVoicePanel` (aivoicepanel.py).
+`VoicePanel` owns the chain wiring between them. Its methods live in four mixins beside
+it: `voicecombos` (My voice combos), `voiceswitch` (voices on and off), `voicecards` (the
+cards, tabs and status chips) and `voiceaddons` (finding add-ons, custom voices).
 """
 from __future__ import annotations
 
@@ -11,160 +13,38 @@ import html
 import threading
 from collections.abc import Callable
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
-                               QScrollArea, QVBoxLayout, QWidget)
+                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from soundboard.addons import modules as mods
-from soundboard.core import langnames, usage
-from soundboard.mic import savedvoices, voicesetups
-from soundboard.ui.kit import theme
+from soundboard.core import usage
+from soundboard.mic import voicesetups
 from soundboard import voicefx
 from soundboard.online import net
-from soundboard.speech import spoken, translation
 from soundboard.speech.aivoice import AiVoiceController
 from soundboard.speech.live import SpeechController
-from soundboard.ui.kit import a11y, appstate, busy, icons
-from soundboard.ui.voice import art
-from soundboard.ui.kit.panel import (Flow, UndoBar, card, hint_label, icon_button,
-                                     section_label)
-from soundboard.ui.window.responsive import FitWidth
-from soundboard.ui.voice.speechpanel import LIVE_MODULE, SpeechPanel
-from soundboard.ui.voice.voicefxpanel import CUSTOM, EffectRow, VoiceFxPanel, on_top
+from soundboard.ui.kit import a11y, appstate, icons
+from soundboard.ui.kit.panel import Flow, UndoBar
+from soundboard.ui.window.responsive import FitWidth, touch
+from soundboard.ui.voice import aivoicefx
+from soundboard.ui.voice.speechpanel import SpeechPanel
+from soundboard.ui.voice.voicefxpanel import EffectRow, VoiceFxPanel
 from soundboard.ui.voice.voicestatus import VoiceStatusBar
 from soundboard.i18n import _
-from soundboard.ui.kit.pixels import snap_to_pixels
+# the tab's parts (callers import their names from here too)
+from soundboard.ui.voice.voicecombos import VoiceCombos
+from soundboard.ui.voice.voiceswitch import VoiceSwitch
+from soundboard.ui.voice.voicecards import (CARD_ICONS, ORDER, TAB_KEYS, TAB_NAMES,  # noqa: F401
+                                            CardBadge, VoiceCards)
+from soundboard.ui.voice.voiceaddons import CustomVoices, VoiceAddons
 
 __all__ = ["VoicePanel", "VoiceFxPanel", "SpeechPanel", "EffectRow"]
 
 
-class ModulesList(QWidget):
-    """`refresh` asks for a rescan (the Voice tab does it off the UI thread); the
-    button stays on "Checking…" until the next show_modules()."""
-    refresh = Signal()
-    shown = Signal()
-
-    def __init__(self, voices_title: QLabel | None = None, voices: QWidget | None = None):
-        """`voices_title` and `voices`: the custom voices part, under the list."""
-        super().__init__()
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(12)
-        self.title = section_label(_("Add-ons"))
-        v.addWidget(self.title)
-        self.list = QVBoxLayout()
-        self.list.setSpacing(10)
-        v.addLayout(self.list)
-        row = QHBoxLayout()
-        b = self.b_refresh = QPushButton(_("Refresh"))
-        b.clicked.connect(self._refresh)
-        o = icon_button("folder", _("Open folder"), hover=False)
-        o.clicked.connect(lambda: SpeechPanel._open_folder(btn=o))
-        row.addWidget(b)
-        row.addWidget(o)
-        row.addStretch(1)
-        v.addLayout(row)
-        if voices is not None:
-            if voices_title is not None:
-                v.addWidget(voices_title)
-            v.addWidget(voices)
-
-    def _refresh(self):
-        if busy.is_busy(self.b_refresh):
-            return   # already checking: a double click mustn't start it twice
-        busy.hold_until(self.b_refresh, _("Checking…"), self.shown, lambda: _("✓ Up to date"))
-        self.refresh.emit()
-
-    def show_modules(self, infos: list[mods.ModuleInfo]):
-        while self.list.count():
-            item = self.list.takeAt(0)
-            w = item.widget() if item else None
-            if w:
-                w.deleteLater()
-        e = html.escape   # error text is often "<class ...>"-shaped
-
-        def row(text: str, tip: str):
-            lbl = hint_label(text)
-            lbl.setTextFormat(Qt.TextFormat.RichText)
-            lbl.setToolTip(tip)
-            self.list.addWidget(lbl)
-        # the Voice tab's own add-ons only: Onion Watch lives on the Triggers tab (and
-        # Settings → Add-ons), and the languages share one line
-        voice = [m for m in infos if m.kind not in ("triggers", "remote")]
-        langs = [m for m in voice if m.kind == "translation" and not m.error]
-        for m in voice:
-            if m in langs:
-                continue
-            if m.error:
-                state = f"⚠ {m.error}"
-            elif m.kind == "service" and m.broken:
-                state = _("stopped working: needs a repair")
-            elif m.kind == "service" and not m.installed:
-                state = (_("not set up yet: press Install speech recognition above")
-                         if m.id == LIVE_MODULE and not net.offline() else _("not set up yet"))
-            elif m.kind == "effects":
-                state = _("on") if m.loaded else _("not loaded")
-            else:
-                state = _("ready")
-            row(f"<b>{e(m.name)}</b> {e(m.version)} · {e(state)}",
-                f"{m.description}" + chr(10) + str(m.path))
-        if langs:
-            have = [langnames.of(m) for m in langs if m.installed]
-            more = [langnames.of(m) for m in langs if not m.installed]
-            parts = [_("{languages} downloaded", languages=", ".join(have))] if have else []
-            if more and not net.offline():   # Offline mode: nothing can be downloaded
-                parts.append(_("{languages} can be downloaded under Speak in",
-                               languages=", ".join(more)))
-            row(_("<b>Languages</b> · {state}", state=e("; ".join(parts))),
-                chr(10).join(_("{language}: {size} MB", language=langnames.of(m),
-                               size=translation.size_mb(m))
-                             for m in langs))
-        if not voice:
-            self.list.addWidget(hint_label(_("No voice add-ons installed.")))
-        self.shown.emit()
-
-
-class CardBadge(QWidget):
-    """A small, theme-coloured emblem for a Voice card's header."""
-
-    def __init__(self, name: str):
-        super().__init__()
-        self.name = name
-        self.setFixedSize(36, 36)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-
-    def paintEvent(self, _event):
-        p = QPainter(self)
-        snap_to_pixels(p)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        accent = QColor(theme.T["accent"])
-        wash = QColor(accent)
-        wash.setAlpha(32)
-        soft = QColor(accent)
-        soft.setAlpha(12)
-        edge = QColor(accent)
-        edge.setAlpha(55)
-        bg = QLinearGradient(0, 0, 36, 36)
-        bg.setColorAt(0, wash)
-        bg.setColorAt(1, soft)
-        p.setBrush(bg)
-        p.setPen(edge)
-        p.drawRoundedRect(QRectF(0.5, 0.5, 35, 35), 10, 10)
-        icons.icon(self.name, "accent").paint(p, 7, 7, 22, 22)
-        p.end()
-
-
-CARD_ICONS = {"fx": "voice", "ai": "wave", "speak": "browser", "addons": "puzzle"}
-TAB_KEYS = tuple(CARD_ICONS)   # the Voice tab's own tabs, in order
-ORDER = ("fx", "ai", "speak", "lang")   # the status bar's chips, as the sound goes through
-TAB_NAMES = {"fx": lambda: _("Voice changer"), "ai": lambda: _("AI voices"),
-             "speak": lambda: _("Languages"), "addons": lambda: _("Add-ons")}
-
-
-class VoicePanel(QWidget):
+class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
     """The Voice tab, shaped like the others: cards (live voice first, then the
-    voice changer and add-ons) and the tab's bottom bar. Owns the chain wiring for
+    voice changer, AI voices and languages) and the tab's bottom bar. Owns the chain wiring for
     the engine.
 
     `fx_changed(spec)` and `speech_changed(settings)` are for the main window to
@@ -175,7 +55,15 @@ class VoicePanel(QWidget):
     clip_ready = Signal(object, str)   # a typed line saved as a sound (SpeechPanel)
     share_asked = Signal(str)   # Share to the store: the voice, as the Share window lists it
     light_changed = Signal(bool)   # Use less CPU switched by hand
-    _scanned = Signal(object, object)   # the Refresh button's worker: (modules, AI voices)
+    room_changed = Signal()   # the voices' minimum height changed: the window fits again
+    live_tabs_changed = Signal()   # a tab's "on" dot came or went (live_tabs)
+
+    def _show_custom(self):
+        """Custom voices: AI voices shown (their button is on its head), then the dialog
+        under that button."""
+        if self._tabs["ai"].isVisibleTo(self):
+            self.show_tab("ai", asked=True)
+        self.custom.open_by(self.b_custom)
 
     def set_light(self, on: bool):
         """Show Use less CPU as on or off (the main window decides; no signal)."""
@@ -187,6 +75,11 @@ class VoicePanel(QWidget):
         super().__init__()
         self.engine = engine
         self._active = None              # last is_active() sent out (active_changed)
+        # Clean mic goes on with a voice unless Settings > Audio says not to (set by the
+        # main window), and the voices that were on when it last looked (_clean_with_voice;
+        # None while the tab is built or Undo puts the voices back: nothing was picked)
+        self.clean_with_voice: Callable[[], bool] = lambda: True
+        self._voices_seen: dict | None = None
         self.chain = voicefx.VoiceChain()
         engine.voice_chain = self.chain
         # the Background's loops (changed built-in sounds, board sounds), made on a
@@ -208,6 +101,12 @@ class VoicePanel(QWidget):
         # the language that was being spoken in ("lang")
         self._back: list[str] = []
         self._back_lang = ""
+        # the ones Stop all turned off: remembered for Voices ON, but not left on the On
+        # Air card in red
+        self._stopped: set[str] = set()
+        self._stopping_all = False   # Stop all at work: Clean mic stays (_clean_with_voice)
+        # the voice changer's ✕: ON won't turn its picked voice on until it's on again
+        self._fx_forgot = False
         self._switching = False          # set_voices / toggle_one at work (_update_bar)
         self.bar.open_card.connect(self._open_card)
         self.bar.master_toggled.connect(self._master_flipped)
@@ -233,7 +132,7 @@ class VoicePanel(QWidget):
         pv.setContentsMargins(0, 4, 8, 12)   # left edge in line with the download bar
         pv.setSpacing(12)
         # a row of tabs, one card under it: the voice changer, AI voices, another
-        # language, custom voices, add-ons (they wrap onto two lines when narrow).
+        # language (they wrap onto two lines when narrow).
         # They and My voice combos scroll away with the card: pinned above it, on a short
         # window they left the voices a sliver (the Say bar and the bottom bar stay)
         tab_row = QWidget()
@@ -259,8 +158,8 @@ class VoicePanel(QWidget):
         self._folded = ({k for k in saved_folds if isinstance(k, str)}
                         if isinstance(saved_folds, list) else set())
         tab = speech.get("tab") if isinstance(speech, dict) else None
-        if tab == "custom":
-            tab = "addons"                # Custom voices joined Add-ons
+        if tab in ("custom", "addons"):
+            tab = "ai"                    # custom voices are a dialog on AI voices now
         self._tab = tab if tab in TAB_KEYS else "fx"
         scroll.setWidget(page)
         # the tabs are the tab's heading: a line under them keeps them apart from My
@@ -269,9 +168,10 @@ class VoicePanel(QWidget):
         th = QVBoxLayout(tab_head)
         th.setContentsMargins(0, 0, 0, 0)
         th.setSpacing(8)
-        # Use less CPU, beside the tabs: it's for every voice, not one card. On by
-        # itself in lite mode (the main window says which)
+        # Use less CPU, right after the tabs (it wraps with them, added below): it's for
+        # every voice, not one card. On by itself in lite mode (the main window says which)
         self.chk_light = QCheckBox(_("Use less CPU"))
+        self.chk_light.setObjectName("onbackdrop")   # no box of its own round it
         self.chk_light.setToolTip(_(
             "For slower PCs: the voices use less CPU. The voice changer skips hiss "
             "removal and its robot voices and echoes are a little simpler. Speech "
@@ -279,12 +179,7 @@ class VoicePanel(QWidget):
             "heard a little less well) and translations are simpler. AI voices stay as they "
             "are: they can't get lighter without sounding worse. On by itself in lite mode."))
         self.chk_light.toggled.connect(self.light_changed)
-        tabs_line = QHBoxLayout()
-        tabs_line.setContentsMargins(0, 0, 0, 0)
-        tabs_line.setSpacing(12)
-        tabs_line.addWidget(tab_row, 1)
-        tabs_line.addWidget(self.chk_light, 0, Qt.AlignmentFlag.AlignTop)
-        th.addLayout(tabs_line)
+        th.addWidget(tab_row)
         rule = QFrame()
         rule.setObjectName("voicetabrule")
         rule.setFixedHeight(1)
@@ -294,6 +189,25 @@ class VoicePanel(QWidget):
         self.setups = voicesetups.Store()   # (its bar is placed once the panels are made)
         outer.addWidget(scroll, 1)
 
+        # Clean mic, the first tab: noise out of your mic before any voice. Unlike the
+        # voices it stays on from last time: it doesn't change who you sound like
+        from soundboard.ui.voice.cleanmicpanel import CleanMicPanel
+        self.clean = CleanMicPanel(self.chain, engine,
+                                   speech.get("clean") if isinstance(speech, dict) else None)
+        self.clean.changed.connect(self._clean_changed)
+        self.clean.live_changed.connect(self._clean_live)
+        self._section("clean", self.clean, self.clean.title, self.clean.head)
+        # its bar, as a voice's: its preset by name, and Edit for its Mic settings (no
+        # Effects: it isn't a voice). Its pause turns it off with the bar kept, dimmed
+        from soundboard.ui.voice.voicebar import VoiceBar
+        self.clean_bar = VoiceBar(self.clean, self.clean.is_on, effects=False)
+        self.clean_bar.btn_tweak.setText(_("Edit"))   # (not a voice: "Edit voice" was wrong)
+        self.clean_bar.btn_tweak.setToolTip(_("Input volume, sensitivity, noise suppression "
+                                              "and gain control"))
+        self.clean_bar.edit_wanted.connect(self._edit_clean)
+        self._clean_paused = False
+        self._show_clean_bar()
+
         # the voice changer. It always starts off (the voice you picked is kept):
         # left on from last time, it changed your mic the moment the app opened.
         # (Hear it on a voice: a sample in your headphones only)
@@ -301,17 +215,18 @@ class VoicePanel(QWidget):
                                play_sample=lambda data: engine.play(
                                    "__fx_voice_sample", data, 1.0, preview=True))
         self.fx.changed.connect(self._fx_changed)
+        self.fx.test_asked.connect(lambda on: self._test_voice(self.fx, on))
         # Edit voice's folded effect cards: "fx.<type>" in the same list
         self.fx.set_folded(k[3:] for k in self._folded if k.startswith("fx."))
         self.fx.folds_changed.connect(self._fx_folds)
         self._section("fx", self.fx, self.fx.title, self.fx.head)
 
-        # Bottom: Speak another language (and the computer voice); right: AI voices, add-ons.
+        # Speak another language (and the computer voice), AI voices.
         self.controller = SpeechController(engine, self.chain, lambda ev: None)
         self.speech = SpeechPanel(self.controller, speech or {}, self.modules)
         self.speech.changed.connect(self.speech_changed)
         self.speech.changed.connect(lambda _s: self._emit_active())   # the tab's picture
-        self.speech.downloaded.connect(lambda: self.addons.show_modules(self.modules))
+        self.speech.downloaded.connect(self._check_voices_need)   # its voice: readable yet?
         self.speech.clip_ready.connect(self.clip_ready)
         self.speech.live_changed.connect(lambda _on: self._emit_active())
         # AI voices: the live voice changer
@@ -319,34 +234,83 @@ class VoicePanel(QWidget):
         self.ai_controller = AiVoiceController(self.chain, lambda ev: None)
         saved = speech.get("ai") if isinstance(speech, dict) else None   # may be damaged
         self.ai = AiVoicePanel(self.ai_controller, saved, self.modules, engine)
+        self.speech.ai_speaks = lambda: self.ai.is_on()
+        self._voices_updated = False   # updated AI voices by itself for a language's voice
+        self._check_voices_need()
+        self._ai_voice = self.ai.s.get("voice")   # another one: no Effects on top (_ai_changed)
         self.ai.changed.connect(self._ai_changed)
         self.ai.changed.connect(lambda _s: self._update_bar())   # the chip names the voice
         self.ai.live_changed.connect(self._ai_live)
+        self.ai.effects_wanted.connect(lambda: (usage.used("voice-effects"),
+                                                self.fx.open_effects(self.ai.btn_effects)))
+        self.fx.effects_button_menu(self.ai.btn_effects)
+        # its Edit voice: the voice changer's window on that AI voice's own effects,
+        # which run on its voice before the voice changer's (ui/voice/aivoicefx.py)
+        self.ai_fx = aivoicefx.clean_all(self.speech.s.get("ai_fx"))
+        self.chain.source_fx = voicefx.VoiceChain()
+        self.ai_edit: aivoicefx.AiVoiceFx | None = None   # made the first time it opens
+        self._ai_test_off = False      # Test voice started it: it goes off when that ends
+        self._ai_test_paused = False   # ...and it was paused from its bar before that
+        self.ai.edit_wanted.connect(self._edit_ai_voice)
+        self.ai.voice_pictured.connect(self._ai_pictured)
+        self._apply_ai_fx()
         self.ai.modules_changed.connect(self.rescan_modules)
+        # an update that failed (or the AI voice switched off): the languages say so,
+        # or their voice's update starts now
+        self.ai.install_ended.connect(self._check_voices_need)
+        self.ai.install_started.connect(self._ai_install_started)
+        self.ai.live_changed.connect(lambda on: on or self._check_voices_need())
         self.ai._event.connect(lambda _ev: self._update_bar())   # starting -> on / failed
-        self._ai_card = self._section("ai", self.ai, self.ai.title, self.ai.head)
+        # custom voices (a TTS server on this PC, voice packs): a button at the right
+        # end of AI voices' head opens them (few people want them: no tab of their own)
+        self.b_custom = QPushButton(_("Custom voices"))
+        icons.set_icon(self.b_custom, "speech")
+        self.b_custom.setToolTip(_("Your own voices: a TTS server on your PC (Kokoro, "
+                                   "AllTalk…) or Piper voice packs"))
+        self.b_custom.clicked.connect(self.speech.show_custom_voices)
+        self.b_custom.setAccessibleName(_("Custom voices"))
+        self._ai_card = self._section("ai", self.ai, self.ai.title, self.ai.head,
+                                      end=self.b_custom)
+        self._ai_card.installEventFilter(self)   # narrow: the button goes down to its icon
         net.on_change(self._ai_net_changed)
         self.speech.live_changed.connect(self._speech_live)
         self.speech.lang_changed.connect(self._emit_active)
         self._section("speak", self.speech, self.speech.title, self.speech.head)
+        # the language's own bar, like the AI voice's, whoever speaks it
+        from soundboard.ui.voice.voicebar import VoiceBar
+        self._reader = ""          # who speaks the language: "read", "ai", "fx" or ""
+        self.lang_bar = VoiceBar(self.speech, lambda: "lang" in self.on_keys())
+        self.lang_bar.effects_wanted.connect(lambda: (
+            usage.used("voice-effects"), self.fx.open_effects(self.lang_bar.btn_effects)))
+        self.fx.effects_button_menu(self.lang_bar.btn_effects)
+        self.lang_bar.edit_wanted.connect(self._edit_lang_voice)
+        # a language's voice card on AI voices: speak that language ("": stop)
+        self.ai.language_picked.connect(
+            lambda code: self.speech.set_language(code) if code
+            else self.speech.stop_translating())
         self._follow_offline()
-        self.speech.custom_wanted.connect(lambda: self.show_tab("addons"))
-        self.addons = ModulesList(self.speech.custom_title, self.speech.custom_box)
-        self.addons.refresh.connect(self._rescan_in_background)
-        self._scanned.connect(self._apply_scan)
-        self._scanning = False
-        self.addons.show_modules(self.modules)
-        self._section("addons", self.addons, self.addons.title)
-        self.show_tab(self._tab if self._tabs[self._tab].isVisibleTo(self) else "fx")
-        # as tall as a tab: Use less CPU sits level with the first row of them
-        self.chk_light.setFixedHeight(self._tabs["fx"].sizeHint().height())
-
+        self.custom = CustomVoices(self, self.speech.custom_title, self.speech.custom_box,
+                                   self.speech.servers.check)   # the voice servers, again
+        self.speech.custom_wanted.connect(self._show_custom)
+        # each voice server is a card on AI voices too: a click switches it, as its
+        # switch in the dialog does
+        self.speech.servers.changed.connect(lambda: self.ai.set_servers(
+            [(r.cv, r.online, r.switch.isChecked()) for r in self.speech.servers.rows.values()]))
+        self.ai.server_switched.connect(self.speech._server_switched)
+        # Mixes: your saved mixes as cards, the last tab, there once you have one
         from soundboard.ui.voice.voicesetupsbar import SetupsBar
         self.setups_bar = SetupsBar(self.setups, self.current_setup, self.use_setup,
-                                    self.setup_icon, self.setup_words,
+                                    self.setup_icon, self.setup_words, self.setup_parts,
                                     copy_code=self.copy_setup_code,
                                     import_code=self.fx.import_code)
-        head.addWidget(self.setups_bar)
+        self._section("mixes", self.setups_bar, self.setups_bar.title,
+                      end=self.setups_bar.head_tools)
+        self.setups_bar.changed.connect(self._show_mixes_tab)
+        self._tabs["mixes"].setVisible(bool(self.setups.setups))
+        self.show_tab(self._tab if self._tabs[self._tab].isVisibleTo(self) else "fx")
+        # the last in the row of tabs, and as tall as one: it sits level with them
+        self.chk_light.setFixedHeight(self._tabs["fx"].sizeHint().height())
+        self._tab_flow.addWidget(self.chk_light)
         self.fx.take_code = self.take_code   # a code with an AI voice or a setup in it
         from soundboard.ui.store.storevoices import kind_name
         self.setups_bar.share = lambda n: self.share_asked.emit(f"{kind_name('setup')}: {n}")
@@ -360,17 +324,37 @@ class VoicePanel(QWidget):
         self.oops.hide()
         outer.insertWidget(1, self.oops)
         self._oops_for = ""
-        # the picked voice's bar, pinned under the cards while the voice changer (or AI
-        # voices) shows: its Edit voice and Hear it never scroll out of sight
-        for key, panel in self._barred():
+        # Save what's on, over the voices' bars while there's more than one voice to keep
+        # together (the Mixes tab shows once there is a mix, with its own + card)
+        self.save_mix_row = QWidget()
+        save_line = QHBoxLayout(self.save_mix_row)
+        save_line.setContentsMargins(0, 0, 0, 0)
+        self.btn_save_mix = QPushButton(_("Save what's on"))
+        icons.set_icon(self.btn_save_mix, "plus", "muted", size=16)
+        self.btn_save_mix.setToolTip(_("Keep the voice changer voice, AI voice and language "
+                                       "you have on now under a name: one click turns them "
+                                       "all on again, and you can put it on sounds (Edit "
+                                       "sound → Effects → Voice)"))
+        self.btn_save_mix.clicked.connect(self.setups_bar._save)
+        save_line.addWidget(self.btn_save_mix)
+        save_line.addStretch(1)
+        self.save_mix_row.hide()
+        outer.addWidget(self.save_mix_row)
+        # each voice that's on has its bar pinned under the cards, on every tab (the voice
+        # changer's and an AI voice's both, when both are on): its Edit voice and Hear
+        # it never scroll out of sight
+        for _key, panel in self._barred():
             lay = panel.layout()
             assert lay is not None   # made in the panel's __init__
             lay.removeWidget(panel.picked)
             outer.addWidget(panel.picked)
             panel.picked.setProperty("pinned", True)
-            panel.show_picked_row(self._tab == key)
+            panel.picked.installEventFilter(self)   # shown / hidden: _voices_room
+            panel.show_picked_row(True)
+        self._make_bar_controls()
         outer.addWidget(self.bar)
-        # cards or a list: one setting for both (the window keeps the voice changer's)
+        # Simple or Advanced cards: one setting for all three (the window keeps the voice
+        # changer's)
         self.fx.view_toggle.changed.connect(self.ai.set_view)
         self.fx.view_toggle.changed.connect(self.speech.set_view)
         self.ai.view_toggle.changed.connect(self.fx.view_toggle.changed)
@@ -378,7 +362,9 @@ class VoicePanel(QWidget):
         self.fx.sound_list = lambda: [(m.id, m.name, list(m.tags)) for m in self.board_sounds()]
         self.chain.configure(self.fx.spec())
         self._update_backdrop(self.fx.spec())
+        self._ai_effects_text()
         self._emit_active()
+        self._voices_seen = self._voices_now()
 
         # the voice changer's mic meter (only while the tab is showing)
         self._meter_timer = QTimer(self)
@@ -387,122 +373,8 @@ class VoicePanel(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        self.place_bars()   # (a fit does it first; this is in case none ran)
         self._meter_timer.start(appstate.interval(50))
-
-    # ---- My voice combos (voicesetups)
-    def current_setup(self) -> dict:
-        """What's on now as a setup: the voice changer's voice, the AI voice, the
-        language spoken; {} when none of them is on. Its "name" is a suggestion."""
-        out: dict = {}
-        names = []
-        if self.fx.btn_power.isChecked():
-            effects = {t: c for t, c in self.fx.spec()["effects"].items()
-                       if c.get("on") and not on_top(t)}
-            if effects:
-                name = self.fx.preset
-                out["fx"] = "" if name == CUSTOM else name
-                out["effects"] = effects
-                names.append(_("My own mix") if name == CUSTOM else voicefx.shown(name))
-        if self.ai.is_on():
-            vid = self.ai.s.get("voice", "")
-            vo = next((v for v in self.ai.voices if v.get("id") == vid), None)
-            if vo is not None:
-                out["ai"] = {"id": vid, "name": vo.get("name", vid),
-                             "pitch": float(self.ai.s.get("pitch", 0.0) or 0.0)}
-                names.append(out["ai"]["name"])
-        lang = self.speech.cb_lang.currentData() or ""
-        if lang:
-            out["language"] = lang
-            m = next((m for m in self.speech.langs if m.language == lang), None)
-            names.append(langnames.of(m) if m is not None else lang)
-        if out:
-            out["name"] = " + ".join(names)[:voicesetups.MAX_NAME]
-        return out
-
-    def use_setup(self, setup: dict):
-        """Turn a setup's whole mix on for your mic (what it hasn't got goes off)."""
-        effects = setup.get("effects") or {}
-        name = setup.get("fx") or ""
-        saved = self.fx.store.voices.get(name)
-        if not effects:
-            self.fx.btn_power.setChecked(False)
-        elif name in voicefx.PRESETS or (saved is not None and savedvoices.shared_effects(
-                saved) == savedvoices.shared_effects(effects)):
-            self.fx.pick(name)
-        else:   # its own mix, or a voice of that name here that isn't the same one
-
-            self.fx.use_mix(effects)
-        ai = setup.get("ai")
-        if ai and self.ai.module is not None and any(
-                v.get("id") == ai["id"] for v in self.ai.voices):
-            self.ai.use(ai["id"])
-        else:
-            self.ai.stop()
-        i = self.speech.cb_lang.findData(setup.get("language") or "")
-        self.speech.cb_lang.setCurrentIndex(max(0, i))
-        self._update_heads()
-
-    def copy_setup_code(self, name: str) -> bool:
-        """A setup as a share code, onto the clipboard (its own AI voice's blend goes
-        too, as nobody else has it). False if there's nothing in it to share."""
-        from PySide6.QtGui import QGuiApplication
-
-        from soundboard.online import storevoices
-        setup = self.setups.setups.get(name)
-        if setup is None:
-            return False
-        ai = setup.get("ai") or {}
-        payload = storevoices.pack_setup(name, setup,
-                                         self.ai.store.get(ai["id"]) if ai.get("id") else None)
-        if not storevoices.can_share(payload):
-            return False
-        QGuiApplication.clipboard().setText(storevoices.share_code(payload))
-        usage.used("setup-code-shared")
-        return True
-
-    def take_code(self, v, notes: list[str]) -> str:
-        """An AI voice or setup from a share code (storevoices.Voice): asked about, then
-        added to yours as a Store voice is. The name it got, "" if none."""
-        from PySide6.QtWidgets import QMessageBox
-
-        from soundboard.ui.store.storevoices import VoiceHooks, meta_line
-        title = _("Import a voice code")
-        ask = (_("Add “{name}”?", name=html.escape(v.name))
-               + f"<br><br>{html.escape(meta_line(v))}"
-               + "".join(f"<br><br>{html.escape(n)}" for n in notes))
-        if QMessageBox.question(self, title, ask) != QMessageBox.StandardButton.Yes:
-            return ""
-        hooks = VoiceHooks(lambda: self)
-        said = hooks.take(v)
-        if hooks.last:
-            usage.used("voice-code-imported")
-        busy.toast(self, html.escape(said), "ok" if hooks.last else "warn")
-        return hooks.last
-
-    def setup_icon(self, setup: dict):
-        """A setup's picture: its AI voice's emoji, else its voice changer voice's."""
-        ai = setup.get("ai")
-        vo = next((v for v in self.ai.voices if ai and v.get("id") == ai["id"]), None)
-        if vo is not None:
-            from soundboard.ui.voice.aivoicepanel import voice_icon
-            return voice_icon(vo)
-        pic = art.icon(art.voice_key(setup["fx"])) if setup.get("fx") else None
-        return pic or icons.icon("sliders" if setup.get("effects") else "browser", "muted")
-
-    def setup_words(self, setup: dict) -> str:
-        """What's in a setup, in words."""
-        parts = []
-        if setup.get("effects"):
-            fx = setup.get("fx") or ""
-            parts.append(_("Voice changer: {voice}", voice=voicefx.shown(fx) if fx
-                           else _("My own mix")))
-        if setup.get("ai"):
-            parts.append(_("AI voice: {voice}", voice=setup["ai"].get("name", "")))
-        lang = setup.get("language")
-        if lang:
-            m = next((m for m in self.speech.langs if m.language == lang), None)
-            parts.append(_("Speaks {language}", language=langnames.of(m) if m else lang))
-        return " · ".join(parts)
 
     def hideEvent(self, e):
         super().hideEvent(e)
@@ -524,24 +396,65 @@ class VoicePanel(QWidget):
         return [(50, "w", r.hide(self.speech.say_stop)),
                 # a short window: the picked voice's bar scrolls with the voices (still
                 # there, under them) rather than the window turning into the mini player
-                (45, "h", self._pin_picked_off)]
+                # before the mixer goes: in their cards the bars are all still there
+                (35, "h", self._pin_picked_off)]
 
     def _barred(self):
-        """The cards with a picked voice's bar: (tab key, panel)."""
-        return (("fx", self.fx), ("ai", self.ai))
+        """The cards with a picked voice's bar: (tab key, panel). Clean mic's first, as
+        the sound goes through it."""
+        bars = (("clean", self.clean_bar), ("fx", self.fx), ("ai", self.ai))
+        lang = getattr(self, "lang_bar", None)   # (made after the other cards)
+        return bars + (("lang", lang),) if lang is not None else bars
+
+    def _show_mixes_tab(self):
+        """The combos tab while you have one (or just deleted your last: its Undo is
+        there until it runs out); then back to the voice changer."""
+        has = bool(self.setups.setups) or self.setups_bar.undo_pending()
+        self._tabs["mixes"].setVisible(has)
+        if not has and self._tab == "mixes":
+            self.show_tab("fx")
 
     def set_view(self, view: str):
-        """The voices as picture cards or a list, in both cards."""
+        """Simple or Advanced voice cards, in all three cards."""
         self.fx.set_view(view)
         self.ai.set_view(view)
         self.speech.set_view(view)
 
     def _pin_picked_off(self, compact: bool):
         """Pinned under the scrolling card, or (`compact`) at the end of its card (the
-        voice changer's, AI voices' before More options), scrolling with it."""
+        voice changer's, AI voices' before More options), scrolling with it. Not while
+        the tab's size doesn't count (Settings showing): each hop into Settings and back
+        moved and restyled every bar twice for nothing, a 2 s freeze on a slower PC with
+        a few voices on. The window puts the step back on the way out, or place_bars
+        moves them before it measures."""
+        self._bars_compact = compact
+        if self._size_counts():
+            self._move_bars(compact)
+
+    def _size_counts(self) -> bool:
+        """Whether the window's layout counts this tab's size: not under a part whose size
+        is ignored (the tabs behind Settings, SettingsControl._board_counts)."""
+        w = self.parentWidget()
+        while w is not None:
+            if w.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Ignored:
+                return False
+            w = w.parentWidget()
+        return True
+
+    def place_bars(self) -> bool:
+        """The bars where the last fit step asked, if that was put off and the tab's size
+        counts again. Whether any moved."""
+        compact = getattr(self, "_bars_compact", None)
+        if compact is None or not self._size_counts() or not any(
+                bool(p.picked.property("pinned")) == compact for _key, p in self._barred()):
+            return False
+        self._move_bars(compact)
+        return True
+
+    def _move_bars(self, compact: bool):
         outer = self.layout()
         assert isinstance(outer, QVBoxLayout)
-        for key, panel in self._barred():
+        for _key, panel in self._barred():
             picked = panel.picked
             if bool(picked.property("pinned")) != compact:
                 continue
@@ -557,454 +470,58 @@ class VoicePanel(QWidget):
             picked.setProperty("pinned", not compact)
             picked.style().unpolish(picked)
             picked.style().polish(picked)
-            panel.show_picked_row(compact or self._tab == key)
+            panel.show_picked_row(True)   # (in its card: shown with it)
+        self._voices_room()
+        touch(self._scroll)   # measured afresh: the fitter checks it fits now
+
+    # what the voices keep while bars are pinned under them: the card's top and two
+    # rows of voices. Three or four bars on took it all on a short window (560x700:
+    # no voices left), so the bars go into their cards (fit_steps) before that
+    VOICES_MIN_H = 440
+
+    def _voices_room(self):
+        """The voices' minimum height: VOICES_MIN_H while a pinned bar shows, else none."""
+        pinned = any(p.picked.property("pinned") and not p.picked.isHidden()
+                     for _key, p in self._barred())
+        h = self.VOICES_MIN_H if pinned else 0
+        if self._scroll.minimumHeight() != h:
+            self._scroll.setMinimumHeight(h)
+            touch(self._scroll)
+            self.room_changed.emit()
+
+    def _fit_custom_button(self):
+        """Custom voices as just its icon (the words in its tooltip) when the AI voices
+        card is too narrow for its name beside the card's own, its switch and its pill."""
+        b = self.b_custom
+        card = self._ai_card.layout()
+        assert card is not None
+        top = card.itemAt(0)
+        head = top.layout() if top is not None else None   # (_section's head row)
+        assert head is not None
+        words = _("Custom voices")
+        text = b.text()
+        b.setText(words)
+        full = b.sizeHint().width()
+        b.setText(text)
+        items = (head.itemAt(i) for i in range(head.count()))
+        others = [it.widget() for it in items if it is not None]
+        need = sum(w.sizeHint().width() for w in others if w is not None and w is not b
+                   and not w.isHidden()) + head.spacing() * head.count() + full
+        m = card.contentsMargins()
+        room = self._ai_card.width() - m.left() - m.right()
+        b.setText(words if need <= room else "")
+
+    def eventFilter(self, obj, e):
+        if obj is self._ai_card:
+            if e.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+                self._fit_custom_button()
+            return super().eventFilter(obj, e)
+        if e.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            self._voices_room()   # a bar came or went
+        return super().eventFilter(obj, e)
 
     def stack_steps(self):
         return []   # one card at a time: nothing to stack when narrow
-
-    def _fx_changed(self, spec: dict):
-        if self.chain.errors:              # give a bypassed effect another go after an edit
-            self.chain.errors.clear()      # (configure rebuilds; clear_errors() would twice)
-        self.chain.configure(spec)
-        self._update_backdrop(spec)
-        self.fx.show_errors({})
-        self.fx_changed.emit(spec)
-        self._emit_active()
-
-    def _update_backdrop(self, spec: dict):
-        """Have the Background's loops made for these settings (a worker reads the board
-        sounds from disk and renders them; nothing when it's off)."""
-        cfg = (spec.get("effects") or {}).get("backdrop") if spec.get("enabled") else None
-        if cfg and cfg.get("on") and cfg.get("sounds"):
-            metas = {m.id: m for m in self.board_sounds()}   # read here, on the UI thread
-        else:
-            metas = {}
-
-        def load(sid: str):
-            from soundboard.sounds import library
-            m = metas.get(sid)
-            return library.load_sound(m) if m is not None else None
-        self.backdrop.update(cfg, load)
-
-    def board_changed(self):
-        """Sounds were added, renamed or deleted: the Background's names and loops again."""
-        refresh = getattr(self.fx.rows.get("backdrop"), "refresh_names", None)
-        if refresh is not None:
-            refresh()
-        self._update_backdrop(self.fx.spec())
-
-    def _ai_changed(self, s: dict):
-        self.speech.s["ai"] = s            # kept with the speech settings
-        self.speech_changed.emit(dict(self.speech.s))
-
-    def _ai_live(self, on: bool):
-        if on:                             # one replacement for your voice at a time
-            self.speech.livevoice.b_live.setChecked(False)
-        self._emit_active()
-
-    def _speech_live(self, on: bool):
-        if on:
-            self.ai.stop()
-
-    def stop_all(self):
-        """The window's Stop all: the typed line stops and every voice goes off (the
-        voice changer, the AI voice, the computer voice and translating). What was on
-        is remembered: Voices ON brings it back."""
-        self.controller.stop_speaking()
-        self.set_voices(False)
-        self.speech.stop_translating()   # a language picked but not ready yet goes too
-
-    def on_keys(self) -> list[str]:
-        """What's changing your mic now, in the bar's order: "fx", "ai", "speak",
-        "lang"."""
-        keys = []
-        if self.fx.btn_power.isChecked():
-            keys.append("fx")
-        if self.ai.is_on():
-            keys.append("ai")
-        if self.speech.livevoice.b_live.isChecked():
-            keys.append("speak")
-        if spoken.heard() and self.speech.translating() is not None:   # else no Languages tab
-            keys.append("lang")
-        return keys
-
-    def voices_on(self) -> bool:
-        """The Voices switch's state: something here is changing your mic."""
-        return bool(self.on_keys())
-
-    def back_keys(self) -> list[str]:
-        """What Voices ON would turn on: what it turned off, else the voice changer
-        with the voice picked on it (none after Reset: the voice changer is empty)."""
-        return list(self._back) or ([] if self.fx.is_blank() else ["fx"])
-
-    def set_voices(self, on: bool):
-        """The Voices switch. Off: every voice goes off, remembered with the grey ones
-        already waiting. On: exactly those come back (nothing remembered: the voice
-        changer with its picked voice)."""
-        self._switching = True
-        try:
-            if not on:
-                keys = self.on_keys()
-                if keys:                 # already all off: keep what's remembered
-                    # the grey ones stay too (they were shown as coming back), except
-                    # a replacement for your voice the one that's on would push off
-                    other = {"ai": "speak", "speak": "ai"}
-                    self._back = [k for k in ORDER if k in keys or (
-                        k in self._back and other.get(k) not in keys)]
-                    if "lang" in keys:
-                        self._back_lang = self.speech.cb_lang.currentData() or ""
-                for k in keys:
-                    self.stop_one(k)
-            elif not self.voices_on():
-                keys = self.back_keys()
-                self._back = []
-                for k in keys:
-                    self._turn_on(k)
-        finally:
-            self._switching = False
-        self._update_heads()
-
-    def toggle_voices(self) -> bool:
-        """The Voices hotkey: flips the switch. True when voices are on now."""
-        self.set_voices(not self.voices_on())
-        return self.voices_on()
-
-    def _master_flipped(self, on: bool):
-        usage.used("voices-master")
-        self.set_voices(on)
-
-    def _turn_on(self, key: str):
-        if key == "fx":
-            self.fx.btn_power.setChecked(True)   # its toggled handler applies it
-        elif key == "ai":
-            self.ai.b_start.setChecked(True)
-        elif key == "speak":
-            self.speech.livevoice.b_live.setChecked(True)
-        elif key == "lang" and self._back_lang:
-            i = self.speech.cb_lang.findData(self._back_lang)
-            if i > 0:                    # (its language may have been removed since)
-                self.speech.cb_lang.setCurrentIndex(i)
-
-    def toggle_one(self, key: str):
-        """A status bar chip clicked: that one goes off (remembered, its chip stays
-        grey), or a grey one comes back on."""
-        usage.used("voice-chip-toggle")
-        before = self.on_keys()
-        self._switching = True
-        try:
-            if key in before:
-                if key == "lang":
-                    self._back_lang = self.speech.cb_lang.currentData() or ""
-                self._back = [k for k in ORDER if k == key or k in self._back]
-                self.stop_one(key)
-            else:
-                self._back = [k for k in self._back if k != key]
-                self._turn_on(key)
-                # one replacement for your voice at a time: the one it pushed off goes grey
-                pushed = [k for k in before if k not in self.on_keys()]
-                self._back = [k for k in ORDER if k in self._back or k in pushed]
-        finally:
-            self._switching = False
-        self._update_heads()
-
-    def forget_one(self, key: str):
-        """A chip's ✕: that one goes off, and Voices ON won't bring it back."""
-        self._back = [k for k in self._back if k != key]
-        if key in self.on_keys():
-            self.stop_one(key)
-        self._update_heads()
-
-    def reset_voices(self):
-        """The bar's Reset: a fresh start. Every voice goes off and is forgotten (Voices
-        ON won't bring any back) and the voice changer's effects are cleared; Undo puts
-        it all back."""
-        was = {"on": self.on_keys(), "back": list(self._back), "back_lang": self._back_lang,
-               "lang": self.speech.cb_lang.currentData() or "", "fx": self.fx.snapshot()}
-        self._switching = True
-        try:
-            self.controller.stop_speaking()
-            for k in was["on"]:
-                self.stop_one(k)
-            self.speech.stop_translating()
-            self._back, self._back_lang = [], ""
-            self.fx.clear_mix()
-        finally:
-            self._switching = False
-        self._update_heads()
-        self.reset_undo.show_for(_("Voices reset"), lambda: self._unreset(was))
-
-    def _unreset(self, was: dict):
-        self._switching = True
-        try:
-            self.fx.restore(was["fx"])
-            for k in was["on"]:
-                if k == "lang":
-                    self._back_lang = was["lang"]
-                if k != "fx":            # restore() turned the voice changer back on
-                    self._turn_on(k)
-            self._back, self._back_lang = was["back"], was["back_lang"]
-        finally:
-            self._switching = False
-        self._update_heads()
-
-    def stop_one(self, key: str):
-        """Just that one goes off, the others stay on."""
-        if key == "fx":
-            self.fx.btn_power.setChecked(False)   # its toggled handler applies it
-        elif key == "ai":
-            self.ai.stop()
-        elif key == "speak":
-            self.controller.stop_speaking()
-            self.speech.livevoice.b_live.setChecked(False)
-        elif key == "lang":
-            self.speech.stop_translating()
-
-    def is_active(self) -> bool:
-        """Something here is changing what others hear from your mic."""
-        return (self.fx.btn_power.isChecked() or self.speech.livevoice.b_live.isChecked()
-                or self.ai.is_on())
-
-    def _emit_active(self):
-        self._sync_translate()
-        self._update_heads()
-        # only when it flips: every slider step lands here, and each send redraws the tab
-        on = self.is_active()
-        if on != self._active:
-            self._active = on
-            self.active_changed.emit(on)
-
-    # ---- Speak in: the voice that's on says the translated lines
-    def _sync_translate(self):
-        sp = self.speech
-        lv = sp.livevoice
-        m = sp.translating()
-        fg = lv.b_live.isChecked()   # text-to-speech's own Start translates by itself
-        who = ""
-        if m is not None and not fg:
-            if self.ai.is_on():
-                who = "ai"
-            elif self.fx.btn_power.isChecked():
-                who = "fx"
-        self.ai_controller.set_dub(who == "ai")
-        sp.ctl.dub = self.ai_controller if who == "ai" else None   # (typed in live.py)
-        sp.ctl.fx_always = who == "fx"
-        if who and not lv.bg_for:
-            lv._bg_note("")               # "turn on a voice": one is on now
-        lv.translate_for(who)
-        if not lv.bg_for and not lv._bg_warning:
-            lv._bg_note("")               # Said by says who speaks (or that Start does)
-        fx = self.fx.preset
-        if self.ai.is_on():
-            on = ("ai", self.ai.voice_title())
-        elif self.fx.btn_power.isChecked():
-            on = ("fx", _("My own mix") if fx == CUSTOM else voicefx.shown(fx))
-        else:
-            on = ("", "")
-        sp.said_by(*on)
-
-    # ---- cards that fold away
-    def _section(self, key: str, panel: QWidget, title: QLabel,
-                 beside: QWidget | None = None) -> QFrame:
-        """A tab and its card: the card's head is the panel's own title (`title`, shown
-        there instead) with its emblem; `beside` (an on/off switch) goes right after it."""
-        f, v = card(roomy=True)
-        v.setContentsMargins(18, 14, 18, 18)   # no section label's top padding here
-        v.setSpacing(12)
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(12)
-        head.addWidget(CardBadge(CARD_ICONS[key]), 0, Qt.AlignmentFlag.AlignVCenter)
-        lbl = section_label(title.text())
-        lbl.setProperty("head", True)   # no top padding: centred on the emblem
-        head.addWidget(lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-        # the on/off switch right after the card's name: at the far end of the head it
-        # sat a whole window away from the name it switches (on a wide window)
-        if beside is not None:
-            head.addSpacing(4)
-            head.addWidget(beside, 0, Qt.AlignmentFlag.AlignVCenter)
-        state = QLabel("")
-        state.setObjectName("pill")
-        state.setProperty("on", True)
-        state.hide()
-        head.addWidget(state, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addStretch(1)
-        title.hide()                      # the head shows it
-        v.addLayout(head)
-        # any height the card gets beyond what it needs (wrapped text measured at
-        # another width) goes to the panel, never around the title: at 440 px the
-        # title row sat in an 80 px gap
-        v.addWidget(panel, 1)
-        panel.show()
-        b = QPushButton(TAB_NAMES[key]())
-        b.setObjectName("voicetab")
-        b.setCheckable(True)
-        b.setCursor(Qt.CursorShape.PointingHandCursor)
-        icons.set_icon(b, CARD_ICONS[key], checked_color="on_accent", size=16)
-        b.clicked.connect(lambda __=False, k=key: self.show_tab(k, asked=True))
-        self._tab_group.addButton(b)
-        self._tab_flow.addWidget(b)
-        self._tabs[key] = b
-        self._cards[key] = f
-        self._states[key] = state
-        self._card_box.addWidget(f, 0, Qt.AlignmentFlag.AlignTop)
-        f.hide()
-        return f
-
-    def show_tab(self, key: str, asked: bool = False):
-        """Show one card, its tab pressed. `asked`: a click, so it's remembered."""
-        if key not in self._cards:
-            return
-        self._tab = key
-        for k, f in self._cards.items():
-            f.setVisible(k == key)
-        for k, panel in self._barred():
-            if panel.picked.property("pinned"):   # (in its card when not: shown with it)
-                panel.show_picked_row(key == k)
-        self._tabs[key].setChecked(True)
-        self._update_heads()
-        if asked and key in usage.VOICE_TABS:
-            usage.used(f"voice-tab-{key}")
-        if asked and self.speech.s.get("tab") != key:
-            self.speech.s["tab"] = key   # kept with the speech settings
-            self.speech_changed.emit(dict(self.speech.s))
-
-    def current_tab(self) -> str:
-        return self._tab
-
-    def _fx_folds(self, types: list):
-        self._folded = {k for k in self._folded if not k.startswith("fx.")} | {
-            f"fx.{t}" for t in types}
-        self.speech.s["folded"] = sorted(self._folded)   # kept with the speech settings
-        self.speech_changed.emit(dict(self.speech.s))
-
-    def _update_bar(self):
-        """The status bar's chips: each thing changing what others hear, in the order
-        the sound goes through them."""
-        if not hasattr(self, "bar"):
-            return
-        # short: a picture and a name; the full words are the chip's tip
-        items = []
-        on = self.on_keys()
-        # turned on again some other way (its card): it's no longer waiting to come back
-        # (not while the switch or a chip turns them on and off one by one)
-        if not self._switching:
-            self._back = [k for k in self._back if k not in on]
-        click_off = _("Click to turn it off. Right-click to open it.")
-        if "fx" in on:
-            shown, pic = self._fx_shown()
-            items.append(("fx", shown, "on", "voice" if pic is None else "", pic,
-                          _("Voice changer: {voice}.", voice=shown) + " " + click_off))
-        if self.ai.is_on():
-            st, title = self.ai.status(), self.ai.voice_title()
-            if st == "failed":
-                items.append(("ai", _("AI voice off"), "warn", "warn", None,
-                              self.ai.failure_text() + " " + click_off))
-            else:
-                items.append(("ai", title + ("…" if st == "starting" else ""), "on", "wave",
-                              None, (_("AI voice: {voice}, starting.", voice=title)
-                                     if st == "starting" else
-                                     _("AI voice: {voice}.", voice=title)) + " "
-                              + click_off))
-        if "speak" in on:
-            who = self._speak_shown()
-            items.append(("speak", who, "on", "speech", None,
-                          _("The computer voice ({voice}) speaks for you.", voice=who)
-                          + " " + click_off))
-        m = self.speech.translating() if "lang" in on else None
-        if m is not None:
-            lang = langnames.of(m)
-            items.append(("lang", lang, "on", "browser", None,
-                          _("What you say is said in {language}.", language=lang)
-                          + " " + click_off))
-        # grey: what Voices ON brings back (a click brings just that one back)
-        if not on:
-            items.append(("none", _("Mic unchanged. ON brings back:") if self._back else
-                          _("Mic unchanged. ON turns on:") if self.back_keys() else
-                          _("Mic unchanged"), "off", "mic", None,
-                          _("Nothing is changing your mic voice. Switch Voices ON, or "
-                            "click a grey voice, to turn it on.")))
-        click_on = _("Off. Click to turn it back on. Right-click to open it.")
-        for k in (self.back_keys() if not on else self._back):
-            if k == "fx":
-                shown, pic = self._fx_shown()
-                items.append(("fx", shown, "off", "voice" if pic is None else "", pic,
-                              _("Voice changer: {voice}.", voice=shown) + " " + click_on,
-                              bool(self._back)))   # the voice it'd turn on anyway: no ✕
-            elif k == "ai":
-                title = self.ai.voice_title()
-                items.append(("ai", title, "off", "wave", None,
-                              _("AI voice: {voice}.", voice=title) + " " + click_on))
-            elif k == "speak":
-                who = self._speak_shown()
-                items.append(("speak", who, "off", "speech", None,
-                              _("The computer voice ({voice}) speaks for you.", voice=who)
-                              + " " + click_on))
-            elif k == "lang" and self._back_lang and spoken.heard():
-                lang = langnames.name(self._back_lang, self._back_lang)
-                items.append(("lang", lang, "off", "browser", None,
-                              _("What you say is said in {language}.", language=lang)
-                              + " " + click_on))
-        self.bar.set_items(items)
-        names = ", ".join(it[1] for it in items if it[2] == "off" and it[0] != "none")
-        self.bar.set_master(bool(on), (
-            _("Turns off every voice changing your mic. Switching it on brings them back.")
-            if on else _("Turns on: {voices}", voices=names) if names else
-            _("Pick a voice to turn one on")))
-
-    def _fx_shown(self) -> tuple:
-        """The voice changer's voice for a chip: its short name and its picture."""
-        name = self.fx.preset
-        shown = _("My own mix") if name == CUSTOM else voicefx.shown(name)
-        return shown, art.icon(art.voice_key(name)) if name != CUSTOM else None
-
-    def _speak_shown(self) -> str:
-        # which voice: a custom one may be a voice server on this PC (a web address)
-        cb = self.speech.cb_voice
-        return cb.currentText() if cb.currentData() else _("Computer voice")
-
-    def _open_card(self, key: str):
-        """A status bar chip: show its tab, from the top."""
-        key = {"lang": "speak"}.get(key, key)
-        if key not in self._cards or not self._tabs[key].isVisibleTo(self):
-            return
-        self.show_tab(key, asked=True)
-        # tied to this tab: closed meanwhile, it never runs
-        QTimer.singleShot(0, self._scroll, lambda: self._scroll.verticalScrollBar().setValue(0))
-
-    def _update_heads(self):
-        """Each card's head, and its tab, say when it's on (and when it speaks another
-        language)."""
-        self._update_bar()
-        if "speak" not in self._states:   # still being made
-            return
-        m = self.speech.translating()
-        lang = langnames.of(m) if m is not None else ""
-        late = _("in {language}, a few seconds late", language=lang) if lang else ""
-        fx, ai, tts = (self.fx.btn_power.isChecked(), self.ai.is_on(),
-                       self.speech.livevoice.b_live.isChecked())
-        # the switches already say On: their heads only add the language
-        self._set_state("fx", fx, late if fx and not ai and not tts else "", say_on=False)
-        self._set_state("ai", ai, late if ai and not tts else "", say_on=False)
-        # another language spoken for the AI voice or the voice changer is on here too:
-        # its tab lights up beside theirs (it only did while the computer voice spoke)
-        speaking = tts or (m is not None and spoken.heard())
-        # its switch and its lit card already say which: no words beside the switch
-        self._set_state("speak", speaking, "", say_on=False)
-
-    def _set_state(self, key: str, on: bool, note: str, say_on: bool = True):
-        text = " · ".join(t for t in (_("On") if on and say_on else "", note) if t)
-        st = self._states[key]
-        st.setText(text)
-        st.setVisible(bool(text))
-        tab = self._tabs[key]
-        if tab.property("live") != on:   # a tab that's on shows it, picked or not
-            tab.setProperty("live", on)
-            tab.style().unpolish(tab)
-            tab.style().polish(tab)
-
-    def tab_icon(self) -> str:
-        """A consistent line icon; the live dot indicates whether voice is active."""
-        return "voice"
 
     def poll(self):
         """Call from the UI's status timer: surfaces effects the chain had to bypass,
@@ -1012,6 +529,9 @@ class VoicePanel(QWidget):
         errors = dict(self.chain.errors)   # the mic thread writes it
         if errors:
             self.fx.show_errors(errors)
+        src_fx = self.chain.source_fx
+        if src_fx is not None and src_fx.errors and self.ai_edit is not None:
+            self.ai_edit.show_errors(dict(src_fx.errors))   # (the AI voice's own effects)
         why = self.problem()
         # no mic for two polls in a row: a mic being reopened (a device switch) is
         # closed for a moment, and the strip shouldn't flash for that
@@ -1064,65 +584,6 @@ class VoicePanel(QWidget):
         self._oops_for = ""
         self.oops.hide()   # back if it still can't (the next poll)
 
-    def rescan_modules(self, found: list | None = None, ai_voices: list | None = None):
-        """`found` / `ai_voices`: already read from disk by _rescan_in_background."""
-        self.modules = mods.discover() if found is None else found
-        mods.load_effects(self.modules)
-        self.fx.add_new_effects()
-        self.chain.configure(self.fx.spec())
-        self.speech.set_modules(self.modules)
-        self.ai.set_modules(self.modules, ai_voices)
-        self._follow_offline()
-        self.addons.show_modules(self.modules)
-
-    def _rescan_in_background(self):
-        """The add-ons' Refresh button: the folder scan and voices.json read on a
-        worker (17 ms of disk on a slow drive), the rest back on the UI thread."""
-        if self._scanning:
-            return
-        self._scanning = True
-
-        def work():
-            from soundboard.speech import aivoice
-            from soundboard.ui.voice.aivoicepanel import read_voices
-            found = voices = None
-            try:
-                found = mods.discover()
-                voices = read_voices(next((m for m in found if m.id == aivoice.MODULE_ID
-                                           and not m.error), None))
-            except Exception:  # noqa: BLE001 - scanned again on the UI thread instead
-                found = voices = None
-            busy.emit(self._scanned, found, voices)
-        threading.Thread(target=work, daemon=True, name="addon-scan").start()
-
-    def _follow_offline(self):
-        """Offline mode: the AI voices and Languages tabs only while they're ready to
-        use (getting or installing them goes online). Languages also needs speech
-        recognition to hear the app's language."""
-        off = net.offline()
-        shown = {"ai": not off or self.ai.ready(),
-                 "speak": spoken.heard() and (not off or self.speech.recognition_ready()
-                                              or self.speech.installs._installing)}
-        for key, on in shown.items():
-            self._tabs[key].setVisible(on)
-            if not on and self._tab == key:
-                self.show_tab("fx")
-            self._cards[key].setVisible(on and self._tab == key)
-
-    def _ai_net_changed(self):
-        if not self.ai._installing:   # (its buttons come back when that's done)
-            self.ai._refresh()
-        self._follow_offline()
-        self.addons.show_modules(self.modules)   # its lines name downloads
-
-    def _apply_scan(self, found, voices):
-        self._scanning = False
-        try:
-            self.rescan_modules(found, voices)
-        except Exception:
-            self.addons.shown.emit()   # never leave Refresh stuck on "Checking…"
-            raise
-
     def add_recordings(self, shelf):
         """The Recordings list (ui.clipshelf.ClipShelf, voice=True): what the bar's
         Record keeps, just above the bar. It hides itself while it's empty."""
@@ -1135,6 +596,7 @@ class VoicePanel(QWidget):
         """Closing the app, or the tab switched off in Settings > Tabs. A download or
         install still running finishes quietly (busy.emit) or, a translation, stops."""
         self._meter_timer.stop()
+        self.clean.shutdown()
         if getattr(self, "recordings", None) is not None:
             self.recordings.shutdown()
         self.speech.installs._dl_cancel = True

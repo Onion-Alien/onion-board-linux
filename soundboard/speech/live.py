@@ -34,6 +34,7 @@ from soundboard.speech.service import ServiceHost
 from soundboard.speech.tts import Speaker
 from soundboard import voicefx
 from soundboard.voicefx import VoiceChain
+from soundboard.voicefx.linehelper import LineHelper
 
 if TYPE_CHECKING:
     from soundboard.speech.aivoice import AiVoiceController
@@ -134,6 +135,7 @@ class SpeechController:
         self._own_tts = tts is None
         self.tts = VoiceSet() if tts is None else tts     # Windows voices + custom ones
         self.gain = 1.0
+        self._lines = LineHelper()    # renders lines through the chain off the audio's GIL
         self.speaker = Speaker(self.tts, self._play,
                                lambda m: self.on_event({"type": "tts_error", "text": m}))
         self.host: ServiceHost | None = None
@@ -142,12 +144,23 @@ class SpeechController:
         self.live_voice: str | None = None   # voice for live lines (None: the chosen one)
         self.dub: AiVoiceController | None = None   # the AI voice controller saying the lines
         self.fx_always = False  # translating for the voice changer: its effect, always
+        self.on_top = False     # the computer voice is on: the Effects play on its lines
         self._ready = False     # the module said "ready": an error after that isn't fatal
         self._replace = False   # live voice mutes your real voice
 
     # ------------------------------------------------------------ text-to-speech
     def say(self, text: str):
         self.speaker.say(text)
+
+    def say_translated(self, text: str) -> bool:
+        """A typed line while live voice translates: the helper translates it as if it
+        was heard, and it comes back as a live line (`live_voice`, or the AI voice).
+        False when there's no helper running to do it."""
+        host = self.host
+        if host is None or not (host.running and host.connected):
+            return False
+        host.feed_json({"type": "text", "text": text})
+        return True
 
     def render_line(self, text: str) -> np.ndarray:
         """`text` spoken as a sound to keep: (n, 2) float32 at library.SR, in the voice
@@ -156,11 +169,20 @@ class SpeechController:
         mono, rate = self.tts.synth(text, self.speaker.voice, self.speaker.rate)
         if not len(mono):
             raise RuntimeError("this voice can't read that text")
-        if (self.voice_fx or self.fx_always) and self.chain.enabled:
-            mono = self.chain.render(mono, rate)
+        mono = self._effects(mono, rate)
         from soundboard.audio.engine import resample
         mono = resample(np.asarray(mono, np.float32), rate, library.SR)
         return np.ascontiguousarray(np.repeat(mono[:, None], 2, axis=1), np.float32)
+
+    def _effects(self, mono: np.ndarray, rate: int) -> np.ndarray:
+        """A line through the voice changer (when it's on and goes on the computer
+        voice) or else just the Effects on top of the voice (while it's on)."""
+        full = (self.voice_fx or self.fx_always) and self.chain.enabled
+        if not full and not self.on_top:
+            return mono
+        top_only = not full
+        y = self._lines.render(self.chain.render_effects(top_only), mono, rate, voicefx.light())
+        return self.chain.render(mono, rate, top_only=top_only) if y is None else y
 
     def stop_speaking(self):
         self.speaker.stop()
@@ -172,8 +194,10 @@ class SpeechController:
         dub = self.dub
         if dub is not None and dub.dub(stereo[:, 0], rate):
             return              # the AI voice says it (the chain adds the voice changer)
-        if (self.voice_fx or self.fx_always) and self.chain.enabled:
-            stereo = np.repeat(self.chain.render(stereo[:, 0], rate)[:, None], 2, axis=1)
+        mono = stereo[:, 0]
+        y = self._effects(mono, rate)
+        if y is not mono:   # changed: on both sides
+            stereo = np.repeat(y[:, None], 2, axis=1)
         # "overlap": the Speaker already spaces lines out; this never cuts one short
         if self.engine.play(TTS_SID, stereo, self.gain, mode="overlap", src_rate=rate) is None:
             # nothing open to play it on: say so rather than "speak" to nobody
@@ -258,5 +282,6 @@ class SpeechController:
     def shutdown(self):
         self.stop_live()
         self.speaker.close()
+        self._lines.close()
         if self._own_tts:
             self.tts.close()

@@ -201,9 +201,7 @@ def test_routes_and_first_start_follow_windows(app_dir):
 
 
 def test_the_window_offers_the_mic_and_gives_the_users_mic_back(window, pa):  # noqa: F811
-    from soundboard.ui.window import routecontrol
     w, toasts = window
-    assert "mic" in [k for _t, k in routecontrol.ROUTE_CHOICES]
     directmic.install(None)
     w.cfg.route = "mic"
     w.micctl.open_windows_mic()                     # "game has no mic setting": ours already
@@ -219,11 +217,11 @@ def test_the_guides_last_page_says_default_not_your_old_mic(window, pa):  # noqa
     """Windows apps keep the user's mic (the effect is on it); on Linux an app pinned
     to that mic by name doesn't hear the sounds: the guide's last page says Default,
     and names no Windows-only mixer (found on Fedora)."""
-    from soundboard.ui.setup import setupwizard
+    from soundboard.ui.setup import cablestep, setupwizard
     w, _ = window
     directmic.install(None)
     w.cfg.route, w.cfg.mic_device = "mic", "Headset Mic"
-    setupwizard.resume_after_restart(True)
+    cablestep.resume_after_restart(True)
     wiz = setupwizard.SetupWizard(w)
     try:
         wiz._fill_direct()
@@ -369,3 +367,45 @@ def test_the_boards_mic_is_reopened_once_ours_is_the_default(pa, monkeypatch):
         assert e.mic_stream is not None
     finally:
         e.shutdown()
+
+
+def test_nothing_of_windows_admin_step_can_start():
+    """No prompt, no schtasks, no registry: the ways into the admin step answer at once,
+    and a subprocess or a Windows call anywhere in them would raise here."""
+    import subprocess
+    from unittest import mock
+    from soundboard.mic import cableremove, michelper
+    with mock.patch.object(subprocess, "run", side_effect=AssertionError("ran a program")), \
+            mock.patch.object(subprocess, "Popen", side_effect=AssertionError("ran a program")):
+        assert ldm._elevated(["install", "{x}"]) is None   # (conftest guards upstream's name)
+        assert ldm.run_elevated("/bin/true", "") is None
+        assert directmic.remove_helper() is None
+        assert directmic._helper_check("test") is True   # (upstream's: finds no helper)
+        assert directmic.helper_note() == ""
+        assert not michelper.installed() and not michelper.leftover()
+        assert not michelper.ready()
+        assert michelper.ask(["install", "{x}"]) is None
+        assert michelper.remove_helper() is None
+        assert sys.modules["soundboard.linux.michelper"]._schtasks("/query") == -1
+        assert cableremove.setup_exe() is None
+        assert "isn't on this PC" in cableremove.remove()
+
+
+def test_what_the_setup_tab_asks_of_the_mic_on_linux():
+    """The upstream names the app calls on the mic, without the registry or an endpoint."""
+    assert directmic.capture_endpoints() == [] and directmic.mics() == []
+    assert directmic.endpoint_for("Any mic") is None
+    assert directmic.installed_on() == [] and not directmic.endpoint_wide()
+    assert not directmic.unplugged("Any mic") and directmic.sound_only("Any mic") is None
+    assert not directmic.windows_blocks_mic()
+    assert directmic.fail_kind("Couldn't make Onion Board's mic.") == "code-other"
+
+
+def test_markers_count_until_the_next_restart(tmp_path):
+    from soundboard.mic import cableremove
+    marker = tmp_path / "marker"
+    assert not cableremove.written_this_boot(marker)
+    marker.write_text("x")
+    assert cableremove.written_this_boot(marker)
+    os.utime(marker, (1, 1))   # (long before this PC started)
+    assert not cableremove.written_this_boot(marker)

@@ -1,4 +1,6 @@
 """The red "didn't work" card (ui/kit/oops.py) and the places that show it."""
+import pytest
+
 from conftest import process_events
 from soundboard.ui.kit import oops
 from test_mainwindow import window  # noqa: F401  (the real MainWindow fixture)
@@ -44,6 +46,30 @@ def test_bun_goes_when_theres_no_room(qapp):
     page.resize(500, 180)
     process_events(qapp, lambda: False, 0.1)
     assert not card.bun.isVisibleTo(page) and card.title.isVisibleTo(page)
+
+
+def test_a_narrow_card_stacks_its_buttons_instead_of_cutting_them(qapp):
+    """A squeezed Radio map left the card 200 px wide: Report a problem was cut off."""
+    card = oops.OopsPanel()
+    card.show_problem("The radio couldn't connect", "Stations could not be loaded.",
+                      lambda: None)
+    card.show()
+    card.setFixedWidth(oops.MAX_W)
+    qapp.processEvents()
+    side = card.btn_retry.geometry(), card.btn_report.geometry()
+    assert side[0].top() == side[1].top()   # wide: side by side, as before
+    # room for one button, not both: 200 px with Windows' fonts; CI's fallback font is
+    # wider, so the width comes from the buttons themselves
+    m = card._lay.contentsMargins()
+    one = max(b.sizeHint().width() for b in (card.btn_retry, card.btn_report))
+    w = max(200, one + m.left() + m.right() + 8)   # + the frame
+    card.setFixedWidth(w)
+    card.resize(w, card.height_for(w))
+    qapp.processEvents()
+    retry, report = card.btn_retry.geometry(), card.btn_report.geometry()
+    assert retry.bottom() < report.top()   # one over the other, Try again on top
+    for b in (card.btn_retry, card.btn_report):
+        assert b.width() >= b.sizeHint().width()   # whole words, nothing cut
 
 
 def test_a_failed_search_shows_the_red_card_and_try_again_runs_it(qapp, monkeypatch):
@@ -146,3 +172,46 @@ def test_a_narrow_short_store_card_never_squeezes_its_words(window, qapp,  # noq
         for label in (card.title, card.line, card.what):
             assert label.height() >= label.heightForWidth(label.width()), (height, label.text())
         assert card.bun.isVisibleTo(card) == bun
+
+
+def _failed_search(qapp, monkeypatch, width, height):
+    """The search card holding the long words of a site that doesn't answer over Tor."""
+    from soundboard.online import ytdl
+    from soundboard.ui.sounds.ytsearch import SearchResults
+
+    def blocked(*_a, **_k):
+        raise ytdl.TorBlocked("soundcloud.com didn't answer over Tor (it ignores some of "
+                              "Tor's addresses), and nor did 3 other Tor routes. You can try "
+                              "this one without Tor: soundcloud.com would then see your own "
+                              "address.")
+    monkeypatch.setattr(ytdl, "search", blocked)
+    panel = SearchResults()
+    panel.resize(width, height)
+    panel.show()
+    panel.search("what is love")
+    process_events(qapp, lambda: panel.direct_btn.isVisibleTo(panel))
+    process_events(qapp, lambda: False, 0.2)
+    return panel
+
+
+@pytest.mark.parametrize("width", [900, 440])
+def test_long_words_on_the_search_card_dont_cut_bun_off(qapp, monkeypatch, width):
+    panel = _failed_search(qapp, monkeypatch, width, 700)
+    card = panel.oops
+    assert card.bun.isVisibleTo(card)
+    assert card.bun.height() >= card.bun.sizeHint().height()
+    for label in (card.title, card.line, card.what):
+        assert label.height() >= label.heightForWidth(label.width())
+
+
+def test_a_short_search_card_lets_bun_go_and_keeps_its_words(qapp, monkeypatch):
+    panel = _failed_search(qapp, monkeypatch, 900, 700)
+    card = panel.oops
+    panel.resize(900, 300)
+    process_events(qapp, lambda: False, 0.2)
+    assert not card.bun.isVisibleTo(card)
+    for label in (card.title, card.line, card.what):
+        assert label.height() >= label.heightForWidth(label.width())
+    panel.resize(900, 700)   # with the room back, Bun too
+    process_events(qapp, lambda: False, 0.2)
+    assert card.bun.isVisibleTo(card) and card.bun.height() >= card.bun.sizeHint().height()

@@ -1,23 +1,51 @@
 """Information and dialog actions align with their neighboring controls."""
 import pytest
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialogButtonBox
 
 from soundboard.ui.sounds.deleted import DeletedDialog
 from soundboard.ui.sounds.dialogs import TabHelpPopup
 from test_mainwindow import window  # noqa: F401
 
 
+class _OneInTheBin:
+    """A bin with one sound in it (DeletedDialog's `source`)."""
+    KEEP_DAYS = 30
+
+    def items(self, kind=None):
+        import time
+        from soundboard.core import trash
+        return [trash.Item("x", trash.SOUND, "Airhorn", time.time())]
+
+    def take(self, item_id):
+        return None
+
+    def forget(self, item_id):
+        pass
+
+
 def test_deleted_actions_share_one_row(qapp, app_dir):
+    dialog = DeletedDialog("sound", "sounds", lambda _item: True, source=_OneInTheBin())
+    dialog.show()
+    qapp.processEvents()
+    centers = [w.mapTo(dialog, w.rect().center()).y()
+               for w in (dialog.btn_back, dialog.btn_forget, dialog.btn_close)]
+    assert max(centers) - min(centers) <= 1
+    # the one that can't be undone stands apart on the left; Bring back, then Close
+    assert dialog.btn_forget.x() < dialog.btn_back.x() < dialog.btn_close.x()
+    assert dialog.btn_back.objectName() == "primary"
+    assert dialog.btn_forget.objectName() == "danger"
+    dialog.close()
+    dialog.deleteLater()
+
+
+def test_an_empty_bin_offers_only_close(qapp, app_dir):
+    """Nothing to bring back or delete: a greyed main button still looked lit."""
     dialog = DeletedDialog("sound", "sounds", lambda _item: True)
     dialog.show()
     qapp.processEvents()
-    close = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Close)
-    centers = [w.mapTo(dialog, w.rect().center()).y()
-               for w in (dialog.btn_back, dialog.btn_forget, close)]
-    assert max(centers) - min(centers) <= 1
+    assert dialog.btn_close.isVisible()
+    assert not dialog.btn_back.isVisible() and not dialog.btn_forget.isVisible()
     dialog.close()
     dialog.deleteLater()
 
@@ -44,8 +72,8 @@ def test_help_cards_open_right_of_the_rail_inside_the_window(window, qapp, monke
 
 @pytest.mark.parametrize("page", ["radio_page", "triggers"])
 def test_tab_help_is_a_dismissible_mascot_popup(window, qapp, monkeypatch, page):  # noqa: F811
-    from soundboard.ui.bun.bunny import bunny_pixmap
-    from soundboard.style.owl import owl_image
+    from soundboard.ui.kit.modalframe import MASCOT, mascot_pixmap
+    from soundboard.ui.sounds.tabhelp import tab_card
 
     target = getattr(window, page)
     window.tab_info[page] = ("Tab help", "A plain explanation.")
@@ -53,15 +81,17 @@ def test_tab_help_is_a_dismissible_mascot_popup(window, qapp, monkeypatch, page)
     window.tabs.setCurrentWidget(target)
     window.show()
     checked = []
+    key = "triggers" if page == "triggers" else "radio"
 
     def inspect(box):
         assert box.windowType() == Qt.Popup
         assert box.heading.text() == "Tab help"
-        assert box.body.text() == "A plain explanation."
+        # the tab's own card: a subtitle and short points, not the paragraph
+        subtitle, points = tab_card(key)
+        assert box.subtitle.text() == subtitle and box.body.isHidden()
+        assert [p.title.text() for p in box.points] == [t for _i, t, _x in points]
         dpr = box.devicePixelRatioF()
-        expected = (QPixmap.fromImage(owl_image(round(92 * dpr), look=0.0))
-                    if page == "triggers" else bunny_pixmap(92, dpr=dpr))
-        expected.setDevicePixelRatio(dpr)
+        expected = mascot_pixmap("owl" if page == "triggers" else "bun", MASCOT, dpr)
         assert box.mascot.pixmap().toImage() == expected.toImage()
         checked.append(True)
         return 0
@@ -69,6 +99,38 @@ def test_tab_help_is_a_dismissible_mascot_popup(window, qapp, monkeypatch, page)
     monkeypatch.setattr(TabHelpPopup, "exec", inspect)
     window.tipctl._show_tab_info(window.tabs.indexOf(target))
     assert checked == [True]
+
+
+def test_every_tab_card_has_a_few_points_with_real_icons(qapp):
+    from soundboard.ui.kit.iconshapes import SHAPES
+    from soundboard.ui.sounds.tabhelp import tab_card
+    from soundboard.ui.window.tabcontrol import TAB_KEYS
+
+    for key in TAB_KEYS:
+        subtitle, points = tab_card(key)
+        assert subtitle and 2 <= len(points) <= 4, key
+        assert all(icon in SHAPES and title for icon, title, _text in points), key
+
+
+def test_help_card_has_room_and_one_main_button(qapp):
+    """Nothing touches the panel's edge, Got it is its one filled button and closes it."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QPushButton
+    popup = TabHelpPopup("Radio", key="radio")
+    popup.show()
+    qapp.processEvents()
+    frame = popup.frame
+    inside = frame.rect().adjusted(12, 12, -12, -12)
+    for w in frame.findChildren(QPushButton) + popup.points + [popup.heading, popup.mascot]:
+        r = QRect(w.mapTo(frame, QPoint(0, 0)), w.size())
+        assert inside.contains(r), (w.objectName(), r.getRect())
+    filled = [b for b in frame.findChildren(QPushButton) if b.objectName() == "primary"]
+    assert filled == [popup.ok_btn] and popup.ok_btn.text() == "Got it"
+    assert popup.ok_btn.hasFocus()
+    popup.ok_btn.click()
+    qapp.processEvents()
+    assert not popup.isVisible() and popup.result() == 1
+    popup.deleteLater()
 
 
 @pytest.mark.parametrize("dismiss", ["outside", "escape"])
@@ -123,3 +185,72 @@ def test_help_card_uses_shared_styles_and_returns_focus(qapp):
     assert opener.hasFocus() or qapp.focusWidget() is opener
     popup.deleteLater()
     opener_host.deleteLater()
+
+
+def test_help_card_stays_open_until_closed(qapp):
+    """A part shown before it had a parent became a window of its own for a moment, and
+    that closed the pop-up as soon as it opened."""
+    from PySide6.QtWidgets import QApplication, QDialog
+    before = set(QApplication.topLevelWidgets())
+    popup = TabHelpPopup("Radio", key="radio")
+    assert set(QApplication.topLevelWidgets()) - before == {popup}
+    seen = []
+
+    def look():
+        seen.append(popup.isVisible() and popup.ok_btn.hasFocus())
+        popup.ok_btn.click()
+
+    QTimer.singleShot(150, look)
+    assert QDialog.exec(popup) == 1
+    assert seen == [True]
+    popup.deleteLater()
+
+
+def test_every_live_controls_popup_gets_the_themes_background(window, qapp):  # noqa: F811
+    """The radio's came up in Qt's plain light grey under the theme's light words: its
+    own background rule hadn't taken, so nothing on it could be read in a dark theme."""
+    window.resize(1200, 800)
+    window.show()
+    qapp.processEvents()
+    for b in (window.speed_btn, window.radio.fx_btn, window.apps.fx_btn):
+        b._open()
+        qapp.processEvents()
+        assert b.pop.testAttribute(Qt.WidgetAttribute.WA_StyledBackground), b
+        b.pop.hide()
+
+
+def test_delete_for_good_asks_on_the_card_with_a_red_verb(qapp, app_dir, monkeypatch):
+    """Recently deleted → Delete for good was a plain Yes / No box: now the shared card,
+    its button saying what it does in the danger style; Cancel deletes nothing."""
+    from soundboard.ui.kit import modalframe
+    gone, asked = [], []
+
+    class Bin(_OneInTheBin):
+        def forget(self, item_id):
+            gone.append(item_id)
+
+    def confirm(parent, title, text, verb, **k):
+        asked.append((title, verb, k.get("danger")))
+        return answer
+    monkeypatch.setattr(modalframe, "confirm", confirm)
+    dialog = DeletedDialog("sound", "sounds", lambda _item: True, source=Bin())
+    dialog.list.setCurrentRow(0)
+    answer = False
+    dialog.delete_for_good()
+    assert asked == [("Delete for good", "Delete for good", True)] and not gone
+    answer = True
+    dialog.delete_for_good()
+    assert gone == ["x"]
+    dialog.deleteLater()
+
+
+def test_closing_during_a_download_asks_on_the_card(window, monkeypatch, modal_answers):  # noqa: F811
+    """Closing while a download runs asks first (the shared card, Cancel the safe one)."""
+    from PySide6.QtGui import QCloseEvent
+    monkeypatch.setattr(window.linkbar, "downloading", lambda: True)
+    monkeypatch.setattr(window, "tray", None)
+    ev = QCloseEvent()
+    modal_answers.add("confirm", False)
+    window.closeEvent(ev)
+    assert not ev.isAccepted() and modal_answers.seen[0][:2] == ("confirm", "Download running")
+    monkeypatch.setattr(window.linkbar, "downloading", lambda: False)   # (the test's end closes it)

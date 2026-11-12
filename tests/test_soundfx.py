@@ -52,6 +52,7 @@ def test_neutral_key_and_summary():
     s = soundfx.summary({"speed": 0.5, "pitch": -3, "gain_db": 12, "reverse": True,
                          "effects": {"reverb": {"on": True}}})
     assert "0.5x" in s and "-3 st" in s and "+12 dB" in s and "Reverb" in s and "reversed" in s
+    assert soundfx.summary({"speed": 1.25}) == "1.25x"   # what the slider says, not 1.2x
 
 
 def test_every_preset_is_valid_and_renders():
@@ -285,19 +286,19 @@ def test_edit_dialog_presets_apply_and_reset(qapp):
     from soundboard.control.winkeys import Hotkeys
     m = SoundMeta(id="a", name="Boom", file="x.wav")
     previews = []
-    d = EditDialog(m, Hotkeys(), lambda *a: previews.append(a), tab="effects")
-    assert d.tabs.tabText(d.tabs.currentIndex()) == "Effects" and d.effects.fx() == {}
-    assert [d.tabs.tabText(i) for i in range(d.tabs.count())] == [
-        "Sound", "Trim && speed", "Effects", "Equalizer"]   # one long page was too much
+    d = EditDialog(m, Hotkeys(), lambda *a: previews.append(a), advanced=True)
+    assert d.effects.fx() == {}
     assert "pitch" not in d.effects.rows            # the Pitch slider covers it
     d.effects.preset.setCurrentText("Nightcore")
     assert d.effects.fx() == soundfx.PRESETS["Nightcore"]
-    assert "1.2x" in d.fx_note.text()
+    assert d.effects.fx_presets["Nightcore"].isChecked()   # one Nightcore: Live controls'
+    assert "1.3x" in d.fx_note.text()
     d.effects.pitch.set_value(3)
     d.effects._edited()
     assert d.effects.preset.currentText() == "Custom"
     d.apply()
-    assert m.fx["pitch"] == 3 and m.fx["speed"] == 1.25 and m.fx["tape"]
+    assert m.fx["pitch"] == 3 and m.fx["speed"] == 1.3 and m.fx["tape"]
+    assert m.fx["live"] == [{"bass": 3.0}]
     d2 = EditDialog(m, Hotkeys(), lambda *a: None)   # opens with what was saved
     assert d2.effects.fx() == m.fx
     d2.effects.preset.setCurrentText("None (original)")
@@ -426,7 +427,7 @@ def test_sounds_without_a_voice_keep_their_cache_keys():
     import json
     fx = {"speed": 1.5, "effects": {"reverb": {"on": True, "mix": 0.3}}}
     f = soundfx.clean(fx)
-    for k in ("start", "end", "voice", "live"):   # (keys added later)
+    for k in ("start", "end", "splices", "joined", "parts", "voice", "live"):   # (added later)
         del f[k]
     old = hashlib.blake2b(json.dumps(f, sort_keys=True).encode(), digest_size=6).hexdigest()
     assert soundfx.key(fx) == old

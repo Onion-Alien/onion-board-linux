@@ -90,12 +90,18 @@ def sample() -> np.ndarray:
     return _sample
 
 
+def _venv_python(module: ModuleInfo):
+    return module.path / ".venv" / "Scripts" / "python.exe"
+
+
 def render(module: ModuleInfo, voice: dict, mono16: np.ndarray) -> np.ndarray:
     """`mono16` in `voice`: float32 mono at 24 kHz. Raises PreviewError."""
-    py = module.path / ".venv" / "Scripts" / "python.exe"
+    py = _venv_python(module)
     if not py.is_file():
         raise PreviewError("AI voices aren't installed yet")
-    spec = {k: voice[k] for k in ("mix", "formant", "pitch_hz") if k in voice}
+    from soundboard.addons.modules import cpp_runtime
+    cpp_runtime(module.path / ".venv")
+    spec ={k: voice[k] for k in ("mix", "formant", "pitch_hz") if k in voice}
     try:
         p = subprocess.run([str(py), "-c", CHILD, str(module.path), json.dumps(spec)],
                            input=np.asarray(mono16, np.float32).tobytes(),
@@ -145,3 +151,7 @@ def make(module: ModuleInfo, voice: dict) -> np.ndarray:
             y = y * (0.8 / peak)
         return _keep(k, np.ascontiguousarray(np.stack([y, y], axis=1), np.float32))
     return _keep(k, _cache[k])
+
+
+if __import__("sys").platform != "win32":   # Linux: the environment's bin/python
+    from soundboard.linux.aipreview import *  # noqa: E402,F403

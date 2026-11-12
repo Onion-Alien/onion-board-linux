@@ -2,8 +2,9 @@
 a pop-up with the sliders (a click outside closes it). It changes what's playing
 right now and isn't saved; to keep a version of a sound, use its Edit → Effects tab instead.
 
-Two columns: speed & pitch on the left, the live effects (soundboard.audio.livefx: bass,
-treble, muffle, reverb, echo, distortion, and presets that set several) on the right.
+Two columns: speed & pitch (and the volume) on the left, the live effects
+(soundboard.audio.livefx: bass, treble, muffle, reverb, echo, distortion, and presets
+that set several) on the right.
 
 The sane range (0.25–2x, ±12 st) is always there. The greyed-out **Redline**
 section under it unlocks the silly range (up to 10x, ±36 st) and shows a rev
@@ -15,13 +16,12 @@ import math
 import time
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QValidator
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QDialog,
-                               QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QProgressBar, QPushButton, QSizePolicy, QVBoxLayout,
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QMenu, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout,
                                QWidget)
 
-from soundboard.audio import livefx
+from soundboard.audio import livefx, mypresets
 from soundboard.core import achievements, usage
 from soundboard.ui.kit import theme
 from soundboard import voicefx
@@ -29,14 +29,17 @@ from soundboard.ui.bun import bunskits
 from soundboard.ui.kit import fit, icons
 from soundboard.ui.bun.bunnywidget import BunnyWidget
 from soundboard.ui.kit.panel import Flow, hint_label, reset_button, section_label
-from soundboard.ui.voice.voicefxpanel import ParamSlider
-from soundboard.ui.kit.widgets import widget_at
-from soundboard.i18n import _
+from soundboard.i18n import _, ngettext
+from soundboard.ui.kit import modalframe
 from soundboard.ui.kit.pixels import snap_to_pixels
+from soundboard.ui.sounds.soundpanel import (QUICK, SoundPanel, ValueBox,  # noqa: F401
+                                             quick_row)   # (QUICK, ValueBox: still here too)
 
 SPEED = voicefx.Param("speed", _("Speed"), 0.25, 2.0, 1.0, "x", 0.05)
 PITCH = voicefx.Param("pitch", _("Pitch"), -12, 12, 0, " st", 1)
-QUICK = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
+VOLUME = voicefx.Param("volume", _("Volume"), livefx.VOLUME.lo, livefx.VOLUME.hi,
+                       livefx.VOLUME.default, livefx.VOLUME.unit, livefx.VOLUME.step)
+VOLUME_QUICK = (50, 100, 150, 200, 300, 400)
 REDLINE_AT = 8.0                        # the meter's red zone starts here
 REDLINE_SPEED = (0.1, 10.0)             # sounds
 REDLINE_PITCH = voicefx.Param("pitch", _("Pitch"), -36, 36, 0, " st", 1)
@@ -44,8 +47,6 @@ REDLINE_QUICK = (3.0, 4.0, 6.0, 8.0, 10.0)
 PITCH_RED_AT = 24.0                     # a stream's pitch meter: red past ±24 st
 PITCH_QUICK = (-24.0, -12.0, 12.0, 24.0, 36.0)
 RED = "#ff4d4f"
-NAME_W, VAL_W, GAP = 48, 52, 10         # popup slider columns: name | track | value
-FX_NAME_W = 70                          # the effects column: longer names
 COL_W = 340                             # each column
 
 
@@ -168,110 +169,63 @@ class DjBunny(BunnyWidget):
     theme's skit stay off: he's busy. Hidden, his timer stops (BunnyWidget)."""
 
     def __init__(self, parent=None):
-        super().__init__(height=DJ_H, pad=4, parent=parent)
+        # DJ_REST_S after the pop-up opens or an edit, he finishes the round and holds still
+        self._round = 0   # which round of the mix he's on
+        super().__init__(height=DJ_H, pad=4, parent=parent, rest_after_s=DJ_REST_S)
+
+    # resting: at his desk in the mix's first pose (where a round ends), holding still
+    _HOLD = (math.inf, lambda kit, _t: bunskits.mixing(kit, 0.0))
 
     def _step_fidget(self, now: float):
-        if self._skit is None:
-            self._skit, self._skit_at = (bunskits.MIX_LOOP, bunskits.mixing), now
+        if self._skit is None or self._skit is self._HOLD:
+            if now < self._rest_at:   # (just shown, or stirred)
+                self._skit, self._skit_at, self._round, self._kit = (
+                    (bunskits.MIX_LOOP, bunskits.mixing), now, 0, None)
+            elif self._skit is None:
+                self._skit, self._kit = self._HOLD, None
+            return
+        rnd = int((now - self._skit_at) // bunskits.MIX_LOOP)
+        if now >= self._rest_at and rnd > self._round:   # rested: the round's done
+            self._skit, self._kit = self._HOLD, None
+        self._round = rnd
+
+    def _calm(self, now: float) -> bool:
+        """Holding still at his desk doesn't keep him moving."""
+        if self._skit is not self._HOLD:
+            return super()._calm(now)
+        self._skit = None
+        try:
+            return super()._calm(now)
+        finally:
+            self._skit = self._HOLD
 
 
 DJ_H = 72   # Bun's height, left of the Live controls title
-
-
-class ValueBox(QDoubleSpinBox):
-    """A popup slider's value you can also type (2.5 dB, 1.3x, 40 %): the slider only
-    had its positions. It stands in for ParamSlider's value label (``setText`` is how
-    the slider tells it its value)."""
-
-    def __init__(self, s: ParamSlider):
-        super().__init__()
-        self.s = s
-        self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.setKeyboardTracking(False)   # typed: counts on a pause, Enter, a click away
-        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)   # (Tab stays on the sliders)
-        self.setAccessibleName(voicefx.shown(s.q.label))
-        self._q = None
-        self.valueChanged.connect(self._typed)
-
-    def _fit(self):
-        q = self._q = self.s.q
-        pct = not q.unit and q.lo >= 0 and q.hi <= 1
-        self.scale = 100.0 if pct else 1.0
-        step = (q.step or (0.01 if pct else 0.05)) * self.scale
-        self.setDecimals(0 if step >= 1 else 2)
-        self.setSingleStep(step)
-        self.setRange(q.lo * self.scale, q.hi * self.scale)
-        self.setSuffix("%" if pct else q.unit)
-
-    def textFromValue(self, v: float) -> str:
-        text = super().textFromValue(v)
-        return "+" + text if v > 0 and self.minimum() < 0 else text   # +7 dB, as before
-
-    def valueFromText(self, text: str) -> float:
-        return super().valueFromText(text.lstrip("+"))
-
-    def _number(self, text: str):
-        """The number typed in `text` (sign, suffix and spaces off), or None."""
-        t = text.strip()
-        if self.suffix() and t.endswith(self.suffix().strip()):
-            t = t[:-len(self.suffix().strip())]
-        v, ok = self.locale().toDouble(t.strip().lstrip("+"))
-        return v if ok else None
-
-    def _bare_minus(self, text: str) -> bool:
-        """Just "-" so far: Speed's range has no minus, but -999 still means as slow as it
-        goes (dropping the key made it 999, the fastest)."""
-        t = text.strip()
-        if self.suffix() and t.endswith(self.suffix().strip()):
-            t = t[:-len(self.suffix().strip())]
-        return t.strip() == "-"
-
-    def validate(self, text: str, pos: int):
-        if text.startswith("+"):
-            state, t, p = self.validate(text[1:], max(pos - 1, 0))
-            return state, "+" + t, p + 1
-        state, t, p = super().validate(text, pos)
-        if state == QValidator.State.Invalid and (self._number(text) is not None
-                                                  or self._bare_minus(text)):
-            state = QValidator.State.Intermediate   # 20 past +18 dB, 1.5 with no decimals,
-        return state, t, p                          # a minus on Speed: kept, fixup() caps it
-
-    def fixup(self, text: str) -> str:
-        v = self._number(text)
-        if v is None and self._bare_minus(text):
-            v = self.value()   # a minus and nothing else: no change
-        if v is None:
-            return super().fixup(text)
-        v = round(min(max(v, self.minimum()), self.maximum()), self.decimals())
-        return self.textFromValue(v) + self.suffix()
-
-    def wheelEvent(self, e):
-        e.ignore()   # the popup scrolls, the value doesn't change under the mouse
-
-    def keyPressEvent(self, e):
-        super().keyPressEvent(e)
-        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            e.accept()   # the value is in: Enter went on to the popup's Reset and undid it
-
-    def setText(self, _text: str):
-        if self._q is not self.s.q:
-            self.blockSignals(True)
-            self._fit()
-            self.blockSignals(False)
-        self.blockSignals(True)
-        self.setValue(self.s.value() * self.scale)
-        self.blockSignals(False)
-
-    def _typed(self, v: float):
-        self.s.set_value(v / self.scale)
-        self.s.changed.emit()
-        self.setText("")   # snapped to a step the slider has
+DJ_REST_S = 10.0   # he mixes this long after the pop-up opens or an edit, then holds still
 
 
 def short(name: str, most: int = 14) -> str:
     """A setup's name on the transport bar's button: long ones cut with "…"."""
     return name if len(name) <= most else name[:most - 1].rstrip() + "…"
+
+
+class _MoreMenu(QMenu):
+    """My presets' More list: a right-click on one opens its Rename / Delete menu.
+    A long list scrolls (a hundred presets, on a small screen)."""
+
+    def __init__(self, parent, menu_for):
+        super().__init__(parent)
+        self._menu_for = menu_for
+        self.setStyleSheet("QMenu { menu-scrollable: 1; }")
+
+    def contextMenuEvent(self, e):
+        try:   # nothing in a Qt override may raise (PySide keeps it for later)
+            a = self.actionAt(e.pos())
+            if a is not None and a.data():
+                self.close()
+                self._menu_for(str(a.data()), e.globalPos())
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class SpeedPitchButton(QPushButton):
@@ -283,6 +237,7 @@ class SpeedPitchButton(QPushButton):
     setup_cancelled = Signal()   # Cancel while its AI voice gets ready
     opening = Signal()           # about to pop up: the setups list is brought up to date
     save_new = Signal()          # Save as new pad: the playing sound, these on it (sounds)
+    closed = Signal()            # the pop-up went away
 
     def __init__(self, what: str = "sounds", hint: str = "",
                  redline: tuple[float, float] = REDLINE_SPEED):
@@ -322,7 +277,7 @@ class SpeedPitchButton(QPushButton):
         v.setSpacing(8)
 
         # header: Bun mixing, the title, Reset where it's easy to find
-        head = QHBoxLayout()
+        head = self._head = QHBoxLayout()
         head.setSpacing(8)
         title = QLabel(_("Live controls"))
         title.setStyleSheet("font-weight:700; font-size:10.5pt;")
@@ -330,18 +285,51 @@ class SpeedPitchButton(QPushButton):
             what, _("All sounds")))
         sub.setObjectName("muted")
         sub.setMinimumWidth(1)   # the first to give way when a language's buttons are long
-        reset = reset_button(_("Back to 1x, no pitch change and no effects") if self.has_speed
-                             else _("Back to no pitch change and no effects"))
+        self._sub = sub
+        self._sub_all = sub.text()
+        sub.setTextFormat(Qt.TextFormat.PlainText)   # (a pad's name: set_target)
+        reset = reset_button(_("Back to 1x, no pitch change, no effects and 100 % volume")
+                             if self.has_speed else
+                             _("Back to no pitch change, no effects and 100 % volume"))
         reset.setObjectName("liveReset")
         icons.set_icon(reset, "reload", size=18)
         # whole buttons, never squeezed: the title's words give way first
         reset.setMinimumSize(max(96, reset.sizeHint().width()), 36)
         reset.clicked.connect(self.reset)
         self.dj = DjBunny()   # Bun mixing, left of the title
+        self.changed.connect(lambda *_a: self.dj.stir())   # an edit: he mixes again
+        self.fx_changed.connect(lambda *_a: self.dj.stir())
         head.addWidget(self.dj)
         head.addWidget(title)
         head.addWidget(sub)
         head.addStretch(1)
+        # what's on now, kept as a preset of your own (the My presets row under this)
+        self.save_preset_btn = QPushButton(_("Save preset"))
+        self.save_preset_btn.setAccessibleName(_("Save preset"))   # (its words can go)
+        self.save_preset_btn.setMinimumHeight(36)
+        self.save_preset_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.save_preset_btn.setToolTip(_("Keep the speed, pitch, effects and volume you "
+                                          "have now as a preset of your own"))
+        self.save_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        icons.set_icon(self.save_preset_btn, "plus", size=18)
+        self.save_preset_btn.clicked.connect(self._save_or_update)
+        # your preset picked and then changed: Save preset says Update "name", and the
+        # ▾ right beside it holds Update, Reset (back to how it was saved) and Save as new
+        self.preset_menu_btn = QPushButton()
+        self.preset_menu_btn.setObjectName("primary")
+        self.preset_menu_btn.setFixedSize(30, 36)
+        icons.set_icon(self.preset_menu_btn, "fold_open", "on_accent", size=16)
+        self.preset_menu_btn.setToolTip(_("Update, reset or save as a new preset"))
+        self.preset_menu_btn.setAccessibleName(self.preset_menu_btn.toolTip())
+        self.preset_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.preset_menu_btn.clicked.connect(self._preset_menu)
+        self.preset_menu_btn.hide()
+        self._mine_on = ""   # the preset of yours picked last (Update / Reset are for it)
+        pair = QHBoxLayout()
+        pair.setSpacing(2)
+        pair.addWidget(self.save_preset_btn)
+        pair.addWidget(self.preset_menu_btn)
+        head.addLayout(pair)
         if self.has_speed:   # a stream has no pad to copy
             self.save_btn = QPushButton(_("Save as new pad"))
             self.save_btn.setMinimumHeight(36)
@@ -353,27 +341,66 @@ class SpeedPitchButton(QPushButton):
             self.save_btn.clicked.connect(self._save_new)
             head.addWidget(self.save_btn)
         head.addWidget(reset)
-        self._head_btns = [b for b in (getattr(self, "save_btn", None), reset) if b]
+        self._head_btns = [b for b in (self.save_preset_btn, getattr(self, "save_btn", None),
+                                       reset) if b]
         v.addLayout(head)
         v.addWidget(self._rule())
 
-        # --- a voice setup (the Voice tab's My voice combos) on everything here
+        # --- your own presets (audio/mypresets.py), then a voice setup (the Voice tab's
+        # My voice combos) on everything here: one grid, the names in one column
         self.setup_name = ""
         self._setup_chips: dict[str, QPushButton] = {}
         srow = QGridLayout()   # the name, then its chips with the progress under them
         srow.setHorizontalSpacing(12)
         srow.setVerticalSpacing(6)
-        lab = self._setups_lab = section_label(_("My voice combos"))
-        # on the chips' first row: as tall as a chip, its text centred in that (no
-        # padding above, which pushed it below the chips' words)
-        lab.setProperty("head", True)
-        lab.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        srow.addWidget(lab, 0, 0, Qt.AlignmentFlag.AlignTop)
+        self._srow = srow
+
+        # your presets: one line of chips whatever the count, the rest under More
+        self.my_presets: dict[str, dict] = {}
+        self.my_chips: dict[str, QPushButton] = {}
+        self._mine_stale = True   # the row's chips not made for what's saved yet
+        self._mine_lab = self._row_name(_("My presets"))
+        srow.addWidget(self._mine_lab, 0, 0, Qt.AlignmentFlag.AlignTop)
+        self.mine_box = QWidget()
+        self.mine_box.setObjectName("spcol")
+        self.mine_box.setStyleSheet("QWidget#spcol { background:transparent; }")
+        self.mine_line = QHBoxLayout(self.mine_box)
+        self.mine_line.setContentsMargins(0, 0, 0, 0)
+        self.mine_line.setSpacing(4)
+        self.more_btn = QPushButton()
+        self.more_btn.setObjectName("small")
+        self.more_btn.setCheckable(True)   # lit when the preset that's on is in there
+        self.more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_btn.clicked.connect(self._more_menu)
+        srow.addWidget(self.mine_box, 0, 1)
+        # a deleted preset can come back while the pop-up is open
+        self.undo_row = QWidget()
+        self.undo_row.setObjectName("spcol")
+        self.undo_row.setStyleSheet("QWidget#spcol { background:transparent; }")
+        u = QHBoxLayout(self.undo_row)
+        u.setContentsMargins(0, 0, 0, 0)
+        u.setSpacing(8)
+        self.undo_text = QLabel()
+        self.undo_text.setObjectName("hint")
+        self.undo_btn = QPushButton(_("Undo"))
+        self.undo_btn.setObjectName("small")
+        self.undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.undo_btn.clicked.connect(self._undo_delete)
+        u.addWidget(self.undo_text)
+        u.addWidget(self.undo_btn)
+        u.addStretch(1)
+        self.undo_row.hide()
+        self._deleted: tuple[str, int, dict] | None = None
+        srow.addWidget(self.undo_row, 1, 1)
+
+        srow.addWidget(self._rule(), 2, 0, 1, 2)   # presets above, combos below
+        lab = self._setups_lab = self._row_name(_("My voice combos"))
+        srow.addWidget(lab, 3, 0, Qt.AlignmentFlag.AlignTop)
         self.setups_box = QWidget()
         self.setups_box.setObjectName("spcol")
         self.setups_box.setStyleSheet("QWidget#spcol { background:transparent; }")
         self.setups_flow = Flow(self.setups_box, gap=4)
-        srow.addWidget(self.setups_box, 0, 1)
+        srow.addWidget(self.setups_box, 3, 1)
         srow.setColumnStretch(1, 1)
         self.busy_row = QWidget()
         self.busy_row.setObjectName("spcol")
@@ -393,7 +420,7 @@ class SpeedPitchButton(QPushButton):
         b.addWidget(self.busy_bar, 1)
         b.addWidget(self.busy_cancel)
         self.busy_row.hide()
-        srow.addWidget(self.busy_row, 1, 1)
+        srow.addWidget(self.busy_row, 4, 1)
         v.addLayout(srow)
         v.addWidget(self._rule())
 
@@ -411,28 +438,35 @@ class SpeedPitchButton(QPushButton):
         cols.addWidget(divider)
         cols.addWidget(right_w, 0, Qt.AlignmentFlag.AlignTop)
         v.addLayout(cols)
+        # the sliders, knobs and presets: the same widgets as Edit sound's (soundpanel)
+        p = self.panel = SoundPanel(SPEED, PITCH, VOLUME, VOLUME_QUICK, has_speed=self.has_speed)
+        self.speed, self.pitch, self.volume, self.keep = p.speed, p.pitch, p.volume, p.keep
+        self.pitch_note, self.fx, self.fx_presets, self.fx_note = (p.pitch_note, p.knobs,
+                                                                   p.presets, p.fx_note)
+        self._name_w, self._quick_x = p.name_w, p.quick_x
         self._effects(right_w)
 
         outer, v = v, QVBoxLayout(left_w)     # the speed & pitch column
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(8)
         v.addWidget(section_label(_("Speed & pitch") if self.has_speed else _("Pitch")))
-        self.speed = self._slider(SPEED, 1.0)
-        self.pitch = self._slider(PITCH, 0.0)
         v.addWidget(self.speed)
-        quick = QWidget()
-        quick.setObjectName("spcol")
-        quick.setLayout(self._quick_row(QUICK))
-        v.addWidget(quick)
+        v.addWidget(p.speed_quick)
         v.addSpacing(2)
         v.addWidget(self.pitch)
-        self.keep = QCheckBox(_("Keep pitch when changing speed"))
-        self.keep.setChecked(True)
-        self.keep.setToolTip(_("Off: slower is also deeper and faster is higher, like a tape"))
+        v.addWidget(self.pitch_note)
         v.addWidget(self.keep)
         if not self.has_speed:    # a live stream can't be sped up or slowed down
-            for w in (self.speed, quick, self.keep):
+            for w in (self.speed, p.speed_quick, self.keep):
                 w.hide()
+
+        # --- the volume of everything here, 100 % = as it is (livefx.VOLUME)
+        v.addSpacing(2)
+        v.addWidget(self._rule())
+        self.volume.setToolTip(_("How loud they are, up to 4 times as loud. Over 100 % "
+                                 "the loudest bits are rounded off so it doesn't crackle"))
+        v.addWidget(self.volume)
+        v.addWidget(p.volume_quick)
 
         # --- Redline: its own section, locked until you ask for it
         v.addSpacing(2)
@@ -482,10 +516,12 @@ class SpeedPitchButton(QPushButton):
             v.addWidget(self._rule())
             v.addWidget(hint_label(hint))
 
-        self.speed.changed.connect(self._edited)
-        self.pitch.changed.connect(self._edited)
-        self.keep.toggled.connect(lambda _b: self._edited())
+        p.tuning_edited.connect(self._edited)
+        p.knobs_edited.connect(self._fx_edited)
+        p.volume_edited.connect(self._fx_edited)
+        p.preset_clicked.connect(self._preset_clicked)
         self.clicked.connect(self._toggle)
+        self.fill_my_presets()
         self._label()
 
     def _effects(self, box: QWidget):
@@ -494,51 +530,10 @@ class SpeedPitchButton(QPushButton):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(8)
         v.addWidget(section_label(_("Effects")))
-        self.fx = {}
-        for q in livefx.PARAMS:
-            s = self._slider(q, q.default, FX_NAME_W)
-            s.changed.connect(self._fx_edited)
-            self.fx[q.key] = s
+        for s in self.fx.values():
             v.addWidget(s)
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 4, 0, 0)
-        grid.setHorizontalSpacing(4)
-        grid.setVerticalSpacing(4)
-        self.fx_presets = {}
-        for i, name in enumerate(livefx.PRESETS):
-            b = QPushButton(name)
-            b.setObjectName("small")
-            b.setCheckable(True)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda on, n=name: self._preset_clicked(n, on))
-            self.fx_presets[name] = b
-            grid.addWidget(b, i // 3, i % 3)
-        v.addLayout(grid)
-        # what the far side does to them: a voice chat's noise removal and its cut of
-        # the lowest bass took a +12 dB bass boost down to nothing for the friend
-        self.fx_note = hint_label(_("A voice chat's noise suppression can wipe these out, "
-                                    "deep bass too. Discord: Input Profile → Studio."))
+        v.addWidget(self.panel.preset_box)
         v.addWidget(self.fx_note)
-
-    @staticmethod
-    def _slider(q: voicefx.Param, value: float, name_w: int = NAME_W) -> ParamSlider:
-        """A ParamSlider laid out for the popup: no effect-row indent, a fixed name
-        column so both sliders (and the quick buttons) line up, a readable value."""
-        s = ParamSlider(q, value, centred=True)
-        h = s.layout()
-        assert h is not None   # name, slider, value
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(GAP)
-        name_label = widget_at(h, 0)
-        assert name_label is not None
-        name_label.setFixedWidth(name_w)
-        box = ValueBox(s)
-        box.setFixedWidth(VAL_W)
-        h.replaceWidget(s.val, box)
-        s.val.deleteLater()
-        s.val = box  # pyright: ignore[reportAttributeAccessIssue] - it stands in for the label (setText)
-        s._label()
-        return s
 
     @staticmethod
     def _rule() -> QFrame:
@@ -549,29 +544,13 @@ class SpeedPitchButton(QPushButton):
 
     def _quick_row(self, speeds) -> QHBoxLayout:
         """Preset speeds, under the slider track so they read as part of it."""
-        q = QHBoxLayout()
-        q.setContentsMargins(NAME_W + GAP, 0, 0, 0)
-        q.setSpacing(4)
-        for s in speeds:
-            b = QPushButton(f"{s:g}x")
-            b.setObjectName("small")
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda __=False, s=s: self.speed.set_value(s) or self._edited())
-            q.addWidget(b)
-        return q
+        return quick_row([(f"{s:g}x", s) for s in speeds], self._quick_x,
+                         lambda s: self.speed.set_value(s) or self._edited())
 
     def _pitch_row(self, steps) -> QHBoxLayout:
         """A stream's Redline pitches, under its meter like the speeds are."""
-        q = QHBoxLayout()
-        q.setContentsMargins(NAME_W + GAP, 0, 0, 0)
-        q.setSpacing(4)
-        for st in steps:
-            b = QPushButton(f"{st:+g}")
-            b.setObjectName("small")
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.clicked.connect(lambda __=False, st=st: self.pitch.set_value(st) or self._edited())
-            q.addWidget(b)
-        return q
+        return quick_row([(f"{st:+g}", st) for st in steps], self._quick_x,
+                         lambda st: self.pitch.set_value(st) or self._edited())
 
     def set_redline(self, on: bool):
         """Unlock (or lock again) the silly range. Locking pulls the values back in."""
@@ -606,16 +585,45 @@ class SpeedPitchButton(QPushButton):
         self.keep.blockSignals(False)
         self._edited()
 
+    def load(self, speed: float, pitch: float, keep: bool, amounts: dict):
+        """Show these values without sending them anywhere (`changed` and `fx_changed`
+        stay quiet): a pad's own effects with these on top, or these alone again."""
+        self._mine_on = ""   # another sound's knobs: not the preset picked before
+        self.blockSignals(True)
+        try:
+            self.set_values(speed, pitch, keep)
+            self.set_fx(amounts)
+        finally:
+            self.blockSignals(False)
+
+    def set_target(self, name: str | None):
+        """The knobs show the sound `name` plays with (its own effects with these on
+        top: its name in the header), or every sound's layer alone again (None)."""
+        self._sub.setText(short(name, 20) if name else self._sub_all)
+        if self.pop.isVisible():
+            self._open()
+
     def _save_new(self):
         self.pop.hide()   # a name box comes up next: the pop-up would sit over it
         self.save_new.emit()
 
     def reset(self):
         self._count("reset")
+        self._mine_on = ""
         self.set_values(1.0, 0.0, self.keep.isChecked())
         self.set_fx({})
         if self.setup_name:
             self.setup_picked.emit("")
+
+    def edit_set(self, speed: float, pitch: float, keep: bool, amounts: dict):
+        """Edit sound's main track moved these: the volume and a voice combo stay."""
+        self._mine_on = ""
+        self.set_values(speed, pitch, keep)
+        self.set_fx(self._keep_volume(amounts))
+
+    def click_preset(self, name: str, on: bool):
+        """Edit sound's main track clicked this preset: as if here."""
+        self._preset_clicked(name, on)
 
     # ---- voice setups (ui.livesetups fills them in and applies them)
     def set_setups(self, items, current: str):
@@ -667,39 +675,332 @@ class SpeedPitchButton(QPushButton):
             self._open()   # grows or shrinks for the row
 
     def fx_values(self) -> dict[str, float]:
-        return livefx.clean({k: s.value() for k, s in self.fx.items()})
+        """The effect knobs off 0 and the volume off 100 % (livefx.clean)."""
+        amounts = {k: s.value() for k, s in self.fx.items()}
+        if hasattr(self, "volume"):   # (the effects column is built before it)
+            amounts[VOLUME.key] = self.volume.value()
+        return livefx.clean(amounts)
 
     def set_fx(self, amounts: dict):
-        """Set every effect knob (missing ones go to 0)."""
+        """Set every effect knob and the volume (missing ones go to 0, and 100 %)."""
         for k, s in self.fx.items():
             s.set_value(amounts.get(k, 0.0))
+        self.volume.set_value(amounts.get(VOLUME.key, VOLUME.default))
         self._fx_edited()
 
+    def _keep_volume(self, amounts: dict) -> dict:
+        """`amounts` with the volume as it is now: a preset never changes it."""
+        return {**amounts, VOLUME.key: self.volume.value()}
+
+    def _preset(self, name: str) -> dict:
+        """A built-in preset, or one of yours."""
+        return livefx.PRESETS.get(name) or self.my_presets.get(name, {})
+
+    def apply_preset(self, name: str):
+        """Set a preset's knobs, and its speed and pitch when it has them (Nightcore).
+        One of yours sets the volume too: it was saved with it."""
+        p = self._preset(name)
+        t = livefx.tuning(p, self.has_speed)
+        if t is not None:
+            self.set_values(t[0], t[1], t[2] if self.has_speed else self.keep.isChecked())
+        self.set_fx(p if name in self.my_presets else self._keep_volume(p))
+
+    def preset_on(self, name: str) -> bool:
+        """The knobs (and the speed and pitch, if it sets them) are the preset's, at
+        any volume (one of yours: at its own)."""
+        p = self._preset(name)
+        mine = name in self.my_presets
+        knobs = {k: v for k, v in self.fx_values().items() if mine or k != VOLUME.key}
+        want = livefx.clean(p)
+        if not mine:
+            want.pop(VOLUME.key, None)
+        if knobs != want:
+            return False
+        t = livefx.tuning(p, self.has_speed)
+        if t is None:
+            return True
+        s, pitch, keep = self.values()
+        return (abs(s - t[0]) < 1e-3 and abs(pitch - t[1]) < 1e-3
+                and (keep == t[2] or not self.has_speed))
+
     def _preset_clicked(self, name: str, on: bool):
-        """A preset sets its knobs; clicked again (lit) the knobs go back to how they
-        were before it, not all off: a tweak made before picking it isn't lost."""
+        """A preset sets its knobs; clicked again (lit) they go back to how they were
+        before it, not all off: a tweak made before picking it isn't lost."""
         if on:
             self._count(f"preset-{usage.live_preset_tag(name)}")
-            before = self.fx_values()
-            self.set_fx(livefx.PRESETS[name])
+            before = (self.fx_values(), self.values())
+            self._mine_on = name if name in self.my_presets else ""
+            self.apply_preset(name)
             self._before_preset = (name, before)
             return
+        if name == self._mine_on:
+            self._mine_on = ""
         was = getattr(self, "_before_preset", None)
-        self.set_fx(was[1] if was and was[0] == name else {})
+        fx, (speed, pitch, keep) = (was[1] if was and was[0] == name
+                                    else ({}, (1.0, 0.0, self.keep.isChecked())))
+        mine = name in self.my_presets
+        if livefx.tuning(self._preset(name)) is not None:
+            self.set_values(speed, pitch, bool(keep))
+        self.set_fx(fx if mine else self._keep_volume(fx))
+
+    def _light_presets(self):
+        if hasattr(self, "volume"):   # (the effects column is built before the sliders)
+            for name, b in (*self.fx_presets.items(), *self.my_chips.items()):
+                b.setChecked(self.preset_on(name))
+            self.more_btn.setChecked(any(self.preset_on(n) for n in self._more_names()))
+            edited = self.edited_preset()
+            for name, b in self.my_chips.items():   # changed since it was picked: still
+                b.setText(short(name, 18) + (" •" if name == edited else ""))   # lit, a dot
+                b.setChecked(b.isChecked() or name == edited)
+            self._show_update()
+
+    def edited_preset(self) -> str:
+        """The preset of yours picked last, when the knobs have moved off it since; or ""."""
+        name = self._mine_on
+        return name if name in self.my_presets and not self.preset_on(name) else ""
+
+    def _show_update(self):
+        """Save preset, or Update "name" with its ▾ while your preset is changed."""
+        name = self.edited_preset()
+        b = self.save_preset_btn
+        was = b.objectName() == "primary"
+        if name:
+            b.setText(_("Update “{name}”", name=short(name, 18)))
+            b.setToolTip(_("Save what you have now into “{name}”", name=name))
+            b.setObjectName("primary")
+        else:
+            b.setText(_("Save preset"))
+            b.setToolTip(_("Keep the speed, pitch, effects and volume you "
+                           "have now as a preset of your own"))
+            b.setObjectName("")
+        b.setAccessibleName(b.text())
+        icons.set_icon(b, "check" if name else "plus", "on_accent" if name else None,
+                       size=18)
+        self.preset_menu_btn.setVisible(bool(name))
+        if was != bool(name):
+            b.style().unpolish(b)
+            b.style().polish(b)
+            if self.pop.isVisible():
+                self._open()   # the header's buttons are measured again
+
+    def _save_or_update(self):
+        if name := self.edited_preset():
+            self.update_preset(name)
+        else:
+            self.save_preset()
+
+    def update_preset(self, name: str):
+        """Update "name": what's on now saved into your preset, in its place."""
+        usage.used("live-mine-updated")
+        speed, pitch, keep = self.values()
+        mypresets.put("live", name, {"speed": speed, "pitch": pitch, "keep": keep,
+                                     **self.fx_values()})
+        self.fill_my_presets()
+        self._light_presets()   # (a closed pop-up fills its row when it opens)
+
+    def _preset_menu(self):
+        name = self.edited_preset()
+        if not name:
+            return
+        m = QMenu(self.pop)
+        m.addAction(icons.icon("check"), _("Update “{name}”", name=short(name, 24)),
+                    lambda: self.update_preset(name))
+        m.addAction(icons.icon("history"), _("Reset “{name}”", name=short(name, 24)),
+                    lambda: (usage.used("live-mine-reset"), self.apply_preset(name)))
+        m.addSeparator()
+        m.addAction(icons.icon("plus"), _("Save as a new preset"), self.save_preset)
+        m.exec(self.save_preset_btn.mapToGlobal(QPoint(0, self.save_preset_btn.height())))
+
+    # ---- your own presets (audio/mypresets.py): the My presets row
+    @staticmethod
+    def _row_name(text: str) -> QLabel:
+        """A row's name (My presets, My voice combos) on its chips' line: as tall as a
+        chip, its text centred in that (no padding above, which pushed it below the
+        chips' words)."""
+        lab = section_label(text)
+        lab.setProperty("head", True)
+        lab.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        return lab
+
+    def _more_names(self) -> list[str]:
+        return [n for n in self.my_presets if n not in self.my_chips]
+
+    def _row_width(self) -> int:
+        """What the row's chips have: the two columns under it, less the names' column."""
+        names = max(self._mine_lab.sizeHint().width(), self._setups_lab.sizeHint().width())
+        return 2 * COL_W + 2 * 16 + 1 - names - self._srow.horizontalSpacing()
+
+    def fill_my_presets(self):
+        """Your presets as chips on one line, as many as fit; the rest under More (N).
+        A hundred of them never make the pop-up taller.
+        The chips are measured only while the pop-up is open (_open makes them right
+        after showing it): after a theme switch a closed one is restyled when shown
+        (theme._style_when_shown), and measured before that it kept a stale style."""
+        self.my_presets = mypresets.load("live")
+        self._mine_stale = not self.pop.isVisible()
+        if self._mine_stale:
+            return
+        while self.mine_line.count():
+            it = self.mine_line.takeAt(0)
+            w = it.widget() if it is not None else None
+            if w is not None and w is not self.more_btn:
+                w.hide()   # (deleteLater waits for the event loop: it stayed drawn)
+                w.deleteLater()
+        self.my_chips = {}
+        if not self.my_presets:
+            empty = QLabel(_("None saved yet"))
+            empty.setObjectName("hint")
+            self.mine_line.addWidget(empty)
+        room, gap = self._row_width(), self.mine_line.spacing()
+        names = list(self.my_presets)
+        # the More button as wide as it can get, so the line never overflows
+        self.more_btn.setText(_("More ({n})", n=len(names)) + "  ▾")
+        self.more_btn.ensurePolished()
+        for i, name in enumerate(names):
+            b = QPushButton(short(name, 18) + " •")   # room for the changed dot
+            b.setObjectName("small")
+            b.ensurePolished()
+            more = gap + self.more_btn.sizeHint().width() if i < len(names) - 1 else 0
+            if b.sizeHint().width() + gap + more > room:
+                b.deleteLater()
+                break
+            room -= b.sizeHint().width() + gap
+            b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(_("{name}: your preset. Right-click to rename or delete it",
+                           name=name))
+            b.setAccessibleName(name)
+            b.clicked.connect(lambda on, n=name: self._preset_clicked(n, on))
+            b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            b.customContextMenuRequested.connect(
+                lambda at, n=name, b=b: self._my_menu(n, b.mapToGlobal(at)))
+            self.my_chips[name] = b
+            self.mine_line.addWidget(b)
+        rest = len(self._more_names())
+        self.more_btn.setText(_("More ({n})", n=rest) + "  ▾")
+        self.more_btn.setToolTip(ngettext("{n} more of your presets",
+                                          "{n} more of your presets", rest))
+        self.more_btn.setVisible(rest > 0)
+        if rest:
+            self.mine_line.addWidget(self.more_btn)
+        self.mine_line.addStretch(1)
+        self._mine_lab.setFixedHeight(self.more_btn.sizeHint().height())   # a chip's
+        self._light_presets()
+
+    def _more_menu(self):
+        """The presets that don't fit on the line: pick one (again: off, as a chip
+        does); right-click one to rename or delete it."""
+        self._light_presets()   # (the click toggled it)
+        m = _MoreMenu(self.pop, self._my_menu)
+        for name in self._more_names():
+            a = m.addAction(name)
+            a.setData(name)
+            a.setCheckable(True)
+            a.setChecked(self.preset_on(name))
+            a.triggered.connect(lambda on, n=name: self._preset_clicked(n, on))
+        m.exec(self.more_btn.mapToGlobal(QPoint(0, self.more_btn.height())))
+
+    def _ask_preset_name(self, title: str, text: str, keep: str = "") -> str:
+        """A name for one of your presets, or "" if cancelled. A built-in preset's name
+        is taken; so is another of yours, unless you agree to replace it."""
+        builtin = {n.casefold() for n in livefx.PRESETS}
+        parent = self.window()
+        while True:
+            name = mypresets.clean_name(modalframe.ask_text(parent, title, _("Name:"), text) or "")
+            if not name:
+                return ""
+            if name.casefold() in builtin:
+                modalframe.notice(parent, title, _(
+                    "“{name}” is a built-in preset's name. Pick another one.", name=name))
+                text = name
+                continue
+            other = mypresets.find("live", name)
+            if other is None or other == keep:
+                return name
+            if modalframe.confirm(parent, title, _(
+                    "You already have a preset called “{name}”. Replace it?", name=other),
+                    _("Replace")):
+                return other
+            text = name
+
+    def save_preset(self):
+        """+ Save preset: what's on now, under a name, in My presets."""
+        self.pop.hide()   # a name box comes up next: the pop-up would sit over it
+        if mypresets.full("live"):
+            modalframe.notice(self.window(), _("Save preset"), ngettext(
+                "You have {n} preset, the most there can be. Delete one first.",
+                "You have {n} presets, the most there can be. Delete one first.",
+                mypresets.MAX_PRESETS))
+        else:
+            n, base = 1, _("My preset")
+            while mypresets.find("live", f"{base} {n}"):
+                n += 1
+            name = self._ask_preset_name(_("Save preset"), f"{base} {n}")
+            if name:
+                speed, pitch, keep = self.values()
+                mypresets.put("live", name, {"speed": speed, "pitch": pitch,
+                                             "keep": keep, **self.fx_values()})
+                self._mine_on = name   # changed again later: Update is for this one
+        self.fill_my_presets()
+        self._open()
+
+    def _my_menu(self, name: str, at):
+        m = QMenu(self.pop)
+        m.addAction(icons.icon("edit"), _("Rename"), lambda: self._rename_preset(name))
+        m.addAction(icons.icon("trash", "danger_text"), _("Delete"),
+                    lambda: self.delete_preset(name))
+        m.exec(at)
+
+    def _rename_preset(self, old: str):
+        self.pop.hide()
+        new = self._ask_preset_name(_("Rename preset"), old, keep=old)
+        if new and new != old and mypresets.rename("live", old, new):
+            if self._mine_on == old:
+                self._mine_on = new
+        self.fill_my_presets()
+        self._open()
+
+    def delete_preset(self, name: str):
+        """Take one of your presets out; Undo (under the row) puts it back while the
+        pop-up is open."""
+        got = mypresets.remove("live", name)
+        if got is None:
+            return
+        self._deleted = (name, *got)
+        if self._mine_on == name:
+            self._mine_on = ""
+        self.undo_text.setText(_("Deleted “{name}”", name=name))
+        self.undo_row.show()
+        self.fill_my_presets()
+        if self.pop.isVisible():
+            self._open()   # grows for the Undo line
+
+    def _undo_delete(self):
+        if self._deleted is not None:
+            name, at, p = self._deleted
+            mypresets.put("live", name, p, at)
+        self._deleted = None
+        self.undo_row.hide()
+        self.fill_my_presets()
+        if self.pop.isVisible():
+            self._open()
 
     def _fx_edited(self):
         now = self.fx_values()
         was, self._seen_fx = self._seen_fx, now
         self._count(*(f"fx-{k}" for k in sorted(set(was) | set(now))
                       if was.get(k) != now.get(k)))
-        for name, b in self.fx_presets.items():   # lit while the knobs match it
-            b.setChecked(now == livefx.clean(livefx.PRESETS[name]))
+        self._light_presets()
         self._label()
         self.fx_changed.emit(now)
 
     def eventFilter(self, obj, ev):
         if obj is self.pop and ev.type() == QEvent.Type.Hide:
             self._hidden_at = time.monotonic()
+            self.closed.emit()
+            if self._deleted is not None:   # Undo is for while it's open
+                self._deleted = None
+                self.undo_row.hide()
         return super().eventFilter(obj, ev)
 
     def _toggle(self):
@@ -713,6 +1014,14 @@ class SpeedPitchButton(QPushButton):
         if not self.pop.isVisible():
             usage.used(f"live-opened-{self._what}")   # the tab's name only (usage.py)
             self.opening.emit()
+            self.my_presets = mypresets.load("live")   # (saved from another tab's too)
+            self._mine_stale = True
+        if not self.pop.testAttribute(Qt.WidgetAttribute.WA_StyledBackground):
+            # the Radio tab's one came up with Qt's plain grey under the theme's light
+            # words (unreadable in a dark theme): its own background rule hadn't taken.
+            # Style it again before it shows.
+            self.pop.style().unpolish(self.pop)
+            self.pop.style().polish(self.pop)
         self._fit_head()
         # settle the layouts first: right after Redline hides its box, the column's
         # and the popup's size hint (and the popup's minimum) still hold the old,
@@ -736,18 +1045,37 @@ class SpeedPitchButton(QPushButton):
         x = max(area.left(), min(x, area.right() - self.pop.width() + 1))
         self.pop.move(x, y)
         self.pop.show()
+        if self._mine_stale:   # the My presets row, now it's styled: fits and places it
+            self.fill_my_presets()
+            self._open()
 
     def _fit_head(self):
         """Measure the header's buttons on the screen the pop-up opens on. A button
         keeps the size it measured first: built on one monitor and opened on one with
         other scaling, its words came out wider than it ("Save as new pa")."""
         self.pop.setScreen(self.screen())
+        self.save_preset_btn.setMinimumWidth(0)
+        self.save_preset_btn.setMaximumWidth(16777215)
+        self._show_update()   # its words (Save preset, or Update "name") and icon
         for b in self._head_btns:
             text = b.text()   # new words: the button forgets the size it kept
             b.setText("")
             b.setText(text)
             if b.objectName() == "liveReset":   # whole, never squeezed (see __init__)
                 b.setMinimumWidth(max(96, b.sizeHint().width()))
+        # three buttons wider than the two columns under them (a long language, big
+        # fonts): Save preset gives way to its + alone (the tooltip says it), so the
+        # pop-up never grows for it
+        cols = 2 * COL_W + 2 * 16 + 1
+        self._sub.show()
+        self._head.invalidate()
+        if self._head.minimumSize().width() > cols:
+            self.save_preset_btn.setText("")
+            icons.text_gap(self.save_preset_btn)   # no gap: centred
+            self.save_preset_btn.setFixedWidth(36)   # square, as tall as it is
+        # "All sounds" whole or not at all: squeezed it lost its last letters
+        self._head.invalidate()
+        self._sub.setVisible(self._head.sizeHint().width() <= cols)
 
     def _label(self):
         s, p, _k = self.values()
@@ -785,6 +1113,8 @@ class SpeedPitchButton(QPushButton):
         if names and self.pop.isVisible():
             if "pitch" in names:   # Chipmunk / Demon Mode
                 achievements.pitched(self.pitch.value())
+            if "speed" in names:   # Fast Forward / Slow Mo
+                achievements.speed(self.speed.value(), SPEED.lo, SPEED.hi)
             usage.used(f"live-changed-{self._what}")
             for n in names:
                 usage.used(f"live-{n}")
@@ -794,6 +1124,11 @@ class SpeedPitchButton(QPushButton):
         was, self._seen = self._seen, now
         self._count(*(n for n, a, b in zip(("speed", "pitch", "keep-pitch"), was, now)
                       if a != b))
+        self._light_presets()
         self._label()
         self.meter.set_value(self.speed.value() if self.has_speed else self.pitch.value())
+        self._pitch_note()
         self.changed.emit(*self.values())
+
+    def _pitch_note(self):
+        self.panel.show_pitch_note()

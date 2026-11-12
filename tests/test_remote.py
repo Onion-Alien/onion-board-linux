@@ -40,6 +40,23 @@ def call(qapp, ctl, path, headers=None, method="GET", host=None):
     return out["status"], out["body"]
 
 
+def post(qapp, ctl, path, body: str, headers):
+    """A POST with `body`, on a thread, spinning Qt until it's answered."""
+    out = {}
+
+    def run():
+        c = http.client.HTTPConnection(remote.HOST, ctl.port, timeout=5)
+        c.request("POST", path, body=body.encode(), headers={k: v for k, v in headers.items()
+                                                             if v})
+        r = c.getresponse()
+        out["status"], out["body"] = r.status, json.loads(r.read() or b"null")
+        c.close()
+    t = threading.Thread(target=run)
+    t.start()
+    assert process_events(qapp, lambda: not t.is_alive())
+    return out["status"], out["body"]
+
+
 @pytest.fixture
 def ctl(qapp):
     calls = []
@@ -364,6 +381,19 @@ def test_the_real_window_answers_over_http(qapp, window):
         status, body = call(qapp, w.remote, "/api/volume?step=up", auth)
         assert status == 200 and body["volume"] == w.vol_sound.spin.value()
         assert call(qapp, w.remote, "/api/play?name=Nope", auth)[0] == 404
+        # a POST's body is the text to say: plain words (AutoHotkey, a Stream Deck
+        # plug-in), a JSON string or {"text": …}
+        said = []
+        w.voice.speech.ctl.say = said.append
+        for kind, raw in (("text/plain; charset=utf-8", "héllo & gg 😀"),
+                          ("application/json", json.dumps("héllo & gg 😀")),
+                          ("application/json", json.dumps({"text": "héllo & gg 😀"})),
+                          ("", "héllo & gg 😀")):
+            status, body = post(qapp, w.remote, "/api/say", raw, {**auth, "Content-Type": kind})
+            assert (status, body) == (200, {"saying": "héllo & gg 😀"}), kind
+        assert said == ["héllo & gg 😀"] * 4
+        assert post(qapp, w.remote, "/api/say", "[1]",
+                    {**auth, "Content-Type": "application/json"})[0] == 400
     finally:
         w.cfg.api_enabled = False
         w.remctl.apply_remote()
@@ -391,10 +421,11 @@ def test_live_speed_pitch_and_effects_go_through_the_popup(qapp, window):
     assert w.engine.sound_fx == {"bass": 6.0, "echo": 1.0}
     assert d("effects", bass="loud")[0] == 400
     body = d("effects")[1]                                         # alone: what there is
-    assert "Canyon" in body["presets"] and body["effects"] == {"bass": 6.0, "echo": 1.0}
+    assert "Nightcore" in body["presets"] and body["effects"] == {"bass": 6.0, "echo": 1.0}
     assert {"key": "bass", "label": "Bass", "lo": -12, "hi": 18, "unit": "dB"} in body["knobs"]
-    body = d("effects", preset="canyon")[1]
-    assert body["preset"] == "Canyon" and w.speed_btn.fx_presets["Canyon"].isChecked()
+    body = d("effects", preset="nightcore")[1]                     # its speed too
+    assert body["preset"] == "Nightcore" and w.speed_btn.fx_presets["Nightcore"].isChecked()
+    assert (body["speed"], body["keep_pitch"]) == (1.3, False)
     assert d("effects", preset="Nope")[0] == 404
     assert d("effects", reset="1")[1]["effects"] == {}
 
@@ -448,8 +479,17 @@ def test_voices_say_queue_and_hear(qapp, window):
     w.voice.speech.ctl.stop_speaking = lambda: stopped.append(True)
     assert d("say", text="  hello   chat ") == (200, {"saying": "hello chat"})
     assert said == ["hello chat"] and "hello chat" in w.voice.speech.said_log.toPlainText()
-    assert d("say")[0] == 400 and d("say", text="x" * 501)[0] == 400
+    assert d("say")[0] == 400 and d("say", text="x" * (remote.SAY_MAX + 1))[0] == 400
     assert d("say", stop="1") == (200, {"stopped": True}) and stopped
+    said.clear()
+    assert d("say", text="one\n\ntwo") == (200, {"saying": "one\ntwo"}) and said == ["one", "two"]
+    assert d("say", again="1") == (200, {"saying": "two"}) and said[-1] == "two"
+    from PySide6.QtGui import QGuiApplication
+    QGuiApplication.clipboard().setText("copied words")
+    assert d("say", clipboard="1") == (200, {"saying": "copied words"})
+    QGuiApplication.clipboard().clear()
+    assert d("say", clipboard="1")[0] == 409
+    assert w.voice.speech.history[-1]["src"] == "api"
 
     for sid in ("s0", "s1"):
         w.audio[sid] = np.zeros((48000, 2), np.float32)
@@ -538,6 +578,11 @@ def test_key_image_draws_the_pad_as_a_stream_deck_key(qapp, window):
     img = picture(body)
     assert (img.width(), img.height()) == (144, 144)
     assert img.pixelColor(72, 72).alpha() == 255          # the card fills the key
+    # outside the key's curve: the card colour, never the window's darker background
+    from soundboard.ui.kit.widgets import pad_colours
+    card = pad_colours()["card"].name()
+    corners = ((0, 0), (143, 0), (0, 143), (143, 143))
+    assert [img.pixelColor(x, y).name() for x, y in corners] == [card] * 4
     lit = d("key_image", id="s0", playing="1")[1]
     assert lit["image"] != body["image"]                  # lit up while it plays
     assert picture(d("key_image", name="airhorn", size="9999")[1]).width() == 288
@@ -637,3 +682,18 @@ def test_a_small_keys_length_is_drawn_bigger(qapp):
     big, small = ink_rows(144), ink_rows(72)
     assert big > 0
     assert small >= big / 2 * 1.25
+
+
+def test_status_says_what_changes_the_mic_and_whether_others_can_hear(qapp, window):
+    """A phone remote can't tell an AI voice is on, or that nothing reaches others yet,
+    from the voice changer's own switch and the Live switch."""
+    window.statusctl.setup_state = "missing"
+    assert remote.dispatch(window, "status", {})[1]["setup_ok"] is False
+    window.statusctl.setup_state = "ok"
+    assert remote.dispatch(window, "status", {})[1]["setup_ok"] is True
+    assert remote.dispatch(window, "status", {})[1]["voices_on"] == []
+    window.voice.ai.is_on = lambda: True
+    body = remote.dispatch(window, "status", {})[1]
+    assert body["voices_on"] == ["ai"] and body["voice"] is False
+    window.tabctl.tab_on = lambda key: key != "voice"   # the Voice tab switched off
+    assert remote.dispatch(window, "status", {})[1]["voices_on"] == []

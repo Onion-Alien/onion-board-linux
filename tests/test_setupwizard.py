@@ -1,10 +1,13 @@
 """The quick-setup guide, on Qt's offscreen platform with fake devices: picks reach
 the config and engine, the cable page reacts to the cable being there or not, and
 finishing marks setup done (only when the cable exists)."""
+import sys
+import time
+
 import pytest
 from PySide6.QtCore import QEvent, QObject, QRect
 from PySide6.QtGui import QScreen
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog, QLabel
 
 from soundboard.audio import engine
 from soundboard.sounds import library
@@ -12,11 +15,12 @@ from soundboard.control import winkeys
 from soundboard.sounds.library import Config
 from soundboard.ui.window import mainwindow as main
 from soundboard.ui.kit import busy
-from soundboard.ui.setup import setupwizard
+from soundboard.ui.bun.bunnywidget import BunnyWidget
+from soundboard.ui.setup import cablestep, lookstep, setupwizard, steamguide, testtune, wizardkit
 
 INS = ["Headset Mic (USB)", "Desk Mic", "CABLE Output (VB-Audio Virtual Cable)"]
 OUTS = ["Headphones (USB)", "Speakers", "CABLE Input (VB-Audio Virtual Cable)"]
-_REAL_RESUME = setupwizard.resume_after_restart   # before the autouse fixture swaps it
+_REAL_RESUME = cablestep.resume_after_restart   # before the autouse fixture swaps it
 _REAL_FIRST_START = Config.first_start   # (the devices fixture swaps it)
 
 
@@ -60,7 +64,7 @@ def shown_window(monkeypatch):
 def resume(monkeypatch):
     """Never touch the real RunOnce key: record what the guide asks for instead."""
     calls = []
-    monkeypatch.setattr(setupwizard, "resume_after_restart", calls.append)
+    monkeypatch.setattr(cablestep, "resume_after_restart", calls.append)
     return calls
 
 
@@ -89,8 +93,11 @@ def test_picks_reach_config_and_engine(wizard, devices):
     # virtual cables are never offered as the mic or the headphones
     mics = [b.property("device") for b in wiz.mic_group.buttons()]
     assert mics == ["Headset Mic (USB)", "Desk Mic"]
+    from conftest import devices_done
     wiz.mic_group.buttons()[1].click()
-    assert w.cfg.mic_device == "Desk Mic" and devices["picked"]["set_mic_device"] == "Desk Mic"
+    assert w.cfg.mic_device == "Desk Mic"
+    devices_done(w)   # opened on the device thread
+    assert devices["picked"]["set_mic_device"] == "Desk Mic"
     wiz.go(0)   # (the headphones share the mic's step)
     wiz._pick_headphones("Speakers")
     assert w.cfg.mon_device == "Speakers"
@@ -101,7 +108,7 @@ def test_cable_present_routes_output_and_finishes(wizard, devices):
     wiz.go(1)
     assert w.cfg.main_device.startswith("CABLE Input")
     assert "Installed" in wiz.cable_status.text() and wiz.btn_next.text().startswith("Next")
-    wiz.go(2)
+    wiz.go(wiz.discord_index)
     assert "CABLE Output (VB-Audio Virtual Cable)" in wiz.discord_text.text()
     wiz.next_clicked()
     assert library.Config.load().setup_done
@@ -156,7 +163,7 @@ def test_missing_cable_offers_install_and_finish_is_done(wizard, devices):
     # Next stays Next (a plain one: the filled button sets it up), and says why beside it
     assert wiz.btn_next.text().startswith("Next") and wiz.btn_next.objectName() == ""
     assert not wiz.next_why.isHidden() and "only you" in wiz.next_why.text()
-    wiz.go(2)
+    wiz.go(wiz.discord_index)
     wiz.next_clicked()
     assert library.Config.load().setup_done   # Finish: not shown again by itself
 
@@ -177,7 +184,7 @@ def test_steam_guide_names_the_cable_mic(wizard, monkeypatch, tmp_path):
     from soundboard.ui.kit import busy
     monkeypatch.setattr(busy.QDesktopServices, "openUrl",
                         lambda url: opened.append(url.toString()) or True)
-    g = setupwizard.SteamGuide(wiz, wiz._vm)
+    g = steamguide.SteamGuide(wiz, wiz._vm)
     text = " ".join(lbl.text() for lbl in g.findChildren(setupwizard.QLabel))
     assert "CABLE Output (VB-Audio Virtual Cable)" in text and "Voice Input Device" in text
     g.open_steam()
@@ -192,7 +199,7 @@ def test_steam_guide_names_the_cable_mic(wizard, monkeypatch, tmp_path):
 def test_finish_keeps_the_send_my_voice_choice(wizard, devices):
     w, wiz = wizard
     wiz.chk_send.setChecked(False)
-    wiz.go(2)
+    wiz.go(wiz.discord_index)
     wiz.next_clicked()
     assert library.Config.load().mic_enabled is False
     assert not w.chk_mic.isChecked() and w.engine.mic_enabled is False
@@ -235,7 +242,7 @@ def test_restart_marker_counts_only_until_the_pc_restarts(wizard, devices, app_d
     w, wiz = wizard
     marker = app_dir / "cable-restart-pending"
     marker.write_text("x")
-    assert setupwizard.cable_restart_pending()       # written this boot
+    assert cablestep.cable_restart_pending()       # written this boot
     wiz.go(1)
     wiz.recheck_cable()
     # restart, or have the installer try waking it once more (never a reinstall)
@@ -243,15 +250,15 @@ def test_restart_marker_counts_only_until_the_pc_restarts(wizard, devices, app_d
 
     past = time.time() - 10 * 365 * 86400             # written before the last boot
     os.utime(marker, (past, past))
-    assert not setupwizard.cable_restart_pending()
+    assert not cablestep.cable_restart_pending()
     wiz.recheck_cable()
     assert wiz.btn_restart.isHidden() and not wiz.btn_cable.isHidden()
 
 
 def test_test_sound_is_quiet_and_clickless():
-    c = setupwizard.test_tune()
+    c = testtune.test_tune()
     assert c.dtype.name == "float32" and c.shape[1] == 2
-    assert abs(float(abs(c).max()) - setupwizard.TUNE_PEAK) < 1e-4   # not a blast
+    assert abs(float(abs(c).max()) - testtune.TUNE_PEAK) < 1e-4   # not a blast
     assert abs(c[:5]).max() < 0.01 and abs(c[-5:]).max() < 0.01      # no clicks
 
 
@@ -271,7 +278,7 @@ def test_install_shows_bun_building_and_each_step(wizard, devices, app_dir, monk
                         lambda a, **kw: (argv.extend(a), proc)[1])
     wiz.btn_cable.click()
     assert argv == []   # it asks first: the cable is only for those who need it
-    box = wiz.findChild(QDialog, "cableconfirm")
+    box = wiz.window().findChild(QDialog, "cableconfirm")   # (a card is its window's)
     box.cable_button.click()   # Install the cable anyway
     status = app_dir / "cable-install-status.txt"
     assert str(status) in argv
@@ -337,6 +344,46 @@ def test_resumed_guide_starts_on_the_cable_and_welcomes_them_back(qapp, app_dir,
         w.close()
 
 
+
+def test_install_cable_guide_installs_quietly(qapp, app_dir, devices, monkeypatch):
+    """Opened to install the cable (the Setup tab's button): on the cable step, its
+    installer already running silently, with no console and no VB-Audio window."""
+    devices["cable"] = False
+    w = main.MainWindow()
+    calls = []
+    proc = _RunningProc()
+    monkeypatch.setattr(setupwizard.subprocess, "Popen",
+                        lambda a, **kw: calls.append((a, kw)) or proc)
+    wiz = setupwizard.SetupWizard(w, install_cable=True)
+    try:
+        assert wiz.stack.currentIndex() == wiz.send_index
+        assert len(calls) == 1
+        argv, kw = calls[0]
+        assert "-Silent" in argv
+        assert kw["creationflags"] == setupwizard.subprocess.CREATE_NO_WINDOW
+    finally:
+        proc.rc = 0
+        wiz.done(0)
+        w.soundctl._load_thread.join(15)
+        w.close()
+
+
+def test_setup_tab_install_opens_the_guide_installing(qapp, app_dir, devices, monkeypatch):
+    """The Setup tab's install button (and the Virtual cable switch) never start the
+    interactive installer: they open the guide, installing."""
+    w = main.MainWindow()
+    from conftest import process_events
+    runs = []
+    monkeypatch.setattr(w, "run_setup", lambda **kw: runs.append(kw))
+    try:
+        w.micctl.install_cable()
+        assert process_events(qapp, lambda: runs)
+        assert runs == [{"install_cable": True}]
+    finally:
+        w.soundctl._load_thread.join(15)
+        w.close()
+
+
 class _FakeKey:
     def __init__(self, store):
         self.store = store
@@ -380,9 +427,9 @@ def test_mid_install_the_guide_stays_put_and_a_reopened_one_picks_it_up(
     wiz.install_cable()
     assert busy.is_busy(wiz.btn_next) and busy.is_busy(wiz.btn_back)
     asked = []
-    monkeypatch.setattr(setupwizard.QMessageBox, "question",
-                        lambda *a: (asked.append(a), setupwizard.QMessageBox.StandardButton.No)[1])
-    wiz.reject()                                   # Esc: asks, and "No" keeps it open
+    from soundboard.ui.kit import modalframe
+    monkeypatch.setattr(modalframe, "confirm", lambda *a, **k: (asked.append(a), False)[1])
+    wiz.reject()                                   # Esc: asks, and Cancel keeps it open
     assert asked and wiz.result() == 0 and wiz._proc is proc
     again = setupwizard.SetupWizard(w)             # closed anyway, then reopened
     try:
@@ -391,7 +438,7 @@ def test_mid_install_the_guide_stays_put_and_a_reopened_one_picks_it_up(
         assert len(starts) == 1                    # never a second install
         proc.rc = 0
         again._tick()
-        assert not busy.is_busy(again.btn_next) and setupwizard._installer is None
+        assert not busy.is_busy(again.btn_next) and cablestep._installer is None
     finally:
         again.done(0)
     wiz._proc = None
@@ -422,9 +469,13 @@ def test_installer_that_cant_start_says_what_to_do(wizard, devices, monkeypatch)
     wiz.install_cable()
     assert "Couldn't start the cable installer" in wiz.cable_status.text()
     assert wiz._proc is None and wiz.btn_next.isEnabled()
-    monkeypatch.setattr(setupwizard.QMessageBox, "question",
-                        lambda *a: setupwizard.QMessageBox.StandardButton.Yes)
+    from soundboard.ui.kit import modalframe
+    monkeypatch.setattr(modalframe, "confirm", lambda *a, **k: True)
     wiz.restart_pc()
+    end = time.monotonic() + 5
+    while "Start menu" not in wiz.cable_status.text() and time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(0.01)
     assert "Start menu" in wiz.cable_status.text()
 
 
@@ -478,15 +529,15 @@ def test_cancelling_keeps_a_device_they_did_pick(qapp, app_dir, devices):
 def test_steam_guide_is_freed_after_it_closes(wizard, monkeypatch):
     _, wiz = wizard
     wiz.go(2)
-    monkeypatch.setattr(setupwizard.SteamGuide, "exec", lambda self: 0)
+    monkeypatch.setattr(steamguide.SteamGuide, "exec", lambda self: 0)
     for _ in range(3):
         wiz.show_steam_guide()
-    assert wiz.findChildren(setupwizard.SteamGuide) == []
+    assert wiz.findChildren(steamguide.SteamGuide) == []
 
 
 def test_steam_guide_text_has_its_spaces(wizard):
     _, wiz = wizard
-    g = setupwizard.SteamGuide(wiz, "CABLE Output")
+    g = steamguide.SteamGuide(wiz, "CABLE Output")
     text = " ".join(lbl.text() for lbl in g.findChildren(setupwizard.QLabel))
     assert ").Onion" not in text
     g.done(0)
@@ -592,7 +643,7 @@ def test_new_users_are_offered_their_mic_first(mic_wizard_again, monkeypatch):
     wiz.go(wiz.send_index)
     # the step's one thing to do is Next itself; leaving without it is the quiet Skip
     # that says what it means, and the card has no second button saying the same
-    assert "Put my sounds in my mic" in wiz.btn_next.text()
+    assert "Install driver" in wiz.btn_next.text()
     assert not wiz.btn_skip.isHidden() and "only I'll hear" in wiz.btn_skip.text()
     assert wiz.btn_attach.isHidden()
     assert "asks once" in wiz.cable_status.text()
@@ -669,7 +720,7 @@ def test_mic_attach_plays_show_in_wizard_without_blocking_buttons(mic_wizard, mo
     w, wiz = mic_wizard
     wiz.show()
     wiz.go(wiz.send_index)
-    assert "Put my sounds in my mic" in wiz.btn_next.text()
+    assert "Install driver" in wiz.btn_next.text()
     assert wiz.setup_show.isHidden()
 
     monkeypatch.setattr(directmic, "install", lambda name, **k: "")
@@ -714,13 +765,13 @@ def test_the_mic_step_does_not_jump_when_the_set_up_works(mic_wizard, monkeypatc
     wiz.go(wiz.send_index)
     monkeypatch.setattr(directmic, "install", lambda name, **k: "")
     wiz.btn_next.click()
-    QApplication.processEvents()
+    _settle(QApplication.instance())   # (one pass left the layout half done now and then)
     assert wiz.setup_show.on and wiz.status_card.tone == "busy"
     busy_y = wiz.setup_show.y()
     monkeypatch.setattr(directmic, "status", lambda name=None: "ready")
     w._attaching = False
     w.mic_attached.emit(w.cfg.mic_device, "")
-    QApplication.processEvents()
+    _settle(QApplication.instance())
     assert wiz.status_card.tone == "ok"
     assert wiz.setup_show.y() == busy_y
     wiz.setup_show._stop()
@@ -857,11 +908,11 @@ def test_the_guide_stays_in_the_middle_of_the_window(mic_wizard_again, qapp, mon
 
     assert wiz.discord_fold.isVisible() and centred()
     for _ in range(2):
-        wiz.discord_fold.click()   # (it starts open: shut first)
-        assert wiz.height() == fit.needed_height(wiz, wiz.width())
+        wiz.discord_fold.click()   # (it starts shut: open first)
         _settle(qapp)
         assert centred()
         wiz.discord_fold.click()
+        assert wiz.height() == fit.needed_height(wiz, wiz.width())
         _settle(qapp)
         assert centred()
     w.resize(w.width() + 200, w.height() + 100)
@@ -943,27 +994,107 @@ def test_status_card_says_each_state_plainly(mic_wizard, monkeypatch):
         assert card.pill.isHidden() == (s != "ready")
 
 
+def _pad(card, words):
+    """The room above and below a status card's words (its title, then `words`)."""
+    bottom = words.mapTo(card, words.rect().bottomLeft()).y() + 1
+    return card.title.mapTo(card, card.title.rect().topLeft()).y(), card.height() - bottom
+
+
+def test_status_card_has_no_band_under_its_words(mic_wizard, monkeypatch, qapp):
+    """The same room above and below the words in every state, the mic setting up too:
+    the room kept for the "Working" words (so Bun's show doesn't jump) was inside the
+    card, a band under "Click Yes when Windows asks."."""
+    from soundboard.mic import directmic
+    w, wiz = mic_wizard
+    wiz.show()
+    wiz.go(wiz.send_index)
+    state = {"s": "missing"}
+    monkeypatch.setattr(directmic, "status", lambda name=None: state["s"])
+    for s in ("missing", "wiped", "ready"):
+        state["s"] = s
+        wiz.recheck_cable(rescan=False)
+        _settle(qapp)
+        top, bottom = _pad(wiz.status_card, wiz.cable_status)
+        assert top == bottom, (s, top, bottom)
+    state["s"] = "missing"
+    wiz.recheck_cable(rescan=False)
+    monkeypatch.setattr(directmic, "install", lambda name, **k: "")
+    wiz.setup_show.start()
+    w._attaching = True
+    wiz.recheck_cable(rescan=False)
+    _settle(qapp)
+    assert wiz.status_card.tone == "busy"
+    top, bottom = _pad(wiz.status_card, wiz.cable_status)
+    assert top == bottom
+    w._attaching = False
+    wiz.setup_show._stop()
+
+
+def test_opening_other_ways_never_shows_the_scroll_bar(mic_wizard, qapp):
+    """The guide grows before the bar is worked out: left to fit.watch's next turn, the
+    bar showed and moved the page for a moment, each time the card opened."""
+    _, wiz = mic_wizard
+    wiz.show()
+    wiz.go(wiz.send_index)
+    _settle(qapp)
+    wiz.alt_fold_row.show()
+    bar = wiz.steps_scroll.verticalScrollBar()
+    shown = []
+
+    class Spy(QObject):
+        def eventFilter(self, obj, ev):
+            if ev.type() == QEvent.Type.Show:
+                shown.append(obj)
+            return False
+    spy = Spy(wiz)
+    bar.installEventFilter(spy)
+    tall = wiz.height()
+    for on in (True, False, True, False):
+        wiz.alt_fold.setChecked(on)
+        _settle(qapp)
+    assert shown == []
+    wiz.alt_fold.setChecked(True)
+    _settle(qapp)
+    assert wiz.height() > tall and not bar.isVisible()
+
+
+def test_the_look_steps_previews_are_ready_and_not_redrawn(mic_wizard, monkeypatch):
+    """Painted when the guide opens, then a picture: nine first paints at once were a skip
+    on the way to the look step, and redrawing them was most of each frame of its fade."""
+    from soundboard.ui.kit import theme
+    _, wiz = mic_wizard
+    card = wiz.look_cards[0]
+    first = card._back_pix
+    assert first is not None
+    drawn = []
+    monkeypatch.setattr(theme, "paint_window_bg", lambda *a, **k: drawn.append(a))
+    wiz.look_cards[0].grab()
+    assert drawn == [] and card._back_pix is first
+    monkeypatch.setattr(theme, "textures_on", not theme.textures_on)   # (it does change)
+    card.grab()
+    assert card._back_pix is not first
+
+
 def test_discord_tip_folds_away(mic_wizard_again, monkeypatch):
     """On the mic, Discord needs nothing picked, but its noise filter (on by default)
-    wipes sounds out: its tip starts open under its heading, which shuts it. On the
-    cable Discord's steps are needed, so nothing folds."""
+    wipes sounds out: Bun's button is on the page, and doing it by hand starts shut under
+    its heading. On the cable Discord's steps are needed, so nothing folds."""
     from soundboard.mic import directmic
     w, wiz = mic_wizard_again
     monkeypatch.setattr(directmic, "status", lambda name=None: "ready")
     wiz.go(wiz.discord_index)
-    assert not wiz.discord_fold.isHidden() and not wiz.discord_body.isHidden()
+    assert not wiz.discord_fold.isHidden() and wiz.discord_body.isHidden()
     assert not wiz.btn_discord.isHidden()
     assert not wiz.discord_tip.text().startswith("<b>")   # its lead-in is the heading
     assert "Noise Suppression" in wiz.discord_tip.text()
     wiz.discord_fold.click()
-    assert wiz.discord_body.isHidden()
-    wiz.discord_fold.click()
     assert not wiz.discord_body.isHidden()
+    wiz.discord_fold.click()
+    assert wiz.discord_body.isHidden()
     assert wiz.discord_fold.toolTip()   # says Show / Hide
     w.routectl.set_route("cable")
     wiz.go(wiz.discord_index)
-    assert wiz.discord_fold.isHidden()
-    assert wiz.btn_discord.isHidden() or not wiz.discord_body.isHidden()
+    assert wiz.discord_fold.isHidden() and wiz.discord_body.isHidden()
 
 
 def test_discord_pill_is_only_as_wide_as_its_words(mic_wizard_again, monkeypatch):
@@ -1017,11 +1148,11 @@ def test_no_empty_band_after_a_step_grows_the_window(mic_wizard, qapp):
     _, wiz = mic_wizard
     wiz.show()
     wiz.go(wiz.look_index)
-    QTest.qWait(setupwizard.SETTLE_MS + 100)
+    QTest.qWait(wizardkit.SETTLE_MS + 100)
     need = fit.needed_height(wiz, wiz.width())
     wiz.resize(wiz.width(), need + 200)
     wiz.go(wiz.look_index)
-    QTest.qWait(setupwizard.SETTLE_MS + 100)
+    QTest.qWait(wizardkit.SETTLE_MS + 100)
     assert wiz.height() <= max(need, wiz.minimumHeight()) + 2
 
 
@@ -1048,7 +1179,7 @@ def test_cards_line_up_with_back_and_next(mic_wizard, monkeypatch, qapp):
     tiles = wiz.mic_group.buttons()
     assert edges(tiles[0])[0] == left
     # a full row of tiles ends on Next's edge: no step makes the window wider than that
-    assert wiz.width() == setupwizard.CONTENT_W + 2 * setupwizard.MARGIN
+    assert wiz.width() == wizardkit.CONTENT_W + 2 * wizardkit.MARGIN
 
 
 def test_header_ends_where_its_words_do(mic_wizard, qapp):
@@ -1058,18 +1189,18 @@ def test_header_ends_where_its_words_do(mic_wizard, qapp):
     _, wiz = mic_wizard
     wiz.show()
     qapp.processEvents()
-    page = wiz.stack.currentWidget()   # the mic and headphones
+    page = wiz.stack.currentWidget()   # the speakers and mic
     title, words, section = page.findChildren(setupwizard.QLabel)[:3]
-    bun = page.findChildren(setupwizard.BunnyWidget)[0]
+    bun = page.findChildren(BunnyWidget)[0]
 
     def y(wd, at_bottom=False):
         return wd.mapTo(wiz, QPoint(0, wd.height() if at_bottom else 0)).y()
     assert y(bun) == y(title)   # top-aligned with the title, not centred below it
     # (+ the room he keeps above him so an upright ear isn't cut at the top of his bob)
-    assert bun.height() <= setupwizard.BUN_H + 2 * setupwizard.BUN_PAD + bun._head()
+    assert bun.height() <= wizardkit.BUN_H + 2 * wizardkit.BUN_PAD + bun._head()
     bottom = max(y(words, True), y(bun, True))
-    assert "Microphone" in section.text()
-    assert y(section) - bottom <= setupwizard.HEADER_GAP + 8   # (+ the page's own spacing)
+    assert "speakers" in section.text()   # the speakers first, then the mic
+    assert y(section) - bottom <= wizardkit.HEADER_GAP + 8   # (+ the page's own spacing)
 
 
 def test_tiles_are_as_tall_as_their_names_need(mic_wizard, qapp):
@@ -1082,32 +1213,89 @@ def test_tiles_are_as_tall_as_their_names_need(mic_wizard, qapp):
     qapp.processEvents()
     short = list(wiz.mic_group.buttons())
     assert len({t.height() for t in short}) == 1
-    assert short[0].height() == max(setupwizard.TILE_MIN_H,
+    assert short[0].height() == max(wizardkit.TILE_MIN_H,
                                     max(t.needed_height() for t in short))
-    long_ = ChoiceTile("x", "volume", setupwizard.TILE_W, 50,
+    long_ = ChoiceTile("x", "volume", wizardkit.TILE_W, 50,
                        title="LG ULTRAGEAR (NVIDIA High Definition Audio)")
-    one = ChoiceTile("x", "volume", setupwizard.TILE_W, 50, title="Speakers")
+    one = ChoiceTile("x", "volume", wizardkit.TILE_W, 50, title="Speakers")
     assert long_.needed_height() > one.needed_height()
     before = short[1].needed_height()
     short[1].click()
     assert short[1].needed_height() == before
 
 
+def _device_step(qapp, monkeypatch, title=None):
+    """A new user's guide built on step 1, shown (sizes are real), its test sound's
+    button saying `title` when given. Returns (window, wizard)."""
+    from soundboard.ui.setup import devicestep
+    monkeypatch.setattr(Config, "first_start", FIRST_START)
+    if title is not None:
+        monkeypatch.setattr(devicestep, "_test_title", lambda: title)
+    w = main.MainWindow()
+    wiz = setupwizard.SetupWizard(w)
+    wiz.show()
+    wiz.go(wiz.dev_index)
+    qapp.processEvents()
+    return w, wiz
+
+
+def _close_device_step(qapp, w, wiz):
+    wiz.done(0)
+    w.soundctl._load_thread.join(15)
+    w.close()
+    wiz.deleteLater()
+    w.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+@pytest.mark.parametrize("title, beside", [
+    ("Test", True),                                     # fits in the free tiles' room
+    ("Play a test sound on these headphones " * 3, False)],   # doesn't: under them
+    ids=["beside", "under"])
+def test_test_sound_button_lines_up_with_the_tiles(qapp, app_dir, devices, monkeypatch,
+                                                   title, beside):
+    """The test sound's button sits on the tiles' grid: beside the two headphones when
+    its words fit in the two free tiles' room, else under them on the first tile's edge.
+    Its words are set here: with the real "Play a test sound", which way it goes depends
+    on the fonts the PC has (Windows' fit, a test runner's without them don't)."""
+    from soundboard.ui.setup.wizardkit import TILE_GAP, TILE_W
+    w, wiz = _device_step(qapp, monkeypatch, title)
+    try:
+        def left(wd):
+            return wd.mapTo(wiz, wd.rect().topLeft()).x()
+        first = left(wiz.mic_group.buttons()[0])   # (the mic tiles share the grid's edge)
+        assert wiz.btn_test.isVisible()
+        assert left(wiz.btn_test) == (first + 2 * (TILE_W + TILE_GAP) if beside else first)
+    finally:
+        _close_device_step(qapp, w, wiz)
+
+
+def test_no_headphones_hides_the_test_sound(qapp, app_dir, devices, monkeypatch):
+    """No headphones or speakers: there's nothing to play a test sound on, so its button
+    is gone and the step says once what to do. The mic is still there to pick."""
+    real = engine.list_devices
+    monkeypatch.setattr(engine, "list_devices", lambda k: [] if k == "output" else real(k))
+    w, wiz = _device_step(qapp, monkeypatch)
+    try:
+        assert wiz._no_outs and not wiz._no_mics
+        assert not wiz.btn_test.isVisible() and wiz.btn_test.parentWidget().isHidden()
+        page = wiz.stack.widget(wiz.dev_index)
+        said = [lb.text() for lb in page.findChildren(QLabel) if "Plug it in" in lb.text()]
+        assert len(said) == 1 and "Step-by-step guide" in said[0]
+        assert [b.property("device") for b in wiz.mic_group.buttons()] == \
+            ["Headset Mic (USB)", "Desk Mic"]
+    finally:
+        _close_device_step(qapp, w, wiz)
+
+
 def test_test_sound_card_and_a_lone_option_span_the_page(mic_wizard, monkeypatch, qapp):
-    """The test sound's button lines up with the tiles above it, and with the device
-    list open the cable's tile fills the optional card's row instead of sitting at half
-    width beside a hole."""
+    """With the device list open the cable's tile fills the optional card's row instead
+    of sitting at half width beside a hole. (Where the test sound's button sits:
+    test_test_sound_button_lines_up_with_the_tiles.)"""
     from soundboard.mic import directmic
     _, wiz = mic_wizard
     monkeypatch.setattr(directmic, "status", lambda name=None: "ready")
     wiz.show()
-    wiz.go(wiz.dev_index)
-    qapp.processEvents()
-    # the test sound's button starts on the tiles' edge, under the headphones (Back
-    # isn't shown on step 1)
-    def left(wd):
-        return wd.mapTo(wiz, wd.rect().topLeft()).x()
-    assert left(wiz.btn_test) == left(wiz.mic_group.buttons()[0])
     wiz.go(wiz.send_index)
     wiz._show_other(True)
     wiz.alt_fold.setChecked(True)   # its card open (measured shut, the sizes are old)
@@ -1127,7 +1315,7 @@ def test_step_bar_follows_the_pages(mic_wizard):
 
 def test_only_a_brand_new_install_is_asked_what_its_for(wizard, app_dir):
     _, wiz = wizard   # an older config (use_mode saved or missing): no question
-    assert not wiz._ask_use and wiz.look_index == -1 and wiz.PAGES == 3
+    assert not wiz._ask_use and wiz.PAGES == 5
     assert Config.from_raw({"version": 2}).use_mode == "normal"
     assert FIRST_START.__func__(Config).use_mode == ""
 
@@ -1149,9 +1337,9 @@ def test_the_last_step_picks_the_tabs(mic_wizard):
     only change when the guide ends there: Finish, or closed on that step."""
     w, wiz = mic_wizard
     wiz.go(wiz.switch_index)
-    assert set(wiz.tab_buttons) == set(setupwizard.OPTIONAL_TABS)
+    assert set(wiz.tab_buttons) == set(lookstep.OPTIONAL_TABS)
     assert {k for k, b in wiz.tab_buttons.items() if b.isChecked()} == {
-        k for k in setupwizard.OPTIONAL_TABS if w.tabctl.tab_on(k)}
+        k for k in lookstep.OPTIONAL_TABS if w.tabctl.tab_on(k)}
     wiz.tab_buttons["triggers"].click()
     wiz.tab_buttons["apps"].click()   # any number of them: not one or the other
     assert wiz.tab_buttons["triggers"].isChecked() and wiz.tab_buttons["apps"].isChecked()
@@ -1173,12 +1361,12 @@ def test_each_tab_has_an_info_button_saying_what_it_is(mic_wizard, monkeypatch):
     monkeypatch.setattr(dialogs.TabHelpPopup, "exec",
                         lambda box: shown.append((box.heading.text(), box.body.text(),
                                                   box.y())) or 0)
-    for key in setupwizard.OPTIONAL_TABS:
+    for key in lookstep.OPTIONAL_TABS:
         info = wiz.tab_infos[key]
         assert info.toolTip()
         info.click()
         title, body, y = shown[-1]
-        assert title == setupwizard.tab_names()[key] and body == PITCH[key]
+        assert title == lookstep.tab_names()[key] and body == PITCH[key]
         assert 12 <= len(body.split()) <= 25   # a short line, not a page
         assert y >= info.mapToGlobal(info.rect().bottomLeft()).y()   # dropped down
     assert not w.tabctl.tab_on("radio")   # looking never ticks it
@@ -1199,7 +1387,7 @@ def test_unticking_a_tab_switches_it_off(mic_wizard):
     ({"radio"}, "custom")])
 def test_the_tabs_count_as_the_old_answers(tabs, use):
     from soundboard.core import usage
-    assert setupwizard.use_for(tabs) == use
+    assert lookstep.use_for(tabs) == use
     assert f"use-{use}" in usage.FEATURES
 
 
@@ -1340,32 +1528,77 @@ def test_last_step_never_shows_an_empty_box(wizard, devices, monkeypatch, route,
         assert body.isHidden()
 
 
-def test_the_send_step_says_the_mic_works_before_what_is_missing(mic_wizard, monkeypatch):
-    """Step 1 heard you; the send step, not set up, says the mic works (green) above
-    "Your sounds aren't in your mic yet", so it can't read as the mic breaking."""
+def test_the_driver_step_says_only_what_to_press(mic_wizard, monkeypatch):
+    """Not set up: the status, and what pressing the button does. No line about step 1's
+    mic, and nothing yet about new mics later (mic_note, once the driver is on)."""
     from soundboard.mic import directmic
-
-    class _S:
-        def stop(self):
-            pass
-        close = stop
     w, wiz = mic_wizard
     monkeypatch.setattr(directmic, "status", lambda name=None: "missing")
-    monkeypatch.setattr(w.engine, "mic_stream", _S())
     wiz.show()
     wiz.go(wiz.send_index)
     wiz.recheck_cable(rescan=False)
-    assert not wiz.mic_done.isHidden() and "Your mic works" in wiz.mic_done.text()
     assert wiz.status_card.title.text() == "Your sounds aren't in your mic yet"
-    assert "your voice, but not your sounds" in wiz.cable_status.text()
-    monkeypatch.setattr(w.engine, "mic_stream", None)   # no mic open: not said
-    wiz.recheck_cable(rescan=False)
-    assert wiz.mic_done.isHidden()
+    assert "Install driver" in wiz.cable_status.text()
+    assert wiz.mic_note.isHidden()
+    assert "driver" in wiz.send_title.text() and not wiz.send_words.isHidden()
+    wiz._pick_route("cable")   # on the cable, the heading doesn't ask for the driver
+    assert "driver" not in wiz.send_title.text() and wiz.send_words.isHidden()
+
+
+def test_no_mic_never_gets_stuck_on_the_driver_step(qapp, app_dir, devices, monkeypatch):
+    """No mic, no driver: the step says so, the cable is already open, and Next moves
+    on instead of asking for a mic that isn't there."""
+    from soundboard.mic import directmic
+    monkeypatch.setattr(Config, "first_start", FIRST_START)
+    real = engine.list_devices
+    monkeypatch.setattr(engine, "list_devices", lambda k: [] if k == "input" else real(k))
+    monkeypatch.setattr(directmic, "status", lambda name=None: "missing")
+    attached = []
+    w = main.MainWindow()
+    w.cfg.use_mode = "normal"
+    monkeypatch.setattr(w.micctl, "attach_mic", lambda *a, **k: attached.append(1))
+    wiz = setupwizard.SetupWizard(w)
+    wiz.go(wiz.send_index)
+    assert wiz.status_card.title.text() == "No mic found"
+    assert "driver" not in wiz.send_title.text() and wiz.send_words.isHidden()
+    assert not wiz.alt_card.isHidden() and not wiz.btn_alt_cable.isHidden()
+    assert wiz.btn_next.text().startswith("Next") and wiz.btn_skip.isHidden()
+    wiz.btn_next.click()
+    assert wiz.stack.currentIndex() == wiz.look_index and not attached
+    wiz.done(0)
+    w.soundctl._load_thread.join(15)
+    w.close()
+    wiz.deleteLater()
+    w.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+@pytest.mark.parametrize("route", ["mic", "cable"])
+def test_no_mic_last_step_has_no_install_driver(qapp, app_dir, devices, monkeypatch, route):
+    """With no mic there's no Install driver button to go Back to: the last step says what
+    there is, on the mic and on a cable that isn't there."""
+    from soundboard.mic import directmic
+    real = engine.list_devices
+    monkeypatch.setattr(engine, "list_devices", lambda k: [] if k == "input" else real(k))
+    monkeypatch.setattr(engine, "virtual_outputs", lambda: [])
+    monkeypatch.setattr(directmic, "status", lambda name=None: "missing")
+    w = main.MainWindow()
+    w.cfg.route = route
+    wiz = setupwizard.SetupWizard(w)
+    wiz.go(wiz.discord_index)
+    assert "No mic found" in wiz.discord_text.text()
+    assert "Install driver" not in wiz.discord_text.text()
+    wiz.done(0)
+    w.soundctl._load_thread.join(15)
+    w.close()
+    wiz.deleteLater()
+    w.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 def test_discord_reads_keep_one_thread(mic_wizard, monkeypatch, qapp):
     # a new thread every 2 s kept the window waiting in Thread.start (2.2.2's freeze at
-    # setupwizard._read_discord): every read runs on the same kept thread
+    # DiscordStep._read_discord): every read runs on the same kept thread
     import threading
 
     from conftest import process_events
@@ -1391,14 +1624,14 @@ def test_the_first_launch_ends_on_the_switches(mic_wizard, monkeypatch):
     wiz.go(wiz.look_index)
     look = wiz.stack.widget(wiz.look_index)
     assert look.isAncestorOf(wiz.lang_button)
-    assert [c.name for c in wiz.look_cards] == setupwizard.look_themes()
+    assert [c.name for c in wiz.look_cards] == lookstep.look_themes()
     assert len(wiz.look_cards) == 9
     assert "Next" in wiz.btn_next.text()
     wiz.next_clicked()
     assert wiz.PAGES - 1 == wiz.switch_index == wiz.stack.currentIndex()
     last = wiz.stack.widget(wiz.switch_index)
     for box in (wiz.tab_buttons["voice"], wiz.chk_discord, wiz.chk_low_data, wiz.chk_offline,
-                wiz.chk_autostart, wiz.chk_lite, wiz.chk_on_top):
+                wiz.chk_autostart, wiz.chk_lite):
         assert last.isAncestorOf(box)
     assert "Finish" in wiz.btn_next.text()
     wiz.go(wiz.discord_index)   # not a step now: stays on the last one
@@ -1499,25 +1732,45 @@ def test_lite_mode_on_make_it_yours(mic_wizard):
     assert not w.cfg.lite_mode
 
 
-def test_a_later_guide_has_no_make_it_yours_page(wizard):
+def test_a_later_guide_keeps_the_look_and_tabs_steps(wizard):
+    """Opened again from the Setup tab: the look and the tabs are steps too, in order, with
+    Discord's page last, and the tabs ticked there are kept (the first launch's own count
+    of them isn't made again)."""
     w, _wiz = wizard
     w.cfg.use_mode = "normal"   # "What's it for?" answered long ago
     again = setupwizard.SetupWizard(w)
     try:
-        assert not hasattr(again, "look_cards")
-        assert again.PAGES == setupwizard.SetupWizard.PAGES
+        assert again.look_cards and again.tab_buttons and again.PAGES == 5
+        assert (again.dev_index, again.send_index, again.look_index, again.switch_index,
+                again.discord_index) == (0, 1, 2, 3, 4)
         assert "Last step" in again.discord_title.text()
+        again.go(again.look_index)
+        again.next_clicked()
+        assert again.stack.currentIndex() == again.switch_index
+        again.tab_buttons["radio"].setChecked(True)
+        w.routectl.set_route("cable")   # Discord must pick a mic, but its page is next
+        again.go(again.switch_index)
+        assert not again.chk_discord.isChecked()   # so no Discord box after Finish
+        again.next_clicked()
+        assert again.stack.currentIndex() == again.discord_index
+        again.next_clicked()   # Finish
+        assert w.tabctl.tab_on("radio") and w.cfg.use_mode == "normal"
     finally:
         again.done(0)
         again.deleteLater()
 
 
-def test_the_seasonal_look_gives_way_once_its_over(monkeypatch):
+def test_the_seasonal_look_is_the_one_on_offer(monkeypatch):
+    import datetime
     from soundboard.ui.kit import theme
-    monkeypatch.setattr(theme, "offered", lambda name, today=None: name != "Halloween")
-    looks = setupwizard.look_themes()
-    assert "Halloween" not in looks and setupwizard.SEASONAL_OFF in looks
-    assert len(looks) == len(set(looks)) == 9
+    for day, seasonal in ((datetime.date(2026, 10, 20), "Halloween"),
+                          (datetime.date(2026, 11, 5), "Fireworks"),
+                          (datetime.date(2026, 12, 5), lookstep.SEASONAL_OFF)):
+        monkeypatch.setattr(theme, "_today", lambda day=day: day)
+        looks = lookstep.look_themes()
+        assert looks[2] == seasonal
+        assert not {"Halloween", "Fireworks"} - {seasonal} & set(looks)
+        assert len(looks) == len(set(looks)) == 9
 
 
 def test_picking_a_look_switches_the_theme(mic_wizard):
@@ -1535,7 +1788,7 @@ def test_a_theme_outside_the_nine_looks_is_named(mic_wizard):
     under them names it, and goes back to the plain count once one is picked."""
     from soundboard.ui.kit import theme
     w, wiz = mic_wizard
-    other = next(n for n in theme.THEMES if n not in setupwizard.look_themes())
+    other = next(n for n in theme.THEMES if n not in lookstep.look_themes())
     w.themectl.apply_theme(other)
     wiz.go(wiz.look_index)
     wiz._pick_look(other)   # (what the page shows for the board's current theme)
@@ -1615,7 +1868,7 @@ def test_the_first_launch_backdrop(qapp, app_dir, devices):
 
 def test_the_theme_grid_keeps_to_its_columns(qapp):
     from soundboard.ui.settings.appearance import ThemeCard, ThemeGrid
-    cards = [ThemeCard(n) for n in setupwizard.look_themes()]
+    cards = [ThemeCard(n) for n in lookstep.look_themes()]
     grid = ThemeGrid(cards, max_columns=3)
     grid.resize(900, 400)   # room for five across
     grid.show()
@@ -1635,7 +1888,7 @@ def test_the_last_steps_line_up(mic_wizard, qapp, monkeypatch):
     monkeypatch.setattr(directmic, "status", lambda name=None: "ready")
     wiz.show()
     qapp.processEvents()
-    need = setupwizard.CONTENT_W + 2 * setupwizard.MARGIN
+    need = wizardkit.CONTENT_W + 2 * wizardkit.MARGIN
 
     def at(wd, right=False):
         return wd.mapTo(wiz, QPoint(wd.width() if right else 0, 0))
@@ -1663,14 +1916,16 @@ def test_the_last_steps_line_up(mic_wizard, qapp, monkeypatch):
         # every switch's row as tall, with an ⓘ or without
         assert {b.parentWidget().height() for b in (
             wiz.tab_buttons["voice"], wiz.chk_low_data, wiz.chk_lite)} == {
-            setupwizard.SWITCH_ROW_H}
+            wizardkit.SWITCH_ROW_H}
         assert wiz.width() == need
 
 
-def test_the_send_step_says_each_new_mic_needs_it(mic_wizard):
+def test_the_send_step_says_a_new_mic_moves_the_driver(mic_wizard, monkeypatch):
+    from soundboard.mic import directmic
     _, wiz = mic_wizard
+    monkeypatch.setattr(directmic, "status", lambda name=None: "ready")
     wiz.go(wiz.send_index)
-    assert not wiz.mic_note.isHidden() and "Install mic effect" in wiz.mic_note.text()
+    assert not wiz.mic_note.isHidden() and "Your mic" in wiz.mic_note.text()
 
 
 def test_finishing_without_the_mic_says_where_to_put_it_later(mic_wizard, monkeypatch):
@@ -1698,13 +1953,13 @@ def test_finishing_with_the_mic_set_up_says_nothing_more(mic_wizard, monkeypatch
 def test_the_reminder_opens_settings_on_audio(mic_wizard, monkeypatch):
     w, _ = mic_wizard
     pages = []
-    monkeypatch.setattr(w.setctl, "open_settings", pages.append)
+    monkeypatch.setattr(w.setctl, "open_audio", pages.append)
     d = setupwizard.mic_later(w)
     assert d.isVisible() and "aren't in your mic yet" in " ".join(
         lbl.text() for lbl in d.findChildren(setupwizard.QLabel))
     next(b for b in d.findChildren(setupwizard.QPushButton)
          if "Settings" in b.text()).click()
-    assert pages == ["audio"] and not d.isVisible()
+    assert pages == ["driver"] and not d.isVisible()
 
 
 def test_a_short_screen_scrolls_the_step_instead_of_piling_it_up(qapp, app_dir, devices,
@@ -1731,3 +1986,189 @@ def test_a_short_screen_scrolls_the_step_instead_of_piling_it_up(qapp, app_dir, 
         wiz.done(0)
         w.soundctl._load_thread.join(15)
         w.close()
+
+
+def test_a_failed_mic_test_offers_a_report(wizard, monkeypatch):
+    """The mic won't open, or opens and hears nothing: "Didn't work? Send us a report"
+    under it. A click shows what the form gets first; Open the form opens it with the
+    mic, the mode and a short code, never the error's own text."""
+    from urllib.parse import parse_qs, urlsplit
+    from soundboard.ui.kit import failreport
+    from soundboard.ui.setup import devicestep
+    w, wiz = wizard
+    rep = wiz.mic_report
+    wiz._tick()
+    assert rep.isHidden()   # the mic opened: nothing failed
+    w.engine.mic_stream = None
+    w.engine.errors["mic"] = ("Error opening InputStream: Unanticipated host error "
+                              "[PaErrorCode -9999]: 'Access denied.' [Windows WASAPI error "
+                              "-2147024891] X:/audio")
+    wiz._tick()
+    assert "Couldn't open that mic" in wiz.mic_heard.text() and not rep.isHidden()
+    assert not rep.btn_report.isHidden() and rep.btn_open.isHidden()
+    rep.btn_report.click()
+    assert rep.btn_report.isHidden() and not rep.what.isHidden()
+    assert w.cfg.mic_device in rep.what.text() and "mic-open-9999-80070005" in rep.what.text()
+    opened = []
+    monkeypatch.setattr(failreport.busy, "open_url", lambda url, **kw: opened.append(url) or True)
+    rep.btn_open.click()
+    q = {k: v[0] for k, v in parse_qs(urlsplit(opened[0]).query).items()}
+    assert q["from"] == "micfail" and q["mictest"] == "fail" and q["mode"] == "cable"
+    assert q["mic"] == w.cfg.mic_device and q["err"] == "mic-open-9999-80070005"
+    assert "audio" not in opened[0] and "Access" not in opened[0]
+    assert rep.what.isHidden()   # folded back to its button
+    # open again, but silent for the whole wait: still a failed test
+    w.engine.errors.pop("mic")
+    w.engine.mic_stream = object()
+    wiz._mic_peak_seen = False
+    wiz._tick()
+    assert rep.isHidden()
+    wiz._mic_wait_since -= devicestep.MIC_SILENT_S + 1
+    wiz._tick()
+    assert not rep.isHidden() and wiz._mic_fail() == "mic-silent"
+    wiz._mic_peak_seen = True   # heard them: gone
+    wiz._tick()
+    assert rep.isHidden()
+
+
+def test_a_failed_mic_set_up_offers_a_report_in_the_guide(mic_wizard_again, monkeypatch):
+    """Putting it on the mic failed (not a No): the guide's card has the report button,
+    with the failure's short code; a No, or it working, doesn't."""
+    from soundboard.mic import directmic
+    w, wiz = mic_wizard_again
+    monkeypatch.setattr(w, "tell", lambda *a, **k: None)
+    monkeypatch.setattr(directmic, "status", lambda name=None: "missing")
+    wiz.go(wiz.send_index)
+    assert wiz.attach_report.isHidden()
+    w.micctl._mic_fail_kind = "code-6"
+    w.mic_attached.emit(w.cfg.mic_device, "Windows' audio wouldn't stop.")
+    assert not wiz.attach_report.isHidden() and w.micctl.fail_code == "attach-code-6"
+    assert not w.mic_report.isHidden()   # the Setup tab's card too
+    assert "attach-code-6" in wiz.attach_report.url()
+    w.micctl.attach_mic()   # a new try: gone until it fails again
+    assert w.micctl.fail_code == ""
+    w.mic_attached.emit(w.cfg.mic_device, directmic.declined())
+    assert wiz.attach_report.isHidden() and w.mic_report.isHidden()
+
+
+def test_a_step_asks_for_its_height_without_the_scroll_bar(qapp):
+    """With its bar showing, the page's right margin is narrower: asked at that margin,
+    the words wrap less and the step came out a few px short, so the bar never went."""
+    from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+    from soundboard.ui.setup.wizardparts import _StepScroll
+    page = QWidget()
+    lay = QVBoxLayout(page)
+    words = QLabel("Others hear your voice, but not your sounds. " * 12)
+    words.setWordWrap(True)
+    lay.addWidget(words)
+    steps = _StepScroll(page)
+    lay.setContentsMargins(0, 0, steps.ROOM, 0)   # no bar
+    need = steps.heightForWidth(300)
+    lay.setContentsMargins(0, 0, steps.ROOM - 10, 0)   # the bar showing
+    assert steps.heightForWidth(300) == need
+
+
+@pytest.mark.parametrize("heard, blocked, no_mics, opened, kind", [
+    (True, True, False, True, "heard"),
+    (False, True, False, True, "blocked"),
+    (False, False, True, False, "no-mic"),
+    (False, False, False, True, "silent"),
+    (False, False, False, False, "no-open")])
+def test_leaving_the_mic_step_counts_how_its_test_went(wizard, monkeypatch, heard, blocked,
+                                                        no_mics, opened, kind):
+    from soundboard.core import usage
+    w, wiz = wizard
+    counted = []
+    monkeypatch.setattr(usage, "used", counted.append)
+    monkeypatch.setattr(setupwizard.micstate, "windows_blocks_mic", lambda: blocked)
+    wiz.go(wiz.dev_index)
+    wiz.go(wiz.send_index)   # a click straight through says nothing
+    assert counted == []
+    wiz.go(wiz.dev_index)
+    wiz._dev_since -= setupwizard.MIC_TEST_MIN_S
+    wiz._mic_peak_seen, wiz._no_mics = heard, no_mics
+    w.engine.mic_stream = object() if opened else None
+    wiz.go(wiz.send_index)
+    wiz.go(wiz.discord_index)   # once per visit
+    assert counted == [f"mic-test-{kind}"]
+    w.engine.mic_stream = None
+    wiz.go(wiz.dev_index)
+    wiz._dev_since -= setupwizard.MIC_TEST_MIN_S
+    wiz.done(0)   # closing the guide on the mic step counts it too
+    assert len([c for c in counted if c.startswith("mic-test-")]) == 2
+
+
+def _now_ms():
+    import ctypes
+    return ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+
+
+def _frozen_then(qapp, events):
+    """The UI thread stuck for a while (a graphics driver hang) with input made
+    meanwhile, then running again: each click and key is stamped with when it was made,
+    as Windows does, and only reaches the guide once it wakes up."""
+    import time
+    from PySide6.QtCore import QTimer
+
+    def freeze():
+        for target, ev in events:
+            ev.setTimestamp(_now_ms())
+            QApplication.postEvent(target, ev)
+        time.sleep(1.6)
+    QTimer.singleShot(0, freeze)
+    end = time.monotonic() + 2.5
+    while time.monotonic() < end:
+        qapp.processEvents()
+
+
+def _esc():
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeyEvent
+    return QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+
+
+def _click(button):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    p = QPointF(button.rect().center())
+    g = QPointF(button.mapToGlobal(button.rect().center()))
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    return [(button, QMouseEvent(QEvent.Type.MouseButtonPress, p, g, left, left,
+                                 Qt.KeyboardModifier.NoModifier)),
+            (button, QMouseEvent(QEvent.Type.MouseButtonRelease, p, g, left, none,
+                                 Qt.KeyboardModifier.NoModifier))]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' input time stamps")
+@pytest.mark.parametrize("what", ["esc", "clicks"])
+def test_input_queued_while_frozen_doesnt_close_or_skip_the_guide(qapp, wizard, devices, what):
+    # a first launch froze the PC for a minute; the Esc / clicks made meanwhile all
+    # landed the moment it woke up and closed the guide before it was ever seen
+    w, wiz = wizard
+    wiz.show()
+    start = wiz.stack.currentIndex()
+    clicks = [e for _ in range(3) for e in _click(wiz.btn_next)]   # fresh ones each time
+    _frozen_then(qapp, [(wiz, _esc())] if what == "esc" else clicks)
+    assert wiz.isVisible() and wiz.stack.currentIndex() == start
+    assert not library.Config.load().setup_done
+    # once it's running again, its X is theirs again
+    for _target, ev in _click(wiz.btn_close):
+        ev.setTimestamp(_now_ms())
+        QApplication.sendEvent(wiz.btn_close, ev)
+    assert library.Config.load().setup_done
+
+
+def test_esc_never_closes_the_guide(qapp, wizard, devices):
+    # Esc closed it (a dialog's default) and a closed guide never opens by itself again:
+    # one stray key lost the whole set-up. Only its own X closes it.
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    w, wiz = wizard
+    wiz.show()
+    start = wiz.stack.currentIndex()
+    QTest.keyClick(wiz, Qt.Key.Key_Escape)
+    QTest.keyClick(wiz.btn_next, Qt.Key.Key_Escape)   # with a button focused too
+    assert wiz.isVisible() and wiz.stack.currentIndex() == start
+    assert not library.Config.load().setup_done
+    wiz.btn_close.click()
+    assert library.Config.load().setup_done

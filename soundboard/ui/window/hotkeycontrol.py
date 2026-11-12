@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QMenu
 
 from soundboard.control import adminfront, midi, winkeys
 from soundboard.ui.kit import theme
-from soundboard.core import usage
+from soundboard.core import achievements, usage
 from soundboard.audio.engine import SR
 from soundboard.i18n import _, ngettext
 from soundboard.sounds.library import SoundMeta
@@ -35,6 +35,10 @@ log = logging.getLogger(__name__)
 
 RANDOM = "__random__:"   # hotkey action prefix: a random sound from the category after it
 PICK_VOICE = "__pickvoice__:"   # ...: the voice (Voice tab) named after it
+PICK_AI = "__pickai__:"         # ...: the AI voice with the id after it
+# an AI voice's key sits with the voices' keys under this and its id (older versions
+# skip it: no voice has that name)
+AI_KEY = "ai:"
 # shown when instant replay goes on: it records whoever is talking in a call
 REPLAY_NOTE = _("Instant replay is on: your key keeps the last seconds you heard. In some "
                 "places recording a call needs everyone's OK, so only keep clips of people "
@@ -52,6 +56,7 @@ class HotkeyControl(Controller):
         self._voice_was: bool | None = None   # voice changer state before a held key
         self._admin: adminfront.Watcher | None = None   # looks for games run as admin
         self._admin_started.connect(self._admin_answer)
+        self._failed_logged: list[str] = []   # the last "couldn't be claimed" logged
 
     def _fit_overlay_key(self):
         """The default overlay key is the one left of 1 on a US keyboard, where it types
@@ -101,6 +106,14 @@ class HotkeyControl(Controller):
             for name, combo in mw.cfg.voice_hotkeys.items():
                 if combo and name in known:
                     mapping.setdefault(combo, PICK_VOICE + name)
+        ai = self._ai_panel()
+        if ai is not None:
+            ai.keys = {n[len(AI_KEY):]: c for n, c in mw.cfg.voice_hotkeys.items()
+                       if n.startswith(AI_KEY) and c}
+            ids = {vo["id"] for vo in ai.voices}
+            for vid, combo in ai.keys.items():
+                if vid in ids:
+                    mapping.setdefault(combo, PICK_AI + vid)
         layer = mw.overlay.layer()   # its keys, only while it's open
         mapping.update(layer)
         mw.hotkeys.grab = set(layer)   # ...and they never reach the game
@@ -233,20 +246,29 @@ class HotkeyControl(Controller):
     def on_hotkeys_failed(self, failed: list[str]):
         mw = self.mw
         if not failed:
+            self._failed_logged = []
             return
-        log.warning("hotkeys that couldn't be claimed: %s", failed)
+        if failed != self._failed_logged:   # every register says it again: log it once
+            self._failed_logged = list(failed)
+            log.warning("hotkeys that couldn't be claimed: %s", failed)
         mw.say(_("<span style='color:{status}'>Another program is already "
                    "using {keys}, pick a different hotkey.</span>",
                    status=theme.status('warn'),
                    keys=html.escape(", ".join(pretty_key(c) for c in failed))), "warn",
                key="hotkey")   # (in place of the "✓ … plays" just said for a key set now)
 
-    def _valid_hotkey(self, combo: str) -> str | None:
+    def on_hotkeys_broken(self):
+        """The hotkey thread ended and couldn't be started again (winkeys.Hotkeys)."""
+        self.mw.toast(_("Hotkeys stopped working. Restart Onion Board to get them back."),
+                      "warn", key="hotkeys")
+
+    def _valid_hotkey(self, combo: str, mouse: bool = False) -> str | None:
         """`combo` as it's saved, or None (and a toast saying why) if no keyboard could
-        ever send it: such a key used to be saved and shown as working."""
+        ever send it: such a key used to be saved and shown as working. `mouse`: a mouse
+        side button is fine too (auto push-to-talk)."""
         if not combo:
             return combo
-        good, why = winkeys.check(combo)
+        good, why = winkeys.check(combo, mouse)
         if why:
             log.info("refused hotkey %r: %s", combo[:80], why)
             usage.used("hotkey-refused")   # never which key
@@ -280,7 +302,7 @@ class HotkeyControl(Controller):
         lost it: a key quietly going off a pad was a surprise the next time it was
         pressed in a game."""
         mw = self.mw
-        good = self._valid_hotkey(combo)
+        good = self._valid_hotkey(combo, mouse=attr == "ptt_key")
         if good is None:
             self.register_hotkeys()   # the capture paused them
             return
@@ -290,25 +312,12 @@ class HotkeyControl(Controller):
             return
         lost = []
         if combo:
-            for other, _action, label, _desc in HOTKEY_ACTIONS:
-                if other != attr and getattr(mw.cfg, other) == combo:
-                    setattr(mw.cfg, other, "")
-                    lost.append(label)
-            for m in mw.cfg.sounds:
-                if m.hotkey == combo:
-                    m.hotkey = ""
-                    lost.append(f"“{m.name}”")
-                    if m.id in mw.pads:
-                        mw.pads[m.id].update()
+            lost = self._take_actions(combo, keep=attr) + self._take_sounds(combo)
             lost += [_("a random sound from “{name}”", name=c)
-                     for c, k in mw.cfg.category_hotkeys.items() if k == combo]
-            self._clear_category_hotkey(combo)
-            lost += [_("the voice “{name}”", name=n)
-                     for n, k in mw.cfg.voice_hotkeys.items() if k == combo]
-            self._clear_voice_hotkey(combo)
-            if attr != "ptt_key" and mw.cfg.ptt_key == combo:
-                mw.cfg.ptt_key = ""
-                lost.append(_("auto push-to-talk"))
+                     for c in self._clear_category_hotkey(combo)]
+            lost += [_("the voice “{name}”", name=n) for n in self._clear_voice_hotkey(combo)]
+            if attr != "ptt_key":
+                lost += self._take_ptt(combo)
         if attr == "replay_hotkey" and combo and not mw.cfg.replay_hotkey:
             mw.toast(REPLAY_NOTE)   # instant replay just went on
         setattr(mw.cfg, attr, combo)
@@ -341,7 +350,7 @@ class HotkeyControl(Controller):
 
     def _quick_set_hotkey(self, attr: str):
         mw = self.mw
-        d = HotkeyDialog(mw.hotkeys, mw, pads=attr != "ptt_key")
+        d = HotkeyDialog(mw.hotkeys, mw, pads=attr != "ptt_key", mouse=attr == "ptt_key")
         if d.exec() and d.result_combo:
             self.set_global_hotkey(attr, d.result_combo)
         else:
@@ -392,9 +401,14 @@ class HotkeyControl(Controller):
             mw.playctl.play_random(action[len(RANDOM):])
         elif action.startswith(PICK_VOICE):
             self.pick_voice(action[len(PICK_VOICE):])
+        elif action.startswith(PICK_AI):
+            self.pick_ai_voice(action[len(PICK_AI):])
         elif action == "__voicerandom__":
             self.random_voice()
+        elif action in ("__sayclip__", "__saybox__"):
+            self.say_hotkey(action == "__sayclip__")
         else:
+            achievements.played_by("hotkey", hidden=not mw.isVisible() or mw.isMinimized())
             mw.playctl.play(action)
 
     def _voice_fx(self):
@@ -418,6 +432,64 @@ class HotkeyControl(Controller):
         fx.pick(name)
         mw.playctl.cue("start")
 
+    def _ai_panel(self):
+        """The Voice tab's AI voices card, or None while the tab is switched off."""
+        mw = self.mw
+        voice = getattr(mw, "voice", None)
+        return (getattr(voice, "ai", None)
+                if voice is not None and mw.tabctl.tab_on("voice") else None)
+
+    def _ai_name(self, vid: str) -> str:
+        ai = self._ai_panel()
+        vo = next((v for v in ai.voices if v["id"] == vid), None) if ai is not None else None
+        return str(vo.get("name") or vid) if vo else vid
+
+    def pick_ai_voice(self, vid: str):
+        """An AI voice's own hotkey: that voice, on (as clicking its card)."""
+        mw = self.mw
+        ai = self._ai_panel()
+        if ai is None or vid not in {vo["id"] for vo in ai.voices}:
+            mw.playctl.cue("fail")
+            return
+        self._voice_was = None
+        ai.use(vid)
+        mw.playctl.cue("start")
+
+    def set_ai_voice_hotkey(self, vid: str, combo: str | None = None):
+        """The hotkey that turns the AI voice `vid` on (asks for it unless given; ""
+        clears it). Kept with the voices' keys, so a key does one voice either way."""
+        mw = self.mw
+        if combo is None:
+            combo = self._ask_combo()
+            if combo is None:
+                self.register_hotkeys()   # the capture paused them
+                return
+        combo = self._valid_hotkey(combo)
+        if combo is None or self.keeps_stop_key(combo):
+            self.register_hotkeys()
+            return
+        name = self._ai_name(vid)
+        if combo:
+            taken_from = self._take_actions(combo) + self._take_sounds(combo)
+            taken_from += [_("a random sound from “{name}”", name=c)
+                           for c in self._clear_category_hotkey(combo)]
+            taken_from += [_("the voice “{name}”", name=n)
+                           for n in self._clear_voice_hotkey(combo, keep=AI_KEY + vid)]
+            taken_from += self._take_ptt(combo)
+            mw.cfg.voice_hotkeys[AI_KEY + vid] = combo
+            msg = (_("✓ {combo} picks the voice “{name}”, it was the key for {lost}",
+                     combo=html.escape(pretty_key(combo)), name=html.escape(name),
+                     lost=html.escape(", ".join(taken_from))) if taken_from
+                   else _("✓ {combo} picks the voice “{name}”",
+                          combo=html.escape(pretty_key(combo)), name=html.escape(name)))
+            mw.toast(msg, "ok")
+            self.everyday_note(combo)
+        else:
+            mw.cfg.voice_hotkeys.pop(AI_KEY + vid, None)
+            mw.toast(_("Hotkey for the voice “{name}” cleared", name=html.escape(name)))
+        mw._save_now()
+        self.register_hotkeys()
+
     def random_voice(self):
         """The Random voice key: the Voice tab's die, from anywhere."""
         mw = self.mw
@@ -428,6 +500,20 @@ class HotkeyControl(Controller):
             return
         self._voice_was = None
         mw.playctl.cue("start" if fx.roll() else "fail")
+
+    def say_hotkey(self, clip: bool):
+        """Say what I copied / the Quick-type box: the Voice tab's computer voice."""
+        mw = self.mw
+        if not mw.tabctl.tab_on("voice"):
+            mw.playctl.cue("fail")
+            mw.toast(_("The Voice tab is switched off (Settings > Tabs)."), "warn")
+            return
+        speech = mw.voice.speech
+        if not clip:
+            speech.open_quick()
+        elif not speech.say_clipboard():
+            mw.playctl.cue("fail")
+            mw.toast(_("Nothing to say: copy some text first."), "warn", key="sayclip")
 
     def toggle_voices(self):
         """The All voices key: the Voice tab's Voices switch, from anywhere."""
@@ -446,6 +532,8 @@ class HotkeyControl(Controller):
             if on:
                 mw.toast(_("The Voice tab is switched off (Settings > Tabs)."), "warn")
             return
+        if not on:
+            mw.voice.fx.cancel_wait()   # a voice still downloading stays off too
         if mw.voice.fx.btn_power.isChecked() != on:
             mw.voice.fx.btn_power.setChecked(on)   # its toggled handler applies it
 
@@ -537,26 +625,12 @@ class HotkeyControl(Controller):
         lost = []
         if not m.hotkey:
             return lost
-        for o in mw.cfg.sounds:
-            if (o is not m and o.hotkey and o.hotkey == m.hotkey
-                    and self._shares_keys(o, m)):
-                o.hotkey = ""
-                lost.append(f"“{o.name}”")
-                if o.id in mw.pads:
-                    mw.pads[o.id].update()
-        for attr, _action, label, _desc in HOTKEY_ACTIONS:
-            if m.hotkey == getattr(mw.cfg, attr):
-                setattr(mw.cfg, attr, "")
-                lost.append(label)
+        lost = (self._take_sounds(m.hotkey, keep=lambda o: o is m or not self._shares_keys(o, m))
+                + self._take_actions(m.hotkey))
         lost += [_("a random sound from “{name}”", name=c)
-                 for c, k in mw.cfg.category_hotkeys.items() if k == m.hotkey]
-        self._clear_category_hotkey(m.hotkey)
-        lost += [_("the voice “{name}”", name=n)
-                 for n, k in mw.cfg.voice_hotkeys.items() if k == m.hotkey]
-        self._clear_voice_hotkey(m.hotkey)
-        if mw.cfg.ptt_key == m.hotkey:   # as everywhere else a key is set
-            mw.cfg.ptt_key = ""
-            lost.append(_("auto push-to-talk"))
+                 for c in self._clear_category_hotkey(m.hotkey)]
+        lost += [_("the voice “{name}”", name=n) for n in self._clear_voice_hotkey(m.hotkey)]
+        lost += self._take_ptt(m.hotkey)   # as everywhere else a key is set
         if lost:
             mw.say(
                 _("<span style='color:{status}'>{hotkey} plays “{name}” now, it was the key for "
@@ -573,9 +647,7 @@ class HotkeyControl(Controller):
         if m is None:
             return
         if combo is None:
-            d = HotkeyDialog(mw.hotkeys, mw)
-            combo = d.result_combo if d.exec() and d.result_combo else None
-            free_dialog(d)
+            combo = self._ask_combo()
         if combo is not None:
             combo = self._valid_hotkey(combo)
         if combo and self.keeps_stop_key(combo):
@@ -595,20 +667,63 @@ class HotkeyControl(Controller):
             self.everyday_note(combo)
         self.register_hotkeys()   # the capture paused them
 
-    def _clear_category_hotkey(self, combo: str, keep: str | None = None):
-        """A combo does one thing: take it off any category's random-sound hotkey."""
+    def _take_actions(self, combo: str, keep: str = "") -> list[str]:
+        """A combo does one thing: take it off the app-wide hotkeys (not `keep`'s).
+        Returns their labels."""
         mw = self.mw
-        if combo:
-            for cat in [c for c, k in mw.cfg.category_hotkeys.items()
-                        if k == combo and c != keep]:
-                del mw.cfg.category_hotkeys[cat]
+        lost = []
+        for attr, _action, label, _desc in HOTKEY_ACTIONS:
+            if attr != keep and getattr(mw.cfg, attr) == combo:
+                setattr(mw.cfg, attr, "")
+                lost.append(label)
+        return lost
 
-    def _clear_voice_hotkey(self, combo: str, keep: str | None = None):
-        """A combo does one thing: take it off any voice's hotkey."""
+    def _take_sounds(self, combo: str, keep=lambda o: False) -> list[str]:
+        """...and off the sounds' hotkeys (not those `keep(o)` picks). Returns their names."""
         mw = self.mw
-        if combo:
-            for v in [n for n, k in mw.cfg.voice_hotkeys.items() if k == combo and n != keep]:
-                del mw.cfg.voice_hotkeys[v]
+        lost = []
+        for o in mw.cfg.sounds:
+            if o.hotkey == combo and not keep(o):
+                o.hotkey = ""
+                lost.append(f"“{o.name}”")
+                if o.id in mw.pads:
+                    mw.pads[o.id].update()
+        return lost
+
+    def _take_ptt(self, combo: str) -> list[str]:
+        """...and off auto push-to-talk."""
+        mw = self.mw
+        if mw.cfg.ptt_key == combo:
+            mw.cfg.ptt_key = ""
+            return [_("auto push-to-talk")]
+        return []
+
+    def _ask_combo(self) -> str | None:
+        """The key capture: the combo picked, or None."""
+        mw = self.mw
+        d = HotkeyDialog(mw.hotkeys, mw)
+        combo = d.result_combo if d.exec() and d.result_combo else None
+        free_dialog(d)
+        return combo
+
+    def _clear_category_hotkey(self, combo: str, keep: str | None = None) -> list[str]:
+        """A combo does one thing: take it off any category's random-sound hotkey.
+        Returns what lost it."""
+        mw = self.mw
+        gone = ([c for c, k in mw.cfg.category_hotkeys.items() if k == combo and c != keep]
+                if combo else [])
+        for cat in gone:
+            del mw.cfg.category_hotkeys[cat]
+        return gone
+
+    def _clear_voice_hotkey(self, combo: str, keep: str | None = None) -> list[str]:
+        """A combo does one thing: take it off any voice's hotkey. Returns what lost it."""
+        mw = self.mw
+        gone = ([n for n, k in mw.cfg.voice_hotkeys.items() if k == combo and n != keep]
+                if combo else [])
+        for v in gone:
+            del mw.cfg.voice_hotkeys[v]
+        return [self._ai_name(n[len(AI_KEY):]) if n.startswith(AI_KEY) else n for n in gone]
 
     def voice_renamed(self, old: str, new: str):
         """A saved voice got a new name: its key goes with it."""
@@ -626,9 +741,7 @@ class HotkeyControl(Controller):
         if fx is None or name not in fx.voice_names():
             return
         if combo is None:
-            d = HotkeyDialog(mw.hotkeys, mw)
-            combo = d.result_combo if d.exec() and d.result_combo else None
-            free_dialog(d)
+            combo = self._ask_combo()
             if combo is None:
                 self.register_hotkeys()   # the capture paused them
                 return
@@ -637,26 +750,12 @@ class HotkeyControl(Controller):
             self.register_hotkeys()
             return
         if combo:
-            taken_from = []
-            for attr, _action, label, _desc in HOTKEY_ACTIONS:
-                if getattr(mw.cfg, attr) == combo:
-                    setattr(mw.cfg, attr, "")
-                    taken_from.append(label)
-            for m in mw.cfg.sounds:
-                if m.hotkey == combo:
-                    m.hotkey = ""
-                    taken_from.append(f"“{m.name}”")
-                    if m.id in mw.pads:
-                        mw.pads[m.id].update()
+            taken_from = self._take_actions(combo) + self._take_sounds(combo)
             taken_from += [_("a random sound from “{name}”", name=c)
-                           for c, k in mw.cfg.category_hotkeys.items() if k == combo]
-            self._clear_category_hotkey(combo)
+                           for c in self._clear_category_hotkey(combo)]
             taken_from += [_("the voice “{name}”", name=n)
-                           for n, k in mw.cfg.voice_hotkeys.items() if k == combo and n != name]
-            self._clear_voice_hotkey(combo, keep=name)
-            if mw.cfg.ptt_key == combo:
-                mw.cfg.ptt_key = ""
-                taken_from.append(_("auto push-to-talk"))
+                           for n in self._clear_voice_hotkey(combo, keep=name)]
+            taken_from += self._take_ptt(combo)
             mw.cfg.voice_hotkeys[name] = combo
             msg = (_("✓ {combo} picks the voice “{name}”, it was the key for {lost}",
                      combo=html.escape(pretty_key(combo)), name=html.escape(name),
@@ -678,9 +777,7 @@ class HotkeyControl(Controller):
         if name not in mw.cfg.categories:
             return
         if combo is None:
-            d = HotkeyDialog(mw.hotkeys, mw)
-            combo = d.result_combo if d.exec() and d.result_combo else None
-            free_dialog(d)
+            combo = self._ask_combo()
             if combo is None:
                 self.register_hotkeys()   # the capture paused them
                 return
@@ -690,22 +787,11 @@ class HotkeyControl(Controller):
             return
         taken_from = []
         if combo:
-            for attr, *__ in HOTKEY_ACTIONS:
-                if getattr(mw.cfg, attr) == combo:
-                    setattr(mw.cfg, attr, "")
-                    taken_from.append(_("another action"))
-            for m in mw.cfg.sounds:
-                if m.hotkey == combo:
-                    taken_from.append(f"“{m.name}”")
-                    m.hotkey = ""
-                    if m.id in mw.pads:
-                        mw.pads[m.id].update()
+            taken_from = ([_("another action") for __ in self._take_actions(combo)]
+                          + self._take_sounds(combo))
             self._clear_category_hotkey(combo, keep=name)
-            taken_from += [_("the voice “{name}”", name=n)
-                           for n, k in mw.cfg.voice_hotkeys.items() if k == combo]
-            self._clear_voice_hotkey(combo)
-            if mw.cfg.ptt_key == combo:
-                mw.cfg.ptt_key = ""
+            taken_from += [_("the voice “{name}”", name=n) for n in self._clear_voice_hotkey(combo)]
+            self._take_ptt(combo)   # (its toast doesn't name it)
             mw.cfg.category_hotkeys[name] = combo
             if taken_from:
                 msg = _("✓ {combo} plays a random “{name}” sound, it was the key for {lost}",
@@ -729,7 +815,7 @@ class HotkeyControl(Controller):
         or the game's push-to-talk would stay stuck down."""
         mw = self.mw
         if mw._ptt_held:
-            if not winkeys.release(mw._ptt_held):
+            if not winkeys.ptt_up(mw._ptt_held):
                 return False
             mw._ptt_held = None
         return True

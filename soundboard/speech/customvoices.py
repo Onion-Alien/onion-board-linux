@@ -39,6 +39,7 @@ import soundfile as sf
 
 from soundboard.sounds import library
 from soundboard.online import net, netlog
+from soundboard.speech import piper
 from soundboard.speech.tts import TTS_RATE, SapiTTS
 from soundboard.core import errors
 
@@ -68,8 +69,10 @@ They show up in the Voice list marked (custom).
 
    {"name": "My voice", "command": ["C:/tools/tts.exe", "--out", "{out}"]}
 
-   The line to say is sent on its input (or put {text} in the command), and the
-   program writes a WAV file to {out}.
+   The line to say is sent on its input (or put {text_file} in the command: a
+   UTF-8 text file with it), and the program writes a WAV file to {out}.
+   {text} (the line itself in the command) works only for a program, never for
+   a .bat / .cmd / .ps1 script or a shell: lines can come from Twitch chat.
 
 3. A Piper voice pack - copy the .onnx and .onnx.json files here, and piper.exe
    (from github.com/rhasspy/piper releases) into a "piper" folder here.
@@ -102,6 +105,8 @@ class CustomVoice:
     api_key: str = ""
     language: str = ""
     cwd: Path | None = None
+    file: Path | None = None     # its .json (none for a Piper voice pack)
+    picture: str = ""            # one of the app's pictures ("voice-robot") or a file here
 
     @property
     def id(self) -> str:
@@ -143,17 +148,31 @@ class CustomVoice:
                                "Is the server running?") from None
 
     def _run(self, text: str, speed: float) -> bytes:
+        if any("{text}" in a for a in self.command) and _through_a_shell(self.command):
+            # the line can be anyone's in Twitch chat: in a script's or a shell's command
+            # line, `x" & calc & "` runs calc (cmd.exe reads its own quoting, not
+            # Windows'), and %VAR% gives away names and folders
+            raise RuntimeError(f"{self.name}: {{text}} can't go to a script or a shell. "
+                               "Put {text_file} in the command instead (or read the line "
+                               "from the input).")
         fd, out = tempfile.mkstemp(prefix="sb-tts-", suffix=".wav")
         os.close(fd)
+        fd, text_file = tempfile.mkstemp(prefix="sb-tts-", suffix=".txt")
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8"))
         try:
-            subs = {"{out}": out, "{text}": text, "{voice}": self.voice,
+            subs = {"{out}": out, "{text_file}": text_file, "{voice}": self.voice,
                     "{model}": self.model, "{speed}": f"{speed:.3f}",
-                    "{length_scale}": f"{1 / speed:.3f}"}
+                    "{length_scale}": f"{1 / speed:.3f}",
+                    # last: nothing in the line is read as another placeholder. A line
+                    # that is a whole argument never starts like an option (!say -x)
+                    "{text}": text}
             args = []
             for a in self.command:
+                whole = a == "{text}"
                 for k, v in subs.items():
                     a = a.replace(k, v)
-                args.append(a)
+                args.append(a.lstrip("-/ ") or " " if whole else a)
             try:
                 # a program that goes online by the proxy variables goes through the
                 # relay as a voice server (one that ignores them can't be stopped)
@@ -174,6 +193,25 @@ class CustomVoice:
             return data
         finally:
             Path(out).unlink(missing_ok=True)
+            Path(text_file).unlink(missing_ok=True)
+
+
+# what runs its command line as code: Windows runs .bat / .cmd through cmd.exe, whose
+# quoting isn't the one subprocess writes
+_SHELLS = {"cmd", "powershell", "pwsh", "wscript", "cscript", "bash", "sh", "wsl", "mshta"}
+_SCRIPTS = {".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".wsf", ".sh"}
+
+
+def _through_a_shell(command: list[str]) -> bool:
+    """The program `command` starts reads its arguments as code (a script, a shell),
+    or might (Windows looks up a bare name that could be a .bat: checked too)."""
+    first = command[0] if command else ""
+    found = shutil.which(first) or first
+    for p in {Path(first), Path(found)}:
+        name, ext = p.stem.lower(), p.suffix.lower()
+        if ext in _SCRIPTS or name in _SHELLS:
+            return True
+    return False
 
 
 def decode(data: bytes) -> tuple[np.ndarray, int]:
@@ -226,7 +264,7 @@ def load(d: Path | None = None) -> tuple[list[CustomVoice], list[str]]:
                 name=str(raw.get("name") or f.stem).strip(), url=url, command=cmd,
                 voice=str(raw.get("voice", "")), model=str(raw.get("model", "")),
                 api_key=str(raw.get("api_key", "")), language=_lang(raw.get("language")),
-                cwd=d))
+                cwd=d, file=f, picture=str(raw.get("picture", "")).strip()))
         except (OSError, ValueError) as e:
             problems.append(f"{f.name}: {errors.plain(e)}")
     onnx = sorted(d.glob("*.onnx"), key=lambda p: p.name.lower())
@@ -274,30 +312,182 @@ def save_server(name: str, url: str, voice: str = "", model: str = "",
     return path
 
 
+def update_server(path: Path, url: str, voice: str = "", model: str = "",
+                  api_key: str = "") -> None:
+    """Change a server voice's .json, keeping what else is in it (its name, "language")."""
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(raw, dict):
+        raise ValueError("not a {...} object")
+    raw["url"] = url
+    for k, v in (("voice", voice), ("model", model), ("api_key", api_key)):
+        if v:
+            raw[k] = v
+        else:
+            raw.pop(k, None)
+    path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+
+
+def picture_file(cv: CustomVoice) -> Path | None:
+    """A server's own picture file (one from a link), or None when it has none or uses
+    one of the app's pictures. Only a plain file name in the voices folder counts."""
+    name = cv.picture
+    if not name or Path(name).name != name or not Path(name).suffix:
+        return None
+    return (cv.cwd or folder()) / name
+
+
+def set_picture(path: Path, picture: str) -> None:
+    """A server's picture in its .json: an app picture's key, a file name here, or ""."""
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(raw, dict):
+        raise ValueError("not a {...} object")
+    old = str(raw.get("picture", "")).strip()
+    if picture:
+        raw["picture"] = picture
+    else:
+        raw.pop("picture", None)
+    path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+    if old and old != picture and Path(old).name == old and Path(old).suffix:
+        (path.parent / old).unlink(missing_ok=True)   # its old picture from a link
+
+
+# the servers "Add a voice server" knows: (key, name, address, model, voices). Voices
+# "list": it says which it has (GET /v1/audio/voices, as Kokoro-FastAPI); a tuple: the
+# names its OpenAI-style address takes (AllTalk maps each to one of its own voices in
+# its settings; openedai-speech has no list). Other: a list if it has one, else typed.
+SPEECH_PATH = "/v1/audio/speech"
+OPENAI_VOICES = ("alloy", "echo", "fable", "nova", "onyx", "shimmer")
+PRESETS = (("kokoro", "Kokoro", "http://127.0.0.1:8880", "kokoro", "list"),
+           ("alltalk", "AllTalk", "http://127.0.0.1:7851", "", OPENAI_VOICES),
+           ("openedai", "openedai-speech", "http://127.0.0.1:8000", "tts-1", OPENAI_VOICES),
+           ("other", "", "", "", "list"))
+MAX_LISTED = 500   # voices one list may name (anything longer isn't a voice list)
+
+
+def base_url(address: str) -> str:
+    """A server's address as typed ("localhost:8880", ".../v1/audio/speech/") down to
+    scheme, host and port (and any path before /v1)."""
+    a = address.strip().rstrip("/")
+    if a and "://" not in a:
+        a = "http://" + a
+    for tail in (SPEECH_PATH, "/v1/audio/voices", "/v1"):
+        if a.lower().endswith(tail):
+            a = a[: -len(tail)].rstrip("/")
+    return a
+
+
+def speech_url(address: str) -> str:
+    """The OpenAI-style speech address of the server at `address`; one with {text} in
+    it (a server that takes the line in its address) is kept as typed."""
+    if "{text}" in address:
+        return address.strip()
+    return base_url(address) + SPEECH_PATH
+
+
+def list_voices(address: str, timeout: float = 4.0) -> list[str]:
+    """The voices the server at `address` says it has (GET /v1/audio/voices: Kokoro's
+    {"voices": [...]}, names or objects with an "id" / "name"; or a bare list), in its
+    order, without repeats. Raises OSError (nothing answers, no list there) or
+    ValueError (an answer that isn't a voice list). Blocks: call it off the UI thread."""
+    url = base_url(address) + "/v1/audio/voices"
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(url)
+    try:
+        with net.urlopen(urllib.request.Request(url), timeout=timeout,
+                         feature="voice_servers") as r:
+            data = json.loads(r.read(2_000_000).decode("utf-8"))
+    except net.FeatureOff as e:
+        raise OSError(str(e)) from e
+    items = data.get("voices") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        raise ValueError("no voice list")
+    names: list[str] = []
+    for it in items[:MAX_LISTED]:
+        name = it if isinstance(it, str) else next(
+            (it[k] for k in ("id", "name", "voice_id") if isinstance(it, dict)
+             and isinstance(it.get(k), str)), "")
+        name = name.strip()
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        raise ValueError("an empty voice list")
+    return names
+
+
+def answers(url: str, timeout: float = 2.0) -> bool:
+    """Something answers at a server voice's address: any HTTP answer counts (most say
+    404 or 405 to a plain GET of their root). Blocks: call it off the UI thread."""
+    parts = urllib.parse.urlsplit(url.replace("{text}", "").replace("{voice}", ""))
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return False
+    req = urllib.request.Request(f"{parts.scheme}://{parts.netloc}/")
+    try:
+        with net.urlopen(req, timeout=timeout, feature="voice_servers"):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except (urllib.error.URLError, OSError, ValueError, net.FeatureOff):
+        return False
+
+
+_language_voices: dict[str, str] = {}   # "piper:xx" -> its name, as label() shows it
+
+
 def label(name: str) -> str:
-    """How a voice (Windows or custom) reads in the UI."""
+    """How a voice (Windows, custom or a language's) reads in the UI."""
     if name.startswith(PREFIX):
         return f"{name[len(PREFIX):]} (custom)"
+    if name.startswith(piper.PREFIX):
+        return _language_voices.get(name, name[len(piper.PREFIX):])
     return name.replace("Microsoft ", "").replace(" Desktop", "")
 
 
+def language_voices() -> dict[str, tuple[Path, str, str]]:
+    """The downloaded languages' voices: {"piper:xx": (voice.onnx, language, name)},
+    found in the translation folder (translation/xx/voice/), named from the voice's
+    own settings file ("huayan" -> "Huayan"). Reads the disk: off the UI thread."""
+    from soundboard.core import langnames
+    from soundboard.speech import translation
+    found = {}
+    try:
+        folders = sorted(d for d in translation.base_dir().iterdir() if d.is_dir())
+    except OSError:
+        return found
+    for d in folders:
+        f = d / "voice" / translation.VOICE_FILE
+        try:
+            cfg = json.loads(f.with_name(f.name + ".json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not f.is_file() or not isinstance(cfg, dict):
+            continue
+        lang = d.name
+        name = str(cfg.get("dataset") or lang).replace("_", " ").title()
+        found[piper.voice_id(lang)] = (f, lang, f"{name} ({langnames.name(lang, lang)})")
+    return found
+
+
 class VoiceSet(SapiTTS):
-    """The Windows voices plus the custom ones, as one TTS for the Speaker: the
-    custom ones are added to `voices` / `voice_langs` as `custom:<name>`."""
+    """The Windows voices plus the custom ones and the languages' own voices, as one
+    TTS for the Speaker: the custom ones are added to `voices` / `voice_langs` as
+    `custom:<name>`, the language voices as `piper:<language>`."""
 
     def __init__(self):
         super().__init__()
         self.custom: dict[str, CustomVoice] = {}
         self.problems: list[str] = []
+        self.languages: dict[str, tuple[Path, str, str]] = {}
+        self.reader = piper.PiperReader()
 
     def _merge(self):
-        win = [v for v in self.voices if not v.startswith(PREFIX)]
-        self.voices = win + list(self.custom)
+        win = [v for v in self.voices if not v.startswith((PREFIX, piper.PREFIX))]
+        self.voices = win + list(self.custom) + list(self.languages)
         self.voice_langs = {k: v for k, v in self.voice_langs.items()
-                            if not k.startswith(PREFIX)}
+                            if not k.startswith((PREFIX, piper.PREFIX))}
         self.voice_langs.update({k: v.language for k, v in self.custom.items()})
-        if self.custom:
-            self.error = ""     # Windows speech failing doesn't stop the custom voices
+        self.voice_langs.update({k: v[1] for k, v in self.languages.items()})
+        if self.custom or self.languages:
+            self.error = ""     # Windows speech failing doesn't stop the others
 
     def _load_custom(self):
         voices, problems = load()
@@ -305,6 +495,46 @@ class VoiceSet(SapiTTS):
         self.problems = problems
         for p in problems:
             log.warning("custom voice: %s", p)
+        try:
+            self.languages = language_voices()
+        except Exception:  # noqa: BLE001 - a bad add-on folder must not cost the others
+            log.exception("couldn't list the language voices")
+            self.languages = {}
+        _language_voices.clear()
+        _language_voices.update({k: v[2] for k, v in self.languages.items()})
+
+    def voice_for(self, lang: str, prefer: str = "") -> str:
+        """The voice translated lines in `lang` ("de", "zh-TW"…) are read with: that
+        language's own voice, once it's downloaded; until then (or for a language that
+        has none) a Windows voice that speaks it."""
+        want = lang.lower()
+        for vid, (_f, code, _n) in self.languages.items():
+            if code.lower() == want:
+                return vid
+        base = want.split("-")[0]
+        return next((vid for vid, (_f, code, _n) in self.languages.items()
+                     if code.lower().split("-")[0] == base), "") \
+            or super().voice_for(lang, prefer)
+
+    def windows_voice_for(self, lang: str, prefer: str = "") -> str:
+        """A Windows voice that speaks `lang`, never a custom or a language's own one:
+        for when a language's own voice can't be read (no AI voices add-on, or an old
+        one without reader.py)."""
+        return super().voice_for(lang, prefer, among=[
+            v for v in self.voices if not v.startswith((PREFIX, piper.PREFIX))])
+
+    def warm_language(self, voice: str) -> None:
+        """Load a language's voice now (a few seconds the first time), so the first
+        translated line isn't late by that much too. Blocks: call it off the UI thread."""
+        if voice.startswith(piper.PREFIX):
+            try:
+                self.synth(".", voice)
+            except RuntimeError as e:   # the line itself will say why
+                log.info("couldn't load the language voice yet: %s", e)
+
+    def close(self):
+        super().close()
+        self.reader.close()
 
     def _start(self):
         super()._start()        # a restarted Windows engine relists only its own voices
@@ -329,6 +559,14 @@ class VoiceSet(SapiTTS):
         return self.voices
 
     def synth(self, text: str, voice: str = "", rate: int = 0) -> tuple[np.ndarray, int]:
+        if voice.startswith(piper.PREFIX):
+            lv = self.languages.get(voice)
+            if lv is None:   # downloaded since the list was made (this is a worker)
+                self.languages.update(language_voices())
+                lv = self.languages.get(voice)
+            if lv is None:
+                raise RuntimeError("that language's voice isn't downloaded")
+            return self.reader.synth(text, lv[0], rate)
         if not voice.startswith(PREFIX):
             return super().synth(text, voice, rate)
         cv = self.custom.get(voice)

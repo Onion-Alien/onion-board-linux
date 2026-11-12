@@ -7,16 +7,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QFont
-from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton
 
 from soundboard import __version__
 from soundboard.ui.kit import theme
 from soundboard.core import feedback, updates
 from soundboard.ui.kit import fit
-from soundboard.ui.kit.panel import hint_label, icon_label
 from soundboard.i18n import _
+from soundboard.ui.setup.wizardkit import SMALL_W, aligned, framed
 
 
 @dataclass(frozen=True)
@@ -36,6 +35,111 @@ def recent() -> tuple[Note, ...]:
     release (tests/test_whats_new.py checks this version has one): what a player
     notices, in their words, never the fixes only a log would show."""
     return (
+        Note("2.9.5", _("Fewer freezes, and more mics that work"), (
+            ("mic", _("More mics work"),
+             _("The mic effect now works on more USB mics that it couldn't use before.")),
+            ("check", _("Hotkeys come back"),
+             _("If your hotkeys stop working, Onion Board starts them again by itself.")),
+            ("play", _("Less waiting"),
+             _("Onion Board starts faster on a slow connection, and picking a big picture "
+               "for a sound no longer freezes the window.")),
+        )),
+        Note("2.9.4", _("Lighter on your PC, and a smoother mic set-up"), (
+            ("voice", _("Less CPU for effects"),
+             _("Voice effects, sounds at another speed and AI voices take less of your PC, "
+               "and sound the same.")),
+            ("mic", _("Mic set-up"),
+             _("When Windows blocks Onion Board in your mic, the mic card says why and "
+               "offers the virtual cable instead of a repair that can't work.")),
+            ("check", _("Hotkeys and typing"),
+             _("A Ctrl+Alt hotkey no longer also types into the search box.")),
+        )),
+        Note("2.9.3", _("More mic fixes"), (
+            ("mic", _("No false “Not running”"),
+             _("The mic card no longer says Not running while Onion Board is working on "
+               "your mic, so there's nothing to repair.")),
+            ("check", _("Restart now"),
+             _("Restarting your PC from Onion Board no longer freezes the window first.")),
+        )),
+        Note("2.9.2",_("More mic fixes"), (
+            ("mic", _("Virtual mics"),
+             _("On a virtual mic made by another app, like NVIDIA Broadcast, the set-up says "
+               "sooner to use the virtual cable.")),
+            ("mic", _("No false “Not running”"),
+             _("The mic card no longer says Not running while Onion Board is working on "
+               "your mic, so there's nothing to repair.")),
+        )),
+        Note("2.9.1",_("A fix for the mic card"), (
+            ("mic", _("No false “Not running”"),
+             _("The mic card no longer says Not running while Onion Board is working on "
+               "your mic, so there's nothing to repair.")),
+        )),
+        Note("2.9.0",_("Lighter on your PC, and one look for every box"), (
+            ("play", _("Lighter on your PC"),
+             _("Effects, voices and Clean mic use much less CPU, so your mic cuts out less "
+               "for others.")),
+            ("check", _("One look for every box"),
+             _("Guides, questions and pop-ups share one card look, with buttons that say "
+               "what they do.")),
+            ("sounds", _("Move to category"),
+             _("Right-click a pad and pick Move to category, or drag it onto a category's "
+               "tab.")),
+        )),
+        Note("2.8.2", _("Test voice, a simpler Setup and a lighter Radio"), (
+            ("voice", _("Test voice"),
+             _("In Edit voice: hear it in your headphones. Nobody else hears your mic until "
+               "you stop.")),
+            ("check", _("Setup is simpler"),
+             _("Your mic and how your sounds get in are one card now, and the guide is "
+               "shorter.")),
+            ("play", _("Radio is lighter"),
+             _("It no longer keeps a slower PC busy once a station has zoomed the map in.")),
+        )),
+        Note("2.8.1", _("AI voices on new PCs, and a volume line"), (
+            ("check", _("AI voices and languages on a new PC"),
+             _("They install and start even when Windows hasn't got Microsoft's C++ "
+               "runtime.")),
+            ("shield", _("Your PC's sound stays out of calls"),
+             _("If Windows switches your sound to the virtual cable, it's put back, and "
+               "Apps sends nothing until you click Send.")),
+            ("voice", _("Edit voice for AI voices"),
+             _("Every voice changer effect works on an AI voice, and each AI voice keeps "
+               "its own.")),
+            ("play", _("A volume line in Edit sound"),
+             _("Click the line to add a point, drag the points and curve the slope between "
+               "two.")),
+        )),
+        Note("2.8.0", _("New voices, Edit sound Advanced and free sound packs"), (
+            ("voice", _("New voices"),
+             _("Cat, Dog, Farm, Kazoo, Drum kit, 8-bit and more, plus twelve new AI voices. "
+               "Every voice you turn on gets its own bar with pause and ✕.")),
+            ("play", _("Edit sound: Advanced"),
+             _("A big waveform, Undo and Redo, your own presets, and splices you can mark, "
+               "play and turn into new pads. Changes play at once on a playing sound.")),
+            ("sounds", _("Free sound packs"),
+             _("Search the packs, preview them, and add meme, gaming, TV, anime and "
+               "sports sounds.")),
+            ("mic", _("Tips point to Clean mic"),
+             _("Where Onion Board says to switch off an app's noise suppression, it now "
+               "points to Clean mic on the Voice tab: it takes the noise out of your mic "
+               "before your sounds are mixed in.")),
+            ("check", _("Fix Discord turns on Clean mic"),
+             _("It switches Discord's noise suppression off and Clean mic on, so your "
+               "voice stays clean and your sounds get through.")),
+        )),
+        Note("2.7.3", _("Mic settings, new presets and new games with Bun"), (
+            ("mic", _("Mic settings for Clean mic"),
+             _("The cog next to Clean mic on the Voice tab: input volume, noise suppression "
+               "and presets like Loud room. It cuts out desk bumps and low hum too.")),
+            ("play", _("A Volume slider in Live controls"),
+             _("It goes up to 400 %. New presets too: Nightcore, Slowed + reverb, Bass "
+               "boosted, Chipmunk and more.")),
+            ("sounds", _("Finds a sound you already have"),
+             _("Add a sound that's on your board already and it jumps to it, ringed in "
+               "yellow.")),
+            ("bun", _("Three new games with Bun"),
+             _("Dodgeball, Home run and Whack-a-Bun. He gets quicker as you score.")),
+        )),
         Note("2.7.0", _("Twitch, Stream Deck and achievements"), (
             ("play", _("Connect Twitch"),
              _("Channel points, cheers, raids and chat commands play your sounds. No bot "
@@ -328,11 +432,10 @@ def unseen(seen: str) -> list[Note]:
             if updates.newer(n.version, seen or "0") and not updates.newer(n.version)]
 
 
-def _heading(text: str) -> QLabel:
-    lbl = QLabel(text)
-    lbl.setStyleSheet("font-size: 15pt; font-weight: 600;")   # the theme sets fonts in QSS
-    lbl.setWordWrap(True)
-    return lbl
+def current() -> Note:
+    """This version's note: the newest one not past it (the next release's note may land
+    before its bump), for the header's version."""
+    return next(n for n in notes() if not updates.newer(n.version))
 
 
 class WhatsNewDialog(QDialog):
@@ -345,10 +448,7 @@ class WhatsNewDialog(QDialog):
         self.mw = mw
         self.page = ""   # set when they pressed the settings button
         self.setWindowTitle(_("What's new"))
-        self.setMinimumWidth(520)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 16)
-        lay.setSpacing(10)
+        self.setMinimumWidth(SMALL_W)
         shown, rows = [], 0   # newest first, MAX_ITEMS rows at most: an update over
         for note in notes:    # several versions stays short
             if shown and rows + len(note.items) > MAX_ITEMS:
@@ -356,14 +456,13 @@ class WhatsNewDialog(QDialog):
             shown.append(note)
             rows += len(note.items)
         notes = shown
-        lay.addWidget(_heading(notes[0].headline))
-        lay.addWidget(hint_label(
+        # the shared frame: Bun, the headline, the version line, a point per note
+        f = self.frame = framed(self, notes[0].headline, (
             _("Updated to Onion Board {version}. Here's what's new.", version=__version__)
             if updated else _("What's new in Onion Board {version}.", version=__version__)))
-        for note in notes:
-            for icon, title, text in note.items[:MAX_ITEMS]:
-                lay.addWidget(self._item(icon, title, text))
-        lay.addStretch(1)   # any spare height goes here, not between the rows
+        self.points = [f.add_point(icon, title, text)
+                       for note in notes for icon, title, text in note.items[:MAX_ITEMS]]
+        f.body.addStretch(1)   # any spare height goes here, not between the rows
         chat = self.discord_link = QLabel(   # the theme's colour: Qt's own blue is dark
             f'<a href="{feedback.DISCORD_URL}" style="color: {theme.T["accent_link"]};">'
             f'{_("Chat about it on Discord")}</a>')
@@ -372,52 +471,30 @@ class WhatsNewDialog(QDialog):
         chat.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
                                      | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
         chat.setOpenExternalLinks(True)
-        lay.addWidget(chat)
-        buttons = QHBoxLayout()
         notes_btn = QPushButton(_("Full release notes"))
         notes_btn.setToolTip(_("This version's page on GitHub, in your browser"))
         notes_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(
             f"https://github.com/{updates.REPO}/releases/tag/v{__version__}")))
-        buttons.addWidget(notes_btn)
-        buttons.addStretch(1)
-        close = QPushButton(_("Close"))
-        close.clicked.connect(self.reject)
+        more = QHBoxLayout()   # the way to more: the release notes and the chat link
+        more.setSpacing(12)
+        notes_btn.setAutoDefault(False)
+        more.addWidget(notes_btn)
+        more.addWidget(chat)
+        more.addStretch(1)
+        f.body.addSpacing(2)
+        aligned(f, more)
         page = next((n for n in notes if n.page), None)
         if page is not None:
-            go = QPushButton(page.page_label)
-            go.setObjectName("primary")
-            go.setDefault(True)
+            go = f.add_button(page.page_label, primary=True)   # the main button first
             go.clicked.connect(lambda: self._open(page.page))
-            buttons.addWidget(go)   # the main button first
             self.settings_btn = go
-        else:
-            close.setDefault(True)
-        buttons.addWidget(close)
-        lay.addLayout(buttons)
+        close = f.add_button(_("Close"), primary=page is None)
+        close.clicked.connect(self.reject)
 
     def showEvent(self, ev):
         super().showEvent(ev)
         # Qt's first guess ignores how the hints wrap: as tall as the text, no taller
         self.resize(self.width(), fit.needed_height(self, self.width()))
-
-    def _item(self, icon: str, title: str, text: str) -> QWidget:
-        row = QFrame()
-        row.setObjectName("setcard")
-        h = QHBoxLayout(row)
-        h.setContentsMargins(12, 9, 12, 10)
-        h.setSpacing(10)
-        h.addWidget(icon_label(icon), 0, Qt.AlignmentFlag.AlignTop)
-        v = QVBoxLayout()
-        v.setSpacing(2)
-        t = QLabel(title)
-        f = QFont(t.font())
-        f.setBold(True)
-        t.setFont(f)
-        t.setWordWrap(True)
-        v.addWidget(t)
-        v.addWidget(hint_label(text))
-        h.addLayout(v, 1)
-        return row
 
     def _open(self, page: str):
         self.page = page

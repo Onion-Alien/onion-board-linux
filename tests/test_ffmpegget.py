@@ -436,6 +436,28 @@ def test_unpack_says_what_is_missing(tmp_path):
     assert not (tmp_path / "bin").exists()
 
 
+def test_unpack_waits_for_an_antivirus_holding_the_new_files(tmp_path, monkeypatch):
+    """Windows denies moving the fresh folder while an antivirus scans its ffmpeg.exe
+    (err-5): unpack tries again for a few seconds instead of failing at once."""
+    z = tmp_path / "z.zip"
+    with zipfile.ZipFile(z, "w") as f:
+        for name in ffmpegget.KEEP:
+            f.writestr(name, b"x")
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setattr(ffmpegget, "RENAME_WAIT_S", 0, raising=False)
+    real, denied = ffmpegget.Path.rename, [3]
+
+    def rename(self, to):
+        if self.name == "bin.partial" and denied[0]:
+            denied[0] -= 1
+            raise PermissionError(13, "Access is denied")
+        return real(self, to)
+    monkeypatch.setattr(ffmpegget.Path, "rename", rename)
+    dest = ffmpegget.unpack(z, tmp_path / "bin")
+    assert sorted(p.name for p in dest.iterdir()) == sorted(ffmpegget.KEEP.values())
+    assert not (tmp_path / "bin.old").exists() and not (tmp_path / "bin.partial").exists()
+
+
 # --------------------------------------------------------------------------- follow the app
 
 def test_the_apps_own_copy_follows_the_app(monkeypatch, tmp_path):
@@ -461,3 +483,91 @@ def test_the_apps_own_copy_follows_the_app(monkeypatch, tmp_path):
     got.clear()
     net.configure_features(["ffmpeg_download"], offline=False)   # switched off: never
     assert ffmpegget.update_own() is None and not got
+
+
+# --------------------------------------------------------------------------- fault words
+
+def test_check_says_why_it_is_broken_for_the_count(monkeypatch):
+    """The count's ffmpeg-broken couldn't tell an antivirus from a missing DLL: the
+    check keeps Windows' error or the exit code (never a path)."""
+    monkeypatch.setattr(library, "_ffmpeg", lambda: "ffmpeg.exe")
+    e = OSError(22, "%1 is not a valid Win32 application")
+    e.winerror = 193
+    _version_says(monkeypatch, exc=e)
+    assert ffmpegget._check().fault == "err-193"
+    _version_says(monkeypatch, rc=-1073741515, out=b"")   # a DLL missing
+    assert ffmpegget._check().fault == "exit-3221225781"
+
+
+def test_get_failed_keeps_each_steps_fault(monkeypatch):
+    """winget's exit code and why the app's own download failed, both."""
+    _real(monkeypatch, "_winget", "_with_winget")
+    monkeypatch.setattr(ffmpegget, "winget", lambda: "winget.exe")
+    monkeypatch.setattr(library, "_ffmpeg", lambda: None)
+    monkeypatch.setattr(ffmpegget.subprocess, "run",
+                        lambda *a, **kw: subprocess.CompletedProcess(a, 1, b"", b"no"))
+    with pytest.raises(ffmpegget.GetError) as e:
+        ffmpegget.get()
+    assert e.value.fault == "winget-exit-1"
+
+    def own_copy(progress, stop):
+        raise ffmpegget.GetError("github.com said 403 Forbidden.", "own-http-403")
+    monkeypatch.setattr(ffmpegget, "_own_copy", own_copy)
+    _states(monkeypatch, ffmpegget.MISSING)
+    with pytest.raises(ffmpegget.GetError) as e:
+        ffmpegget.fix()
+    assert e.value.fault == "winget-exit-1 own-http-403"
+
+
+def test_download_once_names_the_status(monkeypatch, tmp_path):
+    import urllib.error
+    _real(monkeypatch, "_download_once")
+
+    def refused(*a, **kw):
+        raise urllib.error.HTTPError("https://example.com/f.zip", 403, "Forbidden", {}, None)
+    monkeypatch.setattr(net, "urlopen", refused)
+    with pytest.raises(ffmpegget.GetError) as e:
+        ffmpegget._download_once("https://example.com/f.zip", tmp_path / "f", None, None)
+    assert e.value.fault == "own-http-403"
+
+
+def _aged(path, seconds=ffmpegget.TIDY_AFTER_S + 60):
+    import os
+    import time
+    t = time.time() - seconds
+    os.utime(path, (t, t))
+
+
+def test_start_up_clears_what_a_fix_cut_short_left(app_dir):
+    """The app ended mid-download / mid-unpack: the zip part and bin.partial go, even
+    when FFmpeg is found elsewhere and no new fix ever replaces them."""
+    folder = ffmpegget.own_dir().parent
+    (folder / "bin.partial").mkdir(parents=True)
+    (folder / "bin.partial" / "ffmpeg.exe").write_bytes(b"half")
+    (folder / (ffmpegget.ZIP + ".partial")).write_bytes(b"half a zip")
+    _aged(folder / "bin.partial")
+    _aged(folder / (ffmpegget.ZIP + ".partial"))
+    ffmpegget.tidy()
+    assert not any(folder.iterdir())
+
+
+def test_start_up_puts_back_a_copy_a_cut_short_swap_moved_aside(app_dir):
+    folder = ffmpegget.own_dir().parent
+    (folder / "bin.old").mkdir(parents=True)
+    (folder / "bin.old" / "ffmpeg.exe").write_bytes(b"works")
+    _aged(folder / "bin.old")
+    ffmpegget.tidy()
+    assert (ffmpegget.own_dir() / "ffmpeg.exe").read_bytes() == b"works"
+    assert not (folder / "bin.old").exists()
+
+
+def test_start_up_leaves_a_fix_that_is_still_going_alone(app_dir):
+    folder = ffmpegget.own_dir().parent
+    (folder / "bin.partial").mkdir(parents=True)
+    (folder / (ffmpegget.ZIP + ".partial")).write_bytes(b"arriving")   # fresh: in use
+    ffmpegget.tidy()
+    assert (folder / "bin.partial").is_dir() and (folder / (ffmpegget.ZIP + ".partial")).is_file()
+    _aged(folder / "bin.partial")
+    with ffmpegget._fixing:   # a fix is going: nothing is touched
+        ffmpegget.tidy()
+    assert (folder / "bin.partial").is_dir()

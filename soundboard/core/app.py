@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import ctypes
 import gc
-import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +25,7 @@ from soundboard.core.singleinstance import (bring_to_front, claim_single_instanc
 log = logging.getLogger(__name__)
 
 
+ABOVE_NORMAL_PRIORITY_CLASS = 0x8000
 SWITCH_S = 0.0002   # the GIL's switch interval while the app runs (tune_runtime_for_audio)
 
 
@@ -49,10 +50,48 @@ def tune_runtime_for_audio():
     """
     sys.setswitchinterval(SWITCH_S)
     gc.set_threshold(50_000, 20, 20)
+    raise_process_priority()
+
+
+def raise_process_priority():
+    """Run the app one step above normal priority, so a busy PC can't cut the sound.
+
+    The audio threads already run high, but they need the GIL, and the thread holding it
+    runs at normal priority. On a busy PC, Windows can pause that thread (most of all
+    right after an Alt+Tab, when the app has work to do) and the sound waits with it:
+    late blocks of up to about 240 ms, a cut once they use up what's queued. Measured
+    with 16 busy programs and 28 Alt+Tabs a run: 19 late blocks in three runs at normal,
+    none in three at above normal. Not "high": that outranks parts of Windows. The
+    programs the app starts (ffmpeg, the helpers) still start at normal.
+
+    The handle needs its types: untyped, ctypes cuts GetCurrentProcess's -1 down to 32
+    bits and Windows answers "invalid handle", so the priority never changes."""
+    if sys.platform != "win32":
+        return
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    k32.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_ulong)
+    if not k32.SetPriorityClass(k32.GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS):
+        log.warning("couldn't raise the process priority: error %s", ctypes.get_last_error())
 
 
 RESTART_FLAGS = 8   # RESTART_NO_REBOOT: after a crash, a hang or an update, not a reboot
 RESTARTED_ARG = "--restarted"   # on the line Windows starts it again with
+
+
+def same_colours_unfocused(app):
+    """The window looks the same with or without focus. Windows' own palette has a
+    different selection colour for a window without focus, so Qt repainted every widget
+    each time the window gained or lost it: spamming Alt+Tab was a full repaint every
+    press, which held up the mic feed long enough for others to hear it cut out. (The
+    app's look comes from its style sheets: nothing it shows used the other colour.)"""
+    from PySide6.QtGui import QPalette
+    pal = app.palette()
+    act, inact = QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive
+    for i in range(QPalette.ColorRole.NColorRoles.value):
+        role = QPalette.ColorRole(i)
+        pal.setBrush(inact, role, pal.brush(act, role))
+    app.setPalette(pal)
 
 
 def restart_cmdline(argv: list[str], frozen: bool) -> str:
@@ -122,14 +161,27 @@ def end_process(code: int):
 
 
 # %TEMP% folders of ours that can be left behind: a download the app was closed (or
-# crashed) in the middle of, and an add-on self-test. Only these exact prefixes.
-TEMP_LEFTOVERS = ("sb-ytdl-", "onionboard-selftest-")
+# crashed) in the middle of (a sound, a links pack, a pack's samples), and an add-on
+# self-test. Only these exact prefixes.
+TEMP_LEFTOVERS = ("sb-ytdl-", "sb-linkpack-", "sb-linkpreview-", "onionboard-selftest-")
 TEMP_MAX_AGE_S = 24 * 3600
+# ytsites.temp_folder: "<prefix><the app's process id>-..."
+_TEMP_OWNER = re.compile(r"(?:sb-ytdl|sb-linkpack|sb-linkpreview)-(\d+)-")
+
+
+def _owner_gone(name: str) -> bool:
+    """The app that made this download folder isn't running any more (a pid reused
+    since by another program counts as running: the folder waits for the day)."""
+    m = _TEMP_OWNER.match(name)
+    if not m or int(m.group(1)) == os.getpid() or sys.platform != "win32":
+        return False
+    from soundboard.audio import appprocs
+    return not appprocs.is_running(int(m.group(1)))
 
 
 def clean_temp_leftovers(now: float | None = None) -> int:
-    """Delete TEMP_LEFTOVERS folders in %TEMP% untouched for a day (a running
-    download's is newer). Returns how many went. Run off the UI thread."""
+    """Delete TEMP_LEFTOVERS folders in %TEMP% whose app is gone or untouched for a day
+    (a running download's is newer). Returns how many went. Run off the UI thread."""
     import shutil
     import tempfile
     import time
@@ -142,7 +194,9 @@ def clean_temp_leftovers(now: float | None = None) -> int:
                 continue
             try:
                 if (p.is_symlink() or getattr(p, "is_junction", lambda: False)()
-                        or not p.is_dir() or now - p.stat().st_mtime < TEMP_MAX_AGE_S):
+                        or not p.is_dir()
+                        or (now - p.stat().st_mtime < TEMP_MAX_AGE_S
+                            and not _owner_gone(p.name))):
                     continue
                 shutil.rmtree(p, ignore_errors=True)
                 gone += not p.exists()
@@ -200,6 +254,7 @@ def helpers_follow_app():
             log.info("FFmpeg after following the app: %s %s", h.state, h.version)
     except Exception as e:  # noqa: BLE001 - offline etc.: try again next start
         log.info("couldn't update the app's FFmpeg: %s", e)
+    torget.tidy()   # before outdated(): a swap cut short put back first
     try:
         if (torget.outdated() and net.allowed(torget.FEATURE)
                 and net.mode() != net.TOR):
@@ -235,6 +290,12 @@ def selftest() -> int:
     from soundboard.online import jsengine  # YouTube's player challenge (build.ps1 bundles it)
     if getattr(sys, "frozen", False) and jsengine.bundled() is None:
         print("FAIL: the bundled QuickJS (qjs.exe) is missing or won't start",
+              file=sys.stderr)
+        return 1
+    from soundboard.voicefx import cleanmic   # Clean mic's RNNoise (build.ps1 bundles it)
+    # (Linux's build has no RNNoise yet: its card says Clean mic isn't there)
+    if getattr(sys, "frozen", False) and sys.platform == "win32" and not cleanmic.available():
+        print(f"FAIL: the bundled RNNoise (rnnoise.dll) won't load: {cleanmic.why()}",
               file=sys.stderr)
         return 1
     print(f"OK: Onion Board {__version__} self-test passed")
@@ -277,7 +338,7 @@ def install_addon(module_id: str) -> int:
     from soundboard.sounds import library
     from soundboard.online import net, tor
     from soundboard.addons import modules
-    info = next((m for m in modules.discover() if m.id == module_id), None)
+    info = modules.find(module_id)
     if info is None or info.error:
         print(f"FAIL: no usable add-on {module_id!r}", file=sys.stderr)
         return 1
@@ -444,10 +505,21 @@ def _selftest_addon_in(path, tmp) -> int:
 
     tab = entry.create(Host())
     pkg = info.package
-    for sub in ("ui.windowpicker", "ui.snip", "windows", "screenwatch"):   # the lazy ones
-        importlib.import_module(f"{pkg}.{sub}")
-    wins = sys.modules[f"{pkg}.windows"].list_windows()
-    sw = sys.modules[f"{pkg}.screenwatch"]
+
+    def lazy(*subs):   # the lazy ones; newer Onion Watch keeps them in engine/ and ui/triggers/
+        for sub in subs[:-1]:
+            name = f"{pkg}.{sub}"
+            try:
+                return importlib.import_module(name)
+            except ModuleNotFoundError as e:   # only "not at this path": a missing library fails
+                if e.name is None or not name.startswith(e.name):
+                    raise
+        return importlib.import_module(f"{pkg}.{subs[-1]}")
+
+    lazy("ui.triggers.windowpicker", "ui.windowpicker")
+    lazy("ui.triggers.snip", "ui.snip")
+    wins = lazy("engine.windows", "windows").list_windows()
+    sw = lazy("engine.screenwatch", "screenwatch")
     mons = sw.monitors()
     # its matcher, on a made-up screen: a piece of it is found where it was cut
     import numpy as np
@@ -458,7 +530,7 @@ def _selftest_addon_in(path, tmp) -> int:
         print(f"FAILED: Onion Watch's matcher found its picture at {at} ({score:.3f})")
         return 1
     # its FFTs are scipy.fft's when this build ships it (newer Onion Watch: imgops)
-    ops = sys.modules.get(f"{pkg}.imgops")
+    ops = sys.modules.get(f"{pkg}.engine.imgops") or sys.modules.get(f"{pkg}.imgops")
     fft = "?" if ops is None else ("scipy.fft" if ops._sfft is not None else "numpy")
     print(f"OK: Onion Watch {info.version} runs in Onion Board {__version__} "
           f"({len(wins)} windows, {len(mons)} screens seen, matching with {fft} FFTs)")
@@ -467,20 +539,10 @@ def _selftest_addon_in(path, tmp) -> int:
 
 def ui_scale_startup(app_dir: Path) -> int:
     """Size the whole interface by config.json's `ui_scale` (Settings > Appearance >
-    Interface size). Qt can only scale before the QApplication is made, so a change
-    shows after a restart. QT_SCALE_FACTOR set from outside wins (scripts, tests)."""
-    from soundboard.sounds.library import UI_SCALES
-    if "QT_SCALE_FACTOR" in os.environ:
-        return 100
-    try:
-        raw = json.loads((app_dir / "config.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 100
-    pct = raw.get("ui_scale", 100) if isinstance(raw, dict) else 100
-    if pct not in UI_SCALES or isinstance(pct, bool):
-        return 100
-    if pct != 100:
-        os.environ["QT_SCALE_FACTOR"] = str(pct / 100)
+    Interface size): earlystart.interface_size, which also runs before the early
+    loading screen's QApplication."""
+    from soundboard.core import earlystart
+    pct = earlystart.interface_size(app_dir)
     log.info("interface size: %d%%", pct)
     return pct
 
@@ -496,13 +558,15 @@ def wait_for_sounds(app, w, cap_s: float = LOAD_WAIT_S):
     screen: ~0.4 s for 50 sounds that otherwise ran right after the window showed,
     sharing Python with the first paint and the first clicks. Events are handled
     meanwhile, so each pad gets its sound as it loads. A big library shows the window
-    after `cap_s` and loads the rest as before."""
+    after `cap_s` and loads the rest as before. The first opens get ready meanwhile, a
+    step at a time (SettingsControl.warm_first_opens)."""
     import time
     loader = getattr(w.soundctl, "_load_thread", None)
     end = time.monotonic() + cap_s
     while loader is not None and loader.is_alive() and time.monotonic() < end:
         app.processEvents()
-        loader.join(0.01)   # (not a busy loop: the loader gets Python meanwhile)
+        if not w.setctl.warm_first_opens(early=True):
+            loader.join(0.01)   # (not a busy loop: the loader gets Python meanwhile)
     app.processEvents()   # the last sounds' results
 
 
@@ -533,6 +597,23 @@ def _selftest_addon_cmd(rest: list[str]) -> int:
         return 1
 
 
+def quit_running() -> int:
+    """`OnionBoard.exe --quit-running`: the uninstaller's first step, before the count.
+    The Onion Board that's open is asked to quit (it saves its settings). 0 once none is
+    running, 1 if one still is (the uninstaller then ends it)."""
+    try:
+        applog.setup(APP_DIR)
+        from PySide6.QtCore import QCoreApplication
+        from soundboard.core import singleinstance
+        _app = QCoreApplication.instance() or QCoreApplication(sys.argv)  # noqa: F841
+        closed = singleinstance.ask_running_to_quit()
+        log.info("--quit-running: %s", "none running" if closed else "still running")
+        return 0 if closed else 1
+    except Exception:  # noqa: BLE001 - the uninstaller ends it instead
+        log.warning("--quit-running failed", exc_info=True)
+        return 1
+
+
 # The one-off commands main() runs and exits; each gets the arguments after its flag.
 # Its keys must be bootmark.ONE_OFF (main.py skips the breadcrumb for those):
 # tests/test_bootmark.py checks both, so add a new one-off command here, never as its
@@ -552,6 +633,7 @@ ONE_OFF_COMMANDS = {
     "--uninstall-count": lambda rest: uninstall_count(),
     "--selftest-addon": _selftest_addon_cmd,
     "--discord-restore": _discord_restore_cmd,
+    "--quit-running": lambda rest: quit_running(),
 }
 
 
@@ -562,13 +644,19 @@ def main():
     for flag, run in ONE_OFF_COMMANDS.items():   # first match wins, in this order
         if flag in sys.argv:
             sys.exit(run(sys.argv[sys.argv.index(flag) + 1:]))
-    from soundboard.core import bootmark, exitwatch, threadnames
+    from soundboard.core import bootmark, earlystart, exitwatch, threadnames, usagelog
     threadnames.install()   # first: every thread after this has its name in Windows too
     migrate_from_soundboard()
-    last_run = exitwatch.read_last(APP_DIR)   # the last run's black box, before arming wipes it
+    last_run = earlystart.last_run   # main.py's early loading screen read it, then armed
+    if last_run is None:
+        last_run = exitwatch.read_last(APP_DIR)   # the last run's black box, before arming wipes it
+    from soundboard.core import usagereports
+    usagereports.set_last_run(last_run[0])   # its unsent reports are counted as its own
     log_path = applog.setup(APP_DIR)
     applog.install_hooks(log_path, __version__)
-    exitwatch.arm_early(APP_DIR)   # faulthandler on before the window is built (native crashes)
+    usagelog.install()   # warnings and errors, for the usage count
+    if earlystart.last_run is None:
+        exitwatch.arm_early(APP_DIR)   # faulthandler on before the window is built (native crashes)
     from soundboard.sounds.library import MIGRATION_ERRORS
     for msg in MIGRATION_ERRORS:
         log.error("%s", msg)
@@ -577,16 +665,19 @@ def main():
     ytworker.enabled = True   # web searches and downloads off the audio's GIL
     from soundboard.audio import renderworker
     renderworker.enabled = True   # slow effects renders (an AI voice) too
+    from soundboard.voicefx import linehelper
+    linehelper.enabled = True   # and the computer voice's lines through the voice changer
     from soundboard import i18n
     i18n.startup(APP_DIR)   # before any window or module-level text is made
     import threading
     threading.Thread(target=clean_temp_leftovers, daemon=True, name="temp-clean").start()
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("OnionBoard.App")
-    except Exception:  # noqa: BLE001
-        log.debug("SetCurrentProcessExplicitAppUserModelID failed", exc_info=True)
-    ui_scale_startup(APP_DIR)
-    app = QApplication(sys.argv)
+    if earlystart.up():   # main.py made the QApplication for the early loading screen
+        log.info("interface size: %d%% (loading screen up early)", earlystart.scale)
+    else:
+        earlystart.app_id()
+        ui_scale_startup(APP_DIR)
+    made = QApplication.instance()   # by main.py, for the early loading screen
+    app = made if isinstance(made, QApplication) else QApplication(sys.argv)
     if i18n.is_rtl():   # Arabic: the whole app mirrored, add-on tabs included
         from PySide6.QtCore import Qt as _Qt
         app.setLayoutDirection(_Qt.LayoutDirection.RightToLeft)
@@ -600,6 +691,8 @@ def main():
     i18n.translate_qt_buttons(app)   # OK, Cancel, Yes… in Qt's own dialogs
     from soundboard.ui.kit import quietbox
     quietbox.install(app)   # no Windows ding from tips and warnings
+    from soundboard.ui.kit import modals
+    modals.install(app)   # dialogs: no white flash, a click outside closes them
     from soundboard.ui.kit.widgets import install_click_focus
     install_click_focus(app)   # a click leaves no focus ring: that's for the keyboard
     from soundboard.ui.kit import weblinks
@@ -607,7 +700,8 @@ def main():
     applog.ui_ready()
     if "--restart-after" in sys.argv:   # restarted by the app (Settings > Reset)
         wait_for_exit(sys.argv[sys.argv.index("--restart-after") + 1:][:1])
-    if not claim_single_instance():
+    # (taken in main.py for the early loading screen: the lock is this copy's)
+    if not earlystart.locked() and not claim_single_instance():
         log.info("another Onion Board is running; asked it to come to the front")
         bootmark.clear(APP_DIR)   # a normal end, not a start that failed
         sys.exit(0)
@@ -619,13 +713,15 @@ def main():
     app.instance_server = server   # pyright: ignore[reportAttributeAccessIssue]  # kept alive on the app
     from soundboard.core.autostart import TRAY_ARG
     from soundboard.ui.bun import splash
-    if TRAY_ARG not in sys.argv:   # a cold start can take seconds: show Bun meanwhile
+    # a cold start can take seconds: show Bun meanwhile (from main.py, he's up already)
+    if TRAY_ARG not in sys.argv and not earlystart.shown():
         bootmark.watch_stall(APP_DIR)   # a slow one writes down where it waited
         splash.show()
     from soundboard.online import ffmpegget
     ffmpegget.start_check()   # meanwhile: is FFmpeg there and does it start? (never waited on)
     from soundboard.ui.kit.wheelguard import AppStyle
     app.setStyle(AppStyle("Fusion"))   # also: the wheel never changes a dropdown or tab
+    same_colours_unfocused(app)
     from soundboard.ui.kit import a11y
     a11y.install(app)   # screen-reader names for icon-only controls, as focus moves
     from soundboard.ui.kit import numberbox
@@ -635,7 +731,14 @@ def main():
 
     from soundboard.core import reset
     reset_note = reset.run_pending()   # a reset / restore asked for: before the settings load
+    import time as _time
+    from soundboard.core import usageevents
+    # how long each part of the start took, sent with run.ready (usage.ready)
+    took = {"boot_s": usageevents.since_start()}
+    at = _time.monotonic()
     from soundboard.ui.window.mainwindow import MainWindow  # after the QApplication exists
+    from soundboard.ui.window import invitecontrol
+    took["imports_s"], at = _time.monotonic() - at, _time.monotonic()
     try:
         w = holder["w"] = MainWindow()
     except Exception:  # noqa: BLE001 - tell the user why nothing appeared, then quit
@@ -646,6 +749,14 @@ def main():
     # Windows logging off / shutting down while the window is hidden in the tray never
     # calls closeEvent: still let go of push-to-talk and save the settings
     app.aboutToQuit.connect(w.shutdown)
+    took["window_s"], took["devices_s"] = _time.monotonic() - at, w.devctl.start_s
+    from soundboard.audio import warmup
+    warmup.warm_up()   # live effects, pitch and resamplers, warmed behind the loading screen
+    from soundboard.ui.kit import toast
+    try:
+        toast.prewarm(w)   # the first notice (a pad press says what's playing), on this thread
+    except Exception:  # noqa: BLE001 - a warm-up that fails just means the old cost
+        log.debug("notice warm-up skipped", exc_info=True)
     from soundboard.core import updates, usage
     unclean = usage.mark_running(APP_DIR)   # the last run ended without closing itself?
     usage.started(w.cfg)   # this launch, and updated/<from>-to-<to> after an update
@@ -661,7 +772,7 @@ def main():
             except Exception:  # noqa: BLE001 - still count it, without the why
                 log.warning("couldn't tell why the last run ended", exc_info=True)
                 event = unclean
-            if event:   # "": Windows or a power cut ended it, not the app's problem
+            if event:   # None: Windows or a power cut ended it, not the app's problem
                 usage.note(event)
         threading.Thread(target=why, daemon=True, name="last-exit").start()
     elif failed_ver:   # died while loading, before running.txt or the window existed
@@ -671,13 +782,15 @@ def main():
                 usage.note(usage.startup_failed(APP_DIR, ver, pid, native, at))
             except Exception:  # noqa: BLE001 - still count it, without the why
                 log.warning("couldn't tell why the last start failed", exc_info=True)
-                usage.note(f"startup-failed/{ver}")
+                usage.note(usage.event("startup_failed", version=ver))
         threading.Thread(target=why_failed, daemon=True, name="last-start").start()
     exitwatch.start(APP_DIR, lambda: (  # for the next start
         hw.stuck() if (hw := getattr(app, "hangwatch", None)) is not None else 0.0))
     # a newer version: downloaded and installed behind the loading screen, and the
     # installer opens the new one (not started with Windows into the tray: no splash)
+    at = _time.monotonic()
     updating = TRAY_ARG not in sys.argv and w.updctl.update_at_start()
+    took["update_s"] = _time.monotonic() - at
     show = (not (TRAY_ARG in sys.argv and w.can_hide())   # started with Windows: tray only
             or server.show_requested)    # ...unless launched again since
     if updating:
@@ -685,11 +798,15 @@ def main():
         from PySide6.QtCore import QTimer
         QTimer.singleShot(0, lambda: (w.quit_app(), app.quit()))   # (never shown)
     if TRAY_ARG not in sys.argv and not updating:   # Bun is up: the sounds load behind it
+        at = _time.monotonic()
         wait_for_sounds(app, w)
+        took["sounds_s"], at = _time.monotonic() - at, _time.monotonic()
         w.setctl.preload_dialogs()   # Settings and Edit sound, built behind it too
+        took["preload_s"] = _time.monotonic() - at
     elif not updating:   # started with Windows into the tray: no loading screen to hide
         from PySide6.QtCore import QTimer   # them behind, so a while after sign-in
         QTimer.singleShot(TRAY_PRELOAD_MS, w.setctl.preload_dialogs)
+    at = _time.monotonic()
     if show and not w.bunctl.start_as_bun():   # quit as Bun last time: Bun, not the window
         if not w.cfg.setup_done:
             w.setup_backdrop()   # the first launch: the guide's backdrop from the first frame
@@ -698,13 +815,18 @@ def main():
             first_paint(app, w)
             w.setctl.warm_settings()
             w.setctl.warm_triggers()
+            w.setctl.warm_first_opens()   # the rest of Edit voice, Radio...: hidden
         if comes_to_front(sys.argv, server.show_requested):
             bring_to_front(w)   # the splash never takes the focus: take it now
     splash.close(goodbye=bool(show))   # Bun waves as the window comes up
-    took, stall = bootmark.stop_stall()
+    took["shown_s"] = _time.monotonic() - at   # first paint and the warm-ups
+    stalled, stall = bootmark.stop_stall()
+    usage.ready(bool(show), updating, **took)   # how long the start took, for the usage count
+    log.info("start: %.1f s (%s)", usageevents.since_start(),
+             ", ".join(f"{k[:-2]} {v:.1f}" for k, v in took.items()))
     if stall is not None:
         log.warning("slow start: %.0f s before the window was up; where it waited is in %s",
-                    took, stall.name)
+                    stalled, stall.name)
     from PySide6.QtCore import QTimer
     if "--resume-setup" in sys.argv:   # back after the restart the cable asked for
         QTimer.singleShot(400, lambda: w.run_setup(resumed=True))
@@ -728,14 +850,14 @@ def main():
         # the installer's "from Soundpad" box; with the setup guide up, run_setup
         # starts it once the guide is closed
         QTimer.singleShot(500, w.impctl.import_queued)
+        QTimer.singleShot(700, lambda: invitecontrol.welcome(w))   # "{name} invited you"
         QTimer.singleShot(LITE_HINT_MS, w.themectl.suggest_lite)   # a slower PC: once
     QTimer.singleShot(600, w.updctl.after_update)   # "Updated to …" after an update restarted it
     # new versions (updates.py): unless unticked, as it starts (what that finds installs
     # itself) and then at most every hour (updates.EVERY_S), also for an app left
     # running for days
-    # (already asked behind the loading screen: its answer went to the card)
-    QTimer.singleShot(8_000, lambda: w.updctl.start_checked
-                      or w.updctl.check_updates(launch=True))
+    # (already asked behind the loading screen: then only the add-ons are left)
+    QTimer.singleShot(8_000, w.updctl.check_at_start)
     QTimer.singleShot(60_000, w.send_usage)   # the anonymous daily count (usage.py)
     w.tick_usage()   # how long it's open, for the daily count: from now
     open_timer = QTimer(w)
@@ -767,3 +889,7 @@ def main():
     # says "already running". Nothing left needs it: flush the log and end here.
     logging.shutdown()
     end_process(code)
+
+
+if sys.platform != "win32":   # Linux: a restart waits for the old copy another way
+    from soundboard.linux.appstart import *  # noqa: E402,F403

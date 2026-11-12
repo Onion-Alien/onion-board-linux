@@ -35,6 +35,8 @@ else:   # Linux: this tool never runs there, but the module imports
     from soundboard.linux import NoReg
     winreg = NoReg()
 
+from soundboard.win import systools
+
 log = logging.getLogger("cleanup")
 
 ADMIN_PART = "--admin-part"
@@ -43,9 +45,9 @@ UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 RUN_KEYS = (r"Software\Microsoft\Windows\CurrentVersion\Run",
             r"Software\Microsoft\Windows\CurrentVersion\RunOnce",
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run")
-RUN_NAMES = ("OnionBoard", "OnionBoardResumeSetup")   # autostart.py, ui/setup/setupwizard.py
+RUN_NAMES = ("OnionBoard", "OnionBoardResumeSetup")   # autostart.py, ui/setup/cablestep.py
 APP_EXES = ("onionboard.exe", "soundboard.exe", "obmichelper.exe")
-FIREWALL_RULES = ("onion-pocket-firewall",)           # onion_pocket/addon.py
+FIREWALL_RULES = ("OnionPocket",)                     # onion_pocket/lan.py FIREWALL_RULE
 STATE_ROOT = r"SOFTWARE\OnionBoard"
 _CREATE_NO_WINDOW = 0x08000000
 RESTART = 10       # ADMIN_PART's exit code: done, but something goes at the next restart
@@ -258,15 +260,16 @@ def user_items(remove_sounds: bool) -> list[str]:
 
 def _remove(path: Path) -> bool:
     """Delete a file or folder; True if it's gone now (else it goes at the next restart
-    when we're admin)."""
+    when we're admin). A link (%ProgramData%\\OnionBoard made a junction by another
+    account) goes itself: what it points at is never walked or marked (dm._remove)."""
     from soundboard.mic import directmic as dm
-    if not path.exists():
+    if not os.path.lexists(path):
         return True
     try:
         dm._remove(path)
     except OSError:
         log.warning("couldn't remove %s", path, exc_info=True)
-    gone = not path.exists()
+    gone = not os.path.lexists(path)
     log.info("%s %s", "removed" if gone else "couldn't remove yet:", path)
     return gone
 
@@ -333,8 +336,8 @@ def close_apps(dirs: list[Path]):
         p = Path(exe)
         if any(p.is_relative_to(d) for d in dirs) and pid != os.getpid():
             log.info("closing %s (%d)", exe, pid)
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True,
-                           creationflags=_CREATE_NO_WINDOW)
+            subprocess.run([systools.tool("taskkill"), "/F", "/T", "/PID", str(pid)],
+                           capture_output=True, creationflags=_CREATE_NO_WINDOW)
     time.sleep(1)
 
 
@@ -367,8 +370,8 @@ def admin_part() -> int:
     if michelper.leftover():
         michelper.remove_helper()
     for name in FIREWALL_RULES:
-        subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}"],
-                       capture_output=True, creationflags=_CREATE_NO_WINDOW)
+        subprocess.run([systools.tool("netsh"), "advfirewall", "firewall", "delete", "rule",
+                        f"name={name}"], capture_output=True, creationflags=_CREATE_NO_WINDOW)
     later = False
     for d in machine_dirs:
         later |= not _remove(d)
@@ -416,9 +419,11 @@ def is_admin() -> bool:
         return False
 
 
-def run_elevated(args: list[str], wait_s: float = 600.0) -> int | None:
+def run_elevated(args: list[str], wait_s: float = 600.0,
+                 source: tuple[str, ...] = ("-m", "soundboard.core.cleanup")) -> int | None:
     """Run this program again as admin and wait: its exit code, None if Windows' prompt
-    was answered No (or it didn't finish in time)."""
+    was answered No (or it didn't finish in time). From source, Python gets `source`
+    first (the uninstaller's tidy-up passes main.py in `args` instead)."""
     from ctypes import wintypes
 
     class Info(ctypes.Structure):
@@ -434,7 +439,7 @@ def run_elevated(args: list[str], wait_s: float = 600.0) -> int | None:
     if getattr(sys, "frozen", False):
         exe, params = sys.executable, args
     else:   # from source: python -m soundboard.core.cleanup
-        exe, params = sys.executable, ["-m", "soundboard.core.cleanup", *args]
+        exe, params = sys.executable, [*source, *args]
     info = Info(cbSize=ctypes.sizeof(Info), fMask=0x40,   # SEE_MASK_NOCLOSEPROCESS
                 lpVerb="runas", lpFile=exe, lpParameters=subprocess.list2cmdline(params),
                 lpDirectory=str(Path(exe).parent), nShow=0)

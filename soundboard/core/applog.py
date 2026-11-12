@@ -45,6 +45,8 @@ REPEAT_LOG_S = 60.0   # the same bug again: one short log line a minute at most
 FORMAT = "%(asctime)s %(levelname)-7s %(threadName)s %(name)s: %(message)s"
 
 log = logging.getLogger("crash")
+# on a log line whose problem the usage count already has another way (usagelog.py)
+COUNTED = {"counted": True}
 
 _state = {"log_path": None, "version": "?", "bridge": None, "saved": set(), "repeats": {},
           "recent": [], "on_problem": None}
@@ -170,8 +172,9 @@ def keep(on: bool) -> None:
     root.addHandler(new)
     root.removeHandler(old)
     old.close()
-    if not on:
-        for f in (Path(path), *Path(path).parent.glob(LOG_NAME + ".*")):
+    if not on:   # (the add-ons' logs too: speech.service, module-<id>.log)
+        for f in (Path(path), *Path(path).parent.glob(LOG_NAME + ".*"),
+                  *Path(path).parent.glob("module-*.log")):
             try:
                 f.unlink(missing_ok=True)
             except OSError:
@@ -286,10 +289,14 @@ def report(exc_info=None, where: str = "", fatal: bool = False) -> Report | None
             _repeat(t, v, where, sig)
             return None
         saved.add(sig)
-        log.critical("Unhandled exception%s", f" in {where}" if where else "", exc_info=exc_info)
+        log.critical("Unhandled exception%s", f" in {where}" if where else "", exc_info=exc_info,
+                     extra=COUNTED)   # as the report saved below
         rep = build_report(exc_info, where, fatal)
         rep.path = _save(rep)
-        if rep.path is not None:
+        if rep.path is None:   # no file for the usage count to read: this line counts instead
+            log.error("that crash report couldn't be saved", exc_info=exc_info,
+                      extra={"unsaved": True})
+        else:
             # that saved report is the trace of a start that died while loading: the
             # next start won't also count a startup-failed for the same crash
             _clear_bootmark(Path(_state["log_path"]).parent)
@@ -371,6 +378,22 @@ def _show_plain(v):
         log.exception("couldn't show the problem")
 
 
+def windows_name() -> str:
+    """Which Windows, as `Windows-11-10.0.26200`, from the version Windows gave Python at
+    start. Never platform.platform(): its first call asks WMI and, when that fails, runs
+    `cmd /c ver` and waits for it, and a crash report saved from a click froze the
+    window doing that."""
+    if sys.platform != "win32":
+        return platform.platform()
+    v = sys.getwindowsversion()
+    if (v.major, v.build) >= (10, 22000):
+        name = "11"
+    else:
+        name = f"{v.major}" if v.major >= 10 else f"{v.major}.{v.minor}"
+    sp = f"-{v.service_pack}" if v.service_pack else ""
+    return f"Windows-{name}-{v.major}.{v.minor}.{v.build}{sp}"
+
+
 def build_report(exc_info, where: str = "", fatal: bool = False) -> Report:
     t, v, tb = exc_info
     # scrub before cutting: a cut can split the home path so scrub() no longer sees it
@@ -381,7 +404,7 @@ def build_report(exc_info, where: str = "", fatal: bool = False) -> Report:
         "Onion Board crash report",
         f"Version:  {_state['version']}",
         f"Time:     {time.strftime('%Y-%m-%d %H:%M:%S')}",
-        f"Windows:  {platform.platform()}",
+        f"Windows:  {windows_name()}",
         f"Python:   {sys.version.split()[0]}"
         + (" (installed build)" if getattr(sys, "frozen", False) else ""),
     ]
@@ -481,7 +504,7 @@ def _repeat(t, v, where: str, sig: tuple):
     msg = f"{t.__name__}: {v}"
     log.error("Same error again%s (%d time%s since the last line): %s",
               f" in {where}" if where else "", count, "" if count == 1 else "s",
-              msg if len(msg) <= 200 else msg[:197] + "…")
+              msg if len(msg) <= 200 else msg[:197] + "…", extra=COUNTED)
 
 
 def _add_extra(rep: Report, title: str):

@@ -12,13 +12,13 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QPointF, Qt
 from PySide6.QtGui import (QActionGroup, QColor, QIcon, QKeySequence, QPainter, QPen,
                            QPixmap, QShortcut)
-from PySide6.QtWidgets import (QApplication, QColorDialog, QFrame, QHBoxLayout, QInputDialog,
-                               QLabel, QMenu, QPushButton, QWidget)
+from PySide6.QtWidgets import (QApplication, QColorDialog, QDialog, QDoubleSpinBox, QFrame,
+                               QHBoxLayout, QLabel, QMenu, QPushButton, QWidget)
 
 from soundboard.sounds import library
-from soundboard.core import usage
+from soundboard.core import achievements, usage
 from soundboard.sounds.library import MAX_FADE_S, PAD_COLORS, SoundMeta
-from soundboard.ui.kit import icons
+from soundboard.ui.kit import icons, modalframe
 from soundboard.ui.kit.widgets import DropdownMenu
 from soundboard.i18n import _, ngettext
 
@@ -97,6 +97,71 @@ def fill_colour_menu(menu: QMenu, current: str | None, pick, none: bool = False)
 def count(n: int) -> str:
     """"1 sound" / "3 sounds"."""
     return ngettext("{n} sound", "{n} sounds", n)
+
+
+def ask_number(parent, title: str, label: str, value: float, lo: float, hi: float,
+               step: float, *, decimals: int = 0) -> float | None:
+    """One number on the shared small-modal card (like modalframe.ask_text): `label` above
+    a spin box from `lo` to `hi`, then Apply and Cancel; Enter presses Apply. The number,
+    or None on Cancel / Esc / ✕. A click outside doesn't lose what was typed."""
+    from soundboard.ui.kit.modals import keep_open
+    dlg = modalframe.ModalDialog(parent, title)
+    keep_open(dlg)
+    lbl = dlg.frame.add_text(label)
+    box = QDoubleSpinBox()   # (0 decimals: whole numbers)
+    box.setDecimals(decimals)
+    box.setRange(lo, hi)
+    box.setSingleStep(step)
+    box.setValue(value)
+    box.selectAll()   # (typing replaces it, as in ask_text)
+    box.setAccessibleName(label)
+    box.setMinimumWidth(120)   # (a lone number box shrank to a stub)
+    lbl.setBuddy(box)
+    dlg.frame.add_widget(box)
+    ok = dlg.frame.add_button(_("Apply"), primary=True)
+    cancel = dlg.frame.add_button(_("Cancel"))
+    ok.setDefault(True)
+    ok.clicked.connect(dlg.accept)
+    cancel.clicked.connect(dlg.reject)
+    dlg.focus_first(box)
+    dlg.yes_btn, dlg.no_btn = ok, cancel
+    dlg.spin = box  # pyright: ignore[reportAttributeAccessIssue]  # (read by the tests' answerer)
+    dlg.kind = "ask_number"
+    modalframe._opened(dlg)   # (tests answer it like the kit's own helpers)
+    if dlg.exec() != QDialog.DialogCode.Accepted:
+        return None
+    return box.value()
+
+
+def fill_category_items(menu: QMenu, cfg, checked, tick: str = "accent"):
+    """Add the categories to `menu`: a tick item each, or, for one with subcategories,
+    a submenu that opens on hover with the category itself on top and its subcategories
+    under it. `checked(tag)` says what is ticked. Returns ({action: tag}, {category:
+    its submenu}); a submenu's title lights up when something inside it is ticked."""
+    acts, submenus = {}, {}
+
+    def tick_item(parent, label, tag):
+        a = parent.addAction(icons.icon("tag", checked_color=tick),
+                             label.replace("&", "&&"))   # a lone & is a shortcut marker
+        a.setCheckable(True)
+        a.setChecked(checked(tag))
+        acts[a] = tag
+    for c in cfg.categories:
+        subs = cfg.subcategories.get(c, [])
+        if not subs:
+            tick_item(menu, c, c)
+            continue
+        sm = submenus[c] = menu.addMenu(icons.icon("tag", checked_color=tick),
+                                        c.replace("&", "&&"))
+        tick_item(sm, c, c)
+        sm.addSeparator()
+        tags = [library.sub_tag(c, s) for s in subs]
+        for sub, tag in zip(subs, tags):
+            tick_item(sm, sub, tag)
+        title = sm.menuAction()
+        title.setCheckable(True)
+        title.setChecked(any(checked(t) for t in [c, *tags]))
+    return acts, submenus
 
 
 class PadSelection(QObject):
@@ -190,7 +255,10 @@ class PadSelection(QObject):
             self._refresh()
 
     def sync(self):
-        """Forget picks that were removed or filtered out of view."""
+        """Forget picks that were removed or filtered out of view. (The window's fit gets here
+        a dozen times a tab switch, and nearly always with nothing picked.)"""
+        if not self.picked:
+            return
         keep = set(self.visible_order())
         if self.picked - keep:
             self.picked &= keep
@@ -233,23 +301,25 @@ class PadSelection(QObject):
     def _fill_cats(self, menu: QMenu):
         sounds = self.sounds()
         cfg = self.mw.cfg
-        for c in cfg.categories:
-            for name, label in [(c, c)] + [(library.sub_tag(c, s), "      " + s)
-                                           for s in cfg.subcategories.get(c, [])]:
-                have = sum(1 for m in sounds if name in m.tags)
-                a = menu.addAction(icons.icon("tag", checked_color="text"),
-                                   label.replace("&", "&&"))   # a lone & is a shortcut marker
-                a.setCheckable(True)
-                a.setChecked(have == len(sounds) and have > 0)
-                # all of them in it: takes them out; otherwise puts them all in
-                a.triggered.connect(lambda __=False, name=name, out=have == len(sounds):
-                                    self.set_category(name, not out))
-        if self.mw.cfg.categories:
+
+        def all_in(name):
+            return bool(sounds) and all(name in m.tags for m in sounds)
+        for a, name in fill_category_items(menu, cfg, all_in, "text")[0].items():
+            # all of them in it: takes them out; otherwise puts them all in
+            a.triggered.connect(lambda __=False, name=name, out=all_in(name):
+                                self.set_category(name, not out))
+        if cfg.categories:
             menu.addSeparator()
         menu.addAction(icons.icon("plus"), _("New category"), self.new_category)
+        if targets := [c for c in cfg.categories if c != cfg.category]:
+            mv = menu.addMenu(icons.icon("folder"), _("Move to category"))
+            for c in targets:
+                mv.addAction(icons.icon("tag"), c.replace("&", "&&"),
+                             lambda __=False, c=c: self.mw.catctl.move_to_category(
+                                 [x.id for x in self.sounds()], c))
 
-    def _changed(self, sids=None):
-        for sid in sids or self.picked:
+    def _changed(self):
+        for sid in self.picked:
             if sid in self.mw.pads:
                 self.mw.pads[sid].update()
         self.mw.cfg.save()
@@ -260,6 +330,7 @@ class PadSelection(QObject):
         self.mw.toast(_("{what} on {count}", what=what, count=count(n)), "ok")
 
     def set_color(self, color: str):
+        achievements.bump("recoloured", sum(1 for m in self.sounds() if m.color != color))
         for m in self.sounds():
             m.color = color
         self._changed()
@@ -278,18 +349,17 @@ class PadSelection(QObject):
             return
         vols = {round(m.volume * 100) for m in sounds}
         start = vols.pop() if len(vols) == 1 else 100
-        v, ok = QInputDialog.getInt(self.mw, _("Volume"), _("Volume for {count} (%):",
-                                                         count=count(len(sounds))),
-                                    start, 0, 200, 5)
-        if ok:
+        v = ask_number(self.mw, _("Volume"), _("Volume for {count} (%):",
+                                                count=count(len(sounds))),
+                       start, 0, 200, 5)
+        if v is not None:
             self.set_volume(v / 100)
 
     def set_fades(self, fade_in: float | None, fade_out: float | None):
         for m in self.sounds():
-            if fade_in is not None:
-                m.fade_in = min(max(fade_in, 0.0), MAX_FADE_S)
-            if fade_out is not None:
-                m.fade_out = min(max(fade_out, 0.0), MAX_FADE_S)
+            for which, v in (("in", fade_in), ("out", fade_out)):
+                if v is not None:
+                    library.set_fade(m, which, min(max(v, 0.0), MAX_FADE_S))
         self._changed()
         self._said(_("✓ Fades set"))
 
@@ -300,11 +370,11 @@ class PadSelection(QObject):
         got = []
         for label, attr in ((_("Fade in"), "fade_in"), (_("Fade out"), "fade_out")):
             vals = {getattr(m, attr) for m in sounds}
-            v, ok = QInputDialog.getDouble(
+            v = ask_number(
                 self.mw, label, _("{label} for {count} (seconds, 0 = off):",
                                   label=label, count=count(len(sounds))),
-                vals.pop() if len(vals) == 1 else 0.0, 0.0, MAX_FADE_S, 1)
-            if not ok:
+                vals.pop() if len(vals) == 1 else 0.0, 0.0, MAX_FADE_S, 0.1, decimals=1)
+            if v is None:
                 return
             got.append(v)
         self.set_fades(*got)

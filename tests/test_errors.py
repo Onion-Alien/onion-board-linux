@@ -1,4 +1,5 @@
 """Other libraries' errors in plain words, reported to us (soundboard.core.errors)."""
+import urllib.error
 from urllib.parse import unquote
 
 import pytest
@@ -37,6 +38,27 @@ def test_yt_dlp_report_upstream_text_becomes_a_report_to_us():
     url = unquote(errors.report_url(p, "Adding a link"))
     assert "github.com/Onion-Alien/onion-board/issues/new" in url
     assert "Adding a link" in url and "Unable to extract" in url
+
+
+def test_a_site_refusing_a_download_isnt_counted_as_the_app_going_wrong(monkeypatch):
+    """yt-dlp's words we have no plain version of still get a Report it link, but
+    aren't sent as a warned/ count: the site said no, the count can't say why, and
+    the download's own failure count already has it."""
+    from soundboard.core import usage
+    from soundboard.online import ytdl
+    counted = []
+    monkeypatch.setattr(usage, "warned", counted.append)
+    try:
+        raise ytdl._readable(DownloadError("ERROR: [youtube] x: Some new refusal"))
+    except ytdl.FetchError as e:
+        shown = errors.html(e)
+    assert "Report it" in shown
+    assert counted == []
+    try:
+        raise KeyError("ours")
+    except KeyError as e:
+        errors.html(e)
+    assert len(counted) == 1     # the app's own bugs still count
 
 
 @pytest.mark.parametrize("text", [
@@ -141,3 +163,73 @@ def test_a_failed_download_has_one_short_reason_for_the_count(raw, why):
 ])
 def test_download_reasons_read_both_ytdlps_and_our_words(raw, why):
     assert errors.download_reason(raw) == why
+
+
+@pytest.mark.parametrize("cause, why, detail", [
+    (urllib.error.HTTPError("https://example.com", 403, "Forbidden", None, None), "403", []),
+    (urllib.error.URLError("[Errno 11001] getaddrinfo failed"), "offline", []),
+    (TimeoutError("The read operation timed out"), "timeout", ["read"]),
+    (ConnectionResetError("[WinError 10054] Eine Verbindung wurde getrennt"), "offline", []),
+    (ConnectionError("[WinError 10060] Zeitlimit"), "timeout", ["other"]),
+    (OSError("[WinError 10013] Zugriff verweigert"), "other",
+     ["FetchError@soundboard/online/ytsearch.py", "err-10013"]),
+])
+def test_a_failed_myinstants_search_keeps_its_reason_in_any_language(monkeypatch, cause, why,
+                                                                     detail):
+    """The words shown are translated and the reason patterns are English: Myinstants
+    not answering must not count as "another reason" for a German user."""
+    from soundboard.core import usage
+    from soundboard.online import net, ytsearch
+
+    def refuse(*_a, **_k):
+        raise cause
+    monkeypatch.setattr(net, "urlopen", refuse)
+    monkeypatch.setattr(ytsearch, "_", lambda text, **_k: "Myinstants antwortet nicht")
+    with pytest.raises(ytsearch.FetchError) as got:
+        ytsearch._myinstants("bruh", 5)
+    assert errors.download_reason(got.value) == why
+    said = usage.failure_detail(why, got.value)
+    assert len(said) == len(detail)
+    for part, start in zip(said, detail):
+        assert part.startswith(start)
+    assert "antwortet" in str(got.value)   # what the user reads is unchanged
+
+
+def test_a_full_disk_is_said_plainly_and_never_counted_as_a_new_problem():
+    """yt-dlp's "[Errno 28]" and our own OSError (writing the cache) both say the disk
+    is full, and count as disk-full, not as a download failure to look into."""
+    from soundboard.core import usage
+    raw = "ERROR: unable to write data: [Errno 28] No space left on device"
+    e = RuntimeError(raw)
+    assert errors.download_reason(e) == "disk-full"
+    assert "disk is full" in errors.describe(DownloadError(raw)).text
+    assert errors.download_reason(OSError(28, "Kein Speicherplatz")) == "disk-full"
+    assert "disk-full" in usage.DL_FAILS
+
+
+def test_our_own_download_errors_keep_their_reason_in_any_language(monkeypatch):
+    """Their words are translated, the reason patterns are English: a missing FFmpeg
+    or a file over the size cap must not count as an unknown failure for a German user."""
+    from soundboard.core import usage
+    from soundboard.online import ytfetch
+    from soundboard.sounds import decoding
+    monkeypatch.setattr(decoding, "_ffmpeg", lambda: None)
+    with pytest.raises(RuntimeError) as got:
+        with decoding._ffmpeg_source("x.webm"):
+            pass
+    assert errors.download_reason(got.value) == "no-ffmpeg"
+    big = ytfetch._too_big(ytfetch.MAX_BYTES)
+    big.args = ("Es ist über 300 MB groß.",)
+    assert errors.download_reason(big) == "too-big"
+    assert {"no-ffmpeg", "too-big"} <= set(usage.DL_FAILS)
+
+
+def test_a_report_link_never_carries_the_home_folder_in_what_it_said(monkeypatch, tmp_path):
+    """The message itself can name a path (a downloader error): it goes in the address
+    the browser opens, so it's scrubbed like the details are."""
+    from soundboard.core import applog
+    monkeypatch.setattr(applog.Path, "home", lambda: tmp_path / "Ann")
+    p = errors.Problem(f"Couldn't write {tmp_path / 'Ann' / 'Music' / 'x.mp3'}",
+                       reportable=True)
+    url = unquote(errors.report_url(p))
+    assert str(tmp_path / "Ann") not in url and "%USERPROFILE%" in url

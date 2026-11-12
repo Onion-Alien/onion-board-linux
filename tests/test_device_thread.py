@@ -4,6 +4,8 @@ hangs when a headset is unplugged, Bluetooth drops or the PC wakes from sleep us
 freeze the window for seconds. Each test makes the driver hang behind an Event and
 checks the UI-thread call comes straight back, then lets it go and checks the work
 still got done (once: never two recoveries at once)."""
+import ctypes
+import sys
 import threading
 import time
 
@@ -26,6 +28,12 @@ def gate():
     g = threading.Event()
     yield g
     g.set()   # never leave the device thread stuck behind a failed test
+
+
+@pytest.fixture(autouse=True)
+def portaudio_not_slow(monkeypatch):
+    """A slow PortAudio left by one test mustn't make the next one's asks not wait."""
+    monkeypatch.setattr(eng.devicelist._asker, "_slow_until", 0.0)
 
 
 def quick(fn, *a):
@@ -115,15 +123,14 @@ def test_a_missing_device_is_retried_off_the_ui_thread(monkeypatch, gate):
     hanging_driver(monkeypatch, gate, opened)
     e = Engine()
     e.names["mic"] = "Microphone (USB Mic)"
-    e.tap_name = "CABLE Input"                      # straight into the mic, and the cable
     e.copy_names = ("Speakers",)                    # Also play on
     e.errors["mic"] = "device not found"
     assert quick(e.check_streams) == []
     gate.set()
     assert e.devices.wait(5)
     assert e.check_streams() == ["mic"]             # came back
-    assert e.mic_stream is not None and e.tap is not None and len(e.copies) == 1
-    assert len(opened) == 3
+    assert e.mic_stream is not None and len(e.copies) == 1
+    assert len(opened) == 2
 
 
 def test_a_device_thread_job_that_raises_lets_the_next_one_run(monkeypatch):
@@ -226,7 +233,7 @@ def test_latency_and_stream_output_changes_never_wait_on_the_ui_thread(
     w = main_window
     devices_done(w)
     calls = []
-    for name in ("set_mic_device", "set_main_device", "set_tap_device", "set_mon_device",
+    for name in ("set_mic_device", "set_main_device", "set_mon_device",
                  "set_obs_device", "set_copy_devices"):
         monkeypatch.setattr(eng.Engine, name, recording(calls, name))
     with held_elsewhere():
@@ -250,7 +257,7 @@ def test_default_output_switch_and_reopening_all_never_wait_on_the_ui_thread(
     w = main_window
     devices_done(w)
     calls = []
-    for name in ("set_mic_device", "set_main_device", "set_tap_device", "set_mon_device",
+    for name in ("set_mic_device", "set_main_device", "set_mon_device",
                  "set_obs_device", "set_copy_devices"):
         monkeypatch.setattr(eng.Engine, name, recording(calls, name))
     w.cfg.mon_follows_default = True
@@ -279,3 +286,110 @@ def test_the_device_thread_is_started_once_not_on_every_check():
         assert w.wait(5)
     assert len(set(seen)) == 1
     assert w._thread is not None and w._thread.is_alive()
+
+
+def hanging_portaudio(monkeypatch, gate, names):
+    """PortAudio whose device queries hang until `gate` is set, then list `names`."""
+    def query_devices(idx=None):
+        gate.wait(10)
+        devs = [{"name": n, "hostapi": 0, "max_output_channels": 2,
+                 "max_input_channels": 0} for n in names]
+        return devs if idx is None else devs[idx]
+
+    def query_hostapis(idx=None):
+        gate.wait(10)
+        api = {"name": "Windows WASAPI", "default_output_device": 0,
+               "default_input_device": -1}
+        return [api] if idx is None else api
+
+    monkeypatch.setattr(eng.sd, "query_devices", query_devices)
+    monkeypatch.setattr(eng.sd, "query_hostapis", query_hostapis)
+
+
+def answered():
+    """Until the device-list thread has nothing left to answer."""
+    q = eng.devicelist._asker._open
+    assert q is None or q.wait(5)
+
+
+def test_a_hanging_device_query_gives_the_last_list_not_a_frozen_window(monkeypatch, gate):
+    gate.set()
+    hanging_portaudio(monkeypatch, gate, ["Speakers"])
+    assert [d["name"] for d in eng.list_devices("output")] == ["Speakers"]
+    assert eng.default_device_name("output") == "Speakers"
+    gate.clear()                                   # a driver stops answering
+    hanging_portaudio(monkeypatch, gate, ["Speakers", "Headset"])
+    assert [d["name"] for d in quick(eng.list_devices, "output")] == ["Speakers"]
+    for _ in range(20):                            # the next asks don't wait at all
+        assert [d["name"] for d in quick(eng.list_devices, "output")] == ["Speakers"]
+    assert quick(eng.default_device_name, "output") == "Speakers"
+    assert quick(eng.list_name, 0) == "Speakers"
+    assert quick(eng.virtual_outputs) == []
+    gate.set()                                     # it answers after all
+    answered()
+    assert [d["name"] for d in eng.list_devices("output")] == ["Speakers", "Headset"]
+
+
+def test_a_slow_device_query_holds_the_window_once_not_on_every_ask(monkeypatch):
+    """PortAudio slow but answering (a busy PC short of memory): each ask waited its
+    0.25 s again, and a check asking a few times in a row held the window 10-30 s."""
+    gate = threading.Event()
+    gate.set()
+    hanging_portaudio(monkeypatch, gate, ["Speakers"])
+    eng.list_devices("output")   # the last list: Speakers
+    answered()
+    real = eng.sd.query_devices
+
+    def slow(idx=None):
+        time.sleep(0.3)
+        return real(idx)
+    monkeypatch.setattr(eng.sd, "query_devices", slow)
+    t0 = time.monotonic()
+    for _ in range(12):
+        assert [d["name"] for d in eng.list_devices("output")] == ["Speakers"]
+        time.sleep(0.05)   # the window doing other work between asks
+    held = time.monotonic() - t0 - 12 * 0.05
+    assert held < 0.6, f"the window waited {held:.2f}s in all"
+    answered()
+
+
+def test_a_device_query_that_fails_still_raises(monkeypatch):
+    def broken(idx=None):
+        raise eng.sd.PortAudioError("Invalid device")
+    monkeypatch.setattr(eng.sd, "query_devices", broken)
+    with pytest.raises(eng.sd.PortAudioError):
+        eng.list_name(5)
+    answered()
+
+
+def test_the_engine_finds_its_device_while_it_holds_the_device_lock(monkeypatch):
+    """The engine opens a stream holding DEVICES on its device thread: the lookup must
+    see PortAudio's list then, not the last one (empty on start-up: "not found")."""
+    def query_devices(idx=None):
+        devs = [{"name": "Microphone (Headset)", "hostapi": 0, "max_output_channels": 0,
+                 "max_input_channels": 1}]
+        return devs if idx is None else devs[idx]
+    monkeypatch.setattr(eng.sd, "query_devices", query_devices)
+    monkeypatch.setattr(eng.sd, "query_hostapis", lambda idx=None: [{"name": "Windows WASAPI"}])
+    monkeypatch.setattr(eng.devicelist, "_seen", {})
+    found = []
+
+    def engine_thread():
+        with eng.DEVICES:   # as @_holding_devices does
+            found.append(eng.devicelist.find_device("input", "Microphone (Headset)"))
+    t = threading.Thread(target=engine_thread)
+    t.start()
+    t.join(5)
+    assert found == [0]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="COM is Windows only")
+def test_the_device_thread_has_com_for_portaudio():
+    """PortAudio opens a stream on a thread without COM, then fails to start it."""
+    worker = DeviceWorker()
+    got = []
+    assert worker.claim()
+    worker.run(lambda: ctypes.windll.ole32.CoInitializeEx(None, 0), got.append)
+    worker.run(worker.release)
+    assert worker.wait(5.0)
+    assert got == [1]   # S_FALSE: this thread had it already

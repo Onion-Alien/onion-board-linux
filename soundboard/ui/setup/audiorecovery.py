@@ -14,9 +14,10 @@ from __future__ import annotations
 import logging
 import threading
 
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
-                               QVBoxLayout)
+from PySide6.QtCore import QObject, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame,
+                               QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+                               QWidget)
 from shiboken6 import isValid as qt_valid
 
 from soundboard.mic import directmic, michelper
@@ -24,9 +25,11 @@ from soundboard.ui.kit import theme
 from soundboard.core import errors, usage
 from soundboard.core.pollthread import PollThread
 from soundboard.i18n import _
-from soundboard.ui.kit import busy, fit, icons
+from soundboard.ui.kit import busy, icons
+from soundboard.ui.kit.choicetile import ChoiceTile
 from soundboard.ui.kit.glow import Glow
 from soundboard.ui.kit.panel import Flow
+from soundboard.ui.kit.wrapbutton import WrapCheck, WrapLabel
 from soundboard.ui.setup.setupshow import SetupShow
 
 log = logging.getLogger(__name__)
@@ -52,10 +55,10 @@ def look(state):
 
 
 def action_text(action):
-    return {"install": _("Install mic effect"),
-            "repair": _("Repair mic effect"), "update": _("Update mic effect"),
+    return {"install": _("Install driver"),
+            "repair": _("Repair driver"), "update": _("Update driver"),
             "reinstall": _("Clean reinstall"), "cleanup": _("Clean up leftovers"),
-            "remove": _("Remove mic effect")}[action]
+            "remove": _("Remove driver")}[action]
 
 
 def explanation(action, mic=None):
@@ -64,22 +67,22 @@ def explanation(action, mic=None):
         action = "repair"
     if mic is None:
         return {
-            "install": _("Put Onion Board's mic effect on your selected microphone, so "
-                         "your sounds can go straight into it."),
-            "repair": _("Reinstall Onion Board's mic effect on your selected microphone."),
-            "reinstall": _("Restore your microphones, remove the old mic effect, then "
-                           "install a fresh copy on your selected microphone."),
-            "remove": _("Restore your microphones and remove Onion Board's mic effect. "
-                        "Sounds will stop going straight into your mic."),
+            "install": _("Put Onion Board's driver on your selected microphone, so your sounds "
+                         "can go straight into it."),
+            "repair": _("Reinstall Onion Board's driver on your selected microphone."),
+            "reinstall": _("Restore your microphones, remove the old driver, then install a fresh "
+                           "copy on your selected microphone."),
+            "remove": _("Restore your microphones and remove Onion Board's driver. Sounds will "
+                        "stop going straight into your mic."),
         }[action]
     return {
-        "install": _("Put Onion Board's mic effect on {mic}, so your sounds can go "
-                     "straight into it.", mic=mic),
-        "repair": _("Reinstall Onion Board's mic effect on {mic}.", mic=mic),
-        "reinstall": _("Restore {mic}, remove the old mic effect, then install a fresh "
-                       "copy on it.", mic=mic),
-        "remove": _("Restore {mic} and remove Onion Board's mic effect from it. Sounds "
-                    "will stop going straight into it.", mic=mic),
+        "install": _("Put Onion Board's driver on {mic}, so your sounds can go straight "
+                     "into it.", mic=mic),
+        "repair": _("Reinstall Onion Board's driver on {mic}.", mic=mic),
+        "reinstall": _("Restore {mic}, remove the old driver, then install a fresh copy "
+                       "on it.", mic=mic),
+        "remove": _("Restore {mic} and remove Onion Board's driver from it. Sounds will "
+                    "stop going straight into it.", mic=mic),
         "cleanup": _("Look for anything Onion Board left on {mic} and take it out. Only "
                      "Onion Board's own parts go: the mic's other settings stay.", mic=mic),
     }[action]
@@ -121,7 +124,7 @@ class Recovery(QObject):
             return False
         mic = self.mw.cfg.mic_device
         if action != "remove" and target is None and not mic:
-            self.mw.toast(_("Pick your mic first (Setup tab → Devices)."), "warn")
+            self.mw.toast(_("Pick your mic first (Setup tab → Your mic)."), "warn")
             return False
         if action in INSTALLS and target is not None and not target["active"]:
             self.mw.toast(_("Plug this mic in to repair it."), "warn")
@@ -135,7 +138,7 @@ class Recovery(QObject):
         return True
 
     def _work(self, action, mic, target=None):
-        err, state = "", ""
+        err, state, why = "", "", ""
         guid = target["guid"] if target else None
         try:
             if action == "cleanup" and target is not None and guid:   # on a picked mic
@@ -144,6 +147,7 @@ class Recovery(QObject):
                 else:
                     err = directmic.cleanup(guid)
                     if not err and directmic.leftovers(guid):
+                        why = "leftovers"
                         err = _("Some leftovers couldn't be removed from {mic}.",
                                 mic=target["name"])
             elif action == "remove":
@@ -152,18 +156,23 @@ class Recovery(QObject):
                 err = directmic.install_on(guid, clean=action in ("reinstall", "update"))
             else:
                 err = directmic.install(mic, clean=action in ("reinstall", "update"))
+            if err and not why:   # its reason word, while err is still install's Failure
+                why = "said-no" if err == directmic.declined() else directmic.fail_kind(err)
             err = err or ""
             directmic.forget_status()
             state = directmic.status_on(guid) if guid else directmic.status(mic)
             if not err and action == "remove" and (
                     has_effect(state) if guid else directmic.anything_installed()):
+                why = "not-removed"
                 err = _("Repair failed")
             elif not err and action in INSTALLS and state != "ready":
-                err = _("The mic effect could not be verified. Restart your PC, then try "
-                        "Repair mic effect again.")
+                why = "unverified"
+                err = _("The driver could not be verified. Restart your PC, then try Repair "
+                        "driver again.")
         except Exception as exc:  # noqa: BLE001 - report unexpected device failures
             log.exception("audio recovery failed")
-            err = errors.plain(exc)
+            err, why = errors.plain(exc), "error"
+        self._why = why   # read by _finished (one run at a time; the signal carries str)
         busy.emit(self.finished, action, err, state)
 
     def _finished(self, action, err, state):
@@ -171,8 +180,12 @@ class Recovery(QObject):
         done = "cleanup" if action == "cleanup-none" else action
         if done in usage.RECOVERY:
             usage.used(f"recovery-{done}")
-        if err:
+        why, self._why = getattr(self, "_why", ""), ""
+        if why == "said-no":   # No to Windows' prompt: nothing failed
+            usage.used("recovery-said-no")
+        elif err:   # why, as a fixed word (never err)
             usage.used("recovery-failed")
+            usage.used(f"recovery-failed-{why or 'code-other'}")
         self.mw._attaching = False
         target, self.target = getattr(self, "target", None), None
         pa = target and target.get("pa")
@@ -187,8 +200,8 @@ class Recovery(QObject):
         if err:
             self.mw.toast(_("{error}", error=err), "warn")
         elif getattr(self, "say_done", False):
-            self.mw.toast(_("Mic effect removed") if action == "remove" else
-                          _("Mic effect reinstalled. Test it in your voice chat."), "ok")
+            self.mw.toast(_("Driver removed") if action == "remove" else
+                          _("Driver reinstalled. Test it in your voice chat."), "ok")
 
 
 def recovery_of(mw):
@@ -201,15 +214,11 @@ def recovery_of(mw):
 def ask(parent, action, lines, go_on):
     """The are-you-sure box for `action`: `lines` say what it does, then what Windows
     and the audio will do. `go_on(dialog)` runs on its button. Returns the box (open)."""
-    d = QDialog(parent)
-    d.setWindowTitle(action_text(action))
-    d.setMaximumWidth(620)
-    v = QVBoxLayout(d)
-    v.setContentsMargins(18, 18, 18, 18)
-    v.setSpacing(12)
-    title = QLabel(action_text(action))
-    title.setObjectName("helptitle")
-    v.addWidget(title)
+    from soundboard.ui.kit.modalframe import ModalDialog
+    from soundboard.ui.setup.wizardkit import SMALL_W, aligned, small_ask
+    # kit's small modal, the same box as every short question (confirm)
+    d = ModalDialog(parent, action_text(action), mascot="bun", width=SMALL_W)
+    f = small_ask(d)
     lines = list(lines)
     # the mic helper does it without Windows' prompt (setting up: only with this
     # app's own mic effect in it)
@@ -218,42 +227,30 @@ def ask(parent, action, lines, go_on):
         (_("If anything is found, Windows will ask for permission and audio will "
            "briefly stop.") if prompts else
          _("If anything is found, audio will briefly stop.")) if action == "cleanup" else
+        directmic.with_helper_note(_("Windows will ask for permission. Audio will briefly "
+                                     "stop, including calls and games."))
+        if prompts and action in INSTALLS else
         _("Windows will ask for permission. Audio will briefly stop, "
           "including calls and games.") if prompts else
         _("Audio will briefly stop, including calls and games."))
     for text in lines:
         label = QLabel(text)
+        label.setObjectName("helpbody")
         label.setWordWrap(True)
-        v.addWidget(label)
+        aligned(f, label)
     kept = QLabel(_("Your sounds and settings are kept."))
     kept.setObjectName("hint")
     kept.setWordWrap(True)
-    v.addWidget(kept)
-    row = QHBoxLayout()
-    row.setSpacing(8)
-    row.addStretch(1)
-    go = QPushButton(action_text(action))
-    go.setObjectName("danger" if action == "remove" else "primary")
+    aligned(f, kept)
+    # removing something: the verb on the danger button
+    go = f.add_button(action_text(action), primary=action != "remove",
+                      danger=action == "remove")
     go.setDefault(True)
     go.clicked.connect(lambda: go_on(d))
-    cancel = QPushButton(_("Cancel"))
-    cancel.clicked.connect(d.reject)
-    row.addWidget(go)
-    row.addWidget(cancel)
-    v.addLayout(row)
-    fit.watch(d)
+    f.add_button(_("Cancel")).clicked.connect(d.reject)
     d.finished.connect(d.deleteLater)
     d.open()
     return d
-
-
-class MicName(QLabel):
-    """The mic's name: asks for its whole name on one line, and wraps only when the
-    row is too narrow for it (a plain wrapping label asks for about half that)."""
-
-    def sizeHint(self):
-        h = super().sizeHint()
-        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 2, h.height())
 
 
 class MicRow(QFrame):
@@ -270,12 +267,10 @@ class MicRow(QFrame):
         # each layout joins the row before anything goes in it: a widget added to a
         # layout that has no widget yet is a window of its own for a moment, and a new
         # window takes the keyboard focus away from Settings
-        top = QHBoxLayout()
-        top.setSpacing(8)
+        top = Flow(gap=8)   # (the pills go under the name when there's no room beside it)
         v.addLayout(top)
-        self.name = MicName(label, self)
+        self.name = WrapLabel(label, self)
         self.name.setToolTip(mic["name"])
-        self.name.setWordWrap(True)
         top.addWidget(self.name)
         # the pills sit right after the name, not out at the far edge of the row
         pill, tone, _fix = look(mic["state"])
@@ -283,13 +278,12 @@ class MicRow(QFrame):
         self.pill.setObjectName("pill")
         self.pill.setVisible(bool(pill))
         theme.set_tone(self.pill, tone)
-        top.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self.pill)
         self.in_use = QLabel(_("In use"), self)
         self.in_use.setObjectName("pill")
         theme.set_tone(self.in_use, "muted")
         self.in_use.setVisible(in_use)
-        top.addWidget(self.in_use, 0, Qt.AlignmentFlag.AlignVCenter)
-        top.addStretch(1)
+        top.addWidget(self.in_use)
         self.buttons = {}
         row = Flow(gap=8)
         v.addLayout(row)
@@ -313,12 +307,65 @@ class MicRow(QFrame):
         v.addWidget(self.hint)
 
 
+HEAR = ("headphones", "speakers")   # config hear_on's answers ("" = never asked)
+HEAR_W, HEAR_MIN_H = 138, 72        # a tile, as the setup guide's devices
+
+
+class HearOnTiles(QWidget):
+    """Headphones or speakers, as two choice tiles (config hear_on): on headphones
+    Discord's set-up turns its echo cancellation off, on speakers it stays on (it keeps
+    what the PC plays out of the mic). `picked` sends the answer."""
+    picked = Signal(str)
+
+    def __init__(self, current: str = "", parent=None):
+        super().__init__(parent)
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(12)
+        self.group = QButtonGroup(self)
+        self.tiles: dict[str, ChoiceTile] = {}
+        for i, (key, name, icon, tip) in enumerate((
+                ("headphones", _("Headphones"), "headphones",
+                 _("Discord's echo cancellation goes off, so your sounds come through "
+                   "clean.")),
+                ("speakers", _("Speakers"), "volume",
+                 _("Discord's echo cancellation stays on, so what your PC plays doesn't "
+                   "go into your mic.")))):
+            tile = ChoiceTile(name, icon, HEAR_W, HEAR_MIN_H, parent=self)
+            tile.outlined = True   # on a card as dark (or light) as the tile itself
+            tile.setProperty("hear", key)
+            tile.setToolTip(tip)
+            self.group.addButton(tile)
+            grid.addWidget(tile, 0, i)
+            self.tiles[key] = tile
+        h = max([HEAR_MIN_H, *(t.needed_height() for t in self.tiles.values())])
+        for tile in self.tiles.values():
+            tile.setFixedHeight(h)
+        grid.setColumnStretch(len(HEAR), 1)   # tiles keep their size; room goes to the end
+        self.set_current(current)
+        self.group.buttonClicked.connect(lambda b: self.picked.emit(b.property("hear")))
+
+    def set_current(self, key: str):
+        tile = self.tiles.get(key)
+        if tile is not None:
+            tile.setChecked(True)
+            return
+        self.group.setExclusive(False)   # never asked: neither one picked
+        for t in self.tiles.values():
+            t.setChecked(False)
+        self.group.setExclusive(True)
+
+    def current(self) -> str:
+        return next((k for k, t in self.tiles.items() if t.isChecked()), "")
+
+
 class DiscordRow(QFrame):
     """Put Discord back: its voice clean-up (noise suppression, echo cancellation,
     automatic volume) back on the way you had it before you set it up for sounds, or
-    Discord's own settings. For talking without Onion Board."""
+    Discord's own settings. For talking without Onion Board. `hear`: also what you hear
+    calls on (HearOnTiles, config hear_on), the one in Settings."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, hear: str | None = None):
         super().__init__(parent)   # inside its card (or the picture of it): never a window
         self.setObjectName("tabcard")
         v = QVBoxLayout(self)
@@ -331,6 +378,20 @@ class DiscordRow(QFrame):
         icon.setPixmap(icons.icon("speech").pixmap(18, 18))
         top.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addWidget(QLabel("Discord", self), 1)
+        self.hear = None
+        if hear is not None:
+            sec = QLabel(_("What do you hear calls on?"), self)
+            sec.setObjectName("section")
+            v.addWidget(sec)
+            self.hear = HearOnTiles(hear, self)
+            v.addWidget(self.hear)
+            self.hear_hint = QLabel(_("On speakers, Discord's echo cancellation stays on: "
+                                      "your mic hears your speakers, and it keeps that out "
+                                      "of the call."), self)
+            self.hear_hint.setObjectName("hint")
+            self.hear_hint.setWordWrap(True)
+            v.addWidget(self.hear_hint)
+            v.addSpacing(8)   # Put Discord back: its own thing, not more of the above
         hint = QLabel(_("Turns Discord's noise suppression, echo cancellation and automatic "
                         "volume back on, the way you had them before you set it up for "
                         "sounds. For talking without Onion Board: your sounds may get cut "
@@ -432,7 +493,7 @@ class RecoveryCard(QFrame):
         icon.setPixmap(pixmap)
         icon.setFixedSize(pixmap.size())
         head.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
-        title = QLabel(_("Mic effect"))
+        title = QLabel(_("Sound driver"))
         title.setObjectName("section")
         title.setProperty("keepline", True)
         title.setProperty("head", True)   # no top padding: it shares a line with the pill
@@ -450,21 +511,45 @@ class RecoveryCard(QFrame):
         hint.setWordWrap(True)
         v.addWidget(hint)
         # the mic effect sits on one mic: say so where it's installed
-        self.new_mic = QLabel(_("🎧 <b>New mic or headset?</b> The mic effect goes on one mic "
-                                "at a time. Each time you switch to a new one, pick it under "
-                                "Devices, then press <b>Install mic effect</b> here, or others "
-                                "won't hear your sounds."))
+        self.new_mic = QLabel(_("🎧 <b>New mic or headset?</b> The driver goes on one mic at a "
+                                "time. "
+                                "Each time you switch to a new one, pick it under Your mic, then "
+                                "press "
+                                "<b>Install driver</b> here, or others won't hear your sounds."))
         self.new_mic.setWordWrap(True)
         v.addWidget(self.new_mic)
+        # sent elsewhere (the cable): no mic row, so say how to send into the mic instead
+        self.not_mic = QLabel(_("Your sounds don't go into your mic now. To send them into "
+                                "it, pick <b>Driver</b> under Your mic above."))
+        self.not_mic.setWordWrap(True)
+        self.not_mic.hide()
+        v.addWidget(self.not_mic)
         self.list = QVBoxLayout()
         self.list.setSpacing(6)
         v.addLayout(self.list)
-        self.discord = DiscordRow(self)
+        self.discord = DiscordRow(self, hear=mw.cfg.hear_on)
         self.discord.button.clicked.connect(self.put_discord_back)
+        if self.discord.hear is not None:
+            self.discord.hear.picked.connect(self._hear_picked)
         v.addWidget(self.discord)
         from soundboard.mic import discordtalk
         self.discord.setVisible(discordtalk.installed())   # no Discord: nothing to put back
         self.discord_back.connect(self._discord_back)
+        # the mic helper (soundboard/mic/michelper.py): said plainly, and switched off here
+        self.helper = WrapCheck(_("Don't ask for admin each time"), self)
+        self.helper.setToolTip(_("Onion Board adds a small helper to Windows (a task that runs as "
+                                 "SYSTEM), so it can set up and repair the driver without Windows "
+                                 "asking for permission each time. Untick this to remove it."))
+        self.helper.setChecked(mw.cfg.mic_helper)
+        self.helper.toggled.connect(self._switch_helper)
+        mw.micctl.helper_switched.connect(self._helper_switched)
+        v.addWidget(self.helper)
+        self.helper_hint = QLabel(_("Off: Windows asks for permission every time the driver is set "
+                                    "up or "
+                                    "repaired."), self)
+        self.helper_hint.setObjectName("hint")
+        self.helper_hint.setWordWrap(True)
+        v.addWidget(self.helper_hint)
         # the same job as the setup guide's mic step, so the same show (hides itself)
         self.show_ = SetupShow()
         v.addWidget(self.show_)
@@ -476,6 +561,9 @@ class RecoveryCard(QFrame):
         self.checked.connect(self._checked)
         self.listed.connect(self._listed)
         self.recovery.finished.connect(self._done)
+        # (routectl._show_route rebuilds it when the route changes while Settings is
+        # open, so it follows the Driver | Virtual cable switch at once)
+        self._follow_route()   # (hidden from the start on the cable)
         self._checking = False
         self._sync_busy()
         self.timer = QTimer(self)
@@ -521,6 +609,33 @@ class RecoveryCard(QFrame):
     def put_discord_back(self):
         put_discord_back(self.mw, self.discord.button, self.discord_back)
 
+    def _switch_helper(self, on: bool):
+        if on == self.mw.cfg.mic_helper:
+            return
+        if not self.mw.micctl.switch_helper(on):   # a mic step is running: try after it
+            self.mw.toast(_("Wait until the driver is done, then try again."), "warn")
+            self._helper_switched(not on)
+            return
+        busy.set_busy(self.helper, not on)   # (Windows asks: the answer moves it)
+
+    def _helper_switched(self, on: bool):
+        if not qt_valid(self):
+            return
+        busy.set_busy(self.helper, False)
+        if self.helper.isChecked() != on:
+            with QSignalBlocker(self.helper):
+                self.helper.setChecked(on)
+
+    def _hear_picked(self, key: str):
+        """Headphones or speakers, changed here: Discord's echo cancellation to match,
+        the way its set-up does it (closing an open Discord is asked first)."""
+        if key == self.mw.cfg.hear_on:
+            return
+        self.mw.cfg.hear_on = key
+        self.mw.cfg.save()
+        from soundboard.ui.setup.chatguide import DiscordSetUp
+        DiscordSetUp(self.mw, self.window(), echo_only=True).start()
+
     def _discord_back(self, todo, left):
         if not qt_valid(self):
             return
@@ -557,7 +672,28 @@ class RecoveryCard(QFrame):
                                   "mics": self.mics}
 
     def _rebuild(self):
+        self._follow_route()
+        self._rebuild_rows()
+
+    def _follow_route(self):
+        """The mic effect goes on a real mic only: on the virtual cable (or nobody) the
+        whole card goes; My mic brings it back (and removing it is done from there)."""
+        mw = self.mw
+        routectl = getattr(mw, "routectl", None)
+        on_mic = mw.cfg.route == "mic" or getattr(mw, "_attaching", False) \
+            or bool(routectl and routectl.finding_mic)
+        if on_mic != getattr(self, "_on_mic", None):   # (a search's hiding stays)
+            self._on_mic = on_mic
+            self.setProperty("route_hid", not on_mic)
+            if self.parentWidget() is not None or not on_mic:   # never a window of its own
+                self.setVisible(on_mic)
+
+    def _rebuild_rows(self):
         mics = self.shown()
+        if self.mw.cfg.route != "mic" and not any(has_effect(m["state"]) for m in mics):
+            mics = []   # sent elsewhere (the cable) and on no mic: no mic to talk about
+        self.new_mic.setVisible(bool(mics))
+        self.not_mic.setVisible(not mics)
         sig = (tuple((m["guid"], m["name"], m["active"], m["state"], m["pa"]) for m in mics),
                self.mw.cfg.mic_device)
         if sig == self._shown:
@@ -604,7 +740,7 @@ class RecoveryCard(QFrame):
             moved = [self.name_of(m) for m in self.mics
                      if has_effect(m["state"]) and m is not mic]
             if moved:
-                lines.append(_("It comes off {mic}: the mic effect works on one mic at a "
+                lines.append(_("It comes off {mic}: the driver works on one mic at a "
                                "time.", mic=moved[0]))
             if mic["pa"] and mic["pa"] != self.mw.cfg.mic_device:
                 lines.append(_("Onion Board will send your sounds into {mic} from now on.",
@@ -612,7 +748,7 @@ class RecoveryCard(QFrame):
             elif not mic["pa"] and self.mw.cfg.mic_device:
                 # its name is shared or unknown: the app can't switch to it by itself
                 lines.append(_("Your sounds go into {mic}. To use this mic instead, pick "
-                               "it under Devices too.", mic=self.mw.cfg.mic_device))
+                               "it under Your mic too.", mic=self.mw.cfg.mic_device))
         self.dialog = ask(self.window(), action, lines,
                           lambda d: self._start(action, d, target, name))
 
@@ -648,15 +784,15 @@ class RecoveryCard(QFrame):
         elif action == "cleanup-none":
             text = _("Nothing of Onion Board's was left on {mic}.", mic=name)
         elif name is None:
-            text = (_("Mic effect removed") if action == "remove" else
-                    _("Mic effect installed. Test it in your voice chat.")
+            text = (_("Driver removed") if action == "remove" else
+                    _("Driver installed. Test it in your voice chat.")
                     if action == "install" else
-                    _("Mic effect reinstalled. Test it in your voice chat."))
+                    _("Driver reinstalled. Test it in your voice chat."))
         else:
-            text = (_("Mic effect removed from {mic}", mic=name) if action == "remove" else
-                    _("Mic effect installed on {mic}. Test it in your voice chat.",
+            text = (_("Driver removed from {mic}", mic=name) if action == "remove" else
+                    _("Driver installed on {mic}. Test it in your voice chat.",
                       mic=name) if action == "install" else
-                    _("Mic effect reinstalled on {mic}. Test it in your voice chat.",
+                    _("Driver reinstalled on {mic}. Test it in your voice chat.",
                       mic=name))
         self.note.setText(text)
         theme.set_tone(self.note, "warn" if err else "ok")

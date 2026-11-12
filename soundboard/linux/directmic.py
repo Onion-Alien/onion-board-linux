@@ -44,12 +44,11 @@ from soundboard import linux
 
 log = logging.getLogger(__name__)
 
-__all__ = ["AVAILABLE", "SINK", "SOURCE", "SINK_DESC", "SOURCE_DESC", "_status",
-           "anything_installed", "capture_endpoints", "cli", "default_source", "endpoint_for",
-           "ensure", "exists", "forget_status",
-           "install", "install_on", "installed_on", "is_ours", "registered_dll", "release",
-           "uninstall",
-           "user_mic"]
+__all__ = ["AVAILABLE", "SINK", "SOURCE", "SINK_DESC", "SOURCE_DESC", "_elevated",
+           "_status", "anything_installed", "capture_endpoints",
+           "cli", "default_source", "endpoint_for", "ensure", "exists", "forget_status",
+           "helper_note", "install", "install_on", "installed_on", "is_ours", "registered_dll",
+           "release", "remove_helper", "run_elevated", "uninstall", "user_mic"]
 
 AVAILABLE = True   # the app may offer the mic route
 SINK = "onionboard_mic_in"
@@ -340,6 +339,24 @@ def installed_on() -> list[str]:
 
 def registered_dll() -> Path | None:
     return None
+
+
+# Windows' admin steps: their ways in, so none of it can start from here. The admin
+# code itself (micadmin) is only reached through them and through cli().
+def _elevated(args: list[str], wait_s: float = 300.0, *, ask_windows: bool = True) -> None:
+    log.warning("not on Linux: the mic effect's admin step %s", args[:1])
+
+
+def run_elevated(exe: str, params: str, *_a, **_k) -> None:
+    log.warning("not on Linux: asking for admin rights to run a program")
+
+
+def remove_helper() -> None:
+    """No mic helper here (linux/michelper.py)."""
+
+
+def helper_note() -> str:
+    return ""
 
 
 def cli(args: list[str]) -> int:

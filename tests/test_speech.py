@@ -1,5 +1,6 @@
 """Add-on modules, the service-module link, the live-voice helper and text-to-speech."""
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -512,6 +513,30 @@ def test_live_voice_speaks_what_the_module_heard(tmp_path, monkeypatch):
     del mod
 
 
+def test_a_typed_line_is_translated_and_said_in_the_languages_voice(tmp_path, monkeypatch):
+    """The Say bar with a language on: the line goes through the helper's translation
+    (not heard, only translated) and comes back in the language's voice."""
+    from soundboard.sounds import library
+    monkeypatch.setattr(library, "APP_DIR", tmp_path)
+    events = []
+    c, eng = controller(events)
+    assert not c.say_translated("hello")             # no helper running: the caller says it
+    shutil.copytree(LIVE, tmp_path / "live-voice", ignore=shutil.ignore_patterns(".venv"))
+    info = next(m for m in modules.discover([tmp_path]) if m.id == "live-voice")
+    info.command = [sys.executable, "{dir}/helper.py", "--fake", "--translate", "zh"]
+    c.live_voice = "piper:zh"
+    c.start_live(info)
+    try:
+        assert wait_for(lambda: any(e["type"] == "ready" for e in events))
+        assert c.say_translated("hello there")
+        assert wait_for(lambda: len(eng.played) == 1)
+        assert c.tts.said[0][:2] == ("[translated] hello there", "piper:zh")
+        final = next(e for e in events if e["type"] == "final")
+        assert final["original"] == "hello there"
+    finally:
+        c.stop_live()
+
+
 def test_stopping_live_voice_silences_the_queued_backlog():
     c, eng = controller()
     gate = threading.Event()
@@ -628,6 +653,74 @@ def test_helper_exits_when_its_model_cant_load():
     finally:
         h.stop()
 
+
+def fake_speech_libs(folder: Path, cache: Path):
+    """Stand-ins for faster_whisper and huggingface_hub (not installed for the tests):
+    the model is never on this PC, and downloading it fails as with no internet."""
+    (folder / "faster_whisper").mkdir(parents=True)
+    (folder / "faster_whisper" / "__init__.py").write_text(
+        "class WhisperModel:\n    def __init__(self, *a, **k): pass\n")
+    (folder / "faster_whisper" / "utils.py").write_text(
+        "_MODELS = {'base.en': 'Systran/faster-whisper-base.en'}\n"
+        "def download_model(name, local_files_only=False):\n"
+        "    if local_files_only:\n"
+        "        raise FileNotFoundError(name)\n"
+        "    raise ConnectionError('offline')\n")
+    (folder / "huggingface_hub").mkdir()
+    (folder / "huggingface_hub" / "__init__.py").write_text("")
+    (folder / "huggingface_hub" / "constants.py").write_text(f"HF_HUB_CACHE = {str(cache)!r}\n")
+
+
+@pytest.fixture
+def helper_with_fake_libs(tmp_path, helper_segmenter):
+    fake_speech_libs(tmp_path / "libs", tmp_path / "hub")
+    sys.path.insert(0, str(tmp_path / "libs"))
+    try:
+        yield helper_segmenter, tmp_path / "hub" / "models--Systran--faster-whisper-base.en"
+    finally:
+        sys.path.remove(str(tmp_path / "libs"))
+        for name in ("faster_whisper", "faster_whisper.utils", "huggingface_hub",
+                     "huggingface_hub.constants"):
+            sys.modules.pop(name, None)
+
+
+def test_a_speech_model_download_cut_short_leaves_no_parts_behind(helper_with_fake_libs):
+    # End task / a crash mid-download leaves <file>.<random>.incomplete, which
+    # huggingface_hub never picks up again: the next try deletes it
+    import os
+    h, folder = helper_with_fake_libs
+    blobs = folder / "blobs"
+    blobs.mkdir(parents=True)
+    dead = blobs / "2a16.4bf0da54.incomplete"     # a killed download's part
+    busy = blobs / "2a16.0123abcd.incomplete"     # one still being written
+    old_style = blobs / "2a16.incomplete"         # an older huggingface_hub carries on from it
+    whole = blobs / "2a16"
+    for f in (dead, busy, old_style, whole):
+        f.write_bytes(b"x")
+    hour_ago = time.time() - 3600
+    for f in (dead, old_style, whole):
+        os.utime(f, (hour_ago, hour_ago))
+    with pytest.raises(h.DownloadFailed):          # (offline, so it can't finish)
+        h.fetch_model("base.en", lambda done, total: None)
+    assert not dead.exists()
+    assert busy.exists() and old_style.exists() and whole.exists()
+
+
+def test_a_failed_speech_model_download_says_check_the_internet(tmp_path):
+    # the internet dropped (or was off) while Start fetched the model: not "try another
+    # Recognition model", and not huggingface_hub's own paragraph
+    fake_speech_libs(tmp_path / "libs", tmp_path / "hub")
+    events = []
+    h = ServiceHost([sys.executable, str(LIVE / "helper.py")], events.append, name="live-voice",
+                    env={**os.environ, "PYTHONPATH": str(tmp_path / "libs"), "HF_HUB_OFFLINE": ""})
+    h.start()
+    try:
+        assert wait_for(lambda: any(e["type"] == "stopped" for e in events), 20)
+        err = next(e for e in events if e["type"] == "error")
+        assert err["text"] == ("couldn't download the speech model base.en. Check your "
+                               "internet connection, then Start again")
+    finally:
+        h.stop()
 
 def test_a_line_that_cant_be_played_is_reported_and_the_next_still_plays():
     events = []
@@ -852,9 +945,11 @@ def test_helper_refuses_to_run_without_the_app():
 
 # ---------------------------------------------------------------- translation add-ons
 
-LANGS = {"zh", "es", "fr", "de", "ru", "it", "pt-PT", "pt-BR", "nl", "pl", "cs", "sk", "sl",
-         "hu", "ro", "bg", "el", "da", "sv", "nb", "fi", "ca", "ja", "ko", "zh-TW", "th",
-         "vi", "id", "ms", "hi", "ar", "he", "tr", "uk", "fil"}
+# Argos's en->cs, da, hu, id and pl packages use a bpe.model tokenizer, not SentencePiece:
+# the app can't read them ("the download isn't a translation model"), so don't list them.
+LANGS = {"zh", "es", "fr", "de", "ru", "it", "pt-PT", "pt-BR", "nl", "sk", "sl",
+         "ro", "bg", "el", "sv", "nb", "fi", "ca", "ja", "ko", "zh-TW", "th",
+         "vi", "ms", "hi", "ar", "he", "tr", "uk", "fil"}
 
 
 def test_repo_ships_the_translation_addons_not_downloaded():
@@ -862,6 +957,7 @@ def test_repo_ships_the_translation_addons_not_downloaded():
     assert {m.language for m in infos} == LANGS
     for m in infos:
         assert not m.error and m.language_name and m.credits
+        assert "CC0" in m.credits or "CC BY" in m.credits, m.id   # every model names its licence
         assert m.download["url"].startswith("https://") and m.download["bytes"] > 1e6
         assert not m.installed          # nothing is fetched until the user asks
     assert not list((ROOT / "modules").glob("translate-*/model"))
@@ -943,6 +1039,76 @@ def test_download_checks_the_sum_and_unpacks_only_the_model(tmp_path):
     assert not info.installed
 
 
+def _voice_files(tmp_path, onnx=b"onnx weights", cfg=b'{"dataset": "huayan"}') -> dict:
+    """A language's "voice" entry, its two files served from disk."""
+    import hashlib
+    (tmp_path / "v.onnx").write_bytes(onnx)
+    (tmp_path / "v.onnx.json").write_bytes(cfg)
+    return {"name": "Huayan", "url": (tmp_path / "v.onnx").as_uri(),
+            "sha256": hashlib.sha256(onnx).hexdigest(), "bytes": len(onnx),
+            "config_url": (tmp_path / "v.onnx.json").as_uri(),
+            "config_sha256": hashlib.sha256(cfg).hexdigest(), "config_bytes": len(cfg)}
+
+
+def test_a_language_downloads_with_its_own_voice(tmp_path):
+    """The voice that reads the translated lines comes with the language, checked and
+    kept beside its model; a language isn't downloaded until both are in."""
+    from soundboard.speech import translation
+    sha, size = model_package(tmp_path / "pkg.argosmodel")
+    info = translation_info(tmp_path, sha, size)
+    info.voice = _voice_files(tmp_path)
+    assert translation.size_mb(info) == max(1, round((size + 12 + 21) / 1e6))
+    seen = []
+    translation.download(info, lambda done, total: seen.append((done, total)))
+    assert info.installed and translation.voice_ready(info)
+    assert translation.voice_file(info).read_bytes() == b"onnx weights"
+    assert seen[-1][0] == seen[-1][1] == size + 12 + 21     # one bar for all of it
+    assert not list(translation.base_dir().rglob("*.part"))
+
+
+def test_a_language_downloaded_before_voices_fetches_just_its_voice(tmp_path, monkeypatch):
+    """Someone who downloaded Chinese before it had a voice: it stays downloaded (a
+    Windows voice reads it meanwhile), Download the voice gets only the voice (the
+    model's link isn't touched), and the model stays as it was."""
+    from soundboard.speech import translation
+    sha, size = model_package(tmp_path / "pkg.argosmodel")
+    info = translation_info(tmp_path, sha, size)
+    translation.download(info)                      # the old download: no voice listed
+    model = translation.model_dir(info) / "model" / "model.bin"
+    assert info.installed
+    info.voice = _voice_files(tmp_path)             # the add-on now lists one
+    assert info.installed and not translation.voice_ready(info)
+    assert translation.size_mb(info) == 1           # just the voice (a few bytes here)
+    info.download = {**info.download, "url": (tmp_path / "gone.zip").as_uri()}
+    translation.download(info)
+    assert translation.voice_ready(info) and model.read_bytes() == b"weights"
+
+
+def test_a_voice_with_the_wrong_sum_is_thrown_away(tmp_path):
+    from soundboard.speech import translation
+    sha, size = model_package(tmp_path / "pkg.argosmodel")
+    info = translation_info(tmp_path, sha, size)
+    info.voice = {**_voice_files(tmp_path), "sha256": "0" * 64}
+    with pytest.raises(RuntimeError, match="checksum"):
+        translation.download(info)
+    assert translation.model_ready(info) and not translation.voice_ready(info)
+    assert not list(translation.base_dir().rglob("*.part"))
+    assert not translation.voice_file(info).exists()
+
+
+def test_a_new_model_download_keeps_the_voice(tmp_path):
+    """Unpacking a model replaces its folder: the voice in it is moved aside and back."""
+    from soundboard.speech import translation
+    sha, size = model_package(tmp_path / "pkg.argosmodel")
+    info = translation_info(tmp_path, sha, size)
+    info.voice = _voice_files(tmp_path)
+    translation.download(info)
+    (translation.model_dir(info) / "sentencepiece.model").unlink()   # the model, broken
+    assert not info.installed and translation.voice_ready(info)
+    translation.download(info)
+    assert info.installed and translation.voice_file(info).read_bytes() == b"onnx weights"
+
+
 def test_download_with_the_wrong_sum_is_thrown_away(tmp_path):
     from soundboard.speech import translation
     _, size = model_package(tmp_path / "pkg.argosmodel")
@@ -960,6 +1126,54 @@ def test_download_can_be_cancelled(tmp_path):
         translation.download(info, cancelled=lambda: True)
     assert not info.installed and not list(translation.base_dir().glob("*"))
 
+
+
+class _CutShort:
+    """A reply whose connection drops half way: urllib just sees the end of the data."""
+
+    def __init__(self, data: bytes):
+        self.headers = {"Content-Length": str(len(data))}
+        self.left = data[:len(data) // 2]
+
+    def read(self, n):
+        out, self.left = self.left[:n], self.left[n:]
+        return out
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_a_dropped_connection_is_reported_as_one_not_as_a_bad_checksum(tmp_path, monkeypatch):
+    from soundboard.online import net
+    from soundboard.speech import translation
+    sha, size = model_package(tmp_path / "pkg.argosmodel")
+    info = translation_info(tmp_path, sha, size)
+    reply = _CutShort((tmp_path / "pkg.argosmodel").read_bytes())
+    real = net.urlopen
+    monkeypatch.setattr(net, "urlopen", lambda *a, **k: reply)
+    with pytest.raises(RuntimeError) as e:
+        translation.download(info)
+    assert "checksum" not in str(e.value) and "dropped" in str(e.value)
+    assert not info.installed and not list(translation.base_dir().glob("*"))
+    monkeypatch.setattr(net, "urlopen", real)       # the internet's back: Download again
+    translation.download(info)
+    assert info.installed
+
+
+def test_removing_a_language_takes_what_a_killed_download_left(tmp_path):
+    # End task mid-download leaves xx.part (or, mid-unpack, the xx.new folder)
+    from soundboard.speech import translation
+    info = translation_info(tmp_path, "0" * 64, 1)
+    base = translation.base_dir()
+    (base / "xx.new" / "model").mkdir(parents=True)
+    (base / "xx.new" / "model" / "model.bin").write_bytes(b"half")
+    (base / "xx.part").write_bytes(b"half")
+    assert not info.installed
+    translation.remove(info)
+    assert not list(base.glob("*"))
 
 class _Endless:
     """A reply that never ends (a bad mirror): counts what was read."""
@@ -988,7 +1202,7 @@ def test_an_endless_download_is_cut_off_at_the_cap(tmp_path, monkeypatch):
     monkeypatch.setattr(net, "urlopen", lambda *a, **k: reply)
     with pytest.raises(RuntimeError, match="far bigger"):
         translation.download(info)
-    assert reply.read_bytes <= translation.max_bytes(info) + translation.CHUNK
+    assert reply.read_bytes <= translation.max_bytes(100_000) + translation.CHUNK
     assert not info.installed and not list(translation.base_dir().glob("*"))
 
 
@@ -996,7 +1210,7 @@ def test_a_listed_size_over_the_cap_is_refused_before_reading(tmp_path, monkeypa
     from soundboard.online import net
     from soundboard.speech import translation
     info = translation_info(tmp_path, "0" * 64, 0)          # no size listed: 300 MB cap
-    assert translation.max_bytes(info) == translation.DEFAULT_CAP
+    assert translation.max_bytes(0) == translation.DEFAULT_CAP
     reply = _Endless({"Content-Length": str(translation.DEFAULT_CAP + 1)})
     monkeypatch.setattr(net, "urlopen", lambda *a, **k: reply)
     with pytest.raises(RuntimeError, match="far bigger"):
@@ -1068,3 +1282,23 @@ def test_the_speech_helper_sleeps_between_sentences_and_uses_two_threads_when_li
         assert live.lighter_args("tiny.en") == []   # already the smallest
     finally:
         voicefx.set_light(False)
+
+
+def test_a_saved_language_that_was_removed_turns_translating_off(qapp, monkeypatch):
+    """Indonesian was picked in an older version: no crash, Don't translate, no card."""
+    from soundboard.speech import tts
+    from soundboard.ui.voice.voicepanel import VoicePanel
+    from tests.test_voicepanel import FakeEngine
+    monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
+    panel = VoicePanel(FakeEngine(), {}, {"tab": "speak", "translate": "id",
+                                          "translate_on": True})
+    try:
+        speech = panel.speech
+        speech.set_modules(modules.discover([ROOT / "modules"]))
+        assert speech.cb_lang.findData("id") == -1 and "id" not in speech._tile
+        assert not speech.cb_lang.currentData() and speech.translating() is None
+        speech._switch_clicked(True)                  # the ON switch asks for a language
+        assert not speech.cb_lang.currentData()
+    finally:
+        panel.shutdown()
+        panel.deleteLater()

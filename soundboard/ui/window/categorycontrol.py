@@ -9,14 +9,12 @@ from __future__ import annotations
 import html
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
-    QInputDialog,
     QMenu,
-    QMessageBox,
     QPushButton,
     QTabBar,
     QVBoxLayout,
@@ -28,9 +26,11 @@ from soundboard.core import usage
 from soundboard.i18n import _, ngettext
 from soundboard.sounds.library import SoundMeta
 from soundboard.ui.kit.hotkeypick import pretty_key
-from soundboard.ui.kit import icons
+from soundboard.ui.kit import icons, modalframe
 from soundboard.ui.window.controller import Controller
-from soundboard.ui.sounds.padbatch import fill_colour_menu
+from soundboard.ui.kit import theme
+from soundboard.ui.kit.pad import PAD_MIME
+from soundboard.ui.sounds.padbatch import count, fill_colour_menu
 from soundboard.ui.kit.panel import Flow
 from soundboard.ui.kit.widgets import InlineNameBox
 
@@ -47,6 +47,71 @@ class SnugTabBar(QTabBar):
     def minimumSizeHint(self) -> QSize:
         m = super().minimumSizeHint()
         return QSize(min(m.width(), self.sizeHint().width()), m.height())
+
+    def childEvent(self, e):
+        # A dragged tab is drawn twice: by the bar where it's being dragged to, and by
+        # a picture of it Qt floats on top (a plain QWidget child). Our tabs have no
+        # background, so the picture didn't hide the bar's copy: the name showed doubled.
+        super().childEvent(e)
+        w = e.child()
+        if e.type() == QEvent.Type.ChildAdded and type(w) is QWidget:
+            w.installEventFilter(self)
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Type.Paint and obj.parent() is self:
+            return True   # the floating picture: the bar's own copy is enough
+        return super().eventFilter(obj, e)
+
+    # A pad dragged onto a category's tab puts it in that category (see
+    # CategoryControl.move_to_category). All, and the tab already showing, take nothing.
+    pad_dropped = Signal(str, str)   # sound id, category name
+
+    def _drop_tab(self, e) -> int:
+        """The tab a pad being dragged is over, -1 when it can't be dropped there."""
+        if not e.mimeData().hasFormat(PAD_MIME):
+            return -1
+        i = self.tabAt(e.position().toPoint())
+        name = self.tabData(i) if i > 0 else None
+        return i if name and i != self.currentIndex() else -1
+
+    def _hover(self, i: int):
+        if i != getattr(self, "_drop_i", -1):
+            self._drop_i = i
+            self.update()
+
+    def dragEnterEvent(self, e):
+        self.dragMoveEvent(e)
+
+    def dragMoveEvent(self, e):
+        i = self._drop_tab(e)
+        self._hover(i)
+        if i >= 0:
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dragLeaveEvent(self, e):
+        self._hover(-1)
+
+    def dropEvent(self, e):
+        i = self._drop_tab(e)
+        self._hover(-1)
+        if i >= 0:
+            self.pad_dropped.emit(bytes(e.mimeData().data(PAD_MIME)).decode(), self.tabData(i))
+            e.acceptProposedAction()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        i = getattr(self, "_drop_i", -1)
+        if 0 <= i < self.count():
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            col = QColor(theme.T["accent"])
+            fill = QColor(col)
+            fill.setAlpha(46)
+            p.setBrush(fill)
+            p.setPen(QPen(col, 1.5))
+            p.drawRoundedRect(QRectF(self.tabRect(i)).adjusted(1, 2, -1, -2), 8, 8)
 
 
 class CategoryControl(Controller):
@@ -88,6 +153,8 @@ class CategoryControl(Controller):
         self.cat_tabs.setExpanding(False)
         self.cat_tabs.setUsesScrollButtons(True)
         self.cat_tabs.setMovable(True)
+        self.cat_tabs.setAcceptDrops(True)   # a pad dropped on a tab joins that category
+        self.cat_tabs.pad_dropped.connect(lambda sid, cat: self.move_to_category([sid], cat))
         self.cat_tabs.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.cat_tabs.customContextMenuRequested.connect(self._category_menu)
         self.cat_tabs.currentChanged.connect(self._on_category_tab)
@@ -159,7 +226,7 @@ class CategoryControl(Controller):
         add.setProperty("add", True)
         add.setCursor(Qt.CursorShape.PointingHandCursor)
         # the name is typed where the new chip will show
-        box = self.sub_name_box = InlineNameBox(add, _("New subcategory"), width=150)
+        box = self.sub_name_box = InlineNameBox(add, _("New subcategory"), width=None)
         box.named.connect(lambda text: self.new_subcategory(cat, name=text))
         flow.addWidget(box)
         flow.addWidget(add)
@@ -183,9 +250,8 @@ class CategoryControl(Controller):
         if cat not in mw.cfg.categories:
             return ""
         if name is None:
-            name, ok = QInputDialog.getText(mw, _("New subcategory"),
-                                            _("Name (a group inside {cat}):", cat=cat))
-            name = name if ok else None
+            name = modalframe.ask_text(mw, _("New subcategory"),
+                                       _("Name (a group inside {cat}):", cat=cat), verb=_("Add"))
         name, cut = self._typed_name(name)
         if not name:
             return ""
@@ -218,9 +284,8 @@ class CategoryControl(Controller):
         if sub not in subs:
             return
         if new is None:
-            new, ok = QInputDialog.getText(mw, _("Rename subcategory"), _("New name:"),
-                                           text=sub)
-            new = new if ok else None
+            new = modalframe.ask_text(mw, _("Rename subcategory"), _("New name:"), sub,
+                                      verb=_("Rename"))
         new, cut = self._typed_name(new)
         if new == sub and cut:   # cut short to the name it has: say why nothing changed
             self._say_cut(new)
@@ -248,11 +313,13 @@ class CategoryControl(Controller):
             return
         tag = library.sub_tag(cat, sub)
         n = sum(tag in m.tags for m in mw.cfg.sounds)
-        if n and QMessageBox.question(
+        if n and not modalframe.confirm(
                 mw, _("Delete subcategory"),
-                ngettext("Delete the “{name}” subcategory? Its {n} sound stay in {cat}.",
-                         "Delete the “{name}” subcategory? Its {n} sounds stay in {cat}.",
-                         n, name=sub, cat=cat)) != QMessageBox.StandardButton.Yes:
+                ngettext("Delete the “{name}” subcategory? Its {n} sound stay in "
+                         "{cat}.",
+                         "Delete the “{name}” subcategory? Its {n} sounds stay in "
+                         "{cat}.", n, name=sub, cat=cat),
+                _("Delete")):
             return
         subs.remove(sub)
         if not subs:
@@ -392,9 +459,8 @@ class CategoryControl(Controller):
         when made from a pad's menu. Returns the name, or "" if cancelled."""
         mw = self.mw
         if name is None:
-            name, ok = QInputDialog.getText(mw, _("New category"),
-                                            _("Name (e.g. Memes, Music, Game 1):"))
-            name = name if ok else None
+            name = modalframe.ask_text(mw, _("New category"),
+                                       _("Name (e.g. Memes, Music, Game 1):"), verb=_("Add"))
         name, cut = self._typed_name(name)
         if name.lower() == ALL.lower():   # would look like the built-in tab
             mw.toast(_("“{all}” is the built-in tab, pick another name", all=ALL), "warn")
@@ -483,11 +549,66 @@ class CategoryControl(Controller):
         mw.searchctl.apply_filter(mw.search.text())
         mw.toast(msg)
 
+    def move_to_category(self, sids: list[str], name: str, src: str | None = None,
+                         undo: bool = False):
+        """Put the sounds in category `name` and take them out of `src` (default: the
+        category showing), a move. On All there is nothing to leave: they are just added.
+        `undo` puts an Undo button on the toast that gives each sound its old categories."""
+        mw = self.mw
+        if src is None:
+            src = mw.cfg.category
+        sounds = [m for sid in sids if (m := mw.meta(sid))]
+        if not sounds or name not in mw.cfg.categories or name == src:
+            return
+        was = [(m, list(m.tags)) for m in sounds]
+        for m in sounds:
+            if src:   # out of a category is out of its subcategories too
+                m.tags = [t for t in m.tags if library.split_tag(t)[0] != src]
+            if name not in m.tags:
+                m.tags.append(name)
+        cat = html.escape(name)
+        one = html.escape(sounds[0].name)
+        if mw.cfg.scoped_hotkeys:   # where their keys work changed
+            mw.hkctl.register_hotkeys()
+        mw._save_now()
+        self._fill_categories()
+        mw.searchctl.apply_filter(mw.search.text())
+        if src:
+            mw.toast(_("Moved “{name}” to {category}", name=one, category=cat)
+                     if len(sounds) == 1 else
+                     _("Moved {count} to {category}", count=count(len(sounds)), category=cat),
+                     **({"kind": "ok", "ms": 8000, "key": "category-moved",
+                         "action": (_("Undo"), lambda: self._undo_move(name, was))}
+                        if undo else {}))
+        else:
+            mw.toast(_("✓ Added “{name}” to {category}", name=one, category=cat)
+                     if len(sounds) == 1 else
+                     _("✓ Added {count} to {name}", count=count(len(sounds)), name=cat))
+
+    def _undo_move(self, name: str, was: list):
+        """A move's Undo: each sound gets the categories it had back, and leaves `name`
+        if the move put it there (a category added to it since stays)."""
+        mw = self.mw
+        for m, tags in was:
+            m.tags = tags + [t for t in m.tags if t not in tags and t != name]
+        if mw.cfg.scoped_hotkeys:
+            mw.hkctl.register_hotkeys()
+        mw._save_now()
+        self._fill_categories()
+        mw.searchctl.apply_filter(mw.search.text())
+
+    def move_all_sounds(self, src: str, name: str):
+        """Move every sound in category `src` (its subcategories' too) to `name`. `src`
+        stays, empty."""
+        sids = [m.id for m in self.mw.cfg.sounds
+                if any(library.split_tag(t)[0] == src for t in m.tags)]
+        self.move_to_category(sids, name, src=src, undo=True)
+
     def rename_category(self, old: str, new: str | None = None):
         mw = self.mw
         if new is None:
-            new, ok = QInputDialog.getText(mw, _("Rename category"), _("New name:"), text=old)
-            new = new if ok else None
+            new = modalframe.ask_text(mw, _("Rename category"), _("New name:"), old,
+                                      verb=_("Rename"))
         new, cut = self._typed_name(new)
         if new.lower() == ALL.lower():
             mw.toast(_("“{all}” is the built-in tab, pick another name", all=ALL), "warn")
@@ -531,13 +652,13 @@ class CategoryControl(Controller):
         if name not in mw.cfg.categories:
             return
         n = sum(name in m.tags for m in mw.cfg.sounds)
-        if n and QMessageBox.question(
+        if n and not modalframe.confirm(
                 mw, _("Delete category"),
-                ngettext("Delete the “{name}” category? Its {n} sound stay in All (and any other "
-                         "categories they're in).",
-                         "Delete the “{name}” category? Its {n} sounds stay in All (and any "
-                         "other categories they're in).",
-                         n, name=name)) != QMessageBox.StandardButton.Yes:
+                ngettext("Delete the “{name}” category? Its {n} sound stay in All "
+                         "(and any other categories they're in).",
+                         "Delete the “{name}” category? Its {n} sounds stay in All "
+                         "(and any other categories they're in).", n, name=name),
+                _("Delete")):
             return
         cfg = mw.cfg
         was = {   # for Undo: everything below takes from it
@@ -605,10 +726,26 @@ class CategoryControl(Controller):
         mw.toast(_("“{name}” is back.", name=html.escape(name)), "ok",
                  key="category-deleted")
 
+    def _all_menu(self, pos):
+        """The All tab's right-click menu: only the red way to delete every sound."""
+        mw = self.mw
+        if not mw.cfg.sounds:
+            return
+        menu = QMenu(mw)
+        menu.setObjectName("dangermenu")
+        a_del = menu.addAction(icons.icon("trash", "danger_text"), _("Delete all sounds"))
+        act = menu.exec(self.cat_tabs.mapToGlobal(pos))
+        menu.deleteLater()
+        if act is not None and act == a_del:
+            mw.rmctl.ask_remove_all()
+
     def _category_menu(self, pos):
         mw = self.mw
         i = self.cat_tabs.tabAt(pos)
-        if i < 1:
+        if i == 0:
+            self._all_menu(pos)
+            return
+        if i < 0:
             return
         name = self.cat_tabs.tabData(i)
         menu = QMenu(mw)
@@ -620,9 +757,12 @@ class CategoryControl(Controller):
         fill_colour_menu(cm, mw.cfg.category_colors.get(name, ""),
                          lambda col: self.set_category_color(name, col), none=True)
         adv = menu.addMenu(icons.icon("sliders"), _("Advanced"))
-        a_hide = adv.addAction(_("Hide its sounds from All"))
+        hidden = name in mw.cfg.hidden_from_all
+        # an icon takes the tick's place, so the ticked one shows a tick icon instead
+        a_hide = adv.addAction(icons.icon("check" if hidden else "eye", checked_color="accent"),
+                               _("Hide its sounds from All"))
         a_hide.setCheckable(True)
-        a_hide.setChecked(name in mw.cfg.hidden_from_all)
+        a_hide.setChecked(hidden)
         hk = mw.cfg.category_hotkeys.get(name, "")
         a_hk = adv.addAction(icons.icon("keyboard"),
                              _("Random-sound hotkey: {hk} (change…)", hk=pretty_key(hk)) if hk
@@ -630,6 +770,14 @@ class CategoryControl(Controller):
         a_nohk = adv.addAction(icons.icon("trash"),
                               _("Clear the random-sound hotkey")) if hk else None
         a_exp = adv.addAction(icons.icon("folder"), _("Export as a sound pack"))
+        move_acts = {}
+        # every other category, as the pad menu's Move to category lists them; left out
+        # when there is nothing to move or nowhere to move it
+        if (any(library.split_tag(t)[0] == name for m in mw.cfg.sounds for t in m.tags)
+                and (targets := [c for c in mw.cfg.categories if c != name])):
+            mv = menu.addMenu(icons.icon("folder"), _("Move all sounds to"))
+            for c in targets:
+                move_acts[mv.addAction(icons.icon("tag"), c.replace("&", "&&"))] = c
         menu.addSeparator()
         a_del = menu.addAction(icons.icon("trash", "danger_text"),
                                _("Delete category (keeps the sounds)"))
@@ -651,6 +799,8 @@ class CategoryControl(Controller):
             mw.playctl.play_random(name)
         elif act == a_exp:
             mw.impctl.export_sounds([m for m in mw.cfg.sounds if name in m.tags], name)
+        elif act in move_acts:
+            self.move_all_sounds(name, move_acts[act])
         elif act == a_del:
             self.delete_category(name)
 

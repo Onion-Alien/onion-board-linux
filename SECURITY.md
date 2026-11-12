@@ -67,32 +67,34 @@ Out of scope:
 
 ## What the app does on the network
 
-So you know what normal looks like when auditing it:
+The short version, for users: [docs/PRIVACY.md](docs/PRIVACY.md). So you know what
+normal looks like when auditing it:
 
 | When | Where | Why | Switch |
 |---|---|---|---|
 | You paste a link into *Search sounds* on the Sounds tab | that link's site, via `yt-dlp` (only `http`/`https` links) | looks the link up (title, length); *Add as sound* / *Play once* then download its audio stream (and thumbnail, for the pad's picture) into a temp folder, which is deleted once it's imported, or when the link is cleared or the app closes. The link, channel, upload date, length and view count from that same reply are kept with the sound (and in a text file next to it); nothing extra is fetched for them | `sounds_web` |
 | You press Enter in *Search sounds* (or its *Search* button) | `youtube.com` via `yt-dlp` (`music.youtube.com` with *YouTube Music* picked), and `i.ytimg.com` — or, with *SoundCloud* picked above the results, `soundcloud.com` / `api-v2.soundcloud.com` via `yt-dlp`, and `i1.sndcdn.com` — or, with *Myinstants* picked, `www.myinstants.com` directly (its search page, then the picked `.mp3` itself; yt-dlp can't fetch it) | one page of search results for what you typed (titles, channels, lengths, view counts) and their thumbnails; nothing more is fetched per result (no video page, no like or comment look-ups); no audio is downloaded until you press *Play* or *Add* on a result, which then works like a pasted link | `sounds_web` |
-| You pick *Trending on Myinstants* in the *Search* button's menu | `www.myinstants.com` directly (its trending page, which sends you on to the one for your country, then the picked `.mp3` itself) | one page of its trending sound buttons (titles and their `.mp3` links); no audio is downloaded until you press *Play* or *Add* on one | `sounds_web` (Myinstants' switch) |
 | You press *From a link* under *Picture* in a sound's *Edit…* window and paste a link | the link's site; for a YouTube video link, `i.ytimg.com` instead (its thumbnail, straight away); for a web page, then the server of the preview picture it names (its `og:image` / `twitter:image`, only an `http`/`https` one, never one on this PC or a file share) | gets that one picture (up to 15 MB) for the pad, or the page around it and then its preview picture. Nothing else is fetched, and nothing is sent but the request itself | `sounds_web`: each request under the switch of the site it goes to (YouTube for `youtube.com` / `i.ytimg.com`, SoundCloud, Myinstants, else *Other pasted links*) |
 | You open *Free sound packs* (Sounds tab → Backup) | `raw.githubusercontent.com` | reads this project's list of free sound packs (`packs/catalog.json`: each pack's name, description, download link and SHA-256). Nothing else is sent | `sound_packs` |
 | You open *Free sound packs*, the first time for each pack | `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`) | downloads that pack's small preview zip (a few of its sounds, cut short, with their pictures; only from this project's own `github.com/…/releases/download/` link, HTTPS only) into `%APPDATA%\OnionBoard\packs\previews\` and checks it against the SHA-256 in the list; after that it's read from there. Pressing one plays it to your headphones only. Nothing else is sent | `sound_packs` |
-| You press *Add to my board* on a pack there | `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`) | downloads that pack's zip (only from this project's own `github.com/…/releases/download/` link, HTTPS only) into `%APPDATA%\OnionBoard\packs\` and checks it against the SHA-256 in the list; a file that doesn't match is deleted. Its sounds are then imported like a dropped backup zip | `sound_packs` |
-| You open the *Store* tab, search it, change its order or press *Show more* | `onion-board-store.onion-alien.workers.dev` (this project's own server, on Cloudflare) | reads a page of the sound store's list (names, tags, vote counts). It sends a random id this install made for itself (`store_id` in the config: not tied to you, the PC or the app's other ids) so the list can show your own votes; the server keeps only a salted hash of it, and a salted hash of your address only to stop one address flooding the store | `sound_store` |
+| You press *Add to my board* on a pack there | `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`) | downloads that pack's zip (only from this project's own `github.com/…/releases/download/` link, HTTPS only) into `%APPDATA%\OnionBoard\packs\` and checks it against the SHA-256 in the list; a file that doesn't match is deleted. Its sounds are then imported like a dropped backup zip. A links pack has no zip here: its preview and *Add* fetch each listed `.mp3` straight from `www.myinstants.com`, the way a pasted Myinstants link is (that link's switch, proxy and Tor settings) | `sound_packs` |
+| Onion Board starts (with the *Community* tab on and the sound store not switched off) | `onion-board-store.onion-alien.workers.dev` (this project's own server, on Cloudflare) | reads the first page of every list the tab opens on at once (each order of every sound, of the store's own and of each category: names, tags, vote counts, about 70 KB compressed), the same for everyone and sent with no id, and keeps it in `%APPDATA%\OnionBoard\store\catalog.json` so the tab and its categories open at once. Your own votes are kept beside it (`votes.json`, two days) so your thumbs show on those lists | `sound_store` |
+| You open the *Store* tab before that list has come, search it, pick an order that isn't in it, press *Refresh* or *Show more* | `onion-board-store.onion-alien.workers.dev` (this project's own server, on Cloudflare) | reads a page of the sound store's list (names, tags, vote counts). It sends a random id this install made for itself (`store_id` in the config: not tied to you, the PC or the app's other ids) so the list can show your own votes; the server keeps only a salted hash of it, and a salted hash of your address only to stop one address flooding the store | `sound_store` |
 | You press ▶ or *Add* on a sound there | the same server | downloads that sound (up to 4 MB) into `%APPDATA%\OnionBoard\store\`; *Add* then imports it like a dropped file. A shared *link* has no file on the server: ▶ / *Add* hand it to the link downloader, exactly as if you had pasted it on the Sounds tab (that site, its own switch) | `sound_store` |
-| You press 👍 / 👎 or report a sound there | the same server | sends your vote (or the reason picked) with the random id above, so one install gets one vote per sound. The server logs each vote, report and share with its time and the two salted hashes (never the id or address itself), to spot abuse, and deletes those lines after 90 days | `sound_store` |
+| You press 👍 / 👎 or report a sound there | the same server | sends your vote (or the reason picked) with the random id above, so one install gets one vote per sound. The server logs each vote, report and share with its time and the two salted hashes (never the id or address itself), to spot abuse, and deletes those lines after 90 days. A separate security log keeps every refused call and every vote, report and share for 30 days: when, what was asked and answered, the same two salted hashes, the browser or app name it sent, the country and network name Cloudflare gives for the address, and for a refused upload its file name and first 16 bytes | `sound_store` |
 | You press *Share* in the *Share a sound* window (or *Share to the store* on a downloaded sound's right-click menu) | the same server | uploads the file you picked, the name and tags you typed and that you ticked the agreement (it's yours, CC0); or, for *A link*, only the link (to a video or sound site), name and tags. It waits to be checked before anyone else sees it | `sound_store` |
 | A YouTube look-up or download whose player challenge yt-dlp has to solve | nothing: a JavaScript engine on this PC (Deno, Node or Bun when one is installed at a version yt-dlp supports, else the app's own QuickJS, `qjs.exe`) | yt-dlp hands it the YouTube player script it already downloaded and reads back the answer. The engine is started as a local program with a script file only; it makes no connections of its own | `sounds_web` (it only runs as part of a YouTube request) |
 | You click *Connect Twitch* (Settings → Remote; nothing until you do), and from then on while the app runs and you're connected | `id.twitch.tv`, `api.twitch.tv`, `eventsub.wss.twitch.tv` | signing in uses Twitch's device code: you say yes on twitch.tv, so your password never goes through the app; Twitch hands back a token for what the card needs (channel point rewards and redemptions, bits, subs, follows, reading chat and posting a chat command's reply), stored in `config.json`, never exported with a backup or logged. While connected the app keeps one socket open to Twitch's event service (EventSub) for your channel's redemptions, cheers, follows, subs, raids and chat lines, and asks Twitch's API who you are, your rewards' names, to send those events, and to post a reply in your chat. Your channel's name is never sent anywhere else unless you tick the card's *Let the Onion Board developer see this channel's name* (see [the usage count](#the-anonymous-usage-count-count-me-in)). *Disconnect* asks Twitch to revoke the token and forgets it. Its own switch in Settings > Privacy & security; Offline mode, the proxy and Tor apply | `twitch` |
 | When you click *Update now* / *Reset downloader* (Settings → Updates) or *Update downloader* (on a link that failed to download), or — only if you tick *Update automatically*, off by default — once a day and after an *Add as sound* that failed | `raw.githubusercontent.com`, `files.pythonhosted.org` | reads this project's list of approved `yt-dlp` versions (`pins/yt-dlp.json`: each version with the address and SHA-256 of its `yt-dlp` and `yt-dlp-ejs` wheels). A version gets on it through a reviewed pull request, opened by a weekly job once the wheels' PyPI attestations show they were built and uploaded by yt-dlp's own GitHub release workflows. The app takes the newest listed version that runs on its Python, has been on PyPI for at least 3 days and is newer than what it has (never older than the built-in copy); if there is one, it downloads those two wheels from PyPI's file server, checks each against the list's SHA-256 (not PyPI's), and unpacks them into `%APPDATA%\OnionBoard\yt-dlp\`. That code then runs inside the app, like the bundled copy it replaces. `pypi.org` itself isn't asked | `ytdlp_update` |
 | You click *Force update* (Settings → Updates, yt-dlp) and then *Install anyway* in its warning | `pypi.org`, `files.pythonhosted.org` | for when downloads broke and no approved version fixes them yet: asks PyPI for its newest final `yt-dlp` release that runs on the app's Python (not on the approved list, not 3 days old), downloads its wheel and the `yt-dlp-ejs` wheel it pins, checks each against PyPI's own SHA-256 only, and unpacks them into `%APPDATA%\OnionBoard\yt-dlp\`. Never older than the copy in use. *Reinstall* goes back to an approved version | `ytdlp_update` |
-| Unless you untick *Check for updates* (Settings → Updates): 45 s after start, then at most every 6 hours; or when you click *Check now* | `api.github.com` | asks for this project's latest release (version number, release page, the first lines of its notes, and its installer's download link and SHA-256). If it isn't an urgent fix, it also asks for the last 10 releases, to see whether one you skipped was urgent. The automatic check offers a release once it's been out 30 minutes (an urgent fix right away). A newer version is only announced; nothing is downloaded until you click *Update now* | `app_update` |
-| You click *Update now* on a newer version (installed app only; a copy running from source only opens the release page) | `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`) | downloads that release's `OnionBoardSetup.exe` (only from this project's own `github.com/…/releases/download/` link, HTTPS only) into `%APPDATA%\OnionBoard\updates\` and checks it against the SHA-256 GitHub lists for it; a file that doesn't match is deleted. When you click *Restart now* the app closes and runs it silently over the installed copy (never the virtual cable, FFmpeg or live-voice extras), then the installer opens the app again. Downloaded installers are removed on the next start | `app_update` |
-| Unless you untick *Count me in* (the installer, or Settings → Privacy & security): once a day, once on *Update now*, and on closing the app if anything waits for the next count (installed app only) | `onionalien.goatcounter.com` (GoatCounter) | the anonymous usage count: the version, a random ID made on this PC, which tabs and features were used and problem counts, as fixed names and buckets. Exactly what, when and what never: [The anonymous usage count](#the-anonymous-usage-count-count-me-in) below | `usage_stats` |
+| Unless you untick *Check for updates* (Settings → Updates): as the app starts (installed app with *Install updates by themselves* ticked) or 45 s after start, then about every hour; or when you click *Check now* | `api.github.com` | asks for this project's latest release (version number, release page, the first lines of its notes, and its installer's download link and SHA-256). If it isn't an urgent fix, it also asks for the last 10 releases, to see whether one you skipped was urgent. The automatic check offers a release once it's been out 30 minutes (an urgent fix right away). With *Install updates by themselves* (Settings → Updates; **on by default** in the installed app) a newer version is downloaded and installed as the app starts, or while it runs when no sound is playing, the same checked way as *Update now* below; untick it and a newer version is only announced, and nothing is downloaded until you click *Update now* | `app_update` |
+| You click *Update now* on a newer version, or *Install updates by themselves* (on by default) installs it (installed app only; a copy running from source only opens the release page) | `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`) | downloads that release's `OnionBoardSetup.exe` (only from this project's own `github.com/…/releases/download/` link, HTTPS only) into `%APPDATA%\OnionBoard\updates\` and checks it against the SHA-256 GitHub lists for it; a file that doesn't match is deleted. When you click *Restart now* the app closes and runs it silently over the installed copy (never the virtual cable, FFmpeg or live-voice extras), then the installer opens the app again. Downloaded installers are removed on the next start | `app_update` |
+| Putting the mic effect on your mic fails, or the effect won't run on it (*Not running* on the mic card), and *Count me in* is ticked (installed app only, not in Offline mode; at most 3 a launch, and the server keeps at most 5 a day from one address) | `onion-board-store.onion-alien.workers.dev` (Onion Board's own server, on Cloudflare) | the set-up's log, sent by itself with nothing to click: [The mic set-up log](#the-mic-set-up-log) below | `usage_stats` |
+| Unless you untick *Count me in* (the installer, or Settings → Privacy & security): once a day, once on *Update now*, and on closing the app if anything waits for the next count (installed app only) | `onion-board-count.onion-alien.workers.dev` (this project's own server, on Cloudflare) | the anonymous usage count: the version, a short tag made from a random ID on this PC, which tabs and features were used and problem counts, as fixed names and buckets. Exactly what, when and what never: [The anonymous usage count](#the-anonymous-usage-count-count-me-in) below | `usage_stats` |
 | You open the Radio tab (or start the app with Radio as the last tab you used: the app reopens it), or a phone remote / the control API asks for the popular stations or searches them | `*.api.radio-browser.info` | the station directory: the ~3000 most-listened stations with a location (cached for a day), your searches, and — only if you tick *Share play counts* (Settings → Privacy & security, off by default) — a "click" when you start a station (Radio Browser's own popularity count). Nothing else about you is sent. The map's country outlines ship with the app and load from its own folder: no CDN is contacted | `radio` |
 | You play a radio station | that station's stream server (the address listed for it in the directory; its `https` address when the directory lists one, so the network in between can't see which station) | the stream itself, decoded by Qt Multimedia (FFmpeg) and played through the app's audio engine | `radio` |
 | You speak a line with a custom voice server you added (Voice tab → More options → *Custom voices*; a `.json` with a `"url"` in `%APPDATA%\OnionBoard\voices\`) | the address you gave it (normally a TTS server on your own PC, e.g. `127.0.0.1`) | sends the line's text (and the voice / model / API key you entered) and gets the spoken audio back. Nothing is sent until you add one | `voice_servers` |
-| You install the app and FFmpeg isn't on this PC yet (always, no box; not in Offline mode or on the app's own updates) | `winget` (Microsoft's package source, then the FFmpeg build it points to) | installs `Gyan.FFmpeg.Essentials` | — (the installer) |
+| You install the app and FFmpeg isn't on this PC yet (always, no box, but the installer's options page says so first; not in Offline mode or on the app's own updates) | `winget` (Microsoft's package source, then the FFmpeg build it points to) | installs `Gyan.FFmpeg.Essentials` | — (the installer) |
 | FFmpeg is missing or won't start when the app starts (checked behind the loading screen by running `ffmpeg -version` on this PC; the download starts once the window is up and shows on a bar with *Stop*), and not in Offline mode, Low data mode, with this switch off or after *Don't ask again*; or you press *Fix it*, *Get FFmpeg* or *Reinstall* (the bar, or Settings → Data & quality; pressing it while this switch is off switches it back on) | first `winget` (Microsoft's package source, then the FFmpeg build it points to; it goes direct, not through the app's proxy or Tor, so it's skipped when Connection is set to either); if that's missing or doesn't work, `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`), then `www.gyan.dev` (the FFmpeg builder's own site) | winget installs `Gyan.FFmpeg.Essentials` (about 100 MB): a plain install, then `--force`, then `winget uninstall` and a fresh install while it still won't start. Otherwise the app downloads a pinned essentials build's zip (`ffmpeg-9.0.2-essentials_build.zip`, about 115 MB) through the app's connection setting, up to 3 tries on each site, checks it against the SHA-256 pinned in `soundboard/online/ffmpegget.py` (a file that doesn't match is deleted, never unpacked) and keeps only `ffmpeg.exe`, `ffprobe.exe` and the licence, in `%APPDATA%\OnionBoard\ffmpeg\bin` | `ffmpeg_download` |
 | You install the virtual cable (only if you choose to: sounds go straight into your mic by default, so its box in the installer is unticked; also the setup guide's and Setup tab's *Install the free virtual cable* button) | `vb-audio.com` | downloads VB-Cable; the installer's signature is checked before it runs | `setup_downloads` (not the installer's box) |
 | You press *Get Tor* / *Update Tor* (Settings → Connection), or tick *Private connection (Tor)* in the installer (unticked by default) | `dist.torproject.org`, or `archive.torproject.org` once dist no longer has this version (through your proxy if *Connection* is set to one; when updating, through the Tor that's already there if Tor is picked) | downloads the Tor Project's Tor Expert Bundle for Windows (about 22 MB), checks it against the SHA-256 pinned in `soundboard/online/torget.py` (taken from the release's GPG-signed checksum list; a download that doesn't match is thrown away) and unpacks only `tor.exe`, `lyrebird.exe`, `pt_config.json` and their licence texts into `%APPDATA%\OnionBoard\tor\bin\`. The app doesn't ship Tor. Where Tor is blocked, this download often is too | `tor_download` |
@@ -101,19 +103,21 @@ So you know what normal looks like when auditing it:
 | You install or repair live voice or AI voices (Voice tab, or the installer's *live voice* box) and this PC has no Python 3.12 or 3.13 of its own (or the one it was set up with is gone) | `api.nuget.org` (python.org's own `python` package) | downloads Python 3.12.10 (about 15 MB) through the app's connection setting, checks it against the SHA-256 pinned in `soundboard/online/pyget.py` (a file that doesn't match is deleted, never unpacked) and unpacks it into that add-on's own `.python` folder. Nothing is installed on the PC; it goes when the add-on does | `addons` |
 | You click *Add Onion Watch to this tab* on the Triggers tab | `api.github.com` | asks for the Onion Watch project's latest release (version number, release page, the first lines of its notes, and its add-on zip's download link and SHA-256) | `addons` |
 | Right after that, or when you click *Update* on the Triggers tab | `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`) | downloads `OnionWatch-module.zip` (only from `github.com/Onion-Alien/onion-watch/releases/download/`, HTTPS only) into `%APPDATA%\OnionBoard\updates\`, checks it against the SHA-256 GitHub lists for it, and unpacks it into `%APPDATA%\OnionBoard\modules\onion-watch\` only if every file stays inside that folder. That code then runs inside the app, like any module. The zip is deleted afterwards | `addons` |
-| Once Onion Watch is installed, with the update check above (only while *Check for updates* is ticked) | `api.github.com` | asks for Onion Watch's latest release too. A newer one is only offered on the Triggers tab; nothing is downloaded until you click *Update* | `addons` |
+| Once Onion Watch is installed, with the update check above (only while *Check for updates* is ticked) | `api.github.com` | asks for Onion Watch's latest release too. A newer one is only offered on the Triggers tab; nothing is downloaded until you click *Update* (or, with *Install updates by themselves*, the row below) | `addons` |
+| The update check as the app starts, with *Install updates by themselves* ticked (Settings > Updates; an installed copy, not one run from source) | `api.github.com`, then `github.com` → GitHub's release download server | for each add-on you installed from GitHub (Onion Watch, Onion Pocket, AI voices), asks for its latest release as the rows here do, and when it's newer than yours downloads and installs it the same way as its *Update* button: the same download links, SHA-256 check and folder. Onion Watch and Onion Pocket run the new version from the next start; AI voices waits while one of its voices is on. A downloaded language that has no voice of its own yet gets it, as its *Download the voice* would (that row's `voices` switch). Copies that came with the app are left to the app's update | `addons` |
 | You pick a language under *Speak in* (Voice tab) and press its *Download* button | `argos-net.com` | downloads that language's translation model (65–196 MB) once, checks it against the SHA-256 in its add-on's `module.json`, and unpacks only the model files into `%APPDATA%\OnionBoard\translation\`. Translating what you say then happens on your PC | `voices` |
+| You pick an animal voice (*Cat*, *Dog*, *Goat*, *Duck*, *Pig*, *Sheep*, *Cow* or *Farm*, or switch on its effect) with the voice changer on, the first time (and again after a try that failed) | `onionalien.com` (this project's website, which keeps exact copies of the recordings from Wikimedia Commons, BigSoundBank and Freesound) | downloads the public-domain (CC0) recordings that voice plays: one to six files each (about 1.3 MB for Cat and Dog together, 3.3 MB for the five farm animals, which Farm uses too, plus 0.9 MB for its cowbell and donkey), from the addresses pinned in `soundboard/voicefx/critters.py`, into `%APPDATA%\OnionBoard\cache\voice-calls\`, each checked against the SHA-256 pinned there (a file that doesn't match is deleted and never used). After that they're read from there. Until they're in, or offline, the voice uses a made-up call. Nothing is sent but the requests themselves | `voices` |
+| You pick the *Fart* or *Drum kit* voice (or switch on its effect) with the voice changer on, the first time (and again after a try that failed) | `onionalien.com` (this project's website, which keeps exact copies of the recordings from BigSoundBank and Freesound's previews of public-domain uploads) | downloads the public-domain (CC0) recordings the voice plays: 13 files of farts (about 1 MB) or 9 of drums (about 0.5 MB), from the addresses pinned in `soundboard/voicefx/critters.py`, into `%APPDATA%\OnionBoard\cache\voice-calls\`, each checked against the SHA-256 pinned there (a file that doesn't match is deleted and never used). After that they're read from there. Until they're in, or offline, the voice uses made-up sounds. Nothing is sent but the requests themselves | `voices` |
 | You press *Install the … voice* under *Speak in* (Voice tab) and say Yes to Windows' permission prompt | Windows Update (Microsoft) | Windows itself (`Add-WindowsCapability`, run elevated) downloads and installs its free text-to-speech voice for that language, the same as Settings → Speech → Add voices. The app only starts it and reads back whether it worked | `voices` |
-| You press *Support Onion Board* (Settings → About) | `github.com`, in your own web browser | opens this project's page at its Support section | — (your browser) |
 | You press *Report on GitHub* in the crash window | `github.com`, in your own web browser | opens a new-issue page; the report is only put on your clipboard, and nothing is posted unless you paste it and submit | — (your browser) |
-| You press *Join the Discord* (Settings → About, the tray icon's menu, the *What's new* window, or the installer's last page), *Send feedback*, *Report a problem* or *Report a security issue* (Settings → About), a *Report it* link beside an error message, *Yes* to "Would you tell us why?" after uninstalling, or *Website* / *Source code* / *Licenses* (Settings → About) | `discord.gg` (the Onion Board Discord server), `tally.so` (the no-account feedback form), `github.com` or `onion-alien.github.io`, in your own web browser | opens that page with the app's version (and, for *Report it*, the error's text) filled in; the app sends nothing itself, and nothing is posted unless you submit it there | — (your browser) |
+| You press *Join the Discord* (Settings → About, the tray icon's menu, the *What's new* window, or the installer's last page), *Send feedback*, *Report a problem* or *Report a security issue* (Settings → About), a *Report it* link beside an error message, *Yes* to "Would you tell us why?" after uninstalling, or *Website* / *Source code* / *Licenses* (Settings → About) | `discord.gg` (the Onion Board Discord server), `tally.so` (the no-account feedback form), `github.com` or `onionalien.com`, in your own web browser | opens that page with the app's version (and, for *Report it*, the error's text) filled in; the app sends nothing itself, and nothing is posted unless you submit it there | — (your browser) |
 | While a module runs (e.g. live voice) | `127.0.0.1` only | module link, guarded by a random per-launch secret | — (this PC) |
 | You turn on *Remote control* (Settings → Remote; off by default) | listens on `127.0.0.1` only (port 7474 unless you change it) | lets a Stream Deck, AutoHotkey or a script on this PC use the actions `/api/help` lists: list, play, queue, stop and pause sounds, switch category, the volume, mute you (Live / Muted) or your mic, the voice changer and a typed line in the computer voice, *Hear what they hear*, the instant replay, live speed / pitch / effects, who's listening, and the radio. Never files, other settings or anything outside the app. Every request needs the key shown in Settings. Unlike the sockets above the key survives restarts (a Stream Deck button has to keep working), so it's stored in `config.json`; it's never exported with a backup or logged, and *New key* replaces it. Requests for any other `Host` are refused and no CORS headers are sent, so web pages can't use it. The Onion Board Stream Deck plugin (`streamdeck/`) reads the port and key from `config.json` on this PC (never changes it) and only ever connects to `127.0.0.1` | — (this PC) |
-| You click *Get AI voices* (Voice tab) | `api.github.com`, then `github.com` → GitHub's release download server | asks for this project's `ai-voices` release (its title's version, its notes, and its add-on zip's download link and SHA-256), then downloads `AiVoices-module.zip` (about 40 MB: the add-on's code and its voice model; only from `github.com/Onion-Alien/onion-board/releases/download/`, HTTPS only) into `%APPDATA%\OnionBoard\updates\`, checks it against the SHA-256 GitHub lists for it and unpacks it into `%APPDATA%\OnionBoard\modules\ai-voices\` only if every file stays inside that folder. Its install then fetches `onnxruntime` and `numpy` from PyPI (the module row above). The zip is deleted afterwards. While an AI voice runs nothing goes online: your mic goes to its helper over `127.0.0.1` and back | `addons` |
+| You click *Get AI voices* or *Update AI voices* (Voice tab) | `api.github.com`, then `github.com` → GitHub's release download server | asks for this project's `ai-voices` release (its title's version, its notes, and its add-on zip's download link and SHA-256), then downloads `AiVoices-module.zip` (about 40 MB: the add-on's code and its voice model; only from `github.com/Onion-Alien/onion-board/releases/download/`, HTTPS only) into `%APPDATA%\OnionBoard\updates\`, checks it against the SHA-256 GitHub lists for it and unpacks it into `%APPDATA%\OnionBoard\modules\ai-voices\` only if every file stays inside that folder. Its install then fetches `onnxruntime` and `numpy` from PyPI (the module row above). The zip is deleted afterwards. *Update AI voices* asks the same question and downloads only when the release is newer than the copy you have; if GitHub can't be reached it only runs the install again. While an AI voice runs nothing goes online: your mic goes to its helper over `127.0.0.1` and back | `addons` |
 | The AI voices add-on finds its voice model missing (its install step, `helper.py --download`) | the address in its `voices.json` (`model.url`, HTTPS only) | downloads the model zip and keeps it only if it matches the SHA-256 written there. Unused when the add-on came with its model (the normal case) | `addons` |
 | You click *Get Onion Pocket* (Settings → Remote) | `api.github.com`, then `github.com` → GitHub's release download server | the same as *Add Onion Watch to this tab* above, for the Onion Pocket project: its latest release, then `OnionPocket-module.zip` (only from `github.com/Onion-Alien/onion-pocket/releases/download/`, HTTPS only), checked against the SHA-256 GitHub lists for it and unpacked into `%APPDATA%\OnionBoard\modules\onion-pocket\` only if every file stays inside that folder. The zip is deleted afterwards | `addons` |
 | You open Settings → Remote with Onion Pocket installed (at most once an hour), and *Update Onion Pocket to …* on its card when you click it | `api.github.com`; on the click, `github.com` → GitHub's release download server | the same release lookup as *Get Onion Pocket*: is its latest release newer than the installed one? Nothing else is sent, and nothing is downloaded until you click. Then the same checked download as above; the running copy is stopped and the new one started with your settings and key unchanged. If anything fails the old copy keeps running | `addons` |
-| You install the Onion Pocket add-on and turn it on (Settings → Remote → *Let phones on this Wi-Fi use it*; off by default) | listens on this PC's address on the local network only (port 7475 unless you change it); answers only local-network addresses (private / link-local), and never listens on a network Windows calls Public (a café's or a hotel's Wi-Fi), even if Windows Firewall would let it: it checks when it starts and every 30 seconds after | serves the phone page and lets a phone on your Wi-Fi list, play, stop and pause sounds, change the volume and category, and mute you; never the mic, the voice changer or the replay. It has its own key, separate from *Remote control*'s, given to the phone in the QR code's `#fragment` (browsers never send that part); every request needs it, and an address that gets it wrong 5 times in a row is ignored for a minute. Onion Pocket 0.2.2 and newer never send the key itself: each request carries a one-time HMAC-SHA256 signature made with it (over the time, a random nonce and the request), taken once and only within 5 minutes of this PC's clock. Stored in `config.json`, never exported with a backup or logged; *Forget phones* replaces it. **Plain HTTP**: someone else on the same network who can read its traffic sees only one-time signatures (Onion Pocket 0.2.2+; older versions send the key itself), but someone who can change that traffic on its way could still take the key, so use it at home, not on public Wi-Fi. The page loads nothing from anywhere else (hash-only Content-Security-Policy, `connect-src 'self'`). Turning it on (or *Let it through Windows Firewall*) adds one inbound rule after Windows' admin prompt, which Onion Board itself asks for (`OnionBoard.exe --firewall-rule`, so the prompt names it): that port and this program, TCP, Private networks, local subnet only | — (this network) |
+| You install the Onion Pocket add-on and turn it on (Settings → Remote → *Let phones on this Wi-Fi use it*; off by default) | listens on this PC's address on the local network only (port 7475 unless you change it); answers only local-network addresses (private / link-local), and never listens on a network Windows calls Public (a café's or a hotel's Wi-Fi), even if Windows Firewall would let it, nor on one whose kind Windows can't say (taken as Public, never as home): it checks when it starts and every 30 seconds after (an unreadable answer stops it the second time in a row) | serves the phone page and lets a phone on your Wi-Fi list, play, stop and pause sounds, change the volume and category, and mute you; never the mic, the voice changer or the replay. It has its own key, separate from *Remote control*'s, given to the phone in the QR code's `#fragment` (browsers never send that part); every request needs it, and an address that gets it wrong 5 times in a row is ignored for a minute. Onion Pocket 0.2.2 and newer never send the key itself: each request carries a one-time HMAC-SHA256 signature made with it (over the time, a random nonce and the request), taken once and only within 5 minutes of this PC's clock. Stored in `config.json`, never exported with a backup or logged; *Forget phones* replaces it. **Plain HTTP**: someone else on the same network who can read its traffic sees only one-time signatures (Onion Pocket 0.2.2+; older versions send the key itself), but someone who can change that traffic on its way could still take the key, so use it at home, not on public Wi-Fi. The page loads nothing from anywhere else (hash-only Content-Security-Policy, `connect-src 'self'`). Turning it on (or *Let it through Windows Firewall*) adds one inbound rule after Windows' admin prompt, which Onion Board itself asks for (`OnionBoard.exe --firewall-rule`, so the prompt names it): that port and this program, TCP, Private networks, local subnet only | — (this network) |
 | The mic effect's set-up, repair or removal (its admin step) while SteelSeries Sonar is running | `127.0.0.1` only: SteelSeries GG's own local server (its address read from GG's `coreProps.json`; any other address is refused), then Sonar's | reads which devices Sonar's channels and mic use before the step restarts Windows' audio, and sets the same ones again after it (the restart drops them, and Sonar's mic would send only silence). Nothing else is read or sent | — (this PC) |
 | While the app runs with SteelSeries Sonar's mic as its mic | `127.0.0.1` only, the same two servers as the row above | every 30 s while the mic works: which devices Sonar's channels and mic use; when the mic drops out and comes back within a minute (Windows' audio restarted, which makes Sonar move them), sets the same ones again if Sonar moved any. Nothing else is read or sent | — (this PC) |
 | Always | a local named pipe (`OnionBoard.App`) | single instance: a second launch asks the first to come to the front. It only accepts that one request | — (this PC) |
@@ -135,6 +139,15 @@ headers or bodies; query values whose names look like keys or tokens are masked.
 `tor.exe`'s own connections to the Tor network and everything under *Not covered*
 below aren't in it.
 
+### The mic set-up log
+
+When the mic effect can't be put on your mic, or Windows won't run it there, the app sends one log so we can see why. **This is not anonymous in the way the count is:** it names your mic and its device, because a driver is usually what's wrong.
+
+- **What's in it:** the app's version; Windows' build and edition; your mic's name, how it's connected, its hardware model id (not its serial number) and its driver's name and version; the mic's effect settings at each stage, with the names of other effects on it; the effect file's size, hash and access rights; what Windows' Code Integrity, AppLocker, Defender and application logs say about the effect; Smart App Control and memory integrity on or off; the names of your virus scanners and of non-Windows files loaded in the audio engine; what Windows answered when the mic was opened; each step's timing; the effect's own log.
+- **What isn't:** your user name, home folder, PC name and e-mail addresses are taken out before it's sent. No sounds, no audio, no install ID: it can't be linked to the daily count. The server keeps a salted hash of your address (to limit how many it takes), never the address.
+- **Who sees it, how long:** only the project's owner, through a password-protected page. Deleted after 90 days.
+- **Switching it off:** untick *Count me in*, or use Offline mode. A copy running from source never sends one. The code: `soundboard/mic/micdiag.py`, `soundboard/online/micreport.py`.
+
 ### The anonymous usage count (*Count me in*)
 
 On for new installs, off for copies installed before it existed; untick it in the
@@ -143,29 +156,77 @@ runs in the installed app: a copy running from source never sends it.
 
 **When:** once a day (the first start on a new day on your PC's clock, or a whole day
 since the last one), 60 s after start, and checked every 6 hours for an app left
-running; also once when you click *Update now*. And when you close the app, if
-anything waits for the next count (tabs opened and features used since the last one,
-one-off and problem events), those go then, so a last day of use isn't lost: the same
+running; also once when you click *Update now*. And when you close the app, what waits
+for the next count (tabs opened and features used since the last one, one-off and problem
+events, `run.end`) goes then, so a last day of use isn't lost: the same
 names the next count would send, never the daily count itself, and the close waits
 2 s at most (if it can't send, they wait for the next count as before).
 
-**Where and how:** one HTTPS POST to `onionalien.goatcounter.com/api/v0/count`
-(GoatCounter, a privacy-friendly counter; the website counts its visits there too). The
-key in `soundboard/core/usage.py` can only add counts, not read them.
+**Where and how:** one HTTPS POST to `onion-board-count.onion-alien.workers.dev/v2/events`,
+this project's own server, on Cloudflare. Versions before this one send to GoatCounter
+(`onionalien.goatcounter.com`) instead until they update, and the website still counts
+its visits and downloads there, without cookies and without your IP address.
 
-**Always in it:** the path `/app/<version>`, a random ID made on this PC (`stats_id` in
-`config.json`) and a short tag made from it (`u-` and 12 letters of its hash, as the
-count's referrer). They let one person count once and show how each person uses the
-app over time (which tabs, which versions, whether they come back, where they stop),
-only to fix errors and see which features need work. The ID isn't tied to your name,
-account or anything else about you.
+**What the server keeps:** one row per send: when it arrived and the message below. It
+doesn't keep your IP address, country or anything else about the connection. Cloudflare
+sees the address like any site host does. The server uses a salted hash of it for a moment
+to stop one address flooding it, and doesn't store that either. Rows are removed 90 days
+after they arrive, once they've been copied into the project's own stats.
+
+**Can someone fake a count?** Yes. It takes no key, because a key in a public app would
+stop no one (the old GoatCounter key could be copied too). The server only takes fields
+made of letters, numbers and a few marks, at most 100 events a request, 30 sends a minute from
+one address and a fixed number of sends a day, so a flood can at worst spoil or stop a day's count.
+
+**Always in it:** the format's number, `board`, the version, the system (`win11`, `win10`,
+`win-older`, `linux` or `other`), a short tag (`u-` and 12 letters of a hash of a random ID,
+`stats_id` in `config.json`, which itself stays on this PC) and a random ID for this start of
+the app (`r-` and 12 letters, see below). The tag lets one person count once and shows how
+each person uses the app over time (which tabs, which versions, whether they come back, where
+they stop), only to fix errors and see which features need work. It isn't tied to your name,
+account or anything else about you. An opt-out has neither ID, and Send feedback's picks go
+with a one-off tag and no run ID.
+
+**How it's written:** a send is a list of events, each with a name, a level (`error`, `warn`
+or `info`), a time rounded to 10 minutes, how many times when it's more than once, and fields:
+
+```json
+{"name": "error", "level": "error", "t": 1762500000, "count": 3,
+ "seq": 7, "since_start_s": 84.2,
+ "ctx": {"screen": "sounds", "lite": true, "route": "mic", "mem": 60, "addons": ["onion-watch"]},
+ "attrs": {"version": "2.9.0", "type": "KeyError", "file": "soundboard/audio/engine.py",
+           "line": 1090, "func": "play", "stack": ["soundboard/core/app.py:100:main",
+                                                   "soundboard/audio/engine.py:1090:play"],
+           "trace": ["soundboard/core/app.py:100:main", "numpy.core.fromnumeric:42:sum"],
+           "thread": "MainThread"}}
+```
+
+Timing never makes the time finer than 10 minutes. Instead, an event that happened during
+this start of the app says its place in it (`seq`: 1, 2, 3...) and how many seconds after
+the app started it happened (`since_start_s`), so one run's events can be read in order
+and how long things took can be seen. An event that waits in `config.json` for a later
+start says which start it came from (`from_run`, the random ID below), and so does a
+crash or freeze report the last start saved but never got to count. None of these go
+with an opt-out or Send feedback's picks. Errors and warnings (and `run.ready`, `run.end`)
+also say what the app was doing, as `ctx`: the tab on screen (`screen`), whether Lite mode
+was on, where sounds go (`route`), how full the PC's memory was in tens of percent (`mem`)
+and the add-ons loaded (`addons`, names from a fixed list). Nothing else: never a sound,
+device, window title or path.
+
+The lists below use a short form for each: `used/voice-changer` is a `feature.used` event (or
+`feature.on` for something set up) with `feature: voice-changer`, `tab/radio` is `tab.opened`
+with `tab: radio`, `first-start/heard-reddit` is `first_start` with `heard: reddit`, the
+buckets such as `sounds/11-50` are fields of the one `daily` event, and
+`crash/<version>/<type>@<line>` is a `crash` event with the fields above.
 
 **Once-only events:**
 
 - The very first send: `first-start` (`first-start/heard-<where>` if you picked where you
   heard about the app on the installer's last page: YouTube, Reddit, Google, a friend,
-  or a short name you typed under Other; a typed answer that looks like an email
-  address, a link or a number is dropped, not sent).
+  or a short name you typed under Other. YouTube, Reddit and Google have an optional box
+  for which channel, subreddit or search, sent as words with dashes, such as
+  `heard-youtube-somechannel`; a typed answer that looks like an email address, a link
+  or a number is dropped, not sent).
 - *Update now* sends `update-now/<from>-to-<to>`, and the first start of a new version
   (however it was installed) `updated/<from>-to-<to>`, so an update that didn't finish
   can be told apart.
@@ -173,7 +234,7 @@ account or anything else about you.
   `step/played-sound`, `step/sent-to-others` (a copy counted before these existed never
   sends them), and switching on a tab a new install starts without:
   `step/added-radio-tab`, `step/added-apps-tab`, `step/added-triggers-tab`.
-- Events that couldn't be sent yet wait in `config.json` (`stats_pending`) for the next
+- Events that couldn't be sent yet wait in `config.json` (`stats_events`) for the next
   send.
 
 **The daily count also says, each as a bucket or a name from a fixed list:**
@@ -192,14 +253,18 @@ account or anything else about you.
   `6-20` or `21-plus`) and how many times you started it (`launches/0`, `1`, `2-5` or
   `6-plus`) since then;
 - the system (`os/win11`, `os/win10`, `os/win-older`, `os/linux` or `os/other`: never
-  the exact version), the app's language (`lang/de`) and theme (`theme/dark`: a
-  built-in theme's name, else `other`);
+  the exact version) and the app's theme (`theme/dark`: a built-in theme's name, else
+  `other`);
+- the language the app is showing and whether you picked it in Settings
+  (`lang/de/picked`; `lang/en/default` when you haven't picked one) and Windows' own
+  display language, as one of the languages the app comes in (`lang-windows/de`, `en`
+  when none fits): language codes only, never your region or other locale settings;
 - how many of Settings > Achievements you've earned (`achievements/0`, `1-2`, `3-5`,
   `6-10`, `11-20` or `21-plus`) and their score (`ach-score/0`, `1-50`, `51-150`,
   `151-400`, `401-1000`, `1001-2000` or `2001-plus`);
 - **which features you used or have set up since then**, as `used/<name>`: only the
-  names in `FEATURES` in `soundboard/core/usage.py`, each a yes or no for the day, never how
-  many times or what you did with them. Some examples by area:
+  names in `FEATURES` in `soundboard/core/usage.py`, each with how many times since the last
+  send, never what you did with them. Some examples by area:
   - tabs: `used/more-tabs-opened`, `used/more-tabs-added-radio`, `used/more-tabs-closed`,
     a tab hidden from its right-click menu (`used/tab-hidden-voice`), Ctrl+1 to 9 or
     Ctrl+Tab (`used/tab-keys`);
@@ -229,7 +294,7 @@ account or anything else about you.
     already in your Sounds (`used/dl-already-have`), the sites a download failed on
     (`used/dl-failed-youtube`…), the download bar's Cancel, Retry and one-line view
     (`used/dl-cancel`, `dl-retry`, `dl-bar-small`), *Show more* under search results
-    (`used/search-show-more`), *Trending on Myinstants* opened (`used/search-trending`), and a downloaded sound's *Open on…*, *Copy link*,
+    (`used/search-show-more`), and a downloaded sound's *Open on…*, *Copy link*,
     *Details* and its info deleted (`used/source-open`, `source-copy-link`,
     `source-details`, `source-deleted`): never the link, its title or what you searched;
   - FFmpeg: *Get FFmpeg* clicked or failed, got by itself or that failing, a file that
@@ -257,15 +322,18 @@ account or anything else about you.
     `other`, and Windows' error number as `err-2`, `err-3`, `err-5`, `err-32`, `err-33`,
     `err-87`, `err-1224`, `err-1314`, `err-other` or `err-none`), and for exit code 6
     which of Windows' audio services wouldn't stop (`mic-effect-code-6-<which>`:
-    `audio`, `builder`, `both`, `other`): never the message or the mic's name; Settings' *Audio recovery* (`used/recovery-repair`, `recovery-remove`… and
-    `recovery-failed`);
+    `audio`, `builder`, `both`, `other`): never the message or the mic's name; Settings' *Audio recovery* (`used/recovery-repair`, `recovery-remove`…, `recovery-said-no` for No to Windows'
+    prompt, and `recovery-failed` with its reason word: `recovery-failed-code-8`,
+    `-unverified`, `-leftovers`, `-not-removed`, `-error`…; never the message);
   - Onion Board's own update cancelled, failing to download or to start, its *Copy
     error*, *Later*, one that didn't finish, one installing itself as the app started
     (`used/update-cancelled`, `update-download-failed`, `update-install-failed`,
     `update-copy-error`, `update-later`, `update-didnt-finish`, `update-auto`), the version clicked for What's new
     (`used/whats-new`), a restore point saved before an update and one put back
     (`used/restore-point-update`, `restore-point-used`);
-  - add-ons: one set up, failing to, repaired, a Python got for it or that failing
+  - add-ons: one set up, failing to (and at which step, from a fixed list:
+    `addon-failed-live-voice-pip`, `-download`, `-timeout`…; never the error itself),
+    repaired, a Python got for it or that failing
     (`used/addon-installed-ai-voices`, `addon-installed-live-voice`, `addon-failed-…`,
     `addon-repaired`, `addon-got-python`, `addon-python-failed`; another add-on is
     `other`); the Triggers tab's *Add Onion Watch* window shown, Add clicked or closed
@@ -274,7 +342,7 @@ account or anything else about you.
     (`used/triggers-mode-colour`, `used/triggers-pack-import`…: never the triggers,
     pictures or windows themselves);
   - the rest of the app: the Voice tab's tabs and *Speak in* (`used/voice-tab-fx`,
-    `voice-tab-ai`, `voice-tab-speak`, `voice-tab-addons`, `translate-on`),
+    `voice-tab-ai`, `voice-tab-speak`, `voice-tab-mixes`, `translate-on`),
     `used/voice-changer`, `used/youtube`, a radio station played or one that wouldn't
     play and the station list not loading (`used/radio-played`, `radio-failed`,
     `radio-list-down`: never which station), the Apps tab's cards or sections dragged
@@ -282,9 +350,18 @@ account or anything else about you.
     `apps-category-added`…), Settings' search used and one that found nothing
     (`used/settings-search`, `settings-search-nothing`: never what was typed), the mini
     player's mic switch (`used/mini-mic-mute`), a pad's Effects tab and a picture from a
-    file or a link (`used/pad-effects`, `pad-picture-file`, `pad-picture-link`), *On
-    Air* switched off or on and a line of its card clicked (`used/on-air-off`,
-    `on-air-on`, `on-air-line`), a file import stopped or one that skipped files
+    file or a link (`used/pad-effects`, `pad-picture-file`, `pad-picture-link`), Edit
+    sound opened, saved (`edit-opened`, `edit-saved`, `edit-advanced-saved`, `edit-copy`),
+    its summary's × or a preset used (`edit-summary-off`, `edit-preset`) and which of its
+    settings a save changed, by name only (`edit-name`, `edit-hotkey`, `edit-trim`,
+    `edit-speed`, `edit-knobs`, `edit-eq`... the list in `usagenames.EDIT_SETTINGS`), its
+    Undo / Redo, its player, the waveform clicked to seek or zoomed, a splice marked,
+    played on its own or splices combined into a new pad or this one (`edit-undo`,
+    `edit-redo`, `edit-player`, `edit-wave-seek`, `edit-wave-zoom`, `edit-splice-marked`,
+    `edit-splice-play`, `edit-splices-new`, `edit-splices-replace`: never the times or
+    the sound), *On Air* switched off or on, a line of its card clicked and one of its
+    groups folded or opened (`used/on-air-off`, `on-air-on`, `on-air-line`,
+    `on-air-fold`), a file import stopped or one that skipped files
     (`used/import-stopped`, `import-skipped`), *Pause*, *Stop all* and the taskbar
     preview's buttons (`used/pause`, `stop-all`, `taskbar-buttons`), the pop-up saying
     unticking *Others hear it* can't mute your mic yet and its *Set it up*
@@ -294,18 +371,30 @@ account or anything else about you.
     `voice-favorite`, `voice-tweak`, `voice-random`, `voice-saved`, `voice-code-shared`,
     `voice-code-imported`), and AI voices switched on, a group picked, a voice starred,
     *Hear it* and one of your own made (`used/ai-voice`, `ai-voice-group`,
-    `ai-voice-favorite`, `ai-voice-hear`, `ai-voice-made`): never which voice, its name
-    or its code;
+    `ai-voice-favorite`, `ai-voice-hear`, `ai-voice-made`), and which voice was switched
+    on when it's one that comes with the app, by its name there (`used/voice-used-robot`,
+    `ai-voice-used-bear`); a voice you made or imported only as `voice-used-own` /
+    `ai-voice-used-own`: never its name, its settings or its code;
   - *Free packs* opened, a sample heard and which built-in pack was added
-    (`used/packs-opened`, `pack-heard`, `pack-added-streamer`, `-esports`, `-general`, `-podcast`,
-    `-halloween`, `-gm-starter`, or `-other` for a newer one); a colour from the colour
+    (`used/packs-opened`, `pack-heard`, `pack-added-memes`, `-gaming`, `-tv-movies`,
+    `-anime`, `-sports`, `-streamer`, `-esports`, `-general`, `-podcast`, `-halloween`,
+    `-gm-starter`, or `-other` for a newer one), a pack's *Add* pressed by the same
+    names (`used/pack-started-memes`…), a download failing and a links pack's missing
+    sounds asked for again later (`used/pack-failed`, `pack-links-try-later`: never the
+    error or which sounds); the Voice tab's *Simple* / *Advanced* switch
+    (`used/voice-view-simple`, `voice-view-advanced`), a voice server's card clicked and
+    which kind was added (`used/voice-server-card`, `voice-server-added-kokoro`,
+    `-alltalk`, `-openedai`, `-other`: never its address or voices); Edit sound moving
+    on to the pad that started playing (`used/edit-followed`); a colour from the colour
     wheel (`used/custom-colour`: never the colour); Settings' *Show advanced* and which
     of its pages were looked at (`used/settings-advanced`, `settings-page-audio`,
     `settings-page-privacy`…); yt-dlp's *Update now*, *Reinstall*, *Force update* and
     one failing (`used/ytdlp-update`, `ytdlp-reinstall`, `ytdlp-force`, `ytdlp-failed`:
     never the error); the mic card asking whether your headset is plugged in or on
     (`used/mic-unplugged`, `mic-silent`, `mic-silent-after-setup`: never the mic's
-    name); a sound played at 0% Sounds volume and its *Set to 100%*
+    name); how the setup guide's mic test went when its step was left (`used/mic-test-heard`,
+    `mic-test-silent`, `mic-test-no-open`, `mic-test-no-mic`, or `mic-test-blocked` when
+    Windows' microphone privacy switch keeps apps off it: never the mic's name); a sound played at 0% Sounds volume and its *Set to 100%*
     (`used/sound-vol-0`, `sound-vol-0-fixed`); a hotkey that was refused
     (`used/hotkey-refused`: never which key); a Live controls setup picked for sounds,
     the radio or programs, one that speaks in another language, *Not now* on its "this
@@ -317,15 +406,18 @@ account or anything else about you.
     list opened and cleared, a row played now or dragged (`used/upnext-opened`,
     `upnext-cleared`, `upnext-play-now`, `upnext-reordered`); the Live switch's
     "muted a long time" ring shown (`used/muted-ring`); the tray's Voice changer menu
-    used (`used/tray-voice-toggle`, `tray-voice-pick`: never which voice); *What's new*
+    used (`used/tray-voice-toggle`, `tray-voice-pick`: never which voice); the answer to the first close's question (`used/close-ask-keep`, `close-ask-quit`); *What's new*
     shown after an update and its Settings button (`used/whats-new-shown`,
-    `whats-new-page`); which of Bun's games opened (`used/egg-game-pong`, `-draw`,
-    `-rps`, `-ttt`, `-other`); the Store tab's *New* or *Trending* order and a category
+    `whats-new-page`); which of Bun's games opened (`used/egg-game-pong`, `-dodge`,
+    `-homerun`, `-whack`, `-other`); the Store tab's *New* or *Trending* order and a category
     picked (`used/store-sort-new`, `store-sort-trending`, `store-category`: never which
     category);
     a My setups share code copied (`used/setup-code-shared`: never the setup); the
     control API or a phone remote add-on answering a request (`used/remote-used-api`,
-    `remote-used-phone`: never what it asked); a control API chat command or alert
+    `remote-used-phone`: never what it asked), and which part of the app a phone remote's
+    button was for (`used/phone-pads`, `phone-queue`, `phone-replay`, `phone-sound`,
+    `phone-voice`, `phone-radio`, `phone-apps`, `phone-setups`, `phone-hotkeys`: never the
+    sound, the station, the app or the words); a control API chat command or alert
     carried out (`used/api-chat-command`, `api-alert`, `api-alert-donation`: never the
     viewer's name, the message or the amount); a rare loading screen (`used/splash-gold`,
     `splash-ice`, `splash-galaxy`, `splash-rainbow`), Bun or Hoot clicked into talking
@@ -347,7 +439,9 @@ account or anything else about you.
     or the programs (`used/live-opened-sounds`, `live-changed-radio`…), which of its
     controls or presets (`used/live-speed`, `live-pitch`, `live-keep-pitch`,
     `live-redline`, `live-reset`, `live-fx-bass`, `live-fx-reverb`…,
-    `live-preset-canyon`…: never the values); an achievement earned, by its name in the
+    `live-preset-canyon`…: never the values), and a preset of your own updated or put
+    back after a change (`live-mine-updated`, `live-mine-reset`: never its name); an
+    achievement earned, by its name in the
     fixed list (`used/ach-first-blood`, `ach-golden-bun`…) and the page's filters used
     (`used/achievements-filter`); Connect Twitch clicked or failing, and a chat line or
     another event coming in from Twitch (`used/twitch-login`, `twitch-login-failed`,
@@ -361,17 +455,18 @@ account or anything else about you.
     (`store-play-next`); *Reset effects* in Edit sound (`pad-effects-reset`); the app
     started again by Windows after it crashed or hung (`crash-restarted`); the onion on
     Settings > About poked, eating the window, or given back early (`egg-onion-poked`,
-    `egg-onion-eaten`, `egg-onion-please`);
+    `egg-onion-eaten`, `egg-onion-please`); *Star Onion Board on GitHub* in Settings >
+    About (`github-star`);
   - and every day they're set: *Remember where it came from* off, own Apps categories,
     the side menu kept shut, a proxy, Tor or Offline mode, the playing sound's picture
-    behind the board, the mic helper set up, and any sound set to play other than one at
-    a time (`used/source-off`, `apps-own-categories`, `rail-shut`, `net-proxy`,
-    `net-tor`, `net-offline`, `playing-bg`, `mic-helper`, `press-overlap`,
-    `press-toggle`, `press-solo`, `press-queue`: never the proxy's address or which
-    sounds); the Sounds, Apps or Voice tab shown as a list, hotkeys set not to reach the
+    behind the board, the mic helper set up or switched off, and any sound set to play
+    other than one at a time (`used/source-off`, `apps-own-categories`, `rail-shut`,
+    `net-proxy`, `net-tor`, `net-offline`, `playing-bg`, `mic-helper`, `mic-helper-off`,
+    `press-overlap`, `press-toggle`, `press-solo`, `press-queue`: never the proxy's
+    address or which sounds); the Sounds or Apps tab shown as a list, the Voice tab's Advanced cards, hotkeys set not to reach the
     game, a key for a voice, an auto push-to-talk key, the voice leveler off, and a sound
     with a voice (or an AI voice) laid over it (`used/view-list-sounds`,
-    `view-list-apps`, `view-list-voice`, `hotkeys-share-off`, `voice-hotkeys`,
+    `view-list-apps`, `view-advanced-voice`, `hotkeys-share-off`, `voice-hotkeys`,
     `auto-ptt`, `voice-leveler-off`, `sound-voice`, `sound-ai-voice`: never the key,
     the voice or which sounds); the voice changer's Background on, and with board
     sounds in it, a category hidden from *All*, and the control API's chat commands and
@@ -396,16 +491,55 @@ account or anything else about you.
   report saved in `crash-reports\` since the last send, with where it happened in
   Onion Board's own code: the error's type (such as `KeyError`) and the file and line
   (such as `soundboard/audio/engine.py:1090`, which anyone can look up in the public source),
-  the line that called it and the Python library function it was raised or stuck in
-  (such as `threading.wait`). A freeze also says how long it lasted
+  the chain of Onion Board's own code that led there (file, line and function, up to 16) and
+  the Python library function it was raised or stuck in (such as `threading.wait`). The same
+  problem twice in one send is one event with a count. A freeze also says how long it lasted
   (`lasted-under-10s`, `lasted-10-30s`, `lasted-30s-2m`, `lasted-2m-plus` or
   `never-ended`) and whether the window itself was busy, another part of the app was
   (with its line of Onion Board's code) or nothing was (`busy-window`,
-  `busy-thread@…`, `idle`). That, the kind and the version are all that's read from a
-  report: never the error message, paths, devices or log lines. The report itself
-  never leaves your PC unless you post it.
+  `busy-thread@…`, `idle`), with its length in whole seconds when the report says it
+  (`lasted_s`). Each also has its **whole stack** (`trace`, up to 32 frames, the
+  outermost and the deepest when it's longer): Onion Board's own frames as above, a
+  library's as its module, line and function only (`numpy.core.fromnumeric:42:sum`,
+  never its file or folder, which can hold your Windows user name), and a frame from any
+  file outside the app's own install as just `<outside>`. Also the thread it happened
+  on, as the name the app gave it (`thread: link-dl`, numbers in it as `N`), and up to
+  3 errors that led to it (`raise ... from`, or one raised while handling another), each
+  as its type, `cause` or `context`, and its own stack the same way
+  (`cause1_type`, `cause1_how`, `cause1_trace`). That, the kind and the version are all
+  that's read from a report: never the error message, paths, devices or log lines. The
+  report itself never leaves your PC unless you post it.
 - `warned/<version>/<type>@<soundboard/…py:line>`: an error the app caught and showed
-  you as a warning instead of crashing (the type and the line, never the message).
+  you as a warning instead of crashing, or that stopped the mic effect's set-up (the
+  type and the line, never the message), with its whole stack, thread and the errors
+  that led to it, written as for a crash above.
+- `log.warning` and `log.error`: a line the app wrote to its own log as a warning or an
+  error, as the logger's name and, for Onion Board's own code, the file, line and function,
+  plus the error's type, our own lines and the whole stack (as for a crash above) when it
+  carried one. Every line also says the thread it was written on. Anything else that logs
+  (Qt, add-ons, libraries) is its logger's name and thread only. Never the line's text. The same place
+  again is one event with a count, at most 20 different ones a run. Only `log.error` makes
+  a send of its own; `log.warning` waits for the next one.
+- `run.start`, `run.ready` (the window, or only the tray icon, is up: `startup_s`, how many
+  seconds the start took, and how many of them each part took: `boot_s`, `imports_s`,
+  `window_s`, `devices_s`, `update_s`, `sounds_s`, `preload_s`, `shown_s`; `update` when
+  the start installed a newer version instead of opening) and `run.end` (a clean quit, with how long it ran: `under-15m`,
+  `15m-1h`, `1-3h`, `3-8h` or `8h-plus`, and in whole seconds as `lasted_s`), with a random
+  ID for this start of the app, so one run's events can be read together. The ID is kept
+  on this PC only while the app runs (in `last-run.json`, deleted at a normal quit; after
+  a crash it's read once at the next start, so that run's reports count as its own, and
+  replaced). They wait for a send that's going anyway, and closing the app sends `run.end`.
+- `timing`: how long a download from a link or a web search took (`what: download`, the
+  site's name from the fixed list, `link` or `search`, and `yes` or the fixed reason it
+  failed) and how long putting the mic effect on a mic took (`what: mic-setup`, `install`
+  or `reinstall`, and `yes` or the fixed reason it failed): how many since the last send
+  and the average, longest and shortest in seconds. Never the link, title or mic.
+- `failed/<version>/<what>/<detail>`: a download, search, FFmpeg get or check, mic effect
+  set-up or add-on install that failed for a reason the count's fixed words don't
+  cover, with what was known where it failed: the error's type (yt-dlp's own, for a
+  download) and the line of Onion Board's code it came from, a web status
+  (`http-403`), a Windows error or exit number (`err-5`, `exit-2`), or which wait ran
+  out (`helper`, `connect`, `read`). Never the message, a link, a path or a title.
 - `unclean-exit/<version>/<why>` when the last run ended without the app closing
   itself: `native-crash`, `windows-error`, `not-responding`, `while-closing`, `frozen`,
   `pc-restarted` or `ended`; for a crash also the error's name (such as
@@ -427,13 +561,6 @@ daily count: `improve/sounds`, `improve/looks`… (only the names in `IMPROVE` i
 `improve/bugs/said/crashes-when-i-alt-tab`, at most 100 and 200 characters; anything
 that looks like an email address, a link or a long number is taken out first).
 
-**Enjoying Onion Board?** (a bar shown once ever, after the app was open 2 hours or
-more on 3 different days, and only while the count is on) sends your thumb the same way, with
-a one-off random session: `feedback/positive` or `feedback/negative`, what you typed
-under it as dashed words (`feedback/positive/more-meme-sounds`, at most 100 characters,
-cleaned like the above), and `feedback/shown` / `feedback/dismissed` when it's shown or
-closed without a thumb.
-
 **Switching it off** (the installer's box, or Settings) sends one last
 `opt-out/installer` or `opt-out/settings` with no ID, tag or session, so it can't be
 tied to anything sent before (only when it was on until then, never in Offline or Tor
@@ -442,8 +569,8 @@ mode, and the installer waits at most 5 s); after that nothing is sent.
 `OnionBoard.exe --uninstall-count`; not in Tor mode, and it gives up after 15 s).
 
 **Nothing else:** no user name (except the Twitch channel above, if you tick its box), PC name, sounds, settings, devices, games or crash
-messages, and the app doesn't send its IP address in the message (GoatCounter sees the
-connection's address like any site, and isn't asked to look it up or keep it).
+messages, and the app doesn't send its IP address in the message (the server sees the
+connection's address like any site, and doesn't keep it).
 
 ### Switches and Offline mode
 
@@ -473,7 +600,7 @@ stops instead of finishing the old way, and a playing radio station stops (or, a
 a Connection change, reconnects the new way). The update download also checks its
 switch between chunks.
 
-Not covered: links you open in your own browser (Support, feedback and report
+Not covered: links you open in your own browser (feedback and report
 buttons, Report on GitHub, release pages), the installer's own downloads (FFmpeg, VB-Cable, live voice), and
 Windows Update installing a voice or the PowerShell VB-Cable download (they can't go
 through the app's connection, so their buttons are disabled while their switch is off).
@@ -527,7 +654,7 @@ this PC reachable through the relay, as it was before the relay ran there.)
   connections dropped, open relayed connections are closed, and a playing radio
   station reconnects.
 - **Not covered**, because the app doesn't make these requests itself: pages it
-  opens in your web browser (*Support*, the feedback and report buttons, *Report on GitHub*, a release page), the
+  opens in your web browser (the feedback and report buttons, *Report on GitHub*, a release page), the
   installer's downloads (VB-Cable, `winget`), Windows Update (*Install the … voice*)
   and the VB-Cable installer the setup guide starts (Windows PowerShell uses
   Windows' own proxy setting, not this one). The config keeps the proxy address
@@ -590,7 +717,8 @@ with your settings; delete that folder to remove it.
 
 No telemetry, analytics or crash upload beyond the anonymous usage count above (crash counts, never crash reports)
 (*Count me in*). Its random ID does link your counts together over time, only to fix errors and see which features need work; untick *Count me in* and one last anonymous `opt-out` count goes, then nothing. The update check only reads the public
-release list, and nothing is installed unless you click *Update now*. *Export* only writes a zip where you save it; nothing is uploaded. Logs and
+release list; a new version is installed by itself only while *Install updates by themselves* is ticked (on by
+default: untick it in Settings → Updates and nothing is installed unless you click *Update now*). *Export* only writes a zip where you save it; nothing is uploaded. Logs and
 settings stay in
 `%APPDATA%\OnionBoard\`.
 
@@ -679,11 +807,44 @@ goes online.
   by hand. Taking the effect off a mic in Setup keeps the helper, so putting it back
   needs no prompt. If Windows already took the effect off (a
   driver update, *Reset sound settings*), what's there now stays. The shared file and
-  the admin log stay in `%ProgramData%\OnionBoard\`.
+  the admin log stay in `%ProgramData%\OnionBoard\`, unless you say Yes to the
+  uninstaller's *Also delete your sounds and settings?*: then, once the effect and the
+  helper are off, that folder goes too (`soundboard/core/uninstallclean.py`, in the
+  same admin step that removes Onion Pocket's firewall rule, which every uninstall
+  does on a PC that has one).
 - **The virtual cable**, the fallback, is VB-Audio's own signed driver: installed by
   `installer/install-vbcable.ps1` only when you ask, and removed by VB-Audio's own
   uninstaller (Setup tab → *Remove the virtual cable*, or the uninstaller's question),
   both after Windows' admin prompt.
+
+## What the app reads and writes in Discord's settings
+
+Discord's own noise suppression, echo cancellation and automatic gain wipe sounds out,
+so the app checks them and, when you press the setup guide's Discord button, switches
+them off (`soundboard/mic/discordcfg.py` reads, `soundboard/mic/discordtalk.py` writes).
+None of it ever goes online, and nothing from those files is written to the log.
+
+- **Where:** Discord keeps its settings in its web storage, a LevelDB folder at
+  `%APPDATA%\discord\Local Storage\leveldb` (and the same for Discord PTB, Canary and
+  Development). The same folder also holds Discord's login.
+- **Reading:** the app scans those files for one entry, `MediaEngineStore` (Discord's
+  voice settings, as JSON), and keeps only the voice switches it needs from it. Nothing
+  else in the folder is parsed, kept or shown, the login included.
+- **Writing:** only after you press the Discord button and say Yes to Discord being
+  closed (it ends a call): the app closes Discord, adds one new `MediaEngineStore`
+  record to the end of the folder's log file, reads it back, and undoes it if anything
+  is off. How you had it is saved in `%APPDATA%\OnionBoard\config.json` (the voice
+  switches only), and put back when Onion Board closes (unless you untick *Put Discord back for
+  talking on close* on the Setup tab), by Settings → Audio → *Put
+  Discord back*, and by the uninstaller.
+- **Copies:** before each write, the voice settings it replaces (the `MediaEngineStore`
+  JSON, nothing else) are saved to `%APPDATA%\OnionBoard\discord-backup\<client>\<time>.json`,
+  so they can be put back by hand. Discord's own files are never copied, and the app
+  never reads, copies or keeps Discord's login token. At most 3 per client are kept,
+  none older than 14 days, and only on this PC. Delete the `discord-backup` folder to
+  remove them; the uninstaller's *Also delete your sounds and settings?* removes them
+  with the rest. Older versions copied Discord's log file there instead (which could
+  hold the login): the app deletes those copies a few seconds after it starts.
 
 ## Anti-cheat
 
@@ -694,7 +855,7 @@ use is plain Windows APIs that any desktop app can call:
 | Feature | What it does | Touches the game? |
 | --- | --- | --- |
 | *Straight into my mic* | an audio effect DLL that Windows loads into its own audio engine (`audiodg.exe`), not into the game ([details](#what-straight-into-my-mic-changes-on-your-pc)). It isn't code-signed | no |
-| Hotkeys | `RegisterHotKey`: Windows tells the app when one of its own key combos is pressed. No keyboard or mouse hook | no |
+| Hotkeys | `RegisterHotKey`: Windows tells the app when one of its own key combos is pressed. No keyboard or mouse hook. With *Games get the key too* (Settings → Keys in games, on by default) the app also gets a copy of every key press through Windows' Raw Input (`RIDEV_INPUTSINK`), to spot its own combos without taking them from the game; key presses are never logged, stored or sent, only matched against your hotkeys. Untick it and only `RegisterHotKey` is used | no |
 | Auto push-to-talk | `SendInput` holds the push-to-talk key you set, only while a sound is going out | sends that one key, like a keyboard would |
 | MIDI pads | reads the controller through Windows' MIDI API | no |
 | Overlay | a separate always-on-top window that never takes focus, drawn by the app itself | no (drawn on top, not inside) |

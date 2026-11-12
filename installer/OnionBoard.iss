@@ -60,6 +60,8 @@
 AppId={{6B0B6E2F-6D63-4C1B-9E0B-5B8E3C2A71D4}
 AppName={#AppName}
 AppVersion={#AppVersion}
+; files keep their UTC time stamps: local ones would give away the build PC's time zone
+TimeStampsInUTC=yes
 AppPublisher=Onion Alien
 AppPublisherURL=https://github.com/Onion-Alien/onion-board
 AppSupportURL=https://github.com/Onion-Alien/onion-board/issues
@@ -115,9 +117,9 @@ FinishedRestartLabel=Onion Board is installed. To finish setting up the virtual 
 [Tasks]
 Name: "livevoice"; Description: "Live voice-to-speech (about 300 MB)"; Flags: unchecked
 Name: "tor"; Description: "Hide my internet address (Tor), about 22 MB"; Flags: unchecked
-Name: "countme"; Description: "Count me in: anonymous usage stats (features used, crash counts)"
+Name: "countme"; Description: "Count me in: anonymous stats (features, crashes), a mic log if set-up fails"
 Name: "desktopicon"; Description: "Put an Onion Board shortcut on my Desktop"
-Name: "vbcable"; Description: "The free virtual cable (VB-Cable): only if you know you need one"; GroupDescription: "Advanced (most people can skip this)"; Flags: unchecked; Check: not CableInstalled
+Name: "vbcable"; Description: "VB-Cable, VB-Audio's free virtual cable (not open source)"; GroupDescription: "Advanced (most people can skip this)"; Flags: unchecked; Check: not CableInstalled
 
 [InstallDelete]
 ; The Python runtime and libraries from the last version: cleared first so files a
@@ -217,9 +219,9 @@ Type: files; Name: "{app}\{#AppExeName}.exe.old*"
 ; made after install: a module's own Python environment and bytecode
 Type: filesandordirs; Name: "{app}\modules"
 
-; Uninstalling leaves %APPDATA%\OnionBoard (their sounds and settings, and a downloaded
-; Tor in tor\bin) and FFmpeg in place; the cable is offered for removal
-; (CurUninstallStepChanged below).
+; Uninstalling asks before it deletes %APPDATA%\OnionBoard (their sounds and settings,
+; and a downloaded Tor in tor\bin), and offers to remove the cable; it leaves FFmpeg in
+; place (CurUninstallStepChanged below).
 
 [Code]
 const
@@ -244,8 +246,9 @@ var
   HeardPage: TWizardPage;      // "Where did you hear about Onion Board?": new installs
   HeardRadios: array of TNewRadioButton;
   HeardKeys: array of String;  // what each one sends (soundboard/core/usage.py's HEARD)
-  HeardOther: TNewEdit;        // Other's own answer
+  HeardBoxes: array of TNewEdit; // each pick's "which one?" box (nil: none)
   DiscordLink: TNewStaticText; // the Finished page's "Join the Onion Board Discord"
+  InvitedBy: String;           // InviteName, for a new install only (else '')
 
 // "net_offline": true in %APPDATA%\OnionBoard\config.json: the app is in Offline mode
 // already (a reinstall). A plain text search: json.dumps writes it on one line.
@@ -494,34 +497,61 @@ begin
   Later.AdjustHeight;
 end;
 
-procedure HeardOtherTyped(Sender: TObject);
+// only the picked answer's box shows, ready to type in
+procedure HeardPicked(Sender: TObject);
+var
+  I: Integer;
 begin
-  if HeardOther.Text <> '' then
-    HeardRadios[GetArrayLength(HeardRadios) - 2].Checked := True;   // Other
+  for I := 0 to GetArrayLength(HeardBoxes) - 1 do
+    if HeardBoxes[I] <> nil then
+    begin
+      HeardBoxes[I].Visible := HeardRadios[I].Checked;
+      if HeardRadios[I].Checked and (Sender <> nil) and HeardPage.Surface.Showing then
+        WizardForm.ActiveControl := HeardBoxes[I];
+    end;
 end;
 
-procedure AddHeardRadio(Key, Caption: String; var Top: Integer);
+// a pick; WithBox adds a box on its right, shown once it's picked, for which channel,
+// subreddit, search or site
+procedure AddHeardRadio(Key, Caption: String; WithBox: Boolean; var Top: Integer);
 var
   I: Integer;
   R: TNewRadioButton;
+  E: TNewEdit;
 begin
   I := GetArrayLength(HeardRadios);
   SetArrayLength(HeardRadios, I + 1);
   SetArrayLength(HeardKeys, I + 1);
+  SetArrayLength(HeardBoxes, I + 1);
   R := TNewRadioButton.Create(HeardPage);
   R.Parent := HeardPage.Surface;
   R.Top := Top;
   R.Width := HeardPage.SurfaceWidth;
   R.Height := ScaleY(17);
   R.Caption := Caption;
+  R.OnClick := @HeardPicked;
   HeardRadios[I] := R;
   HeardKeys[I] := Key;
+  HeardBoxes[I] := nil;
+  if WithBox then
+  begin
+    E := TNewEdit.Create(HeardPage);
+    E.Parent := HeardPage.Surface;
+    E.Left := ScaleX(190);
+    E.Top := Top - ScaleY(3);
+    E.Width := HeardPage.SurfaceWidth - E.Left;
+    E.MaxLength := 40;
+    E.Visible := False;
+    R.Width := E.Left - ScaleX(4);
+    HeardBoxes[I] := E;
+  end;
   Top := Top + ScaleY(23);
 end;
 
 // The last page of a new install with Count me in ticked: where they heard about the
 // app, sent once with the first-start count (soundboard/core/usage.py heard_tag, which
-// drops a typed answer that doesn't look like a name). "Rather not say" is picked.
+// drops a typed answer that doesn't look like a name). YouTube, Reddit, Google and
+// Other show a box for which one once picked; it can stay empty. "Rather not say" is picked.
 procedure CreateHeardPage;
 var
   Body: TNewStaticText;
@@ -538,21 +568,57 @@ begin
   Body.Caption := 'Helps us know where to post. Sent once, anonymously.';
   Body.AdjustHeight;
   Top := Body.Top + Body.Height + ScaleY(12);
-  AddHeardRadio('youtube', 'YouTube', Top);
-  AddHeardRadio('reddit', 'Reddit', Top);
-  AddHeardRadio('google', 'Google', Top);
-  AddHeardRadio('friend', 'A friend', Top);
-  AddHeardRadio('other', 'Other:', Top);
-  HeardOther := TNewEdit.Create(HeardPage);
-  HeardOther.Parent := HeardPage.Surface;
-  HeardOther.Left := ScaleX(70);
-  HeardOther.Top := HeardRadios[4].Top - ScaleY(3);
-  HeardOther.Width := ScaleX(200);
-  HeardOther.MaxLength := 40;
-  HeardOther.OnChange := @HeardOtherTyped;
-  HeardRadios[4].Width := HeardOther.Left - ScaleX(4);
-  AddHeardRadio('', 'Rather not say', Top);
-  HeardRadios[5].Checked := True;
+  AddHeardRadio('youtube', 'YouTube, which channel?', True, Top);
+  AddHeardRadio('reddit', 'Reddit, which subreddit?', True, Top);
+  AddHeardRadio('google', 'Google, what did you search?', True, Top);
+  AddHeardRadio('friend', 'A friend', False, Top);
+  AddHeardRadio('other', 'Other:', True, Top);
+  AddHeardRadio('', 'Rather not say', False, Top);
+  if InvitedBy <> '' then
+    HeardRadios[3].Checked := True   // the invite link: "A friend"
+  else
+    HeardRadios[5].Checked := True;
+end;
+
+// Invite a friend (soundboard/core/invite.py): the site hands the installer out as
+// "OnionBoardSetup-from-<name>.exe" when the link had a name on it. The name, or ''.
+// A second download of the same file ends in " (1)": that's cut off (the site lets no
+// brackets into the name). Delete and SetLength only: the script's Copy and Trim turn
+// letters outside the Windows code page into '?' ("Ник" came out as "???").
+function InviteName: String;
+var
+  N: String;
+  P: Integer;
+begin
+  Result := '';
+  N := ChangeFileExt(ExtractFileName(ExpandConstant('{srcexe}')), '');
+  P := Pos('-from-', Lowercase(N));
+  if P = 0 then
+    exit;
+  Delete(N, 1, P + 5);
+  P := Pos(' (', N);
+  if P > 0 then
+    SetLength(N, P - 1);
+  while (N <> '') and (N[1] = ' ') do
+    Delete(N, 1, 1);
+  while (N <> '') and (N[Length(N)] = ' ') do
+    SetLength(N, Length(N) - 1);
+  if Length(N) > 24 then
+    SetLength(N, 24);
+  Result := N;
+end;
+
+// The name for the app's first start to greet them with ("<name> invited you").
+procedure SaveInvite;
+var
+  Lines: TArrayOfString;
+begin
+  if InvitedBy = '' then
+    exit;
+  SetArrayLength(Lines, 1);
+  Lines[0] := InvitedBy;
+  ForceDirectories(ExpandConstant('{userappdata}\OnionBoard'));
+  SaveStringsToUTF8File(ExpandConstant('{userappdata}\OnionBoard\invited-by'), Lines, False);
 end;
 
 // A first install: no settings from an earlier one. An update already sent its
@@ -576,11 +642,13 @@ begin
 #endif
 end;
 
-// " --heard-from <answer>" for the "--usage-count on" entry, or nothing
+// " --heard-from <answer>" for the "--usage-count on" entry, or nothing. The answer is
+// the pick ("youtube"), "<pick>: <its box>" when its box has words in it, or just what
+// was typed under Other.
 function HeardArg(Param: String): String;
 var
   I: Integer;
-  V: String;
+  V, T: String;
 begin
   Result := '';
   if not HeardShown then
@@ -588,12 +656,17 @@ begin
   V := '';
   for I := 0 to GetArrayLength(HeardRadios) - 1 do
     if HeardRadios[I].Checked then
+    begin
       V := HeardKeys[I];
-  if V = 'other' then
-  begin
-    V := Trim(HeardOther.Text);
-    StringChangeEx(V, '"', '', True);
-  end;
+      T := '';
+      if HeardBoxes[I] <> nil then
+        T := Trim(HeardBoxes[I].Text);
+      StringChangeEx(T, '"', '', True);
+      if V = 'other' then
+        V := T
+      else if T <> '' then
+        V := V + ': ' + T;
+    end;
   if V <> '' then
     Result := ' --heard-from "' + V + '"';
 end;
@@ -694,6 +767,8 @@ begin
   BunnyRight := Bunny.Left + Bunny.Width;
   WizardForm.TasksList.ShowHint := True;
   CreateImportPage;
+  if IsNewInstall then
+    InvitedBy := InviteName;
   CreateHeardPage;
   CreateDiscordLink;
   WizardForm.TasksList.OnClickCheck := @TasksClicked;
@@ -726,6 +801,9 @@ begin
   Bunny.Width := Bunny.Height;
   Bunny.Left := BunnyRight - Bunny.Width;
 end;
+
+function ShouldGetFfmpeg: Boolean; forward;
+function BoardProcesses(Kill: Boolean): Integer; forward;
 
 procedure CurPageChanged(CurPageID: Integer);
 var
@@ -769,16 +847,22 @@ begin
       'Tor. Go Back and untick Offline mode to pick it.'
   else
     WizardForm.TasksList.Hint := '';
-  // A line above the boxes only in Offline mode (the heading says the rest), wrapped
-  // to fit, with the list right under it.
+  // A line above the boxes only in Offline mode, or when FFmpeg (which has no box) will
+  // be added, so nothing is put on the PC without a word first (the heading says the
+  // rest), wrapped to fit, with the list right under it.
   Lbl := WizardForm.SelectTasksLabel;
   Bottom := WizardForm.TasksList.Top + WizardForm.TasksList.Height;
-  Lbl.Visible := OfflineChosen;
-  if OfflineChosen then
+  Lbl.Visible := OfflineChosen or ShouldGetFfmpeg;
+  if Lbl.Visible then
   begin
-    Lbl.Caption := 'Offline mode is on, so the boxes that download things are ' +
-      'unticked. Tick one and this installer downloads it; Onion Board itself stays ' +
-      'offline.';
+    if OfflineChosen then
+      Lbl.Caption := 'Offline mode is on, so the boxes that download things are ' +
+        'unticked. Tick one and this installer downloads it; Onion Board itself stays ' +
+        'offline.'
+    else
+      Lbl.Caption := 'This PC doesn''t have FFmpeg yet (Onion Board needs it for M4A ' +
+        'and video files), so this installer also adds it through Windows'' winget. ' +
+        'You can remove it later in Installed apps.';
     Lbl.WordWrap := True;
     Lbl.AdjustHeight;
     WizardForm.TasksList.Top := Lbl.Top + Lbl.Height + ScaleY(8);
@@ -853,6 +937,9 @@ end;
 function ShouldGetFfmpeg: Boolean;
 begin
   Result := (not HasFfmpeg) and FileExists(WingetPath('')) and not Relaunch;
+  // a package manager's silent install (Chocolatey) says no with /MERGETASKS=!ffmpeg
+  if Result and WizardSilent and (ListedIn('TASKS', '!ffmpeg') or ListedIn('MERGETASKS', '!ffmpeg')) then
+    Result := False;
   if Result and OfflineChosen then
     Result := WizardSilent and (ListedIn('TASKS', 'ffmpeg') or ListedIn('MERGETASKS', 'ffmpeg'));
 end;
@@ -1028,12 +1115,225 @@ begin
   Result := RegKeyExists(Root, 'SOFTWARE\OnionBoard\MicPlugin\Endpoints');
 end;
 
+// The uninstall feedback form's hidden fields (CurUninstallStepChanged), read at
+// usUninstall while the settings, the mic effect and HKCU\Software\OnionBoard are still
+// there: short words, each left out when it can't be read. Only the browser opens the
+// address, on their Yes, and nothing is sent unless they submit the form.
+var
+  FormDetails: String;
+
+// S for an address: everything but letters, digits and -_.~ as %XX of its UTF-8 bytes
+function UrlEncode(S: String): String;
+var
+  I, C: Integer;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    C := Ord(S[I]);
+    if ((C >= Ord('a')) and (C <= Ord('z'))) or ((C >= Ord('A')) and (C <= Ord('Z'))) or
+       ((C >= Ord('0')) and (C <= Ord('9'))) or (Pos(Copy(S, I, 1), '-_.~') > 0) then
+      Result := Result + Copy(S, I, 1)
+    else if C < $80 then
+      Result := Result + Format('%%%.2x', [C])
+    else if C < $800 then
+      Result := Result + Format('%%%.2x%%%.2x', [$C0 or (C shr 6), $80 or (C and $3F)])
+    else if (C < $D800) or (C > $DFFF) then   // (an emoji's two halves: left out)
+      Result := Result + Format('%%%.2x%%%.2x%%%.2x', [$E0 or (C shr 12),
+        $80 or ((C shr 6) and $3F), $80 or (C and $3F)]);
+  end;
+end;
+
+// A text setting of %APPDATA%\OnionBoard\config.json, '' when it's null or not there.
+// A plain text search, as ConfigIsOffline: json.dumps writes "key": "value" with
+// \uXXXX for anything past ASCII.
+function ConfigString(Key: String): String;
+var
+  Raw: AnsiString;
+  S: String;
+  I: Integer;
+begin
+  Result := '';
+  if not LoadStringFromFile(ExpandConstant('{userappdata}\OnionBoard\config.json'), Raw) then
+    exit;
+  S := String(Raw);
+  I := Pos('"' + Key + '"', S);
+  if I = 0 then
+    exit;
+  I := I + Length(Key) + 2;
+  while (I <= Length(S)) and ((S[I] = ' ') or (S[I] = ':') or (S[I] = #9)) do
+    I := I + 1;
+  if (I > Length(S)) or (S[I] <> '"') then
+    exit;
+  I := I + 1;
+  while (I <= Length(S)) and (S[I] <> '"') do
+  begin
+    if (S[I] = '\') and (I < Length(S)) then
+    begin
+      I := I + 1;
+      if (S[I] = 'u') and (I + 4 <= Length(S)) then
+      begin
+        Result := Result + Chr(StrToIntDef('$' + Copy(S, I + 1, 4), Ord('?')));
+        I := I + 4;
+      end
+      else
+        Result := Result + Copy(S, I, 1);
+    end
+    else
+      Result := Result + Copy(S, I, 1);
+    I := I + 1;
+  end;
+end;
+
+// "11-26100": Windows 11 from build 22000
+function FormWin: String;
+var
+  Build: String;
+  N: Integer;
+begin
+  Result := '';
+  if RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion',
+       'CurrentBuild', Build) then
+  begin
+    N := StrToIntDef(Build, 0);
+    if N >= 22000 then
+      Result := '11-' + IntToStr(N)
+    else if N >= 10240 then
+      Result := '10-' + IntToStr(N);
+  end;
+end;
+
+// The mic: the one picked in Onion Board, or (Windows' default, '' there) the only
+// working recording device, "Microphone (its headset)". Windows keeps no readable mark
+// of which one is its default.
+function FormMic: String;
+var
+  Root, I, Found: Integer;
+  Base, Name, Device: String;
+  Keys: TArrayOfString;
+  State: Cardinal;
+begin
+  Result := ConfigString('mic_device');
+  if Result = '' then
+  begin
+    Found := 0;
+    if IsWin64 then Root := HKLM64 else Root := HKLM;
+    Base := 'SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture';
+    if RegGetSubkeyNames(Root, Base, Keys) then
+      for I := 0 to GetArrayLength(Keys) - 1 do
+        if RegQueryDWordValue(Root, Base + '\' + Keys[I], 'DeviceState', State) and
+           (State = 1) then
+        begin
+          Found := Found + 1;
+          Name := '';
+          Device := '';
+          RegQueryStringValue(Root, Base + '\' + Keys[I] + '\Properties',
+            '{a45c254e-df1c-4efd-8020-67d146a850e0},2', Name);
+          RegQueryStringValue(Root, Base + '\' + Keys[I] + '\Properties',
+            '{b3f8fa53-0004-438e-9003-51a46e139bfc},6', Device);
+          Result := Name;
+          if Device <> '' then
+            Result := Trim(Name + ' (' + Device + ')');
+        end;
+    if Found <> 1 then
+      Result := '';
+  end;
+  Result := Copy(Result, 1, 80);
+end;
+
+// &win=11-26100&mic=...&mode=direct&fx=on&mictest=pass (see FormDetails above). mode is
+// where the sounds went (the "route" setting; "mic" is direct), fx whether Onion Board's
+// mic effect was on a mic, mictest the quick setup's last mic test
+// (soundboard/mic/mictest.py)
+function GetFormDetails: String;
+var
+  S: String;
+begin
+  Result := '';
+  S := FormWin;
+  if S <> '' then
+    Result := Result + '&win=' + S;
+  S := FormMic;
+  if S <> '' then
+    Result := Result + '&mic=' + UrlEncode(S);
+  S := ConfigString('route');
+  if S = 'mic' then
+    S := 'direct';
+  if S <> '' then
+    Result := Result + '&mode=' + UrlEncode(Copy(S, 1, 10));
+  if MicEffectLeft then
+    Result := Result + '&fx=on'
+  else
+    Result := Result + '&fx=off';
+  if not RegQueryStringValue(HKCU, 'Software\OnionBoard', 'MicTest', S) or
+     ((S <> 'pass') and (S <> 'fail')) then
+    S := 'none';
+  Result := Result + '&mictest=' + S;
+end;
+
+// Onion Board's Discord helper (`OnionBoard.exe --discord-restore`, no window; see
+// soundboard/mic/discordtalk.py): left running when Onion Board was closed with Discord
+// still open, to turn Discord's voice clean-up back on once Discord closes. It runs the
+// exe, so Windows listed it as "Onion Board" still open on the Preparing to Install page.
+// Stopped quietly instead, its job file left where it is: the installer starts it again
+// once the new files are in (StartDiscordHelper), the uninstaller has it put Discord back
+// at once. True when one was running.
+var
+  DiscordHelperStopped: Boolean;
+
+function StopDiscordHelper: Boolean;
+var
+  Script, CountFile: String;
+  S: AnsiString;
+  Code: Integer;
+begin
+  Result := False;
+  Script := ExpandConstant('{tmp}\discord-helper.ps1');
+  CountFile := Script + '.count';
+  DeleteFile(CountFile);
+  SaveStringToFile(Script,
+    '$app = ' + PsQuote(ExpandConstant('{app}') + '\') + #13#10 +
+    '$p = @(Get-CimInstance Win32_Process -Filter "Name=''{#AppExeName}.exe''" | ' +
+    'Where-Object { $_.ExecutablePath -and $_.CommandLine -and ' +
+    '$_.ExecutablePath.StartsWith($app, [StringComparison]::OrdinalIgnoreCase) -and ' +
+    '$_.CommandLine.Contains(''--discord-restore'') })' + #13#10 +
+    '$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10 +
+    '$p | ForEach-Object { Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }' + #13#10 +
+    'Set-Content -LiteralPath ' + PsQuote(CountFile) + ' -Value $p.Count' + #13#10, False);
+  if Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '"',
+          '', SW_HIDE, ewWaitUntilTerminated, Code) and LoadStringFromFile(CountFile, S) then
+    Result := StrToIntDef(Trim(String(S)), 0) > 0;
+  if Result then
+    Log('Stopped the Discord helper');
+end;
+
+// Before Windows looks for programs using the files (CloseApplications): see above.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if DirExists(ExpandConstant('{app}')) then
+    DiscordHelperStopped := StopDiscordHelper;
+end;
+
+// The helper stopped above, started again from the new exe: it goes on waiting for
+// Discord to close (or for Onion Board to open, which takes over), without a second
+// notification.
+procedure StartDiscordHelper;
+var
+  Code: Integer;
+begin
+  if DiscordHelperStopped and
+     Exec(ExpandConstant('{app}\{#AppExeName}.exe'), '--discord-restore --quiet', '',
+          SW_HIDE, ewNoWait, Code) then
+    Log('Started the Discord helper again');
+end;
+
 // Uninstall: offer to remove the cable too. The default answer is Yes only when this
 // installer put it there (other apps, e.g. Voicemeeter, may use one that was already
 // installed). Silent uninstalls leave it alone.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Setup, Mine: String;
+  Setup, Mine, Params: String;
   Code, Default: Integer;
 begin
   // Done: one optional question, never in a silent uninstall. Only the browser opens
@@ -1051,16 +1351,64 @@ begin
     if MsgBox('Onion Board has been removed.' + #13#10#13#10 +
         'Would you tell us why? It opens a short form in your browser (no account, ' +
         'one question). Choose No to skip.', mbConfirmation, MB_YESNO) = IDYES then
-      ShellExec('open', UninstallFeedbackURL + '?version={#AppVersion}&from=uninstall',
-        '', '', SW_SHOWNORMAL, ewNoWait, Code);
+      ShellExec('open', UninstallFeedbackURL + '?version={#AppVersion}&from=uninstall' +
+        FormDetails, '', '', SW_SHOWNORMAL, ewNoWait, Code);
     exit;
   end;
   if CurUninstallStep <> usUninstall then
     exit;
+  FormDetails := GetFormDetails;
+  // the Discord helper (above) holds the exe: stopped, then Discord put back at once; one
+  // still open can't be (Discord writes over its settings), so say how to do it by hand
+  if StopDiscordHelper and
+     Exec(ExpandConstant('{app}\{#AppExeName}.exe'), '--discord-restore --now', '', SW_HIDE,
+          ewWaitUntilTerminated, Code) and (Code = 2) and not UninstallSilent then
+    MsgBox('Discord is still set up for Onion Board''s sounds, so your voice may sound ' +
+      'noisy there.' + #13#10#13#10 + 'To fix it, open Discord''s Voice & Video settings ' +
+      'and turn on Noise Suppression, Echo Cancellation and Automatic Gain Control.',
+      mbInformation, MB_OK);
+  // an Onion Board still open (hidden in the tray, say) went on running, and sending its
+  // counts, after the uninstall: asked to quit first, which saves its settings
+  // (soundboard/core/singleinstance.py); what's still running 15 s later is ended
+  Exec(ExpandConstant('{app}\{#AppExeName}.exe'), '--quit-running', '', SW_HIDE,
+       ewWaitUntilTerminated, Code);
+  BoardProcesses(True);
   // the anonymous usage count's "uninstall/<version>" (soundboard/core/usage.py): the app
   // sends it only if the count is switched on, and gives up after 15 s offline
   Exec(ExpandConstant('{app}\{#AppExeName}.exe'), '--uninstall-count', '', SW_HIDE,
        ewWaitUntilTerminated, Code);
+  // what the app put outside its folder (soundboard/core/uninstallclean.py): the Onion
+  // Pocket firewall rule (Windows asks, only on a PC that has one) and, on their Yes,
+  // their sounds and settings (to the Recycle Bin) and ProgramData's logs. After the
+  // count, which reads the settings. The mic effect comes off first, so its shared
+  // folder can go too; [UninstallRun]'s step then finds nothing to do.
+  Params := '--uninstall-cleanup';
+  if not UninstallSilent and (MsgBox('Also delete your sounds and settings?' + #13#10#13#10 +
+      'Choose No to keep them, so they''re all still there if you install Onion Board ' +
+      'again. Yes puts them in the Recycle Bin.', mbConfirmation,
+      MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+  begin
+    Params := Params + ' --data';
+    Exec(ExpandConstant('{app}\{#AppExeName}.exe'), '--direct-mic remove', '', SW_HIDE,
+         ewWaitUntilTerminated, Code);
+  end;
+  if Exec(ExpandConstant('{app}\{#AppExeName}.exe'), Params, '', SW_HIDE,
+          ewWaitUntilTerminated, Code) and not UninstallSilent then
+  begin
+    if (Code and 1) <> 0 then
+      MsgBox('Some of your sounds and settings couldn''t be deleted. They''re in ' +
+        ExpandConstant('{userappdata}\OnionBoard') + ': you can delete that folder yourself.',
+        mbInformation, MB_OK);
+    if (Code and 2) <> 0 then
+      MsgBox('Onion Pocket''s firewall rule is still there (Windows'' permission prompt ' +
+        'was turned down). It only lets phones on your Wi-Fi reach Onion Board, which is ' +
+        'gone now. To remove it, run OnionBoardCleanup.exe from Onion Board''s GitHub page.',
+        mbInformation, MB_OK);
+    if (Code and 4) <> 0 then
+      MsgBox('Onion Board''s logs couldn''t be deleted. They''re in ' +
+        ExpandConstant('{commonappdata}\OnionBoard') + ': you can delete that folder ' +
+        'yourself.', mbInformation, MB_OK);
+  end;
   Setup := CableSetup;
   Mine := '';
   RegQueryStringValue(HKCU, 'Software\OnionBoard', 'InstalledCable', Mine);
@@ -1083,6 +1431,8 @@ begin
     end;
   end;
   RegDeleteValue(HKCU, 'Software\OnionBoard', 'InstalledCable');
+  RegDeleteValue(HKCU, 'Software\OnionBoard', 'MicTest');
+  RegDeleteValue(HKCU, 'Software\OnionBoard', 'MicTestAt');
   // a restart still pending: don't try to reopen an app that's gone
   RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\RunOnce',
     'OnionBoardResumeSetup');
@@ -1093,7 +1443,12 @@ end;
 // the installer waiting on it, through a small PowerShell wrapper that notes its PID and
 // exit code, while a progress page keeps the window working and Cancel is clickable.
 // Cancel stops the one running (its whole process tree) and skips the rest: Onion Board
-// itself is installed by then, so the Finished page still comes.
+// itself is installed by then, so the Finished page still comes. Each extra also has a
+// time limit, stopped the same way when it runs out: a silent install or update has no
+// Cancel button, so a stuck download would otherwise hang it for good.
+function GetTickCount: DWORD;
+  external 'GetTickCount@kernel32.dll stdcall';   // sensitive-scan: allow
+
 var
   ExtrasPage: TOutputProgressWizardPage;
   ExtrasCancelled: Boolean;
@@ -1106,14 +1461,17 @@ begin
     ExtrasCancelled := True;
 end;
 
-// Runs `Exe Params` hidden; True with its exit code, False if cancelled or not started.
-// `Later` says where to get it afterwards, for the "skipped" note.
-function RunExtra(Name, Status, Exe, Params, Dir, Later: String; var Code: Integer): Boolean;
+// Runs `Exe Params` hidden; True with its exit code, False if cancelled, timed out after
+// `Minutes` or not started. `Later` says where to get it afterwards, for the "skipped" note.
+function RunExtra(Name, Status, Exe, Params, Dir, Later: String; Minutes: Integer;
+                  var Code: Integer): Boolean;
 var
   Wrapper, PidFile, ExitFile: String;
   Pid: AnsiString;
   S: AnsiString;
   I, Dummy: Integer;
+  Started: DWORD;
+  TimedOut: Boolean;
   OldClick: TNotifyEvent;
 begin
   Result := False;
@@ -1142,24 +1500,30 @@ begin
   ExtrasPage.Show;
   OldClick := WizardForm.CancelButton.OnClick;
   WizardForm.CancelButton.OnClick := @ExtrasCancelClick;
+  Started := GetTickCount;
+  TimedOut := False;
   try
     I := 0;
-    while not FileExists(ExitFile) and not ExtrasCancelled do
+    while not FileExists(ExitFile) and not ExtrasCancelled and not TimedOut do
     begin
       WizardForm.CancelButton.Enabled := True;
       ExtrasPage.SetProgress(I mod 50, 50);   // keeps the window drawing and clickable
       Sleep(200);
       I := I + 1;
+      // DWORD subtraction, so it still counts right when the tick count wraps
+      TimedOut := GetTickCount - Started > DWORD(Minutes) * 60000;
     end;
   finally
     WizardForm.CancelButton.OnClick := OldClick;
     WizardForm.CancelButton.Enabled := False;
   end;
-  if ExtrasCancelled and not FileExists(ExitFile) then
+  if (ExtrasCancelled or TimedOut) and not FileExists(ExitFile) then
   begin
     if LoadStringFromFile(PidFile, Pid) then
-      Exec(ExpandConstant('{sys}	askkill.exe'), '/F /T /PID ' + Trim(String(Pid)), '',
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /PID ' + Trim(String(Pid)), '',
            SW_HIDE, ewWaitUntilTerminated, Dummy);
+    if TimedOut and not ExtrasCancelled then
+      Log(Name + ': gave up after ' + IntToStr(Minutes) + ' minutes');
     ExtrasSkipped := ExtrasSkipped + #13#10 + '- ' + Name + ': ' + Later;
     exit;
   end;
@@ -1177,7 +1541,7 @@ begin
     'Adding M4A and video support (FFmpeg)... this can take a minute.',
     WingetPath(''), 'install --id Gyan.FFmpeg.Essentials --exact --silent ' +
     '--disable-interactivity --accept-package-agreements --accept-source-agreements',
-    ExpandConstant('{tmp}'), 'Onion Board offers it when a file needs it', Code);
+    ExpandConstant('{tmp}'), 'Onion Board offers it when a file needs it', 10, Code);
 end;
 
 // The live voice box: the app sets the add-on up itself (OnionBoard.exe --install-addon,
@@ -1190,7 +1554,7 @@ begin
   RunExtra('Live voice-to-speech',
     'Setting up live voice-to-speech (downloads about 300 MB, can take a few minutes)...',
     ExpandConstant('{app}\{#AppExeName}.exe'), '--install-addon live-voice',
-    ExpandConstant('{app}'), 'Voice tab > Install', Code);
+    ExpandConstant('{app}'), 'Voice tab > Install', 20, Code);
 end;
 
 // The "tor" box: the app downloads Tor itself (OnionBoard.exe --get-tor, the same
@@ -1203,7 +1567,7 @@ begin
   if not RunExtra('Private connection (Tor)',
            'Downloading Tor from the Tor Project (about 22 MB)... this can take a minute.',
            ExpandConstant('{app}\{#AppExeName}.exe'), '--get-tor', ExpandConstant('{app}'),
-           'Settings > Connection > Get Tor', Code) then
+           'Settings > Connection > Get Tor', 10, Code) then
     exit;
   if Code <> 0 then
     SuppressibleMsgBox('Tor couldn''t be downloaded, so the private connection isn''t ' +
@@ -1230,8 +1594,11 @@ begin
   DeleteFile(CountFile);
   Lines :=
     '$app = ' + PsQuote(ExpandConstant('{app}') + '\') + #13#10 +
+    // not the uninstaller's own first half (unins000.exe, in {app} and waiting for the
+    // second): ending it made every uninstall return -1 to whatever started it (winget)
     '$p = @(Get-Process | Where-Object { $_.Path -and ' +
-    '$_.Path.StartsWith($app, [StringComparison]::OrdinalIgnoreCase) })' + #13#10;
+    '$_.Path.StartsWith($app, [StringComparison]::OrdinalIgnoreCase) -and ' +
+    '$_.ProcessName -notlike ''unins*'' })' + #13#10;
   if Kill then
     Lines := Lines +
       'if ($p.Count) {' + #13#10 +
@@ -1367,12 +1734,16 @@ begin
     EndInstallingMark;
   if CurStep = ssPostInstall then
     DeleteOldExe;
+  if CurStep = ssPostInstall then
+    StartDiscordHelper;
   // first, right after Install is clicked: Windows' permission box comes up while the
   // user is still looking, not minutes later at the end
   if (CurStep = ssInstall) and MayDownload('vbcable') then
     StartCable;
   if CurStep = ssPostInstall then
     QueueImports;
+  if CurStep = ssPostInstall then
+    SaveInvite;
   if CurStep = ssPostInstall then
     FinishCable;
   if (CurStep = ssPostInstall) and ShouldGetFfmpeg then

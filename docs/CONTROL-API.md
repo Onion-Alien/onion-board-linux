@@ -26,7 +26,7 @@ guide* and *Copy AI prompt* buttons there help you set it up.
 
 | Endpoint | Does |
 |---|---|
-| `/api/status` | what's playing and queued, the category, live / voice / mic / hear, volume, live speed and effects, sound mode, radio |
+| `/api/status` | what's playing and queued, the category, live / voice / mic / hear, `voices_on` (what's changing your mic: `fx`, `ai`, `lang`), `setup_ok` (false: others can't hear your sounds yet), volume, live speed and effects, sound mode, radio |
 | `/api/sounds[?q=&category=]` | every sound with its hotkey, categories, colour, volume, loop, press mode, plays, length, effects, look |
 | `/api/key_image?id=…[&playing=1&size=144]` | the sound's pad drawn as on the board (theme, picture, name), as a PNG `data:` URL for a Stream Deck key; `look` in `/api/sounds` changes when it would. `?control=stop`, `random`, `live`, `voice`, `mic` or `hotkeys` `[&on=1\|0]` draws that key as the same card (`keys` in `/api/status` changes when those would) |
 | `/api/play?name=` / `?id=` | play a sound |
@@ -35,7 +35,7 @@ guide* and *Copy AI prompt* buttons there help you set it up.
 | `/api/category`, `/api/volume` | the category showing, the sounds' volume |
 | `/api/live`, `/api/mic`, `/api/hear`, `/api/mic_gate` | the Live / Muted panic switch, your mic, *Hear what they hear*, *Mute my mic while a sound plays* |
 | `/api/voice?name=` / `?random=1` `[&seconds=30]` | the voice changer: a voice, a random one, for a while or for good |
-| `/api/voices`, `/api/say?text=` | the voices, a line in the computer voice |
+| `/api/voices`, `/api/say?text=` | the voices, a line in the computer voice (several lines are said in turn; a POST can send the words as its body, plain text or JSON). `?clipboard=1` says what's copied on this PC, `?again=1` the last line again, `?stop=1` stops it |
 | `/api/setups`, `/api/setup?name=&tab=` | *My voice combos* on the Sounds, Radio or Apps live controls |
 | `/api/speed`, `/api/pitch`, `/api/effects`, `/api/reset` | live speed, pitch and effects on every sound |
 | `/api/mode` | who's listening (Game, Voice chat, Clean, Advanced) |

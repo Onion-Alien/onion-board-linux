@@ -8,7 +8,7 @@ from soundboard.mic import appsetup, profiles
 from soundboard.core import autostart
 from soundboard.i18n import _
 from soundboard.ui.kit import busy, icons
-from soundboard.ui.settings import Page
+from soundboard.ui.settings import Page, _button_row
 from soundboard.ui.kit.wheelguard import no_wheel
 
 
@@ -18,22 +18,14 @@ class GeneralPage(Page):
     def _general(self):
         w, v = self._page()
         card, cv = self._card(_("Window"), icon="panel_open")
-        top = QCheckBox(_("Keep window on top"))
-        top.setChecked(self.mw.cfg.always_on_top)
-        top.toggled.connect(self.mw.on_top_toggle)
-        cv.addWidget(top)
         # its explanation under the box's text like every other option's (it sat at
         # the card's edge)
         one = self._option(cv, _("Play pads with one click"),
                            _("Otherwise, double-click to play. Ctrl+click selects without "
                              "playing."), self.mw.cfg.single_click, self.mw.set_single_click)
         one.setToolTip(_("Then Ctrl+click picks a pad without playing it"))
-        if hasattr(getattr(self.mw, "tipctl", None), "set_tutorials_on"):
-            self.dlg.box_tutorials = self._option(
-                cv, _("Show tutorials"),
-                _("A quick how-to the first time you open each tab."),
-                self.mw.cfg.tutorials_on, self.mw.tipctl.set_tutorials_on)
         v.addWidget(card)
+        v.addWidget(self._speed_card())
         v.addWidget(self._app_setup_card())
         if self.mw.cfg.category_programs:   # rules made before the category menu lost it
             v.addWidget(self._programs_card())
@@ -42,6 +34,17 @@ class GeneralPage(Page):
         v.addWidget(self._reset_card())
         v.addStretch(1)
         return w
+
+    def _speed_card(self):
+        """Lite mode (ui/settings/lite.py): calmer and lighter for slower PCs, applied at
+        once. Here, near the top, rather than at the end of Appearance's second tab, where
+        people looking for it didn't find it."""
+        card, cv = self._card(_("Speed"), icon="leaf")
+        self.dlg.lite_check = self._option(
+            cv, _("Lite mode"), _("For slower PCs, uses less CPU: no animations, Bun holds "
+                                  "still and the themes are plain. Everything still works."),
+            self.mw.cfg.lite_mode, self.mw.themectl.set_lite_mode)
+        return card
 
     def _app_setup_card(self):
         """Set up for the app you're using (soundboard.mic.appsetup): ask or not, and the
@@ -178,7 +181,7 @@ class GeneralPage(Page):
                                 "hotkeys, sounds, Recently deleted, Apps tab programs or audio "
                                 "devices. A restore point is saved first, so it can always be "
                                 "undone."), icon="history")
-        row = QHBoxLayout()
+        row = _button_row()
         rst = QPushButton(_("Reset"))
         icons.set_icon(rst, "reload")
         rst.clicked.connect(lambda: self._open_reset(points=False))
@@ -186,7 +189,6 @@ class GeneralPage(Page):
         pts.clicked.connect(lambda: self._open_reset(points=True))
         row.addWidget(rst)
         row.addWidget(pts)
-        row.addStretch(1)
         cv.addLayout(row)
         return card
 
@@ -201,7 +203,7 @@ class GeneralPage(Page):
                                 "categories) and your settings into one .zip: keep it safe, or "
                                 "import it on another PC. Importing a friend's sound pack adds "
                                 "its sounds; ones you already have are skipped."), icon="archive")
-        row = QHBoxLayout()
+        row = _button_row()
         exp = QPushButton(_("Export everything"))
         icons.set_icon(exp, "folder")
         def export():
@@ -216,7 +218,6 @@ class GeneralPage(Page):
         imp.clicked.connect(self.mw.impctl.import_dialog)
         row.addWidget(exp)
         row.addWidget(imp)
-        row.addStretch(1)
         cv.addLayout(row)
         return card
 

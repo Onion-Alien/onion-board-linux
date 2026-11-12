@@ -3,7 +3,7 @@ straight-into-my-mic stream and its cable copies, and the watchdog that reopens 
 stream that stalled or failed to open (on the device thread, DeviceWorker).
 
 A mixin Engine inherits, so every `self.` lookup is the same as before. Nothing here
-runs per audio block: the stream callbacks and what they call stay in engine.py.
+runs per audio block: the stream callbacks and what they call are in enginebus.py.
 `find_device` and `CableTap` are looked up in soundboard.audio.engine when called (tests
 swap them there).
 """
@@ -20,11 +20,15 @@ from soundboard.core import errors
 from soundboard.audio.engineparts import (
     BUFFER,
     CH,
+    DIRECT_STALL_S,
+    GAP_NOTE_S,
     MIC_BUFFER,
     MIC_RING_BIG_S,
     MIC_RING_S,
+    RESTART_QUIET_S,
     RETRY_S,
     SR,
+    STALL_DUMP_MAX,
     STALL_S,
     DEVICES,
     StreamResampler,
@@ -44,6 +48,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("soundboard.audio.engine")
 
 HOST_RETRY_S = 0.3   # an output Windows refused to start once: tried again after this
+STALL_DUMP_NAME = "stream-stall.txt"   # thread dumps taken at stalls, next to the log
+STALL_DUMP_FRAMES = 25   # innermost frames kept per thread
 
 
 class EngineDevices:
@@ -58,15 +64,27 @@ class EngineDevices:
         rates: dict[str, int]
         errors: dict[str, str]
         devices: DeviceWorker
+        main_stream: Any
+        mon_stream: Any
+        obs_stream: Any
         cb_errors: dict[str, int]
         _cb_err_base: dict[str, int]
         _cb_err_seen: dict[str, int]
         _cushioned: bool
         _last_cb: dict[str, float]
+        cb_gap_max: dict[str, float]
+        _fresh: set[str]
+        _gaps_noted: float
+        _direct_seen: float
+        _direct_grace: float
+        _stall_dumps: int
+        _restart_until: float
+        stalls: int
         _last_try: dict[str, float]
         _copy_try: dict[str, float]
         _open_warned: set[str]
         _touched_lock: threading.Lock
+        sound_speed: float
         aux: tuple[AuxSource, ...]
         direct_mode: Any
         direct_lead_s: float
@@ -74,6 +92,7 @@ class EngineDevices:
         ring_main: Ring
         ring_mon: Ring
         ring_obs: Ring
+        ring_sent: Ring
         ring_rmain: Ring
         ring_rmon: Ring
         ring_robs: Ring
@@ -83,6 +102,7 @@ class EngineDevices:
         def _cb_obs(self, outdata, frames, t, status) -> None: ...
         def _cb_mic(self, indata, frames, t, status) -> None: ...
         def _direct_voice_delay(self) -> float: ...
+        def _direct_batch_ok(self) -> bool: ...
         def _check_cushion(self, now: float) -> None: ...
         def direct_stream(self) -> Any: ...
         def _mic_direct(self, x: np.ndarray, rate: int) -> None: ...
@@ -98,11 +118,11 @@ class EngineDevices:
         """Every stream's block from the next (re)open: `seconds` (lite mode's
         LITE_BLOCK_S), or 0 for the driver's own (10 ms on Windows). The mic rings get
         the cushion, ceiling and clock fits that block needs (MIC_RING_BIG_S); they
-        start over empty, as at any reopen. Call reopen_all after, on the device
-        thread."""
+        start over empty, as at any reopen. change_block does this and the streams, on
+        the device thread."""
         self.block_s = seconds
         big = seconds > 0.01
-        for r in (self.ring_main, self.ring_mon, self.ring_obs):
+        for r in (self.ring_main, self.ring_mon, self.ring_obs, self.ring_sent):
             r.prefill_s, r.max_s = MIC_RING_BIG_S if big else MIC_RING_S
             r.est_scale = seconds / 0.01 if big else 1.0
             r.configure(r.rate)
@@ -132,6 +152,7 @@ class EngineDevices:
             s = _eng.output_stream(idx, rate, latency=BUFFER.get(self.latency, "low"),
                                    blocksize=self._blocksize(rate), callback=callback)
             self._last_cb[key] = time.monotonic()
+            self._fresh.add(key)
             try:
                 start_or_close(s, key)
                 break
@@ -143,13 +164,7 @@ class EngineDevices:
         # committed only now, so a failed open leaves the rate and the rings alone.
         # Nothing plays on or writes to this output until its *_stream attribute is
         # set, so callbacks that run before this line render silence and do no harm.
-        self._stream_opened(key)
-        if rate != self.rates[key]:
-            self.rates[key] = rate
-            self._reconfigure_out(key)
-        else:   # same rate: only drop what was queued for the old stream
-            self._clear_out(key)
-        self._resume_voices(key, rate)
+        self._out_opened(key, rate)
         log.info("opened %s output: %s @ %d Hz (latency %s)", key, name, rate, self.latency)
         return s
 
@@ -159,21 +174,16 @@ class EngineDevices:
             s = directmic.DirectMicStream(callback, mic_callback=self._mic_direct,
                                           mic_stopped=self._mic_direct_stopped,
                                           mode=self.direct_mode, lead_s=self.direct_lead_s,
-                                          voice_delay=self._direct_voice_delay)
+                                          voice_delay=self._direct_voice_delay,
+                                          batch_ok=self._direct_batch_ok)
         except FileNotFoundError:
             raise RuntimeError(_("Onion Board isn't attached to your mic yet")) from None
         self.fifo_direct.clear()
         self._cushioned = False   # a new stream starts at LEAD_S (check_streams re-cushions)
         self._last_cb["main"] = time.monotonic()
+        self._fresh.add("main")
         s.start()
-        self._stream_opened("main")
-        rate = directmic.RATE
-        if rate != self.rates["main"]:
-            self.rates["main"] = rate
-            self._reconfigure_out("main")
-        else:
-            self._clear_out("main")
-        self._resume_voices("main", rate)
+        self._out_opened("main", directmic.RATE)
         log.info("opened main output: straight into the mic")
         return s
 
@@ -181,23 +191,6 @@ class EngineDevices:
         """The mic effect is running: a program is recording the mic it's on."""
         s = self.main_stream
         return isinstance(s, directmic.DirectMicStream) and s.effect_alive()
-
-    @_holding_devices
-    def set_tap_device(self, name: str | None):
-        """Also play what others hear into `name` (the virtual cable) while it goes
-        straight into the mic; None = don't."""
-        old, self.tap = self.tap, None
-        if old is not None:
-            old.close()
-        self.tap_name = name
-        self._tap_try = time.monotonic()
-        if name:
-            try:
-                self.tap = _eng.CableTap(name, BUFFER.get(self.latency, "low"))
-            except Exception as e:  # noqa: BLE001 - the mic still works; retried
-                self._open_failed(name, e)
-            else:
-                self._opened(name)
 
     @_holding_devices
     def set_copy_devices(self, names):
@@ -234,12 +227,25 @@ class EngineDevices:
 
     def _warn_open(self, tag: str, msg: str, *args):
         """A device that won't open: a warning the first time, then debug lines while
-        it's retried every RETRY_S, until it opens (the setter discards `tag`)."""
+        it's retried every RETRY_S, until it opens (the setter discards `tag`). While
+        Windows' audio restarts for the mic effect, only an info line: no device opens
+        until it's back, and the retry brings it back."""
         if tag in self._open_warned:
             log.debug("still: " + msg, *args)
         else:
             self._open_warned.add(tag)
-            log.warning(msg + " (trying again every %.0f s)", *args, RETRY_S)
+            log.log(self._fault_level(), msg + " (trying again every %.0f s)", *args, RETRY_S)
+
+    def note_audio_restart(self):
+        """The mic effect is being set up, updated or taken off right now (the window's
+        tick, while it is): Windows' audio restarts, every stream stops and no device
+        opens for a few seconds. Those are logged as info until RESTART_QUIET_S after."""
+        self._restart_until = time.monotonic() + RESTART_QUIET_S
+
+    def _fault_level(self) -> int:
+        """A stall's or a failed open's log level: a warning, unless Windows' audio is
+        restarting for the mic effect (note_audio_restart)."""
+        return logging.INFO if time.monotonic() < self._restart_until else logging.WARNING
 
     def copies_down(self) -> list[str]:
         """The "Also play on" devices that aren't open (unplugged, or busy)."""
@@ -262,23 +268,6 @@ class EngineDevices:
         for n in self.copies_down():
             if now - self._copy_try.get(n, 0.0) >= RETRY_S:
                 self._open_copy(n)
-
-    def _tap_due(self, now: float) -> bool:
-        tap = self.tap
-        if not self.tap_name:
-            return False
-        if tap is None:
-            return now - self._tap_try >= RETRY_S
-        return now - tap.last_cb > STALL_S
-
-    @_holding_devices
-    def _check_tap(self, now: float):
-        """The cable tap's own watchdog (see check_streams)."""
-        if not self._tap_due(now):
-            return
-        if self.tap is not None:
-            log.warning("cable tap stalled; reopening %s", self.tap_name)
-        self.set_tap_device(self.tap_name)
 
     def direct_apps(self) -> int:
         """Apps whose mic stream carries the board right now (its own one too)."""
@@ -332,52 +321,43 @@ class EngineDevices:
         # new stream is logged and reported again (cb_errors stays a running total)
         self._cb_err_base[key] = self.cb_errors[key]
 
-    @_holding_devices
-    def set_main_device(self, name: str | None):
-        self._close("main_stream")
-        self.errors.pop("main", None)
-        self.names["main"] = name
-        self.main_direct = name == directmic.DEVICE
-        self._last_try["main"] = time.monotonic()
+    def _out_opened(self, key: str, rate: int):
+        self._stream_opened(key)
+        if rate != self.rates[key]:
+            self.rates[key] = rate
+            self._reconfigure_out(key)
+        else:   # same rate: only drop what was queued for the old stream
+            self._clear_out(key)
+        self._resume_voices(key, rate)
+
+    def _set_out(self, key: str, name: str | None, callback, what: str):
+        self._close(f"{key}_stream")
+        self.errors.pop(key, None)
+        self.names[key] = name
+        if key == "main":
+            self.main_direct = name == directmic.DEVICE
+        self._last_try[key] = time.monotonic()
         if name:
             try:
-                self.main_stream = self._open_out("main", name, self._cb_main)
+                setattr(self, f"{key}_stream", self._open_out(key, name, callback))
             except Exception as e:  # noqa: BLE001
-                self._warn_open(f"main:{name}", "can't open main output %r: %s", name, e)
-                self.errors["main"] = errors.plain(e)
+                self._warn_open(f"{key}:{name}", f"can't open {what} %r: %s", name, e)
+                self.errors[key] = errors.plain(e)
             else:
-                self._open_warned.discard(f"main:{name}")
+                self._open_warned.discard(f"{key}:{name}")
+
+    @_holding_devices
+    def set_main_device(self, name: str | None):
+        self._set_out("main", name, self._cb_main, "main output")
 
     @_holding_devices
     def set_mon_device(self, name: str | None):
-        self._close("mon_stream")
-        self.errors.pop("mon", None)
-        self.names["mon"] = name
-        self._last_try["mon"] = time.monotonic()
-        if name:
-            try:
-                self.mon_stream = self._open_out("mon", name, self._cb_mon)
-            except Exception as e:  # noqa: BLE001
-                self._warn_open(f"mon:{name}", "can't open headphone output %r: %s", name, e)
-                self.errors["mon"] = errors.plain(e)
-            else:
-                self._open_warned.discard(f"mon:{name}")
+        self._set_out("mon", name, self._cb_mon, "headphone output")
 
     @_holding_devices
     def set_obs_device(self, name: str | None):
         """The stream output: a device OBS captures (None = off)."""
-        self._close("obs_stream")
-        self.errors.pop("obs", None)
-        self.names["obs"] = name
-        self._last_try["obs"] = time.monotonic()
-        if name:
-            try:
-                self.obs_stream = self._open_out("obs", name, self._cb_obs)
-            except Exception as e:  # noqa: BLE001
-                self._warn_open(f"obs:{name}", "can't open stream output %r: %s", name, e)
-                self.errors["obs"] = errors.plain(e)
-            else:
-                self._open_warned.discard(f"obs:{name}")
+        self._set_out("obs", name, self._cb_obs, "stream output")
 
     def mic_live(self) -> bool:
         """The mic is open and its sound is coming in right now (its callback just ran)."""
@@ -423,18 +403,119 @@ class EngineDevices:
                     self.rates["mic"] = old_rate
                     self._reconfigure_mic_resamplers()
 
+    def _rewind_voices(self, key: str, seconds: float):
+        """Output `key`'s stream was dropped with `seconds` of sound queued that nobody
+        heard: its sounds go back that far, and come back in with a short fade, so the
+        next stream carries on from what was heard last."""
+        rate = self.rates[key]
+        speed = float(self.sound_speed)
+        with self.lock:
+            for v in self.voices:
+                d = v.data.get(key)
+                if d is None or key in v.done or v.paused or not len(d):
+                    continue
+                vspeed =(1.0 if v.fixed else speed) * v.step.get(key, 1.0)
+                p = v.pos[key] - seconds * rate * vspeed
+                if p < 0:   # (a loop that just came round: back before its end)
+                    p = max(0.0, len(d) + p) if v.loop else 0.0
+                v.pos[key] = int(p) if abs(vspeed - 1.0) < 1e-4 else p
+                if not v.stopping:
+                    v.gate[key] = 0.0
+                    v.fading.discard(key)
+
+    def _renew_out(self, key: str, setter):
+        """Output `key` again on the same device, for a new block or latency, with its
+        sounds going on: the new stream is opened while the old one still plays, and
+        they change places in about a millisecond. Closing first and then finding the
+        sounds' place again left a gap, and a jump in the song. Anything else (nothing
+        open, the device gone or at another rate, one that takes one stream at a time):
+        `setter`, the plain close and open."""
+        old, name = getattr(self, f"{key}_stream"), self.names[key]
+        if old is None or not name:
+            setter(name)
+            return
+        new = None
+        try:
+            idx = _eng.find_device("output", name)
+            if idx is None or self._native_rate(idx) != self.rates[key]:
+                setter(name)
+                return
+            new = _eng.output_stream(idx, self.rates[key],
+                                     latency=BUFFER.get(self.latency, "low"),
+                                     blocksize=self._blocksize(self.rates[key]),
+                                     callback=getattr(self, f"_cb_{key}"))
+            queued = float(old.latency)
+            old.abort()
+            self._rewind_voices(key, queued)
+            self._last_cb[key] = time.monotonic()
+            self._fresh.add(key)
+            new.start()
+        except Exception:  # noqa: BLE001 - PortAudio's errors, a stream without latency
+            log.info("couldn't swap the %s stream: reopening it", key, exc_info=True)
+            if new is not None:
+                self._close_quietly(new, key)
+            setter(name)
+            return
+        setattr(self, f"{key}_stream", new)
+        self._stream_opened(key)
+        self._close_quietly(old, key)
+        log.info("renewed %s output: %s (latency %s, block %d ms)", key, name, self.latency,
+                 round(self.block_s * 1000))
+
+    def _renew_mic(self):
+        """The mic again on the same device, as _renew_out: the new one is opened first."""
+        old, name = self.mic_stream, self.names["mic"]
+        if old is None or not name:
+            self.set_mic_device(name)
+            return
+        new = None
+        try:
+            idx = _eng.find_device("input", name)
+            rate = self.rates["mic"]
+            if idx is None or self._native_rate(idx) != rate:
+                self.set_mic_device(name)
+                return
+            chans = min(2, sd.query_devices(idx)["max_input_channels"])
+            new = sd.InputStream(device=idx, samplerate=rate, channels=chans, dtype="float32",
+                                 latency=MIC_BUFFER.get(self.latency, "low"),
+                                 blocksize=self._blocksize(rate), callback=self._cb_mic)
+            old.abort()
+            self._last_cb["mic"] = time.monotonic()
+            new.start()
+        except Exception:  # noqa: BLE001 - as _renew_out
+            log.info("couldn't swap the mic stream: reopening it", exc_info=True)
+            if new is not None:
+                self._close_quietly(new, "mic")
+            self.set_mic_device(name)
+            return
+        self.mic_stream = new
+        self._stream_opened("mic")
+        self._close_quietly(old, "mic")
+
+    def _renew_streams(self):
+        """Every stream that takes the block or the latency, with the same devices.
+        Straight into the mic takes neither (always 10 ms, at the effect's lead), so
+        it isn't touched: reopening it stops what others hear."""
+        self._renew_mic()
+        if not self.main_direct:
+            self._renew_out("main", self.set_main_device)
+        self._renew_out("mon", self.set_mon_device)
+        self._renew_out("obs", self.set_obs_device)
+
+    @_holding_devices
+    def change_block(self, seconds: float):
+        """Every stream on a new block (set_block), with the sounds going on."""
+        self.set_block(seconds)
+        self._renew_streams()
+
     @_holding_devices
     def reopen_all(self):
-        """Close and reopen every stream with the same devices (after a latency or
-        block change)."""
-        self.set_mic_device(self.names["mic"])
-        self.set_main_device(self.names["main"])
-        self.set_tap_device(self.tap_name)
+        """Every stream again with the same devices (after a latency change), with the
+        sounds going on. The Also play on copies only take the latency."""
+        self._renew_streams()
         copies = self.copy_names
         self.set_copy_devices(())
         self.set_copy_devices(copies)
-        self.set_mon_device(self.names["mon"])
-        self.set_obs_device(self.names["obs"])
 
     def _key_due(self, key: str, now: float) -> str | None:
         """'retry' (didn't open, and RETRY_S is up), 'stall' (its callback stopped) or
@@ -443,7 +524,78 @@ class EngineDevices:
             return None
         if getattr(self, f"{key}_stream") is None:
             return "retry" if now - self._last_try[key] >= RETRY_S else None
+        if key == "main" and self.main_direct and key not in self._fresh:
+            # (a new feed's first block can take ~0.4 s on a slower PC: STALL_S till then)
+            since = max(self._last_cb[key], self._direct_grace)
+            if now - since <= DIRECT_STALL_S:
+                return None
+            if self._all_held(now):
+                self._direct_grace = now   # it runs again as soon as the app does
+                return None
+            return "stall"
         return "stall" if now - self._last_cb[key] > STALL_S else None
+
+    def _all_held(self, now: float) -> bool:
+        """Straight into the mic stopped, and so did every other stream that's open
+        (headphones, the mic, the second output): the whole app was held up (a busy or
+        paging PC), not the feed. The feed is the board's own thread: it runs again as
+        soon as the app does, and a reopen then only makes a gap of its own (closing
+        waits for that thread: a 0.5 s hold became 2.4 s). With nothing else open there
+        is nothing to tell by, and the feed's own limit stays."""
+        others = [k for k in ("mon", "obs", "mic")
+                  if getattr(self, f"{k}_stream") is not None and k not in self._fresh]
+        return bool(others) and all(now - self._last_cb[k] > DIRECT_STALL_S for k in others)
+
+    def check_direct(self):
+        """Every UI tick (4 to 24 a second): straight into the mic, a stopped feed is
+        reopened after DIRECT_STALL_S, not on check_streams' once a second. When this
+        check itself ran late (the whole app was held up, not only the feed), the feed
+        gets a fresh DIRECT_STALL_S from now: it runs again as soon as the app does, and
+        a reopen then would only make a gap of its own."""
+        if self._shut or not self.main_direct:
+            return
+        now = time.monotonic()
+        late = now - self._direct_seen > DIRECT_STALL_S
+        self._direct_seen = now
+        if late:
+            self._direct_grace = now
+        elif self._key_due("main", now) == "stall" and self.devices.claim():
+            self.devices.run(lambda: self._watch(time.monotonic()), self._watched)
+
+    def _note_gaps(self, now: float):
+        """check_streams: once a minute at most, the streams that waited longer than
+        GAP_NOTE_S for their callback (how close a busy PC came to a stall)."""
+        if now - self._gaps_noted < 60.0:
+            return
+        self._gaps_noted = now
+        long = {k: g for k, g in self.cb_gap_max.items() if g > GAP_NOTE_S}
+        for k in self.cb_gap_max:
+            self.cb_gap_max[k] = 0.0
+        if long:
+            log.info("longest wait for a callback in the last minute: %s",
+                     ", ".join(f"{k} {g * 1000:.0f} ms" for k, g in long.items()))
+
+    def _dump_threads(self, key: str, waited: float):
+        """A stall found: what every thread is doing right now, into stream-stall.txt
+        next to the log (STALL_DUMP_MAX a run, one per stall). sys._current_frames(),
+        never faulthandler: see bootmark._stacks. Which thread holds Python's lock
+        can't be seen from inside: the one asking does, while it asks."""
+        if self._stall_dumps >= STALL_DUMP_MAX:
+            return
+        self._stall_dumps += 1
+        from soundboard.core import bootmark
+        try:
+            text = bootmark._stacks(frames=STALL_DUMP_FRAMES)
+            path = bootmark.app_dir() / STALL_DUMP_NAME
+            if self._stall_dumps == 1:
+                path.unlink(missing_ok=True)   # this run's stalls only
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"=== {time.strftime('%H:%M:%S')} {key} stream: "
+                        f"{waited:.2f}s without a callback ===\n{text}\n")
+        except Exception:  # noqa: BLE001 - a note about a stall must never stop the reopen
+            log.debug("couldn't write the stall's thread dump", exc_info=True)
+            return
+        log.info("thread dump at the stall: %s", STALL_DUMP_NAME)
 
     def check_streams(self) -> list[str]:
         """Watchdog (call about once a second from the UI thread).
@@ -459,6 +611,7 @@ class EngineDevices:
             return []
         now = time.monotonic()
         self._check_cushion(now)
+        self._note_gaps(now)
         with self._touched_lock:
             touched, self._touched = self._touched, []
         for key in self.KEYS:
@@ -466,7 +619,7 @@ class EngineDevices:
             if n_err != self._cb_err_seen[key]:
                 self._cb_err_seen[key] = n_err
                 touched.append(key)
-        due = (self._tap_due(now) or self._copies_due(now)
+        due = (self._copies_due(now)
                or any(self._key_due(k, now) for k in self.KEYS))
         if due and self.devices.claim():
             self.devices.run(lambda: self._watch(time.monotonic()), self._watched)
@@ -483,7 +636,6 @@ class EngineDevices:
         if self._shut:   # queued before shutdown() closed everything
             return []
         touched = []
-        self._check_tap(now)
         self._check_copies(now)
         for key in self.KEYS:
             why = self._key_due(key, now)
@@ -492,8 +644,11 @@ class EngineDevices:
             name = self.names[key]
             setter = getattr(self, f"set_{key}_device")
             if why == "stall":
-                log.warning("%s stream stalled (%.1fs without a callback); reopening %s",
-                            key, now - self._last_cb[key], name)
+                waited = now - self._last_cb[key]
+                log.log(self._fault_level(),
+                        "%s stream stalled (%.1fs without a callback); reopening %s",
+                        key, waited, name)
+                self._dump_threads(key, waited)
                 self.stalls += 1
                 setter(name)
                 touched.append(key)
@@ -515,43 +670,21 @@ class EngineDevices:
         """Rebuild what feeds output `key` for its (new) rate. Only that output's
         rings are reset: the other output plays on without a gap."""
         r = self.rates
-        if key == "main":
-            self._rs_main = StreamResampler(r["mic"], r["main"])
-            self._rs_rmain = StreamResampler(SR, r["main"])
-            rings = (self.ring_main, self.ring_rmain)
-        elif key == "obs":
-            self._rs_obs = StreamResampler(r["mic"], r["obs"])
-            self._rs_robs = StreamResampler(SR, r["obs"])
-            rings = (self.ring_obs, self.ring_robs)
-        else:
-            self._rs_mon = StreamResampler(r["mic"], r["mon"])
-            self._rs_rmon = StreamResampler(SR, r["mon"])
-            rings = (self.ring_mon, self.ring_rmon)
-        for ring in rings:
+        setattr(self, f"_rs_{key}", StreamResampler(r["mic"], r[key]))
+        setattr(self, f"_rs_r{key}", StreamResampler(SR, r[key]))
+        for ring in (getattr(self, f"ring_{key}"), getattr(self, f"ring_r{key}")):
             ring.configure(r[key])
         for a in self.aux:
             a.configure(r, (key,))
 
     def _clear_out(self, key: str):
         """Drop everything queued for output `key` (its stream was reopened)."""
-        if key == "main":
-            rings = [self.ring_main, self.ring_rmain]
-            rings += [a.ring_main for a in self.aux]
-        elif key == "obs":
-            rings = [self.ring_obs, self.ring_robs]
-            rings += [a.ring_obs for a in self.aux]
-        else:
-            rings = [self.ring_mon, self.ring_rmon]
-            rings += [a.ring_mon for a in self.aux]
+        rings = [getattr(self, f"ring_{key}"), getattr(self, f"ring_r{key}")]
+        rings += [getattr(a, f"ring_{key}") for a in self.aux]
+        if key in ("main", "mon"):   # the send mix on its way to the headphones
+            rings.append(self.ring_sent)
         for ring in rings:
             ring.clear()
-
-    def _reconfigure_mic_paths(self):
-        """Everything, for the current rates (resets both outputs' rings)."""
-        self._reconfigure_mic_resamplers()
-        self._reconfigure_out("main")
-        self._reconfigure_out("mon")
-        self._reconfigure_out("obs")
 
     def _close(self, attr):
         s = getattr(self, attr)
@@ -588,25 +721,17 @@ class EngineDevices:
         try:
             for a in ("mic_stream", "main_stream", "mon_stream", "obs_stream"):
                 self._close(a)
-            # what set_tap_device(None) and set_copy_devices(()) do, without their wait
-            taps = (self.tap, *self.copies)
-            self.tap, self.tap_name, self.copies, self.copy_names = None, None, (), ()
-            for t in taps:
-                if t is not None:
-                    t.close()
+            # what set_copy_devices(()) does, without its wait
+            copies, self.copies, self.copy_names = self.copies, (), ()
+            for t in copies:
+                t.close()
         finally:
             if held:
                 DEVICES.release()
 
     def active_outputs(self) -> set:
-        outs = set()
-        if self.main_stream is not None:
-            outs.add("main")
-        if self.mon_stream is not None:
-            outs.add("mon")
-        if self.obs_stream is not None:
-            outs.add("obs")
-        return outs
+        return {k for k, s in (("main", self.main_stream), ("mon", self.mon_stream),
+                               ("obs", self.obs_stream)) if s is not None}
 
 
 # last, so either module can be imported first: engine imports this one for the

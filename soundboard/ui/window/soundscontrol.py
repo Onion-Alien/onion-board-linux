@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QInputDialog
 
 from soundboard.core import errors, trash, usage
 from soundboard.sounds import library, thumbs
@@ -29,7 +28,7 @@ from soundboard.sounds.library import (
     prune_cache,
     save_clip,
 )
-from soundboard.ui.kit import worker
+from soundboard.ui.kit import modalframe, worker
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.kit.crashdialog import free_dialog
 from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
@@ -47,6 +46,7 @@ class SoundsControl(Controller):
         super().__init__(mw)
         self._load_thread: threading.Thread | None = None
         self._loading: set[str] = set()   # sids a load thread is decoding right now
+        self._tidied = False   # the first load took out unfinished adds' files
 
     def _load_all(self):
         # one still being loaded by an earlier call (a pack import or Undo during a slow
@@ -54,6 +54,10 @@ class SoundsControl(Controller):
         mw = self.mw
         todo = [m for m in mw.cfg.sounds if m.id not in mw.audio and m.id not in self._loading]
         self._loading.update(m.id for m in todo)
+        # once, and only with the settings as they were saved: a backup may not know the
+        # newest sounds (their files aren't leftovers)
+        tidy_adds = not (self._tidied or mw.cfg.read_only or mw.cfg.load_note)
+        self._tidied = True
         prev = self._load_thread
 
         def run():
@@ -72,6 +76,8 @@ class SoundsControl(Controller):
                 prev.join()
             live = self._live_metas()   # as of now, not of the start
             prune_cache(cache_keep(live))
+            if tidy_adds:   # files of adds an earlier run didn't finish (it was closed)
+                library.drop_unfinished([m.file for m in live])
             thumbs.prune({m.image for m in live if m.image})
             trash.prune()   # what's been in Recently deleted for too long
             log.info("loaded %d sounds in %.1fs", len(todo), time.monotonic() - t0)
@@ -102,12 +108,26 @@ class SoundsControl(Controller):
             p.state = "ready" if data is not None else "error"
             p.error = err
             p.update()
+        if data is not None:
+            mw.playctl.loaded(sid)   # pressed while it loaded: it plays now
 
     def _live_metas(self) -> list[SoundMeta]:
         """Every sound whose files must be kept: the library, and removed ones that
         can still be undone."""
         mw = self.mw
         return list(mw.cfg.sounds) + [m for m, _i, _d in list(mw.rmctl._removed)]
+
+    def add_to_board(self, meta: SoundMeta, after: SoundMeta | None = None):
+        """A new sound on the board, in the category showing (_tag_new), right after
+        `after` or at the end: saved, and its pad made."""
+        mw = self.mw
+        mw.catctl._tag_new(meta)
+        if after is None:
+            mw.cfg.sounds.append(meta)
+        else:
+            mw.cfg.sounds.insert(mw.cfg.sounds.index(after) + 1, meta)
+        mw._save_now()
+        mw._rebuild_pads()
 
     def on_clip(self, data, name) -> SoundMeta | None:
         """A clip recorded in the Radio or Apps tab (or with the mic) becomes a normal
@@ -123,15 +143,11 @@ class SoundsControl(Controller):
             else:
                 errors.warn(mw, _("Couldn't save clip"), e)
             return None
-        mw.catctl._tag_new(meta)
-        mw.cfg.sounds.append(meta)
-        mw._index()
         mw.audio[meta.id] = data
         usage.used("clip")
         usage.step(mw.cfg, "added-sound")
         worker.run(lambda: mw.engine.prepare(meta.id, data), name="prepare")
-        mw._save_now()
-        mw._rebuild_pads()
+        self.add_to_board(meta)
         mw.toast(_("Added “{name}” ({duration:.1f}s) to Sounds: right-click it there "
                      "to rename or set a hotkey.",
                      name=html.escape(meta.name), duration=meta.duration), "ok")
@@ -214,8 +230,9 @@ class SoundsControl(Controller):
         return m.image if m is not None and m.image and Path(m.image).is_file() else ""
 
     def add_recording(self, data, name, picture: str = "") -> bool:
-        """A mic recording becomes a pad: selected, scrolled to, and a toast says so.
-        `picture`: the picture of the pad it was recorded from (copied onto it)."""
+        """A mic recording becomes a pad: selected and scrolled to (on_clip's toast says
+        so: one, never a second "Added" on top of it). `picture`: the picture of the pad
+        it was recorded from (copied onto it)."""
         mw = self.mw
         meta = self.on_clip(data, name)
         if meta is None:
@@ -232,21 +249,16 @@ class SoundsControl(Controller):
             if pad is not None:
                 mw._pads_scroll.ensureWidgetVisible(pad)
         QTimer.singleShot(0, mw._pads_scroll, reveal)   # not after the window's gone
-        mw.toast(_("✓ Added “{name}”", name=html.escape(meta.name)), "ok")
         return True
 
     def on_downloaded(self, meta, data):
         """"Add as sound" (link bar / web search) finished: already decoded, stored and
         prepared."""
         mw = self.mw
-        mw.catctl._tag_new(meta)
-        mw.cfg.sounds.append(meta)
-        mw._index()
         mw.audio[meta.id] = data
         usage.used("youtube")
         usage.step(mw.cfg, "added-sound")
-        mw._save_now()
-        mw._rebuild_pads()
+        self.add_to_board(meta)
         mw.toast(_("Added “{name}” ({duration:.1f}s) to Sounds: right-click it there "
                      "to rename or set a hotkey.",
                      name=html.escape(meta.name), duration=meta.duration), "ok")
@@ -274,8 +286,9 @@ class SoundsControl(Controller):
         if m is None:
             return
         if new is None:
-            new, ok = QInputDialog.getText(mw, _("Rename sound"), _("New name:"), text=m.name)
-            if not ok:
+            new = modalframe.ask_text(mw, _("Rename sound"), _("New name:"), m.name,
+                                      verb=_("Rename"), max_len=library.SOUND_NAME_MAX)
+            if new is None:
                 return
         typed = library.one_line(new)
         new = typed[:library.SOUND_NAME_MAX].strip()

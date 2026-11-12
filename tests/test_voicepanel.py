@@ -1,13 +1,19 @@
 """The Voice panel, offscreen: presets reach the chain, settings round-trip."""
 from collections import OrderedDict
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from PySide6.QtCore import QPoint
 
 from soundboard import voicefx
 from soundboard.speech import tts
+from soundboard.ui.kit import modalframe
 from tests.conftest import process_events
 from test_mainwindow import window  # noqa: F401
+
+# Chinese, downloaded with its voice (for a test that only needs "it's translating")
+ZH = SimpleNamespace(language="zh", language_name="Chinese", voice={"name": "Huayan"})
 
 
 class FakeEngine:
@@ -29,6 +35,9 @@ def panel(qapp, monkeypatch):
     eng = FakeEngine()
     p = VoicePanel(eng, {"enabled": False, "effects": {}},
                    {"voice": "Microsoft Zira Desktop", "rate": 2})
+    # a language picked starts translating at once: never a real helper in a test (one
+    # that wants to see it starting patches start_live itself)
+    monkeypatch.setattr(p.speech.ctl, "start_live", lambda *a, **k: None)
     yield p, eng
     p.shutdown()
     p.deleteLater()
@@ -62,7 +71,14 @@ def test_hothead_and_autotune_tiles_change_the_engine_mic_and_stop_cleanly(panel
     assert np.all(np.isfinite(eng.voice_chain.process(x[:480], 48000)))
 
 
-@pytest.mark.parametrize("tab", ["fx", "ai", "speak", "addons"])
+def bar(p, key: str) -> str:
+    """A voice's own bar (the voice changer's, the AI voice's, a language's own voice's):
+    on, paused or hidden."""
+    panel = {"fx": p.fx, "ai": p.ai, "lang": p.lang_bar}[key]
+    return "hidden" if panel.picked.isHidden() else "paused" if panel._paused else "on"
+
+
+@pytest.mark.parametrize("tab", ["fx", "ai", "speak"])
 def test_voices_switch_is_visible_and_brings_the_same_voice_back(panel, qapp, tab):
     """The bottom bar's Voices switch (it replaced a red Stop that forgot what was on):
     OFF pauses the voice, ON brings the very same one back, from any tab."""
@@ -81,11 +97,11 @@ def test_voices_switch_is_visible_and_brings_the_same_voice_back(panel, qapp, ta
     assert not p.is_active() and not button.isChecked()
     assert p.current_tab() == tab
     assert p.fx.spec() == {**before, "enabled": False}
-    assert p.bar.texts() == ["Mic unchanged. ON brings back:", "Robot"]
+    assert p.bar.texts() == ["Mic unchanged"] and bar(p, "fx") == "paused"
     assert "Robot" in button.toolTip()
     button.click()
     assert p.fx.spec() == before and button.isChecked()
-    assert p.bar.texts() == ["Robot"]
+    assert p.bar.texts() == [] and bar(p, "fx") == "on"
     assert eng.voice_chain is p.chain
 
 
@@ -95,27 +111,23 @@ def test_voices_switch_off_remembers_every_voice_and_on_brings_exactly_those(
     monkeypatch.setattr("soundboard.speech.spoken.heard", lambda: True)
     started = []
     monkeypatch.setattr(type(p.speech), "translating",
-                        lambda self: object() if self.cb_lang.currentData() else None)
+                        lambda self: ZH if self.cb_lang.currentData() else None)
     monkeypatch.setattr("soundboard.core.langnames.of", lambda m: "Chinese")
     p.fx.pick("Robot")
     p.speech.cb_lang.blockSignals(True)
     p.speech.cb_lang.setCurrentIndex(p.speech.cb_lang.findData("zh"))
     p.speech.cb_lang.blockSignals(False)
-    p.speech.livevoice.b_live.blockSignals(True)
-    p.speech.livevoice.b_live.setChecked(True)
-    p.speech.livevoice.b_live.blockSignals(False)
-    p.speech.livevoice.b_live.toggled.connect(lambda on: started.append(("speak", on)))
-    assert p.on_keys() == ["fx", "speak", "lang"]
+    assert p.on_keys() == ["fx", "lang"]
     p.set_voices(False)
     assert p.on_keys() == [] and not p.speech.cb_lang.currentData()
     assert not p.bar.master.isChecked()
-    assert [k for k in p.bar.chips if k != "none"] == ["fx", "speak", "lang"]
-    assert all(p.bar.chips[k].property("state") == "off" for k in ("fx", "speak", "lang"))
+    assert p.bar.texts() == ["Mic unchanged"] and bar(p, "lang") == "paused"
+    assert bar(p, "fx") == "paused"
     p.set_voices(False)                   # already off: still remembers
     p.set_voices(True)
-    assert p.on_keys() == ["fx", "speak", "lang"]
+    assert p.on_keys() == ["fx", "lang"]
     assert p.fx.preset == "Robot" and p.speech.cb_lang.currentData() == "zh"
-    assert started == [("speak", False), ("speak", True)]
+    assert started == []
     assert p.bar.master.isChecked()
 
 
@@ -123,11 +135,30 @@ def test_voices_switch_with_nothing_remembered_says_and_turns_on_the_picked_voic
     p, _eng = panel
     p.fx.pick("Robot")
     p.fx.btn_power.setChecked(False)      # off on its card: nothing for the switch to recall
-    assert p.bar.texts() == ["Mic unchanged. ON turns on:", "Robot"]
-    assert p.bar.chips["fx"].off.isHidden()   # nothing to forget: no ✕
+    assert p.bar.texts() == ["Mic unchanged"] and bar(p, "fx") == "paused"
+    assert not p._bar_ctl["fx"][1].isHidden()     # its ✕ works
     assert "Turns on: Robot" in p.bar.master.toolTip()
     p.bar.master.click()
     assert p.fx.btn_power.isChecked() and p.fx.preset == "Robot"
+
+
+def test_voices_off_then_x_on_the_grey_voice_takes_its_chip_away(panel):
+    """OFF, then the grey voice's ✕: its chip goes and ON turns nothing on. (It came
+    straight back as "ON turns on:" the same voice, with no ✕: the ✕ looked dead.)"""
+    p, _eng = panel
+    p.fx.pick("Robot")
+    p.bar.master.click()
+    assert p.bar.texts() == ["Mic unchanged"] and bar(p, "fx") == "paused"
+    p._bar_ctl["fx"][1].click()
+    assert p.bar.texts() == ["Mic unchanged"] and p.back_keys() == []
+    assert bar(p, "fx") == "hidden"
+    p.bar.master.click()
+    assert not p.is_active() and not p.bar.master.isChecked()
+    p.fx.pick("Robot")                    # picked again: on, and ON/OFF work as before
+    assert p.on_keys() == ["fx"]
+    p.bar.master.click()
+    p.bar.master.click()
+    assert p.on_keys() == ["fx"]
 
 
 def test_voices_switch_off_keeps_a_voice_greyed_by_its_chip(panel):
@@ -135,12 +166,11 @@ def test_voices_switch_off_keeps_a_voice_greyed_by_its_chip(panel):
     must not forget it."""
     p, _eng = panel
     p.fx.pick("Robot")
-    p.speech.livevoice.b_live.setChecked(True)
-    p.bar.chips["fx"].click()             # Robot off, grey
-    p.bar.master.click()                  # everything else off too
-    assert p.bar.texts() == ["Mic unchanged. ON brings back:", "Robot", "Computer voice"]
+    p._bar_ctl["fx"][0].click()           # Robot paused from its bar
+    assert p.bar.texts() == ["Mic unchanged"] and not p.bar.master.isChecked()
+    assert bar(p, "fx") == "paused"
     p.bar.master.click()
-    assert p.on_keys() == ["fx", "speak"] and p.fx.preset == "Robot"
+    assert p.on_keys() == ["fx"] and p.fx.preset == "Robot"
 
 
 def test_stop_all_remembers_for_the_voices_switch(panel):
@@ -158,15 +188,14 @@ def test_reset_forgets_every_voice_so_voices_on_brings_none_back(panel):
     p, eng = panel
     p.fx.use_mix({"pitch": {"on": True, "semitones": 5.0, "mix": 1.0},
                   "robot": {"on": True}})
-    p.speech.livevoice.b_live.setChecked(True)
-    p.bar.master.click()                  # off: both remembered, grey
-    assert p.bar.texts() == ["Mic unchanged. ON brings back:", "My own mix",
-                             "Computer voice"]
+    p.bar.master.click()                  # off: remembered, its bar dimmed
+    assert p.bar.texts() == ["Mic unchanged"]
+    assert bar(p, "fx") == "paused"
     assert p.bar.reset_button.isVisibleTo(p.bar)
     p.bar.reset_button.click()
     assert not p.is_active() and p.back_keys() == []
     assert p.fx.is_blank() and not eng.voice_chain.enabled
-    assert p.bar.texts() == ["Mic unchanged"]
+    assert p.bar.texts() == ["Mic unchanged"] and bar(p, "fx") == "hidden"
     p.bar.master.click()                  # ON: nothing to bring back, stays off
     assert not p.is_active() and not p.bar.master.isChecked()
     assert p.bar.texts() == ["Mic unchanged"]
@@ -177,13 +206,12 @@ def test_reset_forgets_every_voice_so_voices_on_brings_none_back(panel):
 def test_reset_while_voices_are_on_turns_them_off_and_undo_brings_them_back(panel):
     p, eng = panel
     p.fx.use_mix({"pitch": {"on": True, "semitones": 5.0, "mix": 1.0}})
-    p.speech.livevoice.b_live.setChecked(True)
     before = p.fx.spec()
     p.bar.reset_button.click()
     assert p.on_keys() == [] and p.fx.is_blank()
     assert p.reset_undo.active()
     p.reset_undo.undo()
-    assert p.on_keys() == ["fx", "speak"] and p.fx.spec() == before
+    assert p.on_keys() == ["fx"] and p.fx.spec() == before
     assert eng.voice_chain.enabled
 
 
@@ -207,20 +235,21 @@ def test_global_voice_stop_turns_off_replacements_and_translation(panel, monkeyp
     p, eng = panel
     calls = []
     # Set the switches without starting real helpers, then restore their signals.
-    for button in (p.speech.livevoice.b_live, p.ai.b_start):
+    for button in (p.ai.b_start,):
         button.blockSignals(True)
         button.setChecked(True)
         button.blockSignals(False)
     p.speech.cb_lang.blockSignals(True)
     p.speech.cb_lang.setCurrentIndex(p.speech.cb_lang.findData("zh"))
     p.speech.cb_lang.blockSignals(False)
+    lv = p.speech.livevoice
+    lv.bg_for, lv._bg_key = "ai", ("ai", "zh")          # translating for the AI voice
     monkeypatch.setattr(type(p.ai_controller), "running", property(lambda self: True))
     monkeypatch.setattr(p.ai_controller, "stop", lambda: calls.append("ai"))
     monkeypatch.setattr(type(p.controller), "live", property(lambda self: True))
     monkeypatch.setattr(p.controller, "stop_live", lambda: calls.append("speech"))
     monkeypatch.setattr(p.controller, "stop_speaking", lambda: calls.append("typed"))
     p.stop_all()
-    assert not p.speech.livevoice.b_live.isChecked()
     assert not p.ai.is_on()
     assert not p.speech.cb_lang.currentData()          # Don't translate
     assert "typed" in calls
@@ -237,8 +266,7 @@ def test_preset_turns_the_changer_on_and_configures_the_chain(panel):
     assert spec["enabled"] and spec["preset"] == "Robot"
     assert spec["effects"]["robot"]["on"] and not spec["effects"]["pitch"]["on"]
     p.chain.process(np.zeros((32, 2), np.float32), 48000)
-    # mic clean-up is your own setting (on to start with), ahead of the voice's effects
-    assert [e.type for e in p.chain._effects] == ["cleanup", "robot", "compressor", "reverb"]
+    assert [e.type for e in p.chain._effects] == ["robot", "compressor", "reverb"]
 
 
 def test_editing_a_slider_switches_to_custom(panel):
@@ -291,10 +319,12 @@ def test_saved_spec_loads_back(qapp, monkeypatch):
     assert not got["effects"]["robot"]["on"]
 
 
-def test_voice_list_arrives_and_selection_is_kept(panel, qapp):
+def test_a_saved_windows_voice_is_no_longer_used(panel, qapp):
     p, _ = panel
     assert process_events(qapp, lambda: p.speech.cb_voice.isEnabled())
-    assert p.speech.cb_voice.currentData() == "Microsoft Zira Desktop"
+    assert p.speech.cb_voice.currentData() == ""            # each language's own voice
+    assert p.controller.speaker.voice == ""
+    assert not p.speech.cb_voice.isVisibleTo(p)              # and no list of them on the card
     assert p.controller.speaker.rate == 2
 
 
@@ -340,7 +370,7 @@ def test_speak_in_offers_the_languages_and_downloads_only_on_request(panel, monk
     s = p.speech
     codes = [s.cb_lang.itemData(i) for i in range(s.cb_lang.count())]
     assert codes[0] == "" and {"zh", "es", "fr", "de", "ru", "ja", "pt-BR", "zh-TW"} <= set(codes)
-    assert len(codes) == 36
+    assert len(codes) == 31
     assert s.tr_box.isHidden()                          # English: nothing to download
     assert not translation.base_dir().exists()          # and nothing was fetched
     got = []
@@ -348,7 +378,7 @@ def test_speak_in_offers_the_languages_and_downloads_only_on_request(panel, monk
     s.cb_lang.setCurrentIndex(s.cb_lang.findData("de"))
     assert got[-1]["translate"] == "de"
     assert not s.tr_box.isHidden() and not s.installs.b_dl.isHidden()
-    assert s.installs.b_dl.text() == "Download German" and "151 MB" in s.lbl_tr.text()
+    assert s.installs.b_dl.text() == "Download German" and "214 MB" in s.lbl_tr.text()
     started = []
     monkeypatch.setattr(s.ctl, "start_live", lambda m, args=(): started.append(args))
     if s.module is not None:
@@ -408,22 +438,110 @@ def test_a_language_card_turns_it_on_and_off_like_a_voice(panel, monkeypatch):
     assert not s.cb_lang.currentData()
 
 
-def test_a_language_with_nobody_to_say_it_starts_the_computer_voice(panel, monkeypatch):
+def test_a_language_with_nobody_else_to_say_it_is_read_by_its_own_voice(panel, monkeypatch):
+    """The bug: Chinese on, nothing else on, and a "David (Computer voice)" row showed
+    up: the old computer voice was started for it. Now the language's own voice reads
+    it, with no row of its own (the Chinese chip says it) and no Start."""
     p, _ = panel
     _ready(monkeypatch, {"de"})
+    monkeypatch.setattr("soundboard.speech.spoken.heard", lambda: True)
     s = p.speech
     s.set_modules(p.modules)
-    monkeypatch.setattr(s.ctl, "start_live", lambda *a, **k: None)
-    monkeypatch.setattr(s, "_warm_for_a_line", lambda: None)
-    s.said_by("")
+    s.voices_need = ""                             # its voice downloaded, and readable
+    monkeypatch.setattr(s.ctl.tts, "voice_for", lambda lang, prefer="": "piper:" + lang)
+    asked = []
+    monkeypatch.setattr(s.livevoice, "translate_for", asked.append)
     s.set_language("de")
-    assert s.livevoice.b_live.isChecked()
-    s.set_language("")
-    assert not s.livevoice.b_live.isChecked()
+    assert asked[-1] == "read" and not s.livevoice.b_live.isChecked()
+    # the voice speaking has its row, like the AI voice's: its own name, not David
+    assert bar(p, "lang") == "on" and p.is_active()
+    assert p.lang_bar.picked_name.text() == "Thorsten"
+    assert p.lang_bar.picked_kind.text() == "(German voice)"
+    assert p.bar.texts() == []                     # on its row, not a chip as well
+    assert p.controller.on_top                     # the Effects play on its lines
+    p._bar_ctl["lang"][0].click()                  # its pause: off, the row dimmed
+    assert bar(p, "lang") == "paused" and not s.cb_lang.currentData()
+    assert "Thorsten" in p.bar.master.toolTip()    # ON brings it back
+    p._bar_ctl["lang"][0].click()                  # ...and back, the same language
+    assert bar(p, "lang") == "on" and s.cb_lang.currentData() == "de"
+    p._bar_ctl["lang"][1].click()                  # its ✕: off and forgotten
+    assert bar(p, "lang") == "hidden" and not p.is_active() and not p.controller.on_top
+    assert asked[-1] == ""
 
 
-def test_a_grey_language_card_asks_then_downloads_and_turns_it_on(panel, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def test_with_the_ai_voice_speaking_the_language_its_row_says_who(panel, monkeypatch):
+    """Pixie says the Chinese: Pixie's row shows, and the language keeps its own row."""
+    p, _ = panel
+    _ready(monkeypatch, {"zh"})
+    monkeypatch.setattr("soundboard.speech.spoken.heard", lambda: True)
+    s = p.speech
+    s.set_modules(p.modules)
+    monkeypatch.setattr(s.livevoice, "translate_for", lambda who: None)
+    monkeypatch.setattr(p.ai, "is_on", lambda: True)
+    s.set_language("zh")
+    p._emit_active()
+    assert bar(p, "lang") == "on" and p.bar.texts() == []
+
+
+@pytest.mark.parametrize("reader", ["ai", "fx"])
+def test_a_language_another_voice_speaks_keeps_its_row_and_has_no_chip(
+        panel, monkeypatch, reader):
+    """The bug: with Bjorn saying the Chinese, a Chinese chip sat in the bottom bar. A click
+    on it took the language's row away and brought it back paused. The row is the only
+    control now, with its pause and its ✕, as with no other voice on."""
+    p, _ = panel
+    _ready(monkeypatch, {"zh"})
+    monkeypatch.setattr("soundboard.speech.spoken.heard", lambda: True)
+    s = p.speech
+    s.set_modules(p.modules)
+    s.voices_need = ""
+    monkeypatch.setattr(s.ctl.tts, "voice_for", lambda lang, prefer="": "piper:" + lang)
+    monkeypatch.setattr(s.livevoice, "translate_for", lambda who: None)
+    if reader == "ai":
+        monkeypatch.setattr(p.ai, "is_on", lambda: True)
+    else:
+        p.fx.pick("Robot")
+    s.set_language("zh")
+    p._emit_active()
+    assert p._reader == reader
+    assert bar(p, "lang") == "on" and p.lang_bar.picked_kind.text() == "(Chinese voice)"
+    assert "lang" not in p.bar.chips
+    p._bar_ctl["lang"][0].click()                  # its pause: dimmed, still there
+    assert bar(p, "lang") == "paused" and not s.cb_lang.currentData()
+    assert "lang" not in p.bar.chips
+    p._bar_ctl["lang"][0].click()                  # ...and back, the same language
+    assert bar(p, "lang") == "on" and s.cb_lang.currentData() == "zh"
+    if reader == "fx":                             # the Voices switch: the same
+        p.set_voices(False)
+        assert bar(p, "lang") == "paused" and "lang" not in p.bar.chips
+        p.set_voices(True)
+        assert bar(p, "lang") == "on" and s.cb_lang.currentData() == "zh"
+    p._bar_ctl["lang"][1].click()                  # its ✕: gone, and Voices ON won't bring it
+    assert bar(p, "lang") == "hidden" and "lang" not in p.back_keys()
+
+
+def test_a_voice_bars_pause_and_stop_sit_right_after_its_name(panel, qapp):
+    """They were at the bar's far end, a whole window away from the name they're for."""
+    from PySide6.QtWidgets import QApplication
+    p, _ = panel
+    p.fx.pick("Robot")
+    p.resize(1400, 900)
+    p.show()
+    QApplication.processEvents()
+    fx = p.fx
+    pause, stop = p._bar_ctl["fx"]
+
+    def left(w):
+        return w.mapTo(fx.picked, QPoint(0, 0)).x()
+
+    assert left(fx.picked_kind) + fx.picked_kind.width() <= left(pause)
+    assert left(pause) + pause.width() <= left(stop)
+    assert left(stop) + stop.width() <= left(fx.btn_effects)   # then Effects, Edit voice
+    assert left(fx.btn_effects) < left(fx.btn_tweak) < fx.picked.width() // 2
+
+
+def test_a_grey_language_card_asks_then_downloads_and_turns_it_on(panel, monkeypatch,
+                                                                  modal_answers):
     p, _ = panel
     ready = {"de"}
     _ready(monkeypatch, ready)
@@ -431,39 +549,35 @@ def test_a_grey_language_card_asks_then_downloads_and_turns_it_on(panel, monkeyp
     s.set_modules(p.modules)
     monkeypatch.setattr("soundboard.online.net.offline", lambda: False)
     monkeypatch.setattr("soundboard.online.net.allowed", lambda what: True)
-    answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
-    asked = []
-    monkeypatch.setattr(QMessageBox, "question",
-                        lambda *a, **k: (asked.append(a[2]), answers.pop(0))[1])
+    modal_answers.add("confirm", False).add("confirm", True)
     got = []
     monkeypatch.setattr(s.installs, "_download", lambda m=None: got.append(m.language))
     voice = []
-    monkeypatch.setattr(s.installs, "_install_voice", lambda: voice.append(True))
+    monkeypatch.setattr(s.installs, "_install_voice", lambda: voice.append("windows"))
+    monkeypatch.setattr(s.installs, "_recheck_voices", lambda: voice.append("reload"))
     s._tile_clicked("it")                           # No: nothing happens
-    assert "Italian isn't downloaded yet" in asked[0] and got == []
+    assert "Italian isn't downloaded yet" in modal_answers.seen[0][2] and got == []
     assert not s.cb_lang.currentData()
     s._tile_clicked("it")                           # Yes: it downloads
     assert got == ["it"] and not s.cb_lang.currentData()
-    ready.add("it")                                 # ...it's in
-    monkeypatch.setattr(s.ctl.tts, "voices", ["A voice"], raising=False)
-    monkeypatch.setattr(s, "_voice_for", lambda m: "")   # Windows has no Italian voice
+    assert "with a voice that speaks Italian" in modal_answers.seen[1][2]
+    voice.clear()   # (the voice load set_modules started can end while a box is open)
+    ready.add("it")                                 # ...it's in, with its voice
     s.downloaded.emit()
     assert s.cb_lang.currentData() == "it" and s._tile["it"].isChecked()
-    assert voice == [True]                          # ...so it adds one (Windows asks)
+    assert voice == ["reload"]                      # its voice joins the lists; no Windows
 
 
-def test_a_grey_language_card_offline_says_why(panel, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def test_a_grey_language_card_offline_says_why(panel, monkeypatch, modal_answers):
     p, _ = panel
     _ready(monkeypatch, set())
     s = p.speech
     s.set_modules(p.modules)
     monkeypatch.setattr("soundboard.online.net.offline", lambda: True)
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: 1 / 0)
     toasts = []
     monkeypatch.setattr("soundboard.ui.kit.busy.toast", lambda w, t, *a, **k: toasts.append(t))
     s._tile_clicked("it")
-    assert toasts and "Offline mode" in toasts[0]
+    assert toasts and "Offline mode" in toasts[0] and not modal_answers.seen
 
 
 def test_languages_tab_hides_offline_until_speech_recognition_is_in(panel, monkeypatch):
@@ -499,11 +613,13 @@ def test_languages_tab_hides_offline_until_speech_recognition_is_in(panel, monke
     assert not s.b_on.isHidden() and not s.lbl_intro.isHidden()
 
 
-def test_downloaded_language_needs_a_windows_voice_and_uses_it(panel, monkeypatch):
+def test_a_language_without_its_own_voice_needs_a_windows_voice(panel, monkeypatch,
+                                                               modal_answers):
+    """Japanese comes without a voice of its own (yet): it still uses a Windows one."""
     from soundboard.speech import translation
     p, _ = panel
     s = p.speech
-    s.cb_lang.setCurrentIndex(s.cb_lang.findData("de"))
+    s.cb_lang.setCurrentIndex(s.cb_lang.findData("ja"))
     m = s._lang()
     d = translation.model_dir(m)
     (d / "model").mkdir(parents=True)
@@ -512,36 +628,31 @@ def test_downloaded_language_needs_a_windows_voice_and_uses_it(panel, monkeypatc
     tts = s.ctl.tts
     tts.voices, tts.voice_langs = ["Microsoft Zira Desktop"], {"Microsoft Zira Desktop": "en-US"}
     s._fill_langs()
-    assert s.cb_lang.currentText() == "German"
+    assert s.cb_lang.currentText() == "Japanese"
     assert s.installs.b_dl.isHidden() and not s.installs.b_voices.isHidden()
-    assert "no German voice" in s.lbl_tr.text()
-    tts.voices.append("Microsoft Katja")
-    tts.voice_langs["Microsoft Katja"] = "de-DE"
+    assert "no Japanese voice" in s.lbl_tr.text()
+    tts.voices.append("Microsoft Haruka")
+    tts.voice_langs["Microsoft Haruka"] = "ja-JP"
     s._refresh_translation()
-    assert s.installs.b_voices.isHidden() and sp_who(s, "Katja")
-    started = []
-    monkeypatch.setattr(s.ctl, "start_live", lambda mod, args=(): started.append(args))
-    s.module = s.module or object()
-    s.livevoice._toggle_live(True)
-    args = started[0]
+    assert s.installs.b_voices.isHidden() and sp_who(s, "Haruka")
+    args = s.livevoice._live_args()
     assert args[args.index("--translate") + 1] == str(d)
-    assert s.ctl.live_voice == "Microsoft Katja"
-    s.livevoice._on_event({"type": "final", "text": "Hallo", "original": "Hello"})
-    assert s.said_log.toPlainText().endswith("Hallo   (you said: Hello)")
-    from PySide6.QtWidgets import QApplication, QMessageBox
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    assert s.ctl.live_voice == "Microsoft Haruka"
+    s.livevoice._on_event({"type": "final", "text": "Konnichiwa", "original": "Hello"})
+    assert s.said_log.toPlainText().endswith("Konnichiwa   (you said: Hello)")
+    from PySide6.QtWidgets import QApplication
+    modal_answers.add("confirm", True)
     s.installs._remove_download()                         # asks, then "Deleting…" on the button
     process_events(QApplication.instance(), lambda: not d.exists())
     assert "(download" in s.cb_lang.currentText()
 
 
-def test_remove_languages_takes_speech_recognition_back_off(panel, qapp, monkeypatch,
-                                                            tmp_path):
-    """More options' Remove languages (as AI voices' Remove): speech recognition's
+def test_remove_speech_recognition_takes_it_back_off(panel, qapp, monkeypatch, tmp_path,
+                                                     modal_answers):
+    """More options' Remove speech recognition (as AI voices' Remove): its
     environment, its speech models and every downloaded language go; the add-on that
     came with the app stays, so Install speech recognition gets it all back."""
     import dataclasses
-    from PySide6.QtWidgets import QMessageBox
     from soundboard.speech import translation
     p, _ = panel
     s = p.speech
@@ -566,18 +677,20 @@ def test_remove_languages_takes_speech_recognition_back_off(panel, qapp, monkeyp
     s.module = mod
     s.installs._refresh_module()
     assert s.installs.b_install.isHidden() and not s.installs.b_remove.isHidden()
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    modal_answers.add("confirm", True)
     s.installs.b_remove.click()                       # asks, then "Removing…"
     process_events(qapp, lambda: not (mod.path / ".venv").exists() and not d.exists())
     assert not whisper.exists() and other.exists()    # only our models leave the cache
     assert (mod.path / "helper.py").exists()          # the add-on itself stays
     process_events(qapp, lambda: not s.installs.b_install.isHidden())
     assert s.installs.b_remove.isHidden()
-    (d / "model").mkdir(parents=True)                 # a language without recognition:
-    (d / "model" / "model.bin").write_bytes(b"x")     # still something to remove
-    (d / "sentencepiece.model").write_bytes(b"x")
+    (d / "model").mkdir(parents=True)                 # a language left without recognition
+    (d / "model" / "model.bin").write_bytes(b"x")     # (an app reinstall): no Remove, it
+    (d / "sentencepiece.model").write_bytes(b"x")     # waits for the next Install
+    whisper.mkdir(parents=True)
     s._fill_langs()
-    assert not s.installs.b_remove.isHidden()
+    s.installs._refresh_module()
+    assert s.installs.b_remove.isHidden()
 
 
 def test_voice_installed_in_windows_settings_is_found_on_return(panel, qapp, monkeypatch):
@@ -587,7 +700,7 @@ def test_voice_installed_in_windows_settings_is_found_on_return(panel, qapp, mon
     p, _ = panel
     s = p.speech
     assert process_events(qapp, lambda: not s.installs._loading())  # the first voice load
-    s.cb_lang.setCurrentIndex(s.cb_lang.findData("zh"))
+    s.cb_lang.setCurrentIndex(s.cb_lang.findData("ja"))
     d = translation.model_dir(s._lang())
     (d / "model").mkdir(parents=True)
     (d / "model" / "model.bin").write_bytes(b"x")
@@ -604,22 +717,23 @@ def test_voice_installed_in_windows_settings_is_found_on_return(panel, qapp, mon
     assert opened and s.installs._voice_wait
 
     def installed(self):
-        self.voices = ["Microsoft Zira Desktop", "Microsoft Huihui Desktop"]
+        self.voices = ["Microsoft Zira Desktop", "Microsoft Haruka Desktop"]
         self.voice_langs = {"Microsoft Zira Desktop": "en-US",
-                            "Microsoft Huihui Desktop": "zh-CN"}
+                            "Microsoft Haruka Desktop": "ja-JP"}
         return self.voices
     monkeypatch.setattr(tts.SapiTTS, "refresh", installed)
     s.installs._app_state(Qt.ApplicationActive)  # back from settings: looks again by itself
-    assert process_events(qapp, lambda: sp_who(s, "Huihui"))
+    assert process_events(qapp, lambda: sp_who(s, "Haruka"))
     assert s.installs.b_voices.isHidden() and s.installs.b_voices_check.isHidden()
     assert not s.installs._voice_wait
     assert s.installs.b_voice_install.isHidden()
 
 
-def _chinese_without_a_voice(s, qapp):
+def _japanese_without_a_voice(s, qapp):
+    """Japanese (no voice of its own yet) downloaded, and no Windows voice for it."""
     from soundboard.speech import translation
     assert process_events(qapp, lambda: not s.installs._loading())
-    s.cb_lang.setCurrentIndex(s.cb_lang.findData("zh"))
+    s.cb_lang.setCurrentIndex(s.cb_lang.findData("ja"))
     d = translation.model_dir(s._lang())
     (d / "model").mkdir(parents=True)
     (d / "model" / "model.bin").write_bytes(b"x")
@@ -629,10 +743,10 @@ def _chinese_without_a_voice(s, qapp):
     s._fill_langs()
 
 
-def _huihui_arrives(monkeypatch):
+def _haruka_arrives(monkeypatch):
     def installed(self):
-        self.voices = ["Microsoft Zira Desktop", "Microsoft Huihui"]
-        self.voice_langs = {"Microsoft Zira Desktop": "en-US", "Microsoft Huihui": "zh-CN"}
+        self.voices = ["Microsoft Zira Desktop", "Microsoft Haruka"]
+        self.voice_langs = {"Microsoft Zira Desktop": "en-US", "Microsoft Haruka": "ja-JP"}
         return self.voices
     monkeypatch.setattr(tts.SapiTTS, "refresh", installed)
 
@@ -642,22 +756,22 @@ def test_one_click_voice_install_then_its_picked_up(panel, qapp, monkeypatch):
     from soundboard.speech import winvoices
     p, _ = panel
     s = p.speech
-    _chinese_without_a_voice(s, qapp)
+    _japanese_without_a_voice(s, qapp)
     assert not s.installs.b_voice_install.isHidden()
-    assert "Chinese voice" in s.installs.b_voice_install.text()
+    assert "Japanese voice" in s.installs.b_voice_install.text()
     assert s.installs._voice_timer.isActive()      # watching for it to turn up
     go = threading.Event()
     asked = []
     monkeypatch.setattr(winvoices, "install", lambda lang: (asked.append(lang), go.wait(5),
                                                             "ok")[-1])
-    _huihui_arrives(monkeypatch)
+    _haruka_arrives(monkeypatch)
     s.installs.b_voice_install.click()
     from soundboard.ui.kit import busy
     assert busy.is_busy(s.installs.b_voice_install) and "Installing" in s.lbl_tr.text()
     s.installs.b_voice_install.click()             # a second click does nothing
     go.set()
-    assert process_events(qapp, lambda: sp_who(s, "Huihui"))
-    assert asked == ["zh"]
+    assert process_events(qapp, lambda: sp_who(s, "Haruka"))
+    assert asked == ["ja"]
     assert s.installs.b_voice_install.isHidden() and not s.installs._voice_timer.isActive()
 
 
@@ -665,7 +779,7 @@ def test_voice_install_cancelled_or_failed_says_so(panel, qapp, monkeypatch):
     from soundboard.speech import winvoices
     p, _ = panel
     s = p.speech
-    _chinese_without_a_voice(s, qapp)
+    _japanese_without_a_voice(s, qapp)
 
     def cancel(lang):
         raise winvoices.Cancelled()
@@ -686,23 +800,22 @@ def test_new_voice_is_used_mid_talk_without_a_restart(panel, qapp, monkeypatch):
     from soundboard.speech import winvoices
     p, _ = panel
     s = p.speech
-    _chinese_without_a_voice(s, qapp)
+    _japanese_without_a_voice(s, qapp)
     monkeypatch.setattr(s.ctl, "start_live", lambda mod, args=(): None)
     monkeypatch.setattr(type(s.ctl), "live", property(lambda self: True))
-    s.module = s.module or object()
-    s.livevoice._toggle_live(True)
-    assert s.ctl.live_voice is None                # nothing speaks Chinese yet
+    s.livevoice._live_args()                       # translating, as it starts
+    assert s.ctl.live_voice is None                # nothing speaks Japanese yet
     old = frozenset({"MSTTS_V110_enUS_ZiraM"})
     s._voice_fp = old
     monkeypatch.setattr(winvoices, "fingerprint", lambda: old)
     s.installs._poll_voices()                      # nothing changed: no reload
     assert not s.installs._loading()
-    _huihui_arrives(monkeypatch)
+    _haruka_arrives(monkeypatch)
     monkeypatch.setattr(winvoices, "fingerprint",
-                        lambda: old | {"MSTTS_V110_zhCN_HuihuiM"})
+                        lambda: old | {"MSTTS_V110_jaJP_HarukaM"})
     s.installs._poll_voices()
-    assert process_events(qapp, lambda: s.ctl.live_voice == "Microsoft Huihui")
-    assert "Huihui speaks" in s.livevoice.lbl_state.text()
+    assert process_events(qapp, lambda: s.ctl.live_voice == "Microsoft Haruka")
+    assert "Haruka speaks" in s.livevoice.lbl_state.text()
 
 
 def test_update_shows_progress_and_blocks_a_second_install(panel, qapp, monkeypatch):
@@ -884,29 +997,36 @@ def test_my_own_mix_is_kept_across_restarts(qapp, monkeypatch):
         p.deleteLater()
 
 
-def test_voices_as_a_list(qapp, monkeypatch):
-    """The list view: a small picture beside each name, shorter rows, the star kept."""
+def test_voices_simple_or_advanced(qapp, monkeypatch):
+    """Advanced: a bigger card with what the voice does under its name, the star kept;
+    Simple: back to picture and name. An older version's "list" is Advanced."""
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
     from PySide6.QtWidgets import QWidget
 
-    from soundboard.ui.voice.voicefxpanel import LIST_MIN_W, VoiceFxPanel
+    from soundboard.ui.voice.voicefxpanel import DETAIL_MIN_W, VoiceFxPanel
     holder = QWidget()
     fx = VoiceFxPanel({})
     fx.setParent(holder)
     holder.show()
     fx.setGeometry(0, 0, 1200, 1400)
     qapp.processEvents()
-    tile = next(iter(fx._tile.values()))
+    tile = fx._tile["Demon"]
     card_h = tile.height()
-    fx.view_toggle.buttons["list"].click()
+    dot = " \u00b7 "
+    assert tile.detail == dot.join(("6 notes lower", "Monster growl", "Crunchy", "Big hall"))
+    assert fx._tile["Cat"].detail == dot.join(("Meows instead of words", "Small room"))
+    assert fx._tile["Walkie-talkie"].detail == "Radio sound"   # (its compressor: unnamed)
+    fx.view_toggle.buttons["advanced"].click()
     qapp.processEvents()
-    assert fx.view_toggle.view() == "list" and tile.listed
-    assert tile.height() < card_h and tile.width() >= LIST_MIN_W
+    assert fx.view_toggle.view() == "advanced" and tile.detailed
+    assert tile.height() > card_h and tile.width() >= DETAIL_MIN_W
     assert tile.star.geometry().right() <= tile.width()
-    tile.grab()   # paints its own row without trouble
-    fx.set_view("grid")
+    tile.grab()   # paints its lines without trouble
+    fx.set_view("simple")
     qapp.processEvents()
-    assert not tile.listed and fx.view_toggle.view() == "grid"
+    assert not tile.detailed and fx.view_toggle.view() == "simple"
+    fx.set_view("list")
+    assert tile.detailed and fx.view_toggle.view() == "advanced"
 
 
 def test_voice_tiles_reflow_in_a_narrow_window(qapp, monkeypatch):
@@ -980,17 +1100,19 @@ def test_voice_settings_never_wait_on_a_line_being_spoken(panel, monkeypatch):
 
 # ---------------------------------------------------------------- random, saved voices
 
-def _ask(monkeypatch, *answers):
-    """QInputDialog.getText answers, in order (None = Cancel)."""
-    from PySide6.QtWidgets import QInputDialog
-    left = list(answers)
+def _ask(monkeypatch, modal_answers, *answers):
+    """Name box answers, in order (None = Cancel), for the real boxes; what each box
+    started with comes back in the list."""
+    for a in answers:
+        modal_answers.add("ask_text", a)
     asked = []
+    answer = modal_answers.opened
 
-    def get_text(parent, title, label, mode, text):
-        asked.append(text)
-        a = left.pop(0)
-        return ("", False) if a is None else (a, True)
-    monkeypatch.setattr(QInputDialog, "getText", staticmethod(get_text))
+    def opened(dlg):
+        if dlg.kind == "ask_text":
+            asked.append(dlg.edit.text())
+        answer(dlg)
+    monkeypatch.setattr(modalframe, "_opened", opened)
     return asked
 
 
@@ -1007,7 +1129,7 @@ def test_random_voice_opens_fine_tune_with_what_it_set_lit_up(panel):
     p.fx.btn_random.click()                  # the dice is in Edit voice
     assert p.fx.dlg.isVisible() and p.fx.preset == "Custom"
     p.fx.randomize(random.Random(3))
-    on = {t for t, r in p.fx.rows.items() if r.chk.isChecked() and t != "cleanup"}
+    on = {t for t, r in p.fx.rows.items() if r.chk.isChecked()}
     lit = {t for t, r in p.fx.rows.items() if r.is_fresh()}
     assert lit == on and "pitch" in lit
     p.fx.pick("Robot")                       # gone as soon as you move on...
@@ -1017,11 +1139,12 @@ def test_random_voice_opens_fine_tune_with_what_it_set_lit_up(panel):
     assert not any(r.is_fresh() for r in p.fx.rows.values())
 
 
-def test_my_own_mix_is_the_last_tile_and_voices_have_pictures(panel):
+def test_make_your_own_voice_is_the_last_tile_and_voices_have_pictures(panel):
     from soundboard.ui.voice import art
     p, _ = panel
     order = _grid_order(p.fx)
-    assert order[-2:] == ["My own mix", "Random voice"]   # the die goes after the last card
+    # your own mix's + card, then the die, after the last card
+    assert order[-2:] == ["Make your own voice", "Random voice"]
     rt = p.fx.random_tile
     assert not rt.isCheckable() and rt not in p.fx.tiles.buttons() and not rt.star.isVisibleTo(rt)
     assert p.fx.btn_random.window() is p.fx.dlg     # Randomize lives in Edit voice
@@ -1030,17 +1153,21 @@ def test_my_own_mix_is_the_last_tile_and_voices_have_pictures(panel):
         assert p.fx._tile["Robot"].property("art")
 
 
-def test_save_as_a_voice_makes_a_tile_that_comes_back(panel, monkeypatch, qapp):
+def test_save_as_a_voice_makes_a_tile_that_comes_back(panel, monkeypatch, qapp,
+                                                      modal_answers):
     p, _ = panel
     p.fx.pick("Chipmunk")
     row = p.fx.rows["pitch"]
     row.sliders[0].slider.setValue(row.sliders[0].slider.value() - 3)
     mine = p.fx.spec()["effects"]
-    asked = _ask(monkeypatch, "Squeaky")
+    asked = _ask(monkeypatch, modal_answers, "Squeaky")
     p.fx.btn_save.click()
     assert asked == ["My voice"]
     assert p.fx.preset == "Squeaky" and p.fx._tile["Squeaky"].isChecked()
-    assert _grid_order(p.fx)[-3:] == ["My own mix", "Squeaky", "Random voice"]
+    order = _grid_order(p.fx)   # Mine first once you have a saved voice, the die in it
+    assert [n for n in order if n in ("Make your own voice", "Squeaky", "Random voice")] == [
+        "Make your own voice", "Squeaky", "Random voice"]
+    assert order.index("Random voice") < order.index("Chipmunk")
     assert p.fx.spec()["custom"] == mine           # "My own mix" is still that mix
     p.fx.pick("Robot")
     p.fx.pick("Squeaky")
@@ -1052,34 +1179,32 @@ def test_save_as_a_voice_makes_a_tile_that_comes_back(panel, monkeypatch, qapp):
     again.deleteLater()
 
 
-def test_saving_again_offers_the_voice_you_started_from(panel, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def test_saving_again_offers_the_voice_you_started_from(panel, monkeypatch, modal_answers):
     p, _ = panel
-    _ask(monkeypatch, "Squeaky")
+    _ask(monkeypatch, modal_answers, "Squeaky")
     p.fx.save_voice()
     row = p.fx.rows["pitch"]
     row.chk.setChecked(True)                       # a nudge: shows as Custom
     assert p.fx.preset == "Custom"
-    asked = _ask(monkeypatch, "Squeaky")
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)   # replace
+    asked = _ask(monkeypatch, modal_answers, "Squeaky")
+    modal_answers.add("confirm", True)   # replace
     p.fx.save_voice()
     assert asked == ["Squeaky"] and list(p.fx.store.voices) == ["Squeaky"]
     assert p.fx.store.voices["Squeaky"]["pitch"]["on"] is True
 
 
-def test_built_in_names_are_taken(panel, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def test_built_in_names_are_taken(panel, modal_answers):
     p, _ = panel
-    said = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *a: said.append(a[2]))
-    _ask(monkeypatch, "robot", "Random voice", None)
+    modal_answers.add("ask_text", "robot").add("notice")
+    modal_answers.add("ask_text", "Random voice").add("notice").add("ask_text", None)
     p.fx.save_voice()
-    assert len(said) == 2 and not p.fx.store.voices
+    said = [words for kind, _t, words in modal_answers.seen if kind == "notice"]
+    assert len(said) == 2 and "built-in voice" in said[0] and not p.fx.store.voices
 
 
-def test_delete_a_saved_voice_then_undo_or_bring_it_back(panel, monkeypatch):
+def test_delete_a_saved_voice_then_undo_or_bring_it_back(panel, monkeypatch, modal_answers):
     p, _ = panel
-    _ask(monkeypatch, "One", "Two")
+    _ask(monkeypatch, modal_answers, "One", "Two")
     p.fx.save_voice()
     p.fx.save_voice()
     assert p.fx.preset == "Two"
@@ -1110,11 +1235,11 @@ def test_delete_a_saved_voice_then_undo_or_bring_it_back(panel, monkeypatch):
     assert p.fx.btn_bin.isHidden()
 
 
-def test_saving_a_voice_says_its_name_on_a_card(panel, monkeypatch):
+def test_saving_a_voice_says_its_name_on_a_card(panel, monkeypatch, modal_answers):
     """The button's "✓ Saved" is gone in a second: a card says it stuck, and as what."""
     from tests.conftest import said
     p, _ = panel
-    _ask(monkeypatch, "Squeaky")
+    _ask(monkeypatch, modal_answers, "Squeaky")
     p.fx.save_voice()
     assert said(p) == "Saved “Squeaky”."
     assert p.fx.btn_save.text() == "✓ Saved"
@@ -1130,9 +1255,70 @@ def test_say_with_an_empty_box_says_to_type_a_line(panel):
     assert sp.ed.hasFocus() or p.window().focusWidget() is sp.ed
 
 
-def test_rename_a_saved_voice(panel, monkeypatch):
+def test_a_typed_line_with_a_language_on_is_said_in_that_language(panel, monkeypatch):
+    """The Say bar while a language is on and talking: the line is translated and read
+    by the language's voice, like what you say out loud; with no language on (or the
+    helper not running) it's said as typed."""
     p, _ = panel
-    _ask(monkeypatch, "One", "Better name")
+    sp = p.speech
+    _chinese_downloaded(sp)
+    monkeypatch.setattr(sp.ctl.tts, "voice_for", lambda lang, prefer="": "piper:" + lang)
+    said, translated = [], []
+    monkeypatch.setattr(sp.ctl, "say", said.append)
+    monkeypatch.setattr(sp.ctl, "say_translated", lambda t: translated.append(t) or True)
+    sp.ed.setText("hello")
+    sp.b_say.click()
+    assert said == ["hello"] and not translated       # no language on: as typed
+    sp.cb_lang.setCurrentIndex(sp.cb_lang.findData("zh"))
+    assert sp.translating() is not None
+    sp.ed.setText("good game")
+    sp.b_say.click()
+    assert translated == ["good game"] and said == ["hello"]
+    monkeypatch.setattr(sp.ctl, "say_translated", lambda t: False)   # not talking
+    sp.say_line("one more")
+    assert said == ["hello", "one more"]
+
+
+def test_a_language_voice_updates_ai_voices_by_itself(panel, monkeypatch, tmp_path):
+    """AI voices from before the language voices (no Piper in its Python): downloading
+    a language updates it by itself, saying so under the language, instead of asking
+    for Update AI voices on another tab. Once a run: a failed update says what to do."""
+    import dataclasses
+    p, _ = panel
+    sp = p.speech
+    ai = next((m for m in p.modules if m.id == "ai-voices"), None)
+    if ai is None:
+        pytest.skip("no ai-voices add-on in this copy")
+    old = tmp_path / "ai-voices"
+    (old / ".venv" / "Scripts").mkdir(parents=True)
+    (old / ".venv" / "Scripts" / "python.exe").write_bytes(b"x")
+    (old / "reader.py").write_text("")               # the files are new, its Python isn't
+    found = [m for m in p.modules if m.id != "ai-voices"] + [dataclasses.replace(ai, path=old)]
+    asked = []
+
+    def update_for(note):
+        asked.append(note)
+        monkeypatch.setattr(p.ai, "_installing", True)
+        return True
+    monkeypatch.setattr(p.ai, "update_for", update_for)
+    p.rescan_modules(found, [])
+    assert not asked                                  # no language with a voice yet
+    _chinese_downloaded(sp)
+    sp.cb_lang.setCurrentIndex(sp.cb_lang.findData("zh"))
+    sp._ready.clear()                                 # (as a finished download does)
+    sp.downloaded.emit()
+    assert asked == ["✓ The Chinese voice is ready."]
+    assert sp.voices_need == "updating"
+    assert "Getting the Chinese voice ready" in sp.lbl_tr.text()
+    monkeypatch.setattr(p.ai, "_installing", False)
+    p.ai.install_ended.emit(False)                    # it failed: say what to do, no retry
+    assert len(asked) == 1 and sp.voices_need == "update"
+    assert "Update AI voices" in sp.lbl_tr.text()
+
+
+def test_rename_a_saved_voice(panel, monkeypatch, modal_answers):
+    p, _ = panel
+    _ask(monkeypatch, modal_answers, "One", "Better name")
     p.fx.save_voice()
     p.fx.rename_voice("One")
     assert list(p.fx.store.voices) == ["Better name"] and p.fx.preset == "Better name"
@@ -1154,25 +1340,32 @@ def test_tiles_reflow_with_saved_voices(qapp, app_dir, monkeypatch):
     holder.show()
     fx.setGeometry(0, 0, 260, 1600)
     qapp.processEvents()
-    assert _grid_order(fx)[-4:] == ["My own mix", "A", "B", "Random voice"]
+    order = _grid_order(fx)     # Mine first: saved voices, then the die
+    assert [n for n in order if n in ("Make your own voice", "A", "B", "Random voice")] == [
+        "Make your own voice", "A", "B", "Random voice"]
+    assert order.index("Random voice") < order.index("Chipmunk")
     assert max(b.geometry().right() for b in fx.tiles.buttons()) <= fx.width()
     holder.hide()
 
 
-def test_mic_cleanup_stays_as_you_set_it_whatever_voice_you_pick(panel):
-    p, _ = panel
-    clean = p.fx.rows["cleanup"]
-    assert clean.chk.isChecked()                  # on to start with
-    p.fx.pick("Robot")
-    clean.chk.setChecked(False)                   # switched off: Robot stays picked
-    assert p.fx.preset == "Robot"
-    for name in ("Chipmunk", "Custom"):
-        p.fx.pick(name)
-        assert not clean.chk.isChecked()
-    import random
-    p.fx.randomize(random.Random(1))
-    assert not clean.chk.isChecked()
-    assert not p.fx.spec()["effects"]["cleanup"]["on"]
+def test_edit_voice_has_no_mic_clean_up_card_clean_mic_does_that(qapp, monkeypatch):
+    """The old Clean up my mic effect is gone (Clean mic, the Voice tab's first tab,
+    does the job): settings that still have it open without it and never run it."""
+    monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
+    from soundboard.ui.voice.voicepanel import VoicePanel
+    old = {"cleanup": {"on": True, "gate": 0.6, "hiss": 0.5}, "robot": {"on": True}}
+    p = VoicePanel(FakeEngine(), {"enabled": True, "preset": "Custom", "effects": old,
+                                  "custom": old}, {})
+    try:
+        assert "cleanup" not in p.fx.rows and "cleanup" not in voicefx.REGISTRY
+        hero = p.fx.hero_box
+        assert [hero.itemAt(i).widget() for i in range(hero.count())] == [p.fx.rows["pitch"]]
+        assert "cleanup" not in p.fx.spec()["effects"]
+        p.chain.process(np.zeros((32, 2), np.float32), 48000)
+        assert [e.type for e in p.chain._effects] == ["robot"]
+    finally:
+        p.shutdown()
+        p.deleteLater()
 
 
 def test_moving_a_pitch_slider_switches_pitch_on(panel):
@@ -1190,11 +1383,11 @@ def test_delay_shows_what_the_effects_and_devices_add(panel):
     p, _ = panel
     fx = p.fx
     assert fx.delay.isHidden()                    # off: no delay to speak of
-    fx.pick("Robot")                              # no pitch: only the clean-up's frame
+    fx.pick("Robot")                              # no pitch: next to nothing
     small = fx.effects_delay()
     fx.pick("Deep voice")                         # pitch + natural formants cost the most
     big = fx.effects_delay()
-    assert 5 < small < 20 and 50 < big < 100
+    assert 0 <= small < 5 and 40 < big < 100
     fx.set_device_delay(30.0)
     assert not fx.delay.isHidden() and f"{big + 30:.0f} ms" in fx.delay.text()
 
@@ -1208,8 +1401,10 @@ def test_switch_settings_and_cards_round_trip(panel):
     assert squelch.switch is not None and squelch.slider is None and squelch.value() == 0
     squelch.switch.setChecked(True)
     assert p.fx.spec()["effects"]["radio"]["squelch"] == 1
-    radio.reset()
-    assert p.fx.spec()["effects"]["radio"]["low"] == voicefx.defaults("radio")["low"]
+    radio.reset()   # back as the voice has it: its low end, the squelch off again
+    walkie = voicefx.PRESETS["Walkie-talkie"]["radio"]
+    assert p.fx.spec()["effects"]["radio"]["low"] == walkie["low"]
+    assert squelch.value() == 0 and p.fx.preset == "Walkie-talkie"
 
 
 def test_a_slider_step_rebuilds_the_chain_once_and_redraws_the_tab_only_on_a_flip(
@@ -1246,43 +1441,10 @@ def test_effects_that_never_delay_the_voice_arent_built_to_ask(panel, monkeypatc
         real = cls.__init__
         monkeypatch.setattr(cls, "__init__", lambda self, *a, _r=real, _t=etype, **k: (
             built.append(_t), _r(self, *a, **k))[1])
-    p.fx.pick("Robot")                  # no mic yet: only the delay readout builds any
-    assert p.fx.effects_delay() > 0
+    p.fx.pick("Autotune")               # no mic yet: only the delay readout builds any
+    assert p.fx.effects_delay() > 0 and "pitch" in built
     assert "robot" not in built         # its latency() is the base one: always 0
     assert all(voicefx.REGISTRY[t].latency is not voicefx.Effect.latency for t in built)
-
-
-def test_add_ons_refresh_scans_the_disk_off_the_ui_thread(panel, qapp, monkeypatch):
-    import threading
-
-    from soundboard.ui.kit import busy
-    from soundboard.ui.voice import voicepanel as vp
-    p, _ = panel
-    real, where = vp.mods.discover, []
-    monkeypatch.setattr(vp.mods, "discover",
-                        lambda *a: (where.append(threading.current_thread()), real(*a))[1])
-    b = p.addons.b_refresh
-    b.click()
-    assert busy.is_busy(b)
-    b.click()                           # a double click doesn't scan twice
-    assert process_events(qapp, lambda: not busy.is_busy(b))
-    assert len(where) == 1 and where[0] is not threading.main_thread()
-    assert [m.id for m in p.modules] == [m.id for m in real()]
-
-
-def test_add_ons_refresh_lets_go_of_the_button_when_the_scan_fails(panel, monkeypatch):
-    from soundboard.ui.kit import busy
-    p, _ = panel
-
-    def boom(*a):
-        raise OSError("disk gone")
-    monkeypatch.setattr(p, "rescan_modules", boom)
-    b = p.addons.b_refresh
-    busy.hold_until(b, "Checking…", p.addons.shown)   # what Refresh does, minus the worker
-    assert busy.is_busy(b)
-    with pytest.raises(OSError):
-        p._apply_scan(None, None)
-    assert not busy.is_busy(b)
 
 
 def test_resizing_within_one_column_count_does_no_layout_passes(panel, monkeypatch):
@@ -1391,7 +1553,8 @@ def test_a_tab_thats_on_says_so_from_another_tab(panel):
 
 def test_the_voice_thats_on_speaks_the_language_picked(panel, monkeypatch):
     """Speak in belongs to the whole tab: the AI voice gets the translated lines,
-    else the voice changer (real mic muted); text-to-speech's own Start wins."""
+    else the voice changer (real mic muted), else the language's own voice: picking a
+    language is enough, there's no Start to press."""
     from types import SimpleNamespace
     p, _ = panel
     sp = p.speech
@@ -1399,26 +1562,26 @@ def test_the_voice_thats_on_speaks_the_language_picked(panel, monkeypatch):
     monkeypatch.setattr(sp.livevoice, "translate_for", asked.append)
     p._sync_translate()
     assert asked[-1] == "" and sp.ctl.dub is None             # English: nothing to do
-    de = SimpleNamespace(language="de", language_name="German")
+    de = SimpleNamespace(language="de", language_name="German", voice={"name": "Thorsten"})
     monkeypatch.setattr(sp, "translating", lambda: de)
+    monkeypatch.setattr(sp, "_lang_on", lambda: de)
+    monkeypatch.setattr(sp.ctl.tts, "voice_for", lambda lang, prefer="": "piper:de")
+    sp.voices_need = ""                              # the AI voices add-on can read it
     p._sync_translate()
-    assert asked[-1] == "" and "once you press Start" in sp.lbl_who.text()
+    assert asked[-1] == "read" and sp.ctl.dub is None
+    assert sp.lbl_who.text() == "Thorsten, the German voice. It's on: just talk."
+    assert p.is_active()                      # it speaks for you: your real voice is muted
     p.fx.pick("Robot")
     assert asked[-1] == "fx" and sp.ctl.fx_always and sp.ctl.dub is None
     assert "German, a few seconds late" in p._states["fx"].text()
     monkeypatch.setattr(p.ai, "is_on", lambda: True)
     p._sync_translate()
     assert asked[-1] == "ai" and sp.ctl.dub is p.ai_controller and p.ai_controller.dub_on
-    sp.livevoice.b_live.blockSignals(True)
-    sp.livevoice.b_live.setChecked(True)
-    sp.livevoice.b_live.blockSignals(False)
-    p._sync_translate()
-    assert asked[-1] == "" and sp.ctl.dub is None and not p.ai_controller.dub_on
 
 
 def sp_who(sp, voice: str) -> bool:
-    """Said by names this computer voice."""
-    return sp.lbl_who.text().startswith(voice + ", the computer voice")
+    """Said by names this voice."""
+    return sp.lbl_who.text().startswith(voice + ", the ")
 
 
 def _chinese_downloaded(sp):
@@ -1430,7 +1593,11 @@ def _chinese_downloaded(sp):
     (d / "model").mkdir(parents=True)
     (d / "model" / "model.bin").write_bytes(b"x")
     (d / "sentencepiece.model").write_bytes(b"x")
+    (d / "voice").mkdir()                              # and the voice that reads it
+    (d / "voice" / translation.VOICE_FILE).write_bytes(b"x")
+    (d / "voice" / (translation.VOICE_FILE + ".json")).write_text('{"dataset": "huayan"}')
     assert zh.installed
+    sp.voices_need = ""                                # and the AI voices add-on reads it
 
 
 def test_speak_in_is_one_list_a_voice_never_turns_it_back_on(panel, monkeypatch):
@@ -1439,6 +1606,7 @@ def test_speak_in_is_one_list_a_voice_never_turns_it_back_on(panel, monkeypatch)
     p, _ = panel
     sp = p.speech
     _chinese_downloaded(sp)
+    monkeypatch.setattr(sp.ctl.tts, "voice_for", lambda lang, prefer="": "piper:" + lang)
     asked = []
     monkeypatch.setattr(sp.livevoice, "translate_for", asked.append)
     assert not sp.cb_lang.currentData()               # Don't translate by default
@@ -1453,39 +1621,202 @@ def test_speak_in_is_one_list_a_voice_never_turns_it_back_on(panel, monkeypatch)
     p.fx.pick("Robot")                                # a voice from another card
     assert asked[-1] == "" and not sp.ctl.fx_always
     assert "Chinese" not in p._states["fx"].text()
-    assert "lang" not in p.bar.chips                  # the status bar says English too
+    assert bar(p, "lang") == "hidden"                 # English too: no language row
     sp.cb_lang.setCurrentIndex(sp.cb_lang.findData("zh"))
     assert asked[-1] == "fx" and sp.ctl.fx_always
-    assert "lang" in p.bar.chips
+    assert bar(p, "lang") == "on"
 
 
-def test_said_by_names_who_speaks_and_start_follows_the_language(panel, monkeypatch):
-    """Said by names the voice others will hear; Start says the language it speaks,
-    or that it takes over from a voice that's on."""
+def test_said_by_names_who_speaks(panel, monkeypatch):
+    """Said by names the voice others will hear: the language's own voice by its name,
+    or the voice changer's voice reading it."""
     p, _ = panel
     sp = p.speech
-    lv = sp.livevoice
     _chinese_downloaded(sp)
-    monkeypatch.setattr(lv, "translate_for", lambda who: None)
-    names = ["Microsoft David Desktop", "Microsoft Huihui Desktop"]
-    monkeypatch.setattr(sp.ctl.tts, "voices", names)
-    monkeypatch.setattr(sp.ctl.tts, "voice_langs", dict(zip(names, ("en-US", "zh-CN"))))
-    sp._fill_voices(names, "")
-    assert sp.lbl_who.text().endswith("the computer voice, once you press Start.")
-    assert lv.b_live.text() == "Start the computer voice"
+    monkeypatch.setattr(sp.livevoice, "translate_for", lambda who: None)
+    monkeypatch.setattr(sp.ctl.tts, "voice_for",
+                        lambda lang, prefer="": "piper:zh" if lang == "zh" else "")
+    sp._refresh_translation()
+    assert sp.lbl_who.text() == ""                    # no language: nobody to name
     sp.cb_lang.setCurrentIndex(sp.cb_lang.findData("zh"))
-    assert sp_who(sp, "Huihui")
-    assert lv.b_live.text() == "Start speaking Chinese"
+    assert sp.lbl_who.text() == "Huayan, the Chinese voice. It's on: just talk."
+    assert sp.livevoice.b_live.isHidden()             # no Start: it's on already
     p.fx.pick("Robot")                                # the voice changer says it now
-    assert "with your Robot voice changer" in sp.lbl_who.text()
-    assert lv.b_live.text() == "Use the computer voice instead"
+    assert sp.lbl_who.text().startswith("Huayan with your Robot voice changer")
     p.fx.btn_power.setChecked(False)
-    assert lv.b_live.text() == "Start speaking Chinese"
-    lv._set_live_ui(True, "")
-    assert lv.b_live.text() == "Stop speaking Chinese"
-    assert sp.lbl_who.text().endswith("the computer voice. It's on: just talk.")
-    lv._set_live_ui(False, "")
+    assert sp_who(sp, "Huayan")
 
+
+
+def _chinese_windows_voice(sp, monkeypatch):
+    """Windows has a Chinese voice, Huihui, beside the language's own one."""
+    monkeypatch.setattr(sp.livevoice, "translate_for", lambda who: None)
+    tts_ = sp.ctl.tts
+    monkeypatch.setattr(tts_, "voices", ["Microsoft Zira Desktop",
+                                         "Microsoft Huihui Desktop", "piper:zh"])
+    monkeypatch.setattr(tts_, "voice_langs", {"Microsoft Zira Desktop": "en-US",
+                                              "Microsoft Huihui Desktop": "zh-CN",
+                                              "piper:zh": "zh"})
+
+
+@pytest.mark.parametrize("need", ["get", "update"])
+def test_a_language_voice_falls_back_to_windows_without_new_ai_voices(panel, monkeypatch,
+                                                                      need):
+    """No AI voices add-on, or one from before the language voices (no reader.py): the
+    language's own voice can't be read, so a Windows voice that speaks it reads the
+    lines, Said by and the bar name that one, and the Languages cards are hidden."""
+    p, _ = panel
+    sp = p.speech
+    _chinese_downloaded(sp)
+    _chinese_windows_voice(sp, monkeypatch)
+    monkeypatch.setattr(sp.ctl.tts, "languages", {"piper:zh": (None, "zh", "Huayan (Chinese)")})
+    sp.voices_need = need
+    sp.cb_lang.setCurrentIndex(sp.cb_lang.findData("zh"))
+    sp._refresh_translation()
+    zh = sp._lang_on()
+    assert sp._voice_for(zh) == "Microsoft Huihui Desktop"
+    assert sp_who(sp, "Huihui")
+    assert p._lang_bar_name() == "Huihui"
+    sp.livevoice._live_args()
+    assert sp.ctl.live_voice == "Microsoft Huihui Desktop"   # never piper:zh
+    assert p._language_voices() == []
+    sp.voices_need = ""                                # the new add-on: its own voice
+    sp._refresh_translation()
+    assert sp._voice_for(zh) == "piper:zh" and sp_who(sp, "Huayan")
+    assert p._lang_bar_name() == "Huayan"
+    assert [v["id"] for v in p._language_voices()] == ["piper:zh"]
+
+
+def _no_voice_reads_chinese(sp, monkeypatch):
+    """Only an English Windows voice, and the language's own one can't be read yet."""
+    tts_ = sp.ctl.tts
+    monkeypatch.setattr(tts_, "voices", ["Microsoft Zira Desktop"])
+    monkeypatch.setattr(tts_, "voice_langs", {"Microsoft Zira Desktop": "en-US"})
+    monkeypatch.setattr(tts_, "languages", {}, raising=False)
+    sp.voices_need = "get"
+
+
+def test_a_language_nobody_can_read_yet_waits_then_starts_by_itself(panel, monkeypatch):
+    """The bug: Arabic downloaded, the AI voices add-on still coming in and no Windows
+    voice for it. It started anyway, muted the real voice and gave every line to an
+    English voice ("this voice can't read that text"), with nothing saying why."""
+    p, _ = panel
+    monkeypatch.setattr("soundboard.speech.spoken.heard", lambda: True)
+    sp = p.speech
+    _chinese_downloaded(sp)
+    _no_voice_reads_chinese(sp, monkeypatch)
+    asked, toasts = [], []
+    monkeypatch.setattr(sp.livevoice, "translate_for", asked.append)
+    monkeypatch.setattr("soundboard.ui.kit.busy.toast", lambda w, text, *a: toasts.append(text))
+    monkeypatch.setattr(sp.installs, "_loading", lambda: False)
+    sp.set_language("zh")
+    zh = sp._lang_on()
+    assert zh is not None and sp.translating() is None and asked[-1] == ""
+    assert not p.is_active() and "lang" not in p.on_keys()   # your real voice stays yours
+    assert not sp.b_on.isChecked() and sp.b_on.text() == "Off"   # not on yet...
+    assert sp._tile["zh"].isChecked()                            # ...but picked
+    assert len(toasts) == 1 and "needs the AI voices add-on" in toasts[0]   # and it says why
+    sp.b_on.click()                                # ON can't turn it on: it says why again
+    assert not sp.b_on.isChecked() and len(toasts) == 2
+    assert sp.lbl_who.text().endswith("once it's downloaded (below).")
+    assert sp.lbl_delay.isHidden()                 # "your real voice is muted" isn't true yet
+    assert "needs the AI voices add-on" in sp.lbl_tr.text()
+    # Get AI voices pressed: it says so, and that it'll say when it's done
+    monkeypatch.setattr(p.ai, "_installing", True)
+    p.ai._done_note = ""
+    p.ai.install_started.emit()
+    assert sp.voices_need == "updating" and "Getting the Chinese voice ready" in sp.lbl_tr.text()
+    assert "Chinese voice is ready" in p.ai._done_note
+    assert sp.translating() is None
+    # it's in: the voice list comes back and the language is on, nothing to press
+    monkeypatch.setattr(p.ai, "_installing", False)
+    sp.voices_need = ""
+    monkeypatch.setattr(sp.ctl.tts, "languages", {"piper:zh": (None, "zh", "Huayan (Chinese)")})
+    sp.lang_changed.emit()
+    assert sp.translating() is zh and asked[-1] == "read" and p.is_active()
+    assert sp.b_on.isChecked() and sp.b_on.text() == "On"
+
+
+def test_a_language_waits_to_say_why_until_the_voice_list_is_back(panel, monkeypatch):
+    """Just downloaded, the voice list still reloading: its voice is about to join it,
+    so "it needs a voice" would be wrong. Only if it's still missing after that."""
+    p, _ = panel
+    sp = p.speech
+    _chinese_downloaded(sp)
+    _no_voice_reads_chinese(sp, monkeypatch)
+    monkeypatch.setattr(sp.livevoice, "translate_for", lambda who: None)
+    toasts = []
+    monkeypatch.setattr("soundboard.ui.kit.busy.toast", lambda w, text, *a: toasts.append(text))
+    monkeypatch.setattr(sp.installs, "_loading", lambda: True)
+    sp.set_language("zh")
+    assert not toasts
+    monkeypatch.setattr(sp.installs, "_loading", lambda: False)
+    sp.tell_if_waiting()
+    assert len(toasts) == 1
+    sp.tell_if_waiting()
+    assert len(toasts) == 1                        # once
+
+
+def test_the_ai_voice_speaks_a_language_with_no_voice_of_its_own(panel, monkeypatch):
+    """Waiting is for a voice to read the lines: the AI voice says them itself."""
+    p, _ = panel
+    sp = p.speech
+    _chinese_downloaded(sp)
+    _no_voice_reads_chinese(sp, monkeypatch)
+    monkeypatch.setattr(sp.livevoice, "translate_for", lambda who: None)
+    sp.set_language("zh")
+    assert sp.translating() is None
+    monkeypatch.setattr(p.ai, "is_on", lambda: True)
+    sp.said_by("ai", "Moose")
+    assert sp.translating() is sp._lang_on() and sp.b_on.text() == "On"
+    assert sp.lbl_who.text().startswith("Your AI voice, Moose.")
+
+
+def test_start_refuses_a_language_nobody_can_read(panel, monkeypatch):
+    """The computer voice's Start: the same muted mic and failing lines."""
+    p, _ = panel
+    sp = p.speech
+    _chinese_downloaded(sp)
+    _no_voice_reads_chinese(sp, monkeypatch)
+    monkeypatch.setattr(sp.livevoice, "translate_for", lambda who: None)
+    sp.set_language("zh")
+    started = []
+    monkeypatch.setattr(sp.ctl, "start_live", lambda *a, **k: started.append(a))
+    sp.livevoice._toggle_live(True)
+    assert not started and not sp.livevoice.b_live.isChecked()
+
+
+def test_a_language_downloaded_without_its_voice_still_speaks(panel, monkeypatch):
+    """Chinese downloaded before it came with a voice: it's still downloaded, a Windows
+    voice reads it, and Download the Chinese voice offers the rest."""
+    import shutil
+    from soundboard.speech import translation
+    p, _ = panel
+    sp = p.speech
+    _chinese_downloaded(sp)
+    zh = next(m for m in sp.langs if m.language == "zh")
+    shutil.rmtree(translation.model_dir(zh) / "voice")
+    _chinese_windows_voice(sp, monkeypatch)
+    monkeypatch.setattr(sp.ctl.tts, "languages", {})
+    sp.voices_need = ""
+    assert zh.installed
+    sp.cb_lang.setCurrentIndex(sp.cb_lang.findData("zh"))
+    sp._refresh_translation()
+    assert sp.translating() is zh
+    assert sp._voice_for(zh) == "Microsoft Huihui Desktop" and sp_who(sp, "Huihui")
+    assert sp.lbl_tr.text().startswith("Huihui reads Chinese for now.")
+    monkeypatch.setattr(sp.ctl.tts, "voices", ["Microsoft Zira Desktop"])
+    sp._refresh_translation()                          # no Chinese Windows voice either
+    assert sp.lbl_who.text() == "The Chinese voice, once it's downloaded (below)."
+    assert sp.installs.b_dl.text() == "Download the Chinese voice"
+    monkeypatch.setattr(sp.ctl.tts, "voices", ["Microsoft Zira Desktop",
+                                               "Microsoft Huihui Desktop"])
+    sp._refresh_translation()
+    assert not sp.installs.b_dl.isHidden()
+    assert sp.installs.b_dl.text() == "Download the Chinese voice"
+    assert p._lang_bar_name() == "Huihui"
+    sp.livevoice._live_args()
+    assert sp.ctl.live_voice == "Microsoft Huihui Desktop"
 
 def test_speak_in_starts_off_for_a_language_saved_switched_off(qapp, monkeypatch):
     """A language saved switched off (or from before the switch) shows Don't
@@ -1499,7 +1830,7 @@ def test_speak_in_starts_off_for_a_language_saved_switched_off(qapp, monkeypatch
         assert not sp.cb_lang.currentData() and sp.s["translate"] == "zh"
         _chinese_downloaded(sp)
         assert sp.translating() is None
-        args = sp.livevoice._live_args()              # the computer voice speaks English
+        args = sp.livevoice._live_args()              # not translating
         assert "--translate" not in args
     finally:
         p.shutdown()
@@ -1558,7 +1889,7 @@ def test_languages_tab_hides_when_speech_recognition_cant_hear_the_app(qapp, mon
     p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}}, {"tab": "speak"})
     try:
         assert not p._tabs["speak"].isVisibleTo(p) and p.current_tab() == "fx"
-        assert p._tabs["fx"].isVisibleTo(p) and p._tabs["addons"].isVisibleTo(p)
+        assert p._tabs["fx"].isVisibleTo(p) and p._tabs["clean"].isVisibleTo(p)
     finally:
         p.shutdown()
         p.deleteLater()
@@ -1607,12 +1938,11 @@ def test_make_it_yours_remembers_its_size(panel, qapp):
     again.deleteLater()
 
 
-def test_copy_and_import_a_share_code(panel, monkeypatch, qapp):
+def test_copy_and_import_a_share_code(panel, monkeypatch, qapp, modal_answers):
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QMessageBox
     p, _ = panel
     p.fx.pick("Chipmunk")
-    _ask(monkeypatch, "Squeaky")
+    _ask(monkeypatch, modal_answers, "Squeaky")
     p.fx.save_voice()
     assert p.fx.btn_share.isEnabled()                # a saved voice is on
     code = p.fx.copy_code("Squeaky")
@@ -1620,21 +1950,16 @@ def test_copy_and_import_a_share_code(panel, monkeypatch, qapp):
     sound = p.fx.spec()["effects"]
     p.fx.pick("Robot")
     assert not p.fx.btn_share.isEnabled()
-    asked = []
-    monkeypatch.setattr(QMessageBox, "question",
-                        lambda *a: asked.append(a[2]) or QMessageBox.Yes)
-    _ask(monkeypatch, code)
+    _ask(monkeypatch, modal_answers, code)
+    modal_answers.add("confirm", True)
     p.fx.btn_import.click()
     # the name was taken: it comes in alongside, on, and sounding the same
-    assert "Squeaky (2)" in asked[0] and p.fx.preset == "Squeaky (2)"
+    assert "Squeaky (2)" in modal_answers.seen[-1][2] and p.fx.preset == "Squeaky (2)"
     assert list(p.fx.store.voices) == ["Squeaky", "Squeaky (2)"]
-    strip = {t: e for t, e in sound.items() if t != "cleanup"}
-    assert {t: e for t, e in p.fx.spec()["effects"].items() if t != "cleanup"} == strip
+    assert p.fx.spec()["effects"] == sound
 
 
-def test_importing_junk_says_why_and_adds_nothing(panel, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
-
+def test_importing_junk_says_why_and_adds_nothing(panel, monkeypatch, modal_answers):
     from soundboard.ui.kit import busy
     p, _ = panel
     said = []
@@ -1644,30 +1969,30 @@ def test_importing_junk_says_why_and_adds_nothing(panel, monkeypatch):
     # a built-in voice's name gets "(shared)"; saying No adds nothing
     from soundboard.mic import savedvoices
     code = savedvoices.share_code("Robot", {"robot": {"on": True}})
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
+    modal_answers.add("confirm", False).add("confirm", True)
     assert p.fx.import_code(code) == "" and not p.fx.store.voices
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
     assert p.fx.import_code(code) == "Robot (shared)"
 
 
-def test_import_with_an_empty_box_says_so_and_cancel_says_nothing(panel, monkeypatch):
+def test_import_a_blank_code_says_so_and_cancel_says_nothing(panel, monkeypatch,
+                                                             modal_answers):
     import html
 
     from soundboard.ui.kit import busy
     p, _ = panel
     said = []
     monkeypatch.setattr(busy, "toast", lambda *a, **k: said.append(a[1]))
-    _ask(monkeypatch, "  ", None)
-    p.fx.btn_import.click()             # OK with nothing pasted: it says why
+    _ask(monkeypatch, modal_answers, None)
+    assert p.fx.import_code("  ") == ""   # a blank code: it says why
     assert [html.unescape(s) for s in said] == ["There's no code there."]
     assert not p.fx.store.voices
     p.fx.btn_import.click()             # Cancel: nothing to say
     assert len(said) == 1
 
 
-def test_copy_from_a_tile_with_the_window_closed_says_so(panel, monkeypatch):
+def test_copy_from_a_tile_with_the_window_closed_says_so(panel, monkeypatch, modal_answers):
     p, _ = panel
-    _ask(monkeypatch, "Mine", "Other")
+    _ask(monkeypatch, modal_answers, "Mine", "Other")
     p.fx.save_voice()
     p.fx.save_voice()
     p.fx.copy_code("Mine")
@@ -1681,9 +2006,10 @@ def test_copy_from_a_tile_with_the_window_closed_says_so(panel, monkeypatch):
 def test_make_it_yours_buttons_are_at_the_top(panel):
     fx = panel[0].fx
     tools = fx.btn_random.parentWidget()
-    for b in (fx.btn_save, fx.btn_share, fx.btn_import, fx.btn_bin):
+    for b in (fx.btn_mix, fx.btn_share, fx.btn_import, fx.btn_bin):
         assert b.parentWidget() is tools                     # one row of buttons...
-    assert fx.tweak.layout().indexOf(tools) == 0             # ...first in the window
+    assert fx.tweak.layout().indexOf(tools) == 2             # ...under the name and Test voice
+    assert fx.btn_save.parentWidget() is fx.btn_undo.parentWidget()   # Save: by Done
 
 
 def test_effect_cards_fold_and_stay_folded(qapp, monkeypatch):
@@ -1753,7 +2079,7 @@ def test_effect_columns_stack_without_holes(panel, qapp):
 
 
 def test_edit_voice_has_a_tab_a_group_that_counts_whats_on(panel, qapp):
-    """Edit voice was one long page: Main (pitch, mic clean-up), then a tab a group,
+    """Edit voice was one long page: Main (pitch), then a tab a group,
     each saying how many of its effects are on; Add-ons only with an add-on effect."""
     fx = panel[0].fx
     fx.open_tweak()
@@ -1810,9 +2136,8 @@ def test_a_launch_with_the_same_windows_voices_starts_no_speech_helper(qapp, mon
                                       tts.VOICE_CACHE: known})
     sp = p.speech
     try:
-        assert process_events(qapp, lambda: sp.cb_voice.count() == 3, timeout=5)
+        assert process_events(qapp, lambda: sp.cb_voice.isEnabled(), timeout=5)
         assert not started and not sp.ctl.tts.running
-        assert sp.cb_voice.currentData() == "Microsoft Hedda Desktop"
         assert sp.ctl.tts.voice_for("de") == "Microsoft Hedda Desktop"
         sp.ctl.speaker.voice = "Microsoft Hedda Desktop"
         sp.ed.textEdited.emit("Hel")                 # typing a line: start it now
@@ -1863,7 +2188,7 @@ def test_remembered_voices_only_count_for_the_same_voices_and_a_sound_entry():
 
 # ---------------------------------------------------------------- the status bar
 
-def test_status_bar_off_label_cannot_open_a_card(panel):
+def test_status_bar_off_label_cannot_open_a_card(panel, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QLabel
@@ -1874,14 +2199,15 @@ def test_status_bar_off_label_cannot_open_a_card(panel):
     assert isinstance(label, QLabel)
     assert label.focusPolicy() == Qt.NoFocus
     assert label.cursor().shape() == Qt.ArrowCursor
-    p.show_tab("addons")
+    p.show_tab("clean")
     QTest.mouseClick(label, Qt.LeftButton)
     p._open_card("none")
-    assert not opened and p.current_tab() == "addons"
-    p.fx.pick("Robot")
-    QTest.mouseClick(p.bar.chips["fx"], Qt.RightButton)   # a right-click opens its card
-    assert opened == ["fx"] and p.current_tab() == "fx"
-    assert p.fx.btn_power.isChecked()                       # ...and leaves it on
+    assert not opened and p.current_tab() == "clean"
+    monkeypatch.setattr(p.ai, "is_on", lambda: True)
+    monkeypatch.setattr(p.ai, "status", lambda: "starting")
+    p._update_bar()
+    QTest.mouseClick(p.bar.chips["ai"], Qt.RightButton)   # a right-click opens its card
+    assert opened == ["ai"] and p.current_tab() == "ai"
 
 
 def test_status_bar_chip_click_turns_that_one_off_and_on_again(panel):
@@ -1889,49 +2215,41 @@ def test_status_bar_chip_click_turns_that_one_off_and_on_again(panel):
     from PySide6.QtTest import QTest
     p, _ = panel
     p.fx.pick("Robot")
-    p.speech.livevoice.b_live.setChecked(True)
-    assert p.bar.texts() == ["Robot", "Computer voice"]
-    p.show_tab("addons")
-    QTest.mouseClick(p.bar.chips["fx"], Qt.LeftButton)   # off: the computer voice stays
-    assert not p.fx.btn_power.isChecked() and p.speech.livevoice.b_live.isChecked()
-    assert p.bar.texts() == ["Computer voice", "Robot"]
-    assert p.bar.chips["fx"].property("state") == "off"
-    assert p.current_tab() == "addons"                  # a click no longer jumps tabs
-    QTest.mouseClick(p.bar.chips["fx"], Qt.LeftButton)   # ...and back on, the same voice
+    assert p.bar.texts() == [] and bar(p, "fx") == "on"
+    p.show_tab("clean")
+    pause = p._bar_ctl["fx"][0]
+    QTest.mouseClick(pause, Qt.LeftButton)   # its bar's pause
+    assert not p.fx.btn_power.isChecked()
+    assert bar(p, "fx") == "paused" and "back on" in pause.toolTip()
+    assert p.current_tab() == "clean"                  # a click doesn't jump tabs
+    QTest.mouseClick(pause, Qt.LeftButton)              # ...and back on, the same voice
     assert p.fx.btn_power.isChecked() and p.fx.preset == "Robot"
-    assert p.bar.texts() == ["Robot", "Computer voice"]
-    assert p.bar.chips["fx"].property("state") == "on"
+    assert bar(p, "fx") == "on" and "Pause" in pause.toolTip()
 
 
-def test_status_bar_chip_x_turns_off_only_that_one(panel):
+def test_status_bar_chip_x_turns_off_only_that_one(panel, monkeypatch):
     p, _ = panel
+    monkeypatch.setattr("soundboard.speech.spoken.heard", lambda: True)
+    monkeypatch.setattr(type(p.speech), "translating",
+                        lambda self: ZH if self.cb_lang.currentData() else None)
+    monkeypatch.setattr("soundboard.core.langnames.of", lambda m: "Chinese")
     p.fx.pick("Robot")
-    p.speech.livevoice.b_live.setChecked(True)
-    assert p.bar.texts() == ["Robot", "Computer voice"]
-    chip = p.bar.chips["fx"]
-    assert "Robot" in chip.off.toolTip()
+    p.speech.cb_lang.setCurrentIndex(p.speech.cb_lang.findData("zh"))
+    assert p.bar.texts() == [] and bar(p, "lang") == "on"
     opened = []
     p.bar.open_card.connect(opened.append)
-    chip.off.click()                             # the voice changer goes, the voice stays
-    assert not p.fx.btn_power.isChecked() and p.speech.livevoice.b_live.isChecked()
-    assert p.bar.texts() == ["Computer voice"] and not opened   # gone, not greyed
-    p.bar.chips["speak"].click()                 # a click: off, but remembered
-    assert p.bar.texts() == ["Mic unchanged. ON brings back:", "Computer voice"]
-    p.bar.chips["speak"].off.click()             # its ✕ on the grey chip: forgotten
-    assert not p.speech.livevoice.b_live.isChecked()
-    assert p.bar.texts() == ["Mic unchanged. ON turns on:", "Robot"]
+    p._bar_ctl["fx"][1].click()                  # the voice changer goes, Chinese stays
+    assert not p.fx.btn_power.isChecked() and p.speech.cb_lang.currentData() == "zh"
+    assert bar(p, "fx") == "hidden" and not opened   # gone, not paused
+    assert p.bar.texts() == [] and bar(p, "lang") == "on"   # now said by its own voice
 
 
 def test_status_bar_says_what_others_hear(panel):
     p, eng = panel
     assert p.bar.texts() == ["Mic unchanged"]   # an empty mix: nothing for ON to turn on
     p.fx.pick("Robot")
-    assert p.bar.texts() == ["Robot"]          # short; the full words are its tip
-    assert "Voice changer" in p.bar.chips["fx"].toolTip()
-    assert p.bar.chips["fx"].property("state") == "on"
-    p.speech.livevoice.b_live.setChecked(True)
-    assert "Computer voice" in p.bar.texts()
-    p.speech.livevoice.b_live.setChecked(False)
+    assert p.bar.texts() == [] and bar(p, "fx") == "on"   # on its own bar, not a chip
+    assert p.bar.lbl_heard.isHidden()          # no chips: no "what others hear" ear
     # the mic: its level, or that none is open
     p.bar.set_level(None)
     assert not p.bar.lbl_mic.isHidden() and p.bar.lbl_mic.text() == "No mic open"
@@ -1945,10 +2263,13 @@ def test_status_bar_shows_the_ai_voice_starting_on_and_failed(panel, monkeypatch
     ai = p.ai
     monkeypatch.setattr(ai, "is_on", lambda: True)
     monkeypatch.setattr(ai, "voice_title", lambda: "Squeak")
-    for st, words, state in (("starting", "Squeak…", "on"), ("on", "Squeak", "on"),
+    for st, words, state in (("starting", "Squeak…", "on"), ("on", None, None),
                              ("failed", "AI voice off", "warn")):
         monkeypatch.setattr(ai, "status", lambda st=st: st)
         p._update_bar()
+        if words is None:   # on: its own bar says it, no chip
+            assert p.bar.texts() == [] and "ai" not in p.bar.chips
+            continue
         assert p.bar.texts() == [words]
         assert p.bar.chips["ai"].property("state") == state
 
@@ -2015,7 +2336,7 @@ def test_voice_reload_and_install_keep_focus(panel, qapp, monkeypatch):
     from soundboard.ui.voice import speechinstall
     p, _ = panel
     s = p.speech
-    _chinese_without_a_voice(s, qapp)
+    _japanese_without_a_voice(s, qapp)
     p.show_tab("speak")
     p.show()
     qapp.processEvents()
@@ -2066,7 +2387,7 @@ def test_speech_install_and_cancel_keep_focus(panel, qapp, monkeypatch):
     assert len(workers) == 1
     s.installs._on_install_done(False, "offline")
     assert not busy.is_busy(s.installs.b_update) and p.focusWidget() is s.installs.b_update
-    _chinese_without_a_voice(s, qapp)
+    _japanese_without_a_voice(s, qapp)
     s.installs._dl_busy = s._lang()
     s._refresh_translation()
     s.installs.b_dl_cancel.setFocus()
@@ -2136,27 +2457,27 @@ def test_ai_voice_list_keeps_its_height_with_a_long_description(panel, qapp, wid
     assert tile.height() >= tile.sizeHint().height()
 
 
-def test_stop_takes_the_picked_voice_bar_away_too(panel):
-    """Stop turns the voice changer off, and the bar under the voices that names
-    the voice goes with it: left up, it looked as if the voice were still on."""
+def test_voices_off_dims_the_picked_voice_bar_and_x_takes_it_away(panel):
+    """Voices OFF pauses the voice changer: its bar stays, dimmed, with play to bring
+    it back (left looking the same, it seemed still on). Its ✕ takes the bar away."""
     p, _eng = panel
     p.resize(1000, 900)
     p.show()
     p.show_tab("fx")
     name = next(n for n in p.fx._tile if n != "Custom")
     p.fx._tile[name].click()
-    assert p.fx.btn_power.isChecked() and p.fx.picked.isVisible()
+    assert p.fx.btn_power.isChecked() and bar(p, "fx") == "on"
     p.bar.master.click()
-    assert not p.fx.btn_power.isChecked()
-    assert not p.fx.picked.isVisible() and not p.fx._tile[name].isChecked()
+    assert not p.fx.btn_power.isChecked() and not p.fx._tile[name].isChecked()
+    assert bar(p, "fx") == "paused"
+    assert p._bar_dim["fx"][0].opacity() < 1           # dimmed
     p.show_tab("ai")
-    p.show_tab("fx")                    # coming back to the tab doesn't bring it back
-    assert not p.fx.picked.isVisible()
-    p.fx._tile[name].click()            # a voice picked again: it's back
-    assert p.fx.picked.isVisible()
-    p.show_tab("ai")
-    assert not p.fx.picked.isVisible()  # still only on the voice changer's tab
-
+    assert bar(p, "fx") == "paused"                    # on every tab
+    p._bar_ctl["fx"][1].click()                        # its ✕: gone
+    assert bar(p, "fx") == "hidden" and not p.fx.btn_power.isChecked()
+    p.show_tab("fx")
+    p.fx._tile[name].click()                           # a voice picked again: it's back
+    assert bar(p, "fx") == "on" and p._bar_dim["fx"][0].opacity() == 1
 
 def test_voice_groups_and_favorites(qapp, monkeypatch):
     """Every voice sits under one group; a starred voice shows under Favorites (in the
@@ -2266,7 +2587,7 @@ def test_hear_it_plays_the_voice_in_the_headphones(panel, monkeypatch):
     monkeypatch.setattr(aipreview, "_cache", OrderedDict())
     fx = p.fx
     fx.pick("Chipmunk")
-    assert fx.btn_sample.isVisibleTo(fx.picked)
+    assert fx.btn_sample.isHidden()   # not on the bar: a card's right-click Hear it
     fx.btn_sample.click()
     from PySide6.QtWidgets import QApplication
     assert process_events(QApplication.instance(), lambda: played), "no sample played"
@@ -2302,35 +2623,36 @@ def test_hear_it_failing_says_why_and_comes_back(panel, monkeypatch):
     assert p.fx.btn_sample.text() == HEAR and not p.fx._hearing
 
 
-def test_a_setup_goes_to_a_friend_as_a_code_and_comes_back(panel, monkeypatch):
+def test_a_setup_goes_to_a_friend_as_a_code_and_comes_back(panel, monkeypatch,
+                                                            modal_answers):
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QMessageBox
 
     from soundboard.ui.kit import busy
     p, _ = panel
     bar = p.setups_bar
-    assert bar.btn_import.isVisibleTo(bar) and bar.btn_import.parentWidget() is bar.chips
+    assert bar.btn_import.parentWidget() is bar.head_tools   # in the combos card's head
     p.fx.pick("Chipmunk")
     assert p.setups.put("Chip", p.current_setup()) == "Chip"
     assert p.copy_setup_code("Chip")
     code = QGuiApplication.clipboard().text()
     assert code.startswith("OB2-")
-    asked, said = [], []
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or QMessageBox.Yes)
+    said = []
     monkeypatch.setattr(busy, "toast", lambda *a, **k: said.append(a[1]))
-    _ask(monkeypatch, code)
-    bar.btn_import.click()          # the My voice combos row's own Import a code
-    assert "Chip" in asked[0] and list(p.setups.setups) == ["Chip", "Chip (2)"]
+    _ask(monkeypatch, modal_answers, code)
+    modal_answers.add("confirm", True).add("confirm", True)
+    bar.btn_import.click()          # the Voice combos tab's own Import a code
+    assert "Chip" in modal_answers.seen[1][2] and list(p.setups.setups) == ["Chip", "Chip (2)"]
     assert "Chip (2)" in bar.buttons and "My voice combos" in said[-1]
     # the voice changer's Import a code takes a setup code too
     assert p.fx.import_code(code) == "Chip (3)"
     assert not p.fx.store.voices                 # (a setup, not a saved voice)
 
 
-def test_a_shared_setup_never_turns_on_your_own_voice_of_the_same_name(panel, monkeypatch):
+def test_a_shared_setup_never_turns_on_your_own_voice_of_the_same_name(panel, monkeypatch,
+                                                                       modal_answers):
     p, _ = panel
     p.fx.pick("Robot")
-    _ask(monkeypatch, "Squeaky")
+    _ask(monkeypatch, modal_answers, "Squeaky")
     p.fx.save_voice()                             # yours: a robot
     theirs = {"pitch": {"on": True, "semitones": 9.0}}
     p.use_setup({"fx": "Squeaky", "effects": theirs})
@@ -2374,7 +2696,7 @@ def test_ai_voices_card_has_the_voice_changers_switch_bar_and_view(panel, qapp, 
     assert p.ai.head.isVisibleTo(p) and p._states["ai"].isHidden()
     outer = p.layout()
     assert outer.indexOf(p.ai.picked) >= 0 and outer.indexOf(p.fx.picked) >= 0
-    # turned on (without the add-on's helper): its bar shows, on its tab only
+    # turned on (without the add-on's helper): its bar shows, on every tab
     p.ai.b_start.blockSignals(True)
     p.ai.b_start.setChecked(True)
     p.ai.b_start.blockSignals(False)
@@ -2382,21 +2704,22 @@ def test_ai_voices_card_has_the_voice_changers_switch_bar_and_view(panel, qapp, 
     p._emit_active()
     assert p.ai.picked.isVisibleTo(p) and p._states["ai"].isHidden()
     p.show_tab("fx")
-    assert not p.ai.picked.isVisibleTo(p)
+    assert p.ai.picked.isVisibleTo(p)
     p.show_tab("ai")
     assert p.ai.picked.isVisibleTo(p)
     p.ai.b_start.blockSignals(True)
     p.ai.b_start.setChecked(False)
     p.ai.b_start.blockSignals(False)
-    # the list view, switched on either card, is both cards' (and saved once)
+    # Advanced, switched on either card, is every card's (and saved once)
     saved = []
     p.fx.view_toggle.changed.connect(saved.append)
-    p.ai.view_toggle.buttons["list"].click()
-    assert p.fx._listed and p.ai._listed and saved == ["list"]
-    p.fx.view_toggle.buttons["grid"].click()
-    assert not p.fx._listed and not p.ai._listed and p.ai.view_toggle.view() == "grid"
-    p.set_view("list")
-    assert p.fx._listed and p.ai._listed
+    p.ai.view_toggle.buttons["advanced"].click()
+    assert p.fx._detailed and p.ai._detailed and p.speech._detailed
+    assert saved == ["advanced"]
+    p.fx.view_toggle.buttons["simple"].click()
+    assert not p.fx._detailed and not p.ai._detailed and p.ai.view_toggle.view() == "simple"
+    p.set_view("advanced")
+    assert p.fx._detailed and p.ai._detailed
 
 
 def test_clicking_the_lit_voice_again_turns_the_voice_changer_off(panel):
@@ -2437,7 +2760,7 @@ def test_clicks_on_the_voice_tab_dont_check_the_disk_each_time(panel, monkeypatc
     asked = []
 
     class Mod:
-        broken, language, language_name = False, "zh", "Chinese"
+        broken, language, language_name, voice = False, "zh", "Chinese", {}
 
         def __init__(self, name):
             self.path = tmp_path / name
@@ -2450,6 +2773,7 @@ def test_clicks_on_the_voice_tab_dont_check_the_disk_each_time(panel, monkeypatc
     live, lang = Mod("live"), Mod("zh")
     monkeypatch.setattr(p.speech, "module", live)
     monkeypatch.setattr(p.speech, "_lang_on", lambda: lang)
+    monkeypatch.setattr(p.speech, "can_say", lambda m: True)
     monkeypatch.setattr("soundboard.core.langnames.of", lambda m: "Chinese")
     p.speech._ready.clear()
     for _i in range(5):
@@ -2459,8 +2783,8 @@ def test_clicks_on_the_voice_tab_dont_check_the_disk_each_time(panel, monkeypatc
     asked.clear()
     assert p.speech.translating() is lang and sorted(asked) == ["live", "zh"]
     p.speech._ready[id(lang)] = False          # a language removed: _fill_langs asks again
-    p.speech._fill_langs()
     asked.clear()
+    p.speech._fill_langs()
     assert p.speech.translating() is lang and "zh" in asked
 
 
@@ -2469,7 +2793,7 @@ def test_off_at_start_forgets_the_picked_voice(qapp, monkeypatch):
     one. Left on: it comes back as it was."""
     from soundboard.ui.voice.voicefxpanel import CUSTOM, at_start
     ghost = voicefx.PRESETS["Ghost"]
-    mine = {"cleanup": {"on": True, "gate": 0.6, "hiss": 0.5}}
+    mine = {"echo": {"on": True, "mix": 0.3}}
     off = {"enabled": False, "preset": "Ghost", "effects": ghost, "custom": mine}
     assert at_start(off) == {"enabled": False, "preset": CUSTOM, "effects": mine,
                              "custom": mine}
@@ -2489,12 +2813,12 @@ def test_off_at_start_forgets_the_picked_voice(qapp, monkeypatch):
 
 
 def test_start_and_recognition_options_wait_for_speech_recognition(panel):
-    """No Start button (or recognition settings) above "Install speech recognition":
-    they show once it's in."""
+    """No recognition settings above "Install speech recognition": they show once it's
+    in. The old computer voice's Start (and its mute box) never show."""
     from types import SimpleNamespace
     p, _ = panel
     s = p.speech
-    needs = (s.livevoice.b_live, s.cb_model, s.ed_lang, s.chk_mute, s.installs.b_update)
+    needs = (s.cb_model, s.ed_lang, s.installs.b_update)
     s.module = SimpleNamespace(installed=False, broken=False, id="live")
     s.installs._refresh_module()
     assert all(w.isHidden() for w in needs)
@@ -2503,6 +2827,7 @@ def test_start_and_recognition_options_wait_for_speech_recognition(panel):
     s.installs._refresh_module()
     assert not any(w.isHidden() for w in needs)
     assert s.installs.missing.isHidden()
+    assert s.livevoice.b_live.isHidden() and s.chk_mute.isHidden()
 
 
 def test_a_stuck_windows_speech_at_launch_shows_no_toast(qapp, monkeypatch):
@@ -2531,3 +2856,89 @@ def test_a_stuck_windows_speech_at_launch_shows_no_toast(qapp, monkeypatch):
     finally:
         p.shutdown()
         p.deleteLater()
+
+
+def test_a_folded_bar_keeps_pause_and_x_on_the_names_line(panel, qapp):
+    """Narrow, a bar's buttons go under the name; its pause and ✕ stay level with the
+    name (on a line of their own they made a tall, mostly empty third row)."""
+    from PySide6.QtWidgets import QBoxLayout
+    p, _eng = panel
+    p.fx.pick("Robot")
+    p.show()
+    bar = p.fx
+    pause, _close = p._bar_ctl["fx"]
+    for width, folded in ((440, True), (1500, False), (440, True)):
+        p.resize(width, 700)
+        for _ in range(5):
+            qapp.processEvents()
+        assert (bar.picked_box.direction() == QBoxLayout.Direction.TopToBottom) == folded
+        name_y = bar.picked_name.mapTo(bar.picked, bar.picked_name.rect().center()).y()
+        ctl_y = pause.mapTo(bar.picked, pause.rect().center()).y()
+        assert abs(name_y - ctl_y) <= 12, (width, name_y, ctl_y)
+        if folded:   # two lines: the name's (with pause and ✕), then the buttons
+            assert pause.mapTo(bar.picked, pause.rect().topLeft()).y() < \
+                bar.btn_tweak.mapTo(bar.picked, bar.btn_tweak.rect().topLeft()).y()
+
+
+def test_languages_know_at_start_whether_their_voice_can_read(panel):
+    """Not only after a rescan: at start, with no AI voices add-on (or one without
+    reader.py), a language named its own voice and said nothing."""
+    from soundboard.speech import piper
+    p, _ = panel
+    m = p.ai.module
+    want = ("get" if m is None or not m.installed
+            else "update" if not piper.can_read(m) else "")
+    assert p.speech.voices_need == want
+
+
+def test_languages_say_when_ai_voices_is_missing_or_too_old(panel, monkeypatch, tmp_path):
+    """The language voices read through the AI voices add-on: without it (or with one
+    from before they came) the Languages tab says what to do, not a silent voice."""
+    import dataclasses
+    p, _ = panel
+    sp = p.speech
+    _chinese_downloaded(sp)
+    sp.cb_lang.setCurrentIndex(sp.cb_lang.findData("zh"))
+    monkeypatch.setattr(sp.ctl.tts, "voice_for", lambda lang, prefer="": "piper:zh")
+    monkeypatch.setattr(sp.ctl.tts, "voices", ["piper:zh"], raising=False)
+    p.ai.module = None
+    p.rescan_modules(p.modules, [])
+    assert sp.voices_need == "get" and "needs the AI voices add-on" in sp.lbl_tr.text()
+    assert p.lang_bar.picked_name.text() != "Huayan"   # it can't read: not named
+    old = tmp_path / "ai-voices"
+    (old / ".venv" / "Scripts").mkdir(parents=True)
+    (old / ".venv" / "Scripts" / "python.exe").write_bytes(b"x")
+    ai = next((m for m in p.modules if m.id == "ai-voices"), None)
+    if ai is None:
+        pytest.skip("no ai-voices add-on in this copy")
+    found = [m for m in p.modules if m.id != "ai-voices"] + [dataclasses.replace(ai, path=old)]
+    p._voices_updated = True                          # (updating it by itself: its own test)
+    p.rescan_modules(found, [])                       # installed, but no reader.py yet
+    assert sp.voices_need == "update" and "Update AI voices" in sp.lbl_tr.text()
+    (old / "reader.py").write_text("")
+    p.rescan_modules(found, [])                       # reader.py, but its Python has no Piper
+    assert sp.voices_need == "update"
+    (old / ".venv" / "Lib" / "site-packages" / "piper").mkdir(parents=True)
+    p.rescan_modules(found, [])
+    assert sp.voices_need == "" and "not perfect with slang" in sp.lbl_tr.text()
+    assert p.lang_bar.picked_name.text() == "Huayan"   # the new add-on: its row follows
+
+
+def test_remove_speech_recognition_while_a_language_is_on_says_why(panel, monkeypatch,
+                                                                   modal_answers):
+    """While a language is on, Remove speech recognition did nothing and said nothing
+    (it can't take it away from under the live voice): now it says to turn it off."""
+    from soundboard.ui.voice import speechinstall
+    p, _ = panel
+    s = p.speech
+    if s.module is None:
+        pytest.skip("no live-voice add-on in this copy")
+    toasts = []
+    modal_answers.add("confirm", False)
+    monkeypatch.setattr(speechinstall.busy, "toast", lambda w, text, kind="": toasts.append(text))
+    monkeypatch.setattr(type(s.ctl), "live", property(lambda self: True))
+    s.installs._remove()
+    assert toasts == ["Turn off Speak another language first."] and not modal_answers.seen
+    monkeypatch.setattr(type(s.ctl), "live", property(lambda self: False))
+    s.installs._remove()
+    assert len(modal_answers.seen) == 1               # off: it asks as before

@@ -9,20 +9,18 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QPixmap
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QComboBox, QDialog, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QSlider, QVBoxLayout, QWidget)
 
 from soundboard.core import errors
 from soundboard.i18n import _
-from soundboard.sounds import thumbs
 from soundboard.speech import aipreview
 from soundboard.speech import aivoicelist as avl
-from soundboard.ui.kit import busy, fit, icons, toast
-from soundboard.ui.kit.panel import hint_label
+from soundboard.ui.kit.modalframe import ModalFrame
+from soundboard.ui.kit import busy, fit, icons
 from soundboard.ui.kit.wheelguard import no_wheel
 from soundboard.ui.voice import art
 
@@ -30,7 +28,6 @@ log = logging.getLogger(__name__)
 
 HEAR, MAKING = _("Hear it"), _("Making a sample…")
 PIC = 56              # the editor's picture
-PIC_SAVED = 256       # the picture as kept (a square PNG; cards show it at most 128 px)
 DEFAULT_ART = "voice-custom"   # your voices' picture until you pick one (My own mix's)
 
 
@@ -104,6 +101,7 @@ def hear_button() -> QPushButton:
 class AiVoiceEditor(QDialog):
     """Make or change one of your own voices: start from a voice, mix in another,
     deeper or brighter, how high. `voice`: the one to change (None: a new one)."""
+    KEEP_OPEN = True   # a click outside doesn't close it: it would lose work
     _sampled = Signal(object, object, str)
 
     def __init__(self, built_in: list[dict], voice: dict | None, previewer: Previewer,
@@ -123,16 +121,15 @@ class AiVoiceEditor(QDialog):
             self.picture = None
         self._picture_changed = False
         self.setMaximumWidth(620)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 18, 18, 18)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        frame = ModalFrame(self.windowTitle(),
+                           _("Start from a voice, mix a bit of another one in, then "
+                             "set how deep and how high it is. Press Hear it to try "
+                             "it."), close=False)   # (the window's own ✕)
+        outer.addWidget(frame)
+        lay = frame.body
         lay.setSpacing(12)
-        title = QLabel(self.windowTitle())
-        title.setObjectName("helptitle")   # the dialog Title role (DESIGN.md)
-        lay.addWidget(title)
-        lay.addWidget(hint_label(_("Start from a voice, mix a bit of another one in, then "
-                                   "set how deep and how high it is. Press Hear it to try "
-                                   "it.")))
-        lay.addSpacing(4)
         # one grid: names on the left, the controls in one column, the sliders' values
         # in a column of their own so every slider ends at the same place
         g = QGridLayout()
@@ -150,6 +147,11 @@ class AiVoiceEditor(QDialog):
         self.ed_about = QLineEdit((voice or {}).get("about", ""))
         self.ed_about.setMaxLength(avl.MAX_TEXT)
         self.ed_about.setPlaceholderText(_("What it sounds like, for the list (optional)"))
+        # room for that hint (on the field, not the frame: a width set on a box wins
+        # over what its layout needs, and long words got cut)
+        self.ed_about.ensurePolished()   # (measured in the style sheet's font)
+        self.ed_about.setMinimumWidth(self.ed_about.fontMetrics().horizontalAdvance(
+            self.ed_about.placeholderText()) + 40)
         g.addWidget(self.ed_about, r, 1, 1, 2)
         r += 1
         g.addWidget(QLabel(_("Picture")), r, 0)
@@ -232,25 +234,15 @@ class AiVoiceEditor(QDialog):
         self.status.setWordWrap(True)
         self.status.hide()
         lay.addWidget(self.status)
-        lay.addSpacing(4)
         # the footer: Hear it on the left (it tries what's above), then Save and Cancel
-        foot = QHBoxLayout()
-        foot.setSpacing(8)
         self.b_hear = hear_button()
         self.b_hear.setVisible(previewer.available())
         self.b_hear.clicked.connect(lambda: self.previewer.hear(
             self.b_hear, self.result_voice(), self._sampled, self._say))
-        foot.addWidget(self.b_hear)
-        foot.addStretch(1)
-        self.b_save = QPushButton(_("Save"))
-        self.b_save.setObjectName("primary")
-        self.b_save.setDefault(True)
+        frame.footer.insertWidget(0, self.b_hear)
+        self.b_save = frame.add_button(_("Save"), primary=True)
         self.b_save.clicked.connect(self.accept)
-        foot.addWidget(self.b_save)
-        b_cancel = QPushButton(_("Cancel"))
-        b_cancel.clicked.connect(self.reject)
-        foot.addWidget(b_cancel)
-        lay.addLayout(foot)
+        frame.add_button(_("Cancel")).clicked.connect(self.reject)
         self._show_picture()
         no_wheel(self.cb_base, self.cb_other, self.sl_amount, self.sl_formant, self.sl_pitch)
         base = self._base()
@@ -282,38 +274,17 @@ class AiVoiceEditor(QDialog):
         self._show_picture()
 
     def _pick_picture(self):
-        f, __ = QFileDialog.getOpenFileName(
-            self, _("Pick a picture"), str(Path.home()),
-            _("Pictures ({patterns})",
-              patterns=" ".join(f"*{x}" for x in sorted(thumbs.IMAGE_EXTS))))
-        if not f:
-            return
-        img = QImage(f)
-        if img.isNull():
-            busy.toast(self, toast.titled(_("Couldn't use that picture"), _(
-                "{name} isn't a picture this app can read.", name=Path(f).name)), "warn")
-            return
-        self._set_picture(img)
+        from soundboard.ui.voice import voicepics
+        ok, img = voicepics.ask(self)
+        if ok:
+            self._set_picture(img)
 
     def save_picture(self):
         """Write (or remove) the picture: Save calls it, never Cancel."""
         if not self._picture_changed:
             return
-        path = avl.picture_path(self.vid)
-        try:
-            if self.picture is None:
-                path.unlink(missing_ok=True)
-                return
-            img = self.picture
-            side = min(img.width(), img.height())
-            sq = img.copy((img.width() - side) // 2, (img.height() - side) // 2, side, side)
-            sq = sq.scaled(PIC_SAVED, PIC_SAVED, Qt.AspectRatioMode.IgnoreAspectRatio,
-                           Qt.TransformationMode.SmoothTransformation)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if not sq.save(str(path)):           # a PNG: from the name
-                raise OSError(f"couldn't write {path}")
-        except OSError:
-            log.warning("couldn't save the voice's picture", exc_info=True)
+        from soundboard.ui.voice import voicepics
+        voicepics.write(self.picture, avl.picture_path(self.vid))
 
     def accept(self):
         self.save_picture()

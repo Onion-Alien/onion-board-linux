@@ -30,7 +30,7 @@ On top of those, for agents:
 
 ## Working in a fork or clone
 
-A copy of this repo still sends its usage counts to Onion Board's GoatCounter, reads Onion
+A copy of this repo still sends its usage counts to Onion Board's count server, reads Onion
 Board's sound store, takes Onion Board's updates and carries its name and logo. If the
 user's repo isn't `Onion-Alien/onion-board`, go through
 [docs/FORKING.md](docs/FORKING.md) before building or releasing anything, and tell the
@@ -62,7 +62,7 @@ What not to wrap, plurals and per-language notes: [docs/TRANSLATING.md](docs/TRA
 (the only text sizes, button kinds and pop-ups), follow section 0 for controls and
 section 13 (*UI workflow*) for the workflow, and go through its checklist (section 10)
 before showing pictures.
-**The app has 32 themes** (`theme.THEMES`), not two or three: any colour, icon or style
+**The app has 33 themes** (`theme.THEMES`), not two or three: any colour, icon or style
 sheet change has to work and be checked in all of them (DESIGN.md section 6), with Dark
 and Light as the reference look.
 

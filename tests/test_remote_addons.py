@@ -18,6 +18,7 @@ from soundboard.control import remote
 from soundboard.addons import modules
 from soundboard.ui.settings.settings import SettingsDialog
 from soundboard.ui.settings.remotehost import RemoteHost
+from soundboard.ui.kit import modalframe
 from test_mainwindow import window  # noqa: F401  (the real MainWindow fixture)
 
 ADDON = '''
@@ -130,6 +131,8 @@ def test_its_server_page_key_and_short_list(qapp, window, loaded):  # noqa: F811
     status, body = api(qapp, srv, "/api/mic?on=toggle", "add-on-key")
     assert status == 404 and "/api/mic" not in body["endpoints"]
     assert window.cfg.mic_enabled == mic and not window.remote.running
+    # what's copied on this PC is never said for a phone (it could be a password)
+    assert api(qapp, srv, "/api/play?clipboard=1", "add-on-key")[0] == 403
 
 
 def test_wrong_keys_lock_an_address_out_for_a_while(qapp, loaded, monkeypatch):
@@ -226,7 +229,10 @@ def test_never_on_a_network_windows_calls_public(qapp, window, loaded,  # noqa: 
     monkeypatch.setattr(netcategory, "category", lambda ip: netcategory.PUBLIC)
     assert not srv.start(0, "add-on-key", "127.0.0.1") and not srv.running
     assert srv.error == remote.public_network()
-    monkeypatch.setattr(netcategory, "category", lambda ip: None)   # can't tell: on
+    monkeypatch.setattr(netcategory, "category", lambda ip: None)   # can't tell: off too
+    assert not srv.start(0, "add-on-key", "127.0.0.1") and not srv.running
+    assert srv.error == remote.unknown_network()
+    monkeypatch.setattr(netcategory, "category", lambda ip: netcategory.PRIVATE)
     assert srv.start(0, "add-on-key", "127.0.0.1")
     asked = []
     monkeypatch.setattr(netcategory, "category",
@@ -247,6 +253,21 @@ def test_never_on_a_network_windows_calls_public(qapp, window, loaded,  # noqa: 
     loop.stop()
 
 
+def test_an_unreadable_answer_stops_it_only_the_second_time(qapp, loaded, monkeypatch):
+    """One check Windows couldn't answer while the network was known keeps the phone;
+    two in a row stop the server (never taken as a home network)."""
+    srv = loaded.server
+    assert srv.start(0, "add-on-key", "127.0.0.1")
+    srv._network_checked(srv._server, remote.unknown_network())
+    assert srv.running
+    srv._network_checked(srv._server, "")
+    srv._network_checked(srv._server, remote.unknown_network())
+    assert srv.running   # not in a row
+    srv._network_checked(srv._server, remote.unknown_network())
+    assert not srv.running and srv.error == remote.unknown_network()
+
+
+@pytest.mark.real_network_kind
 def test_the_network_category_never_raises():
     from soundboard.online import netcategory
     assert netcategory.category("203.0.113.9") is None   # no adapter has it
@@ -328,7 +349,6 @@ def test_onion_pocket_can_be_removed_from_its_card_and_add_ons(qapp, window,  # 
     """*Remove Onion Pocket* on its card (Settings → Remote) and on the Add-ons card:
     asks first, stops it, deletes its folder, keeps its settings, and the card turns
     back into *Get Onion Pocket*."""
-    from PySide6.QtWidgets import QMessageBox
 
     from soundboard.sounds import library
     from soundboard.addons import pocketaddon
@@ -342,10 +362,10 @@ def test_onion_pocket_can_be_removed_from_its_card_and_add_ons(qapp, window,  # 
     window.cfg.remote_addons[info.id] = {"token": "kept"}
     d = SettingsDialog(window, "remote", lazy=False)
     assert not d.pocket_remove.isHidden() and not d.pocket_remove_addons.isHidden()
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.No)
+    monkeypatch.setattr(modalframe, "confirm", lambda *a, **k: False)
     d.pocket_remove.click()
     assert info.path.is_dir() and window.remctl.remote_addons    # said no: nothing happens
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    monkeypatch.setattr(modalframe, "confirm", lambda *a, **k: True)
     d.pocket_remove_addons.click()
     assert not info.path.exists() and window.remctl.remote_addons == []
     assert addon.stopped == 1 and window.cfg.remote_addons[info.id] == {"token": "kept"}

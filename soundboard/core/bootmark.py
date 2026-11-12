@@ -12,9 +12,11 @@ Only ever the version and this run's process id: nothing about the user or the P
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from soundboard.core import profile
@@ -46,10 +48,53 @@ def start(version: str, directory: Path | None = None) -> None:
     main.py, for a normal launch (not the one-off helper commands). `previous()` then
     says what the last run left behind, and `previous_at()` when."""
     global _previous, _previous_at
+    # No automatic garbage collection from here on: uigc.UiCollector runs it on the UI
+    # thread once the window is up, and until then a collection could run on whichever
+    # thread allocated past the threshold (the stall watch below, a loader, the audio)
+    # and free Qt objects caught in a cycle there (the loading screen's): an access
+    # violation on 2.9.2, with the stall watch's thread the one that crashed.
+    gc.disable()
     path = Path(directory) if directory is not None else app_dir()
     _previous = read(path)
+    if _previous[0] and still_running(_previous[1]):
+        # another copy is starting right now (the installer's Finish page opened it and
+        # the desktop icon was double-clicked too): not a start that died. Taken as one,
+        # it was counted whenever this copy won the single-instance check and the other
+        # quit as the second launch.
+        _previous = ("", 0)
     _previous_at = written(path) if _previous[0] else 0.0
     mark(version, path)
+
+
+def still_running(pid: int) -> bool:
+    """`pid` is another process running this same exe (not this one, never off
+    Windows): a copy of the app that's still starting, not one that died."""
+    if not pid or pid == os.getpid() or os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes as wt
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wt.HANDLE
+    k32.OpenProcess.argtypes = (wt.DWORD, wt.BOOL, wt.DWORD)
+    k32.GetExitCodeProcess.argtypes = (wt.HANDLE, ctypes.POINTER(wt.DWORD))
+    k32.QueryFullProcessImageNameW.argtypes = (wt.HANDLE, wt.DWORD, wt.LPWSTR,
+                                               ctypes.POINTER(wt.DWORD))
+    k32.CloseHandle.argtypes = (wt.HANDLE,)
+    h = k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False   # gone (or not ours to look at: then it isn't this app either)
+    try:
+        code = wt.DWORD()
+        if not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != 259:
+            return False   # STILL_ACTIVE: anything else, it has ended
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wt.DWORD(len(buf))
+        if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return False
+        # the same program: a reused pid now belongs to something else
+        return os.path.normcase(buf.value) == os.path.normcase(sys.executable)
+    finally:
+        k32.CloseHandle(h)
 
 
 def previous() -> tuple[str, int]:
@@ -98,11 +143,14 @@ def read(directory: Path) -> tuple[str, int]:
 
 
 def clear(directory: Path | None = None) -> None:
-    """Remove the breadcrumb: the app reached its running state, ended on purpose, or
-    (applog.py) a saved crash report is the trace of a start that died instead."""
+    """Remove this run's breadcrumb: the app reached its running state, ended on
+    purpose, or (applog.py) a saved crash report is the trace of a start that died
+    instead. One another copy left since (it started while this one loaded) stays:
+    a second launch that quits must not take away the start that goes on."""
     try:
         path = Path(directory) if directory is not None else app_dir()
-        (path / NAME).unlink(missing_ok=True)
+        if read(path)[1] in (0, os.getpid()):
+            (path / NAME).unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -148,8 +196,9 @@ def _stall_loop(stop, path: Path, seconds: float) -> None:
             return
 
 
-def _stacks() -> str:
-    """Every other thread's stack, innermost frame last, as faulthandler's dump named them."""
+def _stacks(frames: int = STALL_FRAMES) -> str:
+    """Every other thread's stack (its `frames` innermost), innermost frame last, as
+    faulthandler's dump named them. Also the audio watchdog's dump at a stall."""
     import sys
     import threading
     import traceback
@@ -160,7 +209,7 @@ def _stacks() -> str:
         if ident == me:
             continue
         out.append(f"Thread {ident:#x} ({names.get(ident, '?')}):\n")
-        out.extend(traceback.format_stack(frame, limit=STALL_FRAMES))
+        out.extend(traceback.format_stack(frame, limit=frames))
         out.append("\n")
     return "".join(out)
 

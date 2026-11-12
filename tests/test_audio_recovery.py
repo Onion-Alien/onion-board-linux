@@ -4,7 +4,7 @@ import time
 
 import pytest
 from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
+from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel, QPushButton
 
 from soundboard.mic import directmic as dm
 from soundboard.ui.settings.settings import SettingsDialog
@@ -74,9 +74,56 @@ def test_failed_repair_never_reports_success(window, qapp, monkeypatch, state, e
     card = d.findChild(RecoveryCard)
     assert card.recovery.start('repair')
     wait(qapp, lambda: not card.recovery.running)
-    assert card.note.text() != 'Mic effect reinstalled. Test it in your voice chat.'
+    assert card.note.text() != 'Driver reinstalled. Test it in your voice chat.'
     assert card.note.text() and not window._attaching
     d.close()
+
+
+@pytest.mark.parametrize('result,state,counted', [
+    (lambda: dm.Failure('Installing failed (code 8).', 'code-8'), 'missing',
+     {'recovery-repair', 'recovery-failed', 'recovery-failed-code-8'}),
+    (lambda: dm.Failure(dm.declined(), 'said-no'), 'outdated',
+     {'recovery-repair', 'recovery-said-no'}),
+    (lambda: None, 'outdated',
+     {'recovery-repair', 'recovery-failed', 'recovery-failed-unverified'}),
+    (lambda: 'some other text', 'missing',
+     {'recovery-repair', 'recovery-failed', 'recovery-failed-code-other'}),
+])
+def test_failed_fix_counts_why(window, qapp, monkeypatch, result, state, counted):  # noqa: F811
+    """The card's failure count carries a fixed reason word, and No to Windows' prompt
+    isn't a failure."""
+    from soundboard.core import usage
+    sent = []
+    monkeypatch.setattr(usage, 'used', sent.append)
+    window.cfg.mic_device = 'Test mic'
+    monkeypatch.setattr(window.devctl, '_when_devices_free', lambda fn: None)
+    monkeypatch.setattr(window, 'toast', lambda *a, **k: None)
+    monkeypatch.setattr(dm, 'install', lambda *a, **kw: result())
+    monkeypatch.setattr(dm, 'status', lambda mic=None: state)
+    from soundboard.ui.setup.audiorecovery import recovery_of
+    rec = recovery_of(window)
+    assert rec.start('repair')
+    wait(qapp, lambda: not rec.running)
+    assert set(sent) == counted
+    assert set(sent) <= set(usage.FEATURES)
+
+
+def test_crashed_fix_counts_error(window, qapp, monkeypatch):  # noqa: F811
+    from soundboard.core import usage
+    from soundboard.ui.setup.audiorecovery import recovery_of
+    sent = []
+    monkeypatch.setattr(usage, 'used', sent.append)
+    window.cfg.mic_device = 'Test mic'
+    monkeypatch.setattr(window.devctl, '_when_devices_free', lambda fn: None)
+    monkeypatch.setattr(window, 'toast', lambda *a, **k: None)
+
+    def boom(*a, **kw):
+        raise OSError('device gone')
+    monkeypatch.setattr(dm, 'install', boom)
+    rec = recovery_of(window)
+    assert rec.start('reinstall')
+    wait(qapp, lambda: not rec.running)
+    assert set(sent) == {'recovery-reinstall', 'recovery-failed', 'recovery-failed-error'}
 
 
 def test_remove_verifies_effect_is_gone(window, qapp, monkeypatch):  # noqa: F811
@@ -88,7 +135,7 @@ def test_remove_verifies_effect_is_gone(window, qapp, monkeypatch):  # noqa: F81
     card = d.findChild(RecoveryCard)
     assert card.recovery.start('remove')
     wait(qapp, lambda: not card.recovery.running)
-    assert card.note.text() == 'Mic effect removed'
+    assert card.note.text() == 'Driver removed'
     assert window.cfg.route == 'cable'  # recovery does not switch the selected route
     d.close()
 
@@ -187,16 +234,17 @@ def test_clean_reinstall_uses_one_admin_prompt(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize('state,pill,buttons', [
-    ('ready', 'Ready', ['Clean reinstall', 'Remove mic effect']),
-    ('outdated', 'Update available', ['Update mic effect', 'Clean reinstall', 'Remove mic effect']),
+    ('ready', 'Ready', ['Clean reinstall', 'Remove driver']),
+    ('outdated', 'Update available', ['Update driver', 'Clean reinstall', 'Remove driver']),
     # Windows took it off: the fix must be on show
-    ('wiped', 'Off', ['Repair mic effect', 'Clean reinstall', 'Remove mic effect']),
+    ('wiped', 'Off', ['Repair driver', 'Clean reinstall', 'Remove driver']),
     # not on this mic: nothing to repair or remove, it's installed
-    ('other', 'Not installed', ['Install mic effect']),
-    ('missing', 'Not installed', ['Install mic effect']),
+    ('other', 'Not installed', ['Install driver']),
+    ('missing', 'Not installed', ['Install driver']),
 ])
 def test_card_offers_the_fix_each_state_needs(window, qapp, monkeypatch, state, pill, buttons):  # noqa: F811
     monkeypatch.setattr(dm, 'status', lambda mic=None: state)
+    window.cfg.route = 'mic'   # (the rows are about the mic sent into)
     window.resize(1180, 720)
     window.show()
     d = window.setctl.open_settings('audio')   # a page in the window, as the cog opens it
@@ -214,6 +262,13 @@ def test_card_offers_the_fix_each_state_needs(window, qapp, monkeypatch, state, 
     filled = [b for b in row.buttons.values() if b.objectName() == 'primary']
     assert len(filled) <= 1 and all(b.graphicsEffect() is None for b in filled)
     assert not [b for b in card.findChildren(QPushButton) if b.objectName() == 'small']
+    # sent through the cable: a mic without the effect isn't listed (nothing to do there)
+    window.cfg.route = 'cable'
+    card._rebuild()
+    on_mic = state in ('ready', 'outdated', 'wiped')
+    assert bool(card.rows) == on_mic
+    assert card.not_mic.isVisibleTo(card) != on_mic   # how to switch, instead
+    assert card.new_mic.isVisibleTo(card) == on_mic
     d.close()
 
 
@@ -225,9 +280,10 @@ def test_confirmation_follows_the_dialog_recipe(window, qapp, monkeypatch):  # n
     card._checked('outdated')
     card.rows[None].buttons['update'].click()
     dialog = card.dialog
-    assert dialog.windowTitle() == 'Update mic effect' and dialog.isModal()
-    go, cancel = [b for b in dialog.findChildren(QPushButton)]
-    assert go.text() == 'Update mic effect' and go.isDefault() and cancel.text() == 'Cancel'
+    assert dialog.windowTitle() == 'Update driver' and dialog.isModal()
+    go, cancel = [b for b in dialog.findChildren(QPushButton)   # (not the frame's ✕)
+                  if b.objectName() != 'iconbutton']
+    assert go.text() == 'Update driver' and go.isDefault() and cancel.text() == 'Cancel'
     # buttons as wide as their words (German is 30% longer): no fixed sizes
     assert go.minimumWidth() == 0 and go.maximumWidth() > 10000
     dialog.reject()
@@ -240,6 +296,7 @@ def test_confirmation_follows_the_dialog_recipe(window, qapp, monkeypatch):  # n
 def test_fix_plays_the_setup_show_and_outlines_working(window, qapp, monkeypatch, error):  # noqa: F811
     gate = threading.Event()
     window.cfg.mic_device = 'Test mic'
+    window.cfg.route = 'mic'   # (the card is there on the mic route only)
     monkeypatch.setattr(window.devctl, '_when_devices_free', lambda fn: None)
     monkeypatch.setattr(window, 'toast', lambda *a: None)
     monkeypatch.setattr(dm, 'status', lambda mic=None: 'ready')
@@ -247,9 +304,11 @@ def test_fix_plays_the_setup_show_and_outlines_working(window, qapp, monkeypatch
     window.show()
     d = window.setctl.open_settings('audio')   # a page in the window, as the cog opens it
     card = d.findChild(RecoveryCard)
+    card._follow_route()   # (the route was set by hand: its tab comes with the card)
+    d.audio_tabs.open_tab('driver')
     card.confirm('repair', card.shown()[0])
     next(b for b in card.dialog.findChildren(QPushButton)
-         if b.text() == 'Repair mic effect').click()
+         if b.text() == 'Repair driver').click()
     assert card.show_.on and card.show_.isVisibleTo(card)
     # Working… is a neutral pill with an outline, not loose text beside the heading
     assert card.pill.text() == 'Working…' and card.pill.property('tone') == 'muted'
@@ -282,11 +341,14 @@ def two_mics(a='ready', b='other', c=None):
 
 def card_with(window, qapp, monkeypatch, found):  # noqa: F811
     window.cfg.mic_device = 'Headset Mic (USB)'
+    window.cfg.route = 'mic'   # (the card is there on the mic route only)
     monkeypatch.setattr(dm, 'mics', lambda names=(): [dict(m) for m in found])
     monkeypatch.setattr(dm, 'status', lambda mic=None: found[0]['state'])
     window.show()
     d = window.setctl.open_settings('audio')   # a page in the window: a hidden card doesn't check
     card = d.findChild(RecoveryCard)
+    card._follow_route()   # (the route was set by hand: its tab comes with the card)
+    d.audio_tabs.open_tab('driver')
     card.check()
     wait(qapp, lambda: len(card.rows) == len(found) and not card._checking)
     return d, card
@@ -302,8 +364,10 @@ def test_every_mic_is_a_row_with_its_name_and_state(window, qapp, monkeypatch): 
     # twins are numbered (in front); the mic the app sends into says so
     assert (a.name.text(), b.name.text()) == ('#1 Headset Mic (USB)', '#2 Headset Mic (USB)')
     assert a.in_use.isVisibleTo(a) and not b.in_use.isVisibleTo(b)
-    assert a.pill.text() == 'Ready' and texts(a) == ['Clean reinstall', 'Remove mic effect']
+    assert a.pill.text() == 'Ready' and texts(a) == ['Clean reinstall', 'Remove driver']
     # the pills sit right after the name, on its line, not at the far edge of the row
+    window.resize(1200, 800)   # (room for the test font's wide letters)
+    wait(qapp, lambda: a.pill.x() > 0 and a.name.height() < 2 * a.name.fontMetrics().height())
     assert 0 <= a.pill.x() - a.name.geometry().right() <= 12
     assert a.name.height() < 2 * a.name.fontMetrics().height()
     assert not card.findChildren(QComboBox)
@@ -315,7 +379,7 @@ def test_each_mic_keeps_its_own_state(window, qapp, monkeypatch):  # noqa: F811
     b = card.rows[GUID_B]
     assert b.pill.text() == 'Not installed'
     # nothing to repair, reinstall or remove there: install it, or clean up leftovers
-    assert texts(b) == ['Install mic effect', 'Clean up leftovers']
+    assert texts(b) == ['Install driver', 'Clean up leftovers']
     assert card.rows[GUID_A].pill.text() == 'Ready'
     # a re-check that changed nothing keeps the rows (and keyboard focus in them)
     card.check()
@@ -334,19 +398,19 @@ def test_install_acts_only_on_that_mic(window, qapp, monkeypatch):  # noqa: F811
     monkeypatch.setattr(window.routectl, 'on_device', lambda cb, attr: switched.append(attr))
     window.cb_mic.addItem('Headset Mic (USB) #2', 'Headset Mic (USB) #2')
     card.rows[GUID_B].buttons['install'].click()
-    assert card.dialog.windowTitle() == 'Install mic effect'
+    assert card.dialog.windowTitle() == 'Install driver'
     words = ' '.join(lbl.text() for lbl in card.dialog.findChildren(QLabel))
     # the dialog names the mic, says the effect moves, and that sounds go there now
-    assert "mic effect on #2 Headset Mic (USB)" in words
+    assert "driver on #2 Headset Mic (USB)" in words
     assert 'comes off #1 Headset Mic (USB)' in words
     assert 'send your sounds into #2 Headset Mic (USB)' in words
     next(b for b in card.dialog.findChildren(QPushButton)
-         if b.text() == 'Install mic effect').click()
+         if b.text() == 'Install driver').click()
     wait(qapp, lambda: not card.recovery.running)
     assert calls == [GUID_B]
     assert switched == ['mic_device']   # the app now sends into the mic it went on
     assert window.cb_mic.currentData() == 'Headset Mic (USB) #2'
-    assert card.note.text() == ('Mic effect installed on #2 Headset Mic (USB). '
+    assert card.note.text() == ('Driver installed on #2 Headset Mic (USB). '
                                 'Test it in your voice chat.')
     d.close()
 
@@ -359,10 +423,10 @@ def test_remove_leaves_the_other_mic_alone(window, qapp, monkeypatch):  # noqa: 
     monkeypatch.setattr(window.devctl, '_when_devices_free', lambda fn: None)
     card.rows[GUID_B].buttons['remove'].click()
     next(b for b in card.dialog.findChildren(QPushButton)
-         if b.text() == 'Remove mic effect').click()
+         if b.text() == 'Remove driver').click()
     wait(qapp, lambda: not card.recovery.running)
     assert calls == [GUID_B]
-    assert card.note.text() == 'Mic effect removed from #2 Headset Mic (USB)'
+    assert card.note.text() == 'Driver removed from #2 Headset Mic (USB)'
     d.close()
 
 
@@ -372,7 +436,7 @@ def test_unplugged_mic_is_listed_but_never_repaired(window, qapp, monkeypatch): 
     monkeypatch.setattr(window, 'toast', lambda *a: None)
     c = card.rows[GUID_C]
     assert c.name.text() == 'Old Mic (unplugged)'
-    assert texts(c) == ['Remove mic effect']   # the effect can still come off it
+    assert texts(c) == ['Remove driver']   # the effect can still come off it
     assert c.hint.isVisibleTo(c) and c.hint.text() == 'Plug this mic in to repair it.'
     assert not card.recovery.start('repair', c.mic)
     assert not card.recovery.running and not window._attaching
@@ -401,6 +465,29 @@ def test_mic_list_by_endpoint(monkeypatch, tmp_path):
     # a name two mics share can't be told apart: neither is matched to it
     assert [m['pa'] for m in found] == [None, None, None]
     assert dm.status_on(GUID_B) == 'ready' and dm.status_on(GUID_A) == 'other'
+
+
+def test_mic_list_leaves_out_virtual_cables(monkeypatch, tmp_path):
+    cable, vm = '{cable}', '{voicemeeter}'
+    monkeypatch.setattr(dm, 'capture_endpoints', lambda: [
+        {'guid': GUID_A, 'name': 'Microphone (Logitech G733 Gaming Headset)', 'active': True},
+        {'guid': cable, 'name': 'CABLE Output (VB-Audio Virtual Cable)', 'active': True},
+        {'guid': vm, 'name': 'VoiceMeeter Output (VB-Audio VoiceMeeter VAIO)',
+         'active': True}])
+    on = []
+    monkeypatch.setattr(dm, 'installed_on', lambda: list(on))
+    monkeypatch.setattr(dm, 'effect_in_place', lambda guid: True)
+    monkeypatch.setattr(dm, 'make_ring', lambda: True)
+    monkeypatch.setattr(dm, 'same_dll', lambda *a: True)
+    dll = tmp_path / 'obmic-1.dll'
+    dll.write_bytes(b'dll')
+    monkeypatch.setattr(dm, 'registered_dll', lambda: dll)
+    monkeypatch.setattr(dm, 'installed_slot', lambda guid: None)
+    # a cable's end records our own sounds: never offered the effect
+    assert [m['guid'] for m in dm.mics()] == [GUID_A]
+    # one that already has it (an older version put it there) stays, to take it off
+    on.append(cable)
+    assert [(m['guid'], m['state']) for m in dm.mics()] == [(cable, 'ready'), (GUID_A, 'other')]
 
 
 def test_uninstall_one_mic_keeps_the_rest(monkeypatch):
@@ -592,4 +679,54 @@ def test_the_mic_in_use_is_listed_first(window, qapp, monkeypatch):  # noqa: F81
     d, card = card_with(window, qapp, monkeypatch, found)
     first = card.list.itemAt(0).widget()
     assert first is card.rows[GUID_B] and first.name.text() == '#2 Headset Mic (USB)'
+    d.close()
+
+
+def _helper_box(d):
+    card = d.findChild(RecoveryCard)
+    return next(c for c in card.findChildren(QCheckBox)
+                if c.text() == "Don't ask for admin each time")
+
+
+def test_helper_switch_off_removes_it_and_on_brings_it_back(window, qapp, monkeypatch):  # noqa: F811
+    from soundboard.mic import michelper as mh
+    there, removed = [True], []
+    monkeypatch.setattr(mh, 'installed', lambda: there[0])
+    monkeypatch.setattr(mh, 'leftover', lambda: there[0])
+    monkeypatch.setattr(dm, 'remove_helper', lambda: removed.append(1) or there.pop() and
+                        there.append(False))
+    monkeypatch.setattr(window.micctl, '_check_helper', lambda via='card': None)
+    d = SettingsDialog(window, 'audio')
+    box = _helper_box(d)
+    assert window.cfg.mic_helper and box.isChecked()   # on by default: nothing changes
+    box.click()
+    wait(qapp, lambda: not window.micctl._helper_switching)
+    assert removed == [1] and not window.cfg.mic_helper and not dm.helper_on
+    assert not box.isChecked() and mh.will_ask()
+    box.click()   # back on: no prompt now, the next set-up puts it back
+    assert window.cfg.mic_helper and dm.helper_on and box.isChecked() and removed == [1]
+    d.close()
+
+
+def test_helper_switch_off_with_a_no_leaves_it_on(window, qapp, monkeypatch):  # noqa: F811
+    from soundboard.mic import michelper as mh
+    monkeypatch.setattr(mh, 'installed', lambda: True)
+    monkeypatch.setattr(dm, 'remove_helper', lambda: None)   # No to Windows' prompt
+    d = SettingsDialog(window, 'audio')
+    box = _helper_box(d)
+    box.click()
+    wait(qapp, lambda: not window.micctl._helper_switching)
+    assert window.cfg.mic_helper and dm.helper_on and box.isChecked()
+    d.close()
+
+
+def test_helper_switch_off_with_no_helper_asks_nothing(window, qapp, monkeypatch):  # noqa: F811
+    from soundboard.mic import michelper as mh
+    monkeypatch.setattr(mh, 'installed', lambda: False)
+    monkeypatch.setattr(mh, 'leftover', lambda: False)
+    monkeypatch.setattr(dm, 'remove_helper', lambda: pytest.fail("asked Windows"))
+    d = SettingsDialog(window, 'audio')
+    _helper_box(d).click()
+    wait(qapp, lambda: not window.micctl._helper_switching)
+    assert not window.cfg.mic_helper and not dm.helper_on
     d.close()
