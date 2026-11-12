@@ -25,6 +25,10 @@ bad = []
 for m in pkgutil.walk_packages(soundboard.__path__, "soundboard."):
     if m.name.endswith(".__main__"):   # importing it starts the app
         continue
+    # the Linux port's hooks: each is imported by the end of its Windows module, off
+    # Windows only (on Linux this loop imports them too)
+    if sys.platform == "win32" and m.name.startswith("soundboard.linux."):
+        continue
     try:
         importlib.import_module(m.name)
     except BaseException:

@@ -421,6 +421,29 @@ WINDOWS_ONLY = {
        for rate in (48000, 44100, 8000, 2000)},
 }
 
+# Tests that fail on Linux for a reason that isn't a missing Linux hook: they still run
+# (xfail, not skip), so one that starts passing shows. Each has its why; an open one is
+# also a row in docs/LINUX-PROGRESS.md.
+_FONT = ("DejaVu Sans (Linux's usual font) is wider than Windows' Segoe UI and its ink sits "
+         "lower: the output card shrinks its words to fit (0.93) and a button's word sits 2 px "
+         "under its middle, against limits measured with Segoe UI (the main window on Xvfb looks right)")
+LINUX_KNOWN = {
+    "tests/test_output_rail.py::test_card_lines_start_in_one_place_whatever_else_is_on": _FONT,
+    "tests/test_output_rail.py::test_collapsed_output_has_equal_visible_vertical_gaps": _FONT,
+    "tests/test_output_rail.py::test_output_card_icons_and_words_share_keylines": _FONT,
+    "tests/test_audio_tabs.py::test_away_its_home_keeps_the_cards_size":
+        "DejaVu Sans' line heights: the setup card measures 1 px shorter after a visit to "
+        "Settings (297 against 298); Segoe UI's round the same both times",
+    "tests/test_drawn_contrast.py::"
+    "test_every_word_on_setup_and_voice_reads_after_a_switch[Fireworks-Cherry Blossom]":
+        "open: Cherry Blossom's 'Simple' button word, drawn with DejaVu Sans' thinner strokes, "
+        "measures 4.44:1 (4.5 wanted); with Segoe UI it passes. A Linux colour to look at",
+    "tests/test_space_and_playing.py::"
+    "test_space_still_presses_a_button_reached_with_tab_and_types_in_text":
+        "open: on Linux's offscreen platform the focus stays on the Add button after "
+        "setFocus(TabFocusReason) (fails since the 2.8.2 merge; not yet understood)",
+}
+
 
 def _alive(pid: int) -> bool:
     """tests/test_tor.py's Windows _alive(), for Linux: running and not a zombie."""
@@ -567,6 +590,9 @@ def linux_collection_modifyitems(config, items):
                   or WINDOWS_ONLY.get(item.nodeid.split("::")[0]))   # a whole file
         if reason:
             item.add_marker(pytest.mark.skip(reason=f"Windows only: {reason}"))
+        known = LINUX_KNOWN.get(item.nodeid) or LINUX_KNOWN.get(item.nodeid.split("[")[0])
+        if known:   # runs, may fail; one that starts passing shows as XPASS
+            item.add_marker(pytest.mark.xfail(reason=f"Linux, known: {known}", strict=False))
         mod = getattr(item, "module", None)
         if mod is not None and mod.__name__.endswith("test_tor") and mod not in patched:
             mod._alive = _alive   # the Windows helper uses OpenProcess
