@@ -518,7 +518,7 @@ def test_a_restart_waits_for_the_old_copy(monkeypatch):
 
 # ------------------------------------------------------------------ usage count's stacks
 def test_a_file_outside_the_install_is_only_outside_on_linux():
-    """Upstream's test uses a D:\ path, which isn't absolute here: the same with a
+    """Upstream's test uses a path on drive D:, which isn't absolute here: the same with a
     Linux one. A script of the user's names no file, folder or function."""
     from soundboard.core import usagetrace
     code = compile("x = 1", "/srv/scripts/my_script.py", "exec")

@@ -72,6 +72,8 @@ assets are the same four folders, and what's new in `build.ps1` is Windows' or l
 purpose (*Packaging*). Non-English screens still show upstream's Windows words: the wording
 table is English-only.
 
+2.8.2 to 2.9.5 (386 commits, 194 files under `soundboard/`: the C++ audio maths, the mic effect's start log, Board's own usage-count server, the hotkey thread's restarts) clashed only in the language files (they merge key by key: `git config merge.langjson.driver "python scripts/merge_json.py %O %A %B"`, which `scripts/precommit.ps1` sets; a clone without it sees every catalog conflict), `usage.py`'s end and `hotkeypick.py` (upstream moved the dialog into a function; the Linux line, `winkeys.event_vk(e)`, went back in). The usage count's Linux hook went: every send now says which system it came from (`os`). `build-linux.sh` builds `native/dsp` into `libobdsp.so` (`build_dsp.py` already knew Linux; only libc and libm needed) and ships it as `dsp/`; on Linux its limiter's meter is a float step or two from the Python one (glibc's maths), so `tests/test_linux_nativedsp.py` checks it to a few steps. The mic effect's start log (`mic/micdiag.py`) imports `winreg` only where there is one. The named helper launchers (`helper_exes.py`) are for Task Manager: the Linux build has none and the helpers run as the app itself.
+
 ## Done
 
 | Area | Linux | Files |
