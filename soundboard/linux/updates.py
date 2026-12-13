@@ -21,9 +21,19 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-__all__ = ["ASSET", "UPDATE_ASSET", "appimage", "can_install", "cleanup", "installer_env",
+__all__ = ["API", "ASSET", "OLD_DOWNLOADS", "RECENT", "RELEASES", "UPDATE_ASSET",
+           "appimage", "can_install", "cleanup", "installer_env",
            "installer_path", "start_install"]
 
+# the Linux build's releases (and its AppImages) are this repo's, not Windows': the
+# release check reads them here. Sound packs and yt-dlp pins stay on the main project
+# (updates.REPO / DOWNLOADS), so only the release-check addresses change
+LINUX_REPO = "Onion-Alien/onion-board-linux"
+API = f"https://api.github.com/repos/{LINUX_REPO}/releases/latest"
+RELEASES = f"https://github.com/{LINUX_REPO}/releases/latest"
+RECENT = f"https://api.github.com/repos/{LINUX_REPO}/releases?per_page=10"
+# the second place an update may be fetched from (Windows: the project's old name)
+OLD_DOWNLOADS = f"https://github.com/{LINUX_REPO}/releases/download/"
 ASSET = "OnionBoard-x86_64.AppImage"
 # *Update now* takes this copy when a release has it (counted apart from downloads
 # off the website, as Windows' OnionBoardSetup-update.exe), else ASSET; never the .exe
