@@ -5775,5 +5775,8 @@
   "Preview privately": "僅自己試聽",
   "Private preview": "僅自己試聽",
   "Loaded tabs": "已載入的分頁",
-  "Unload": "釋放記憶體"
+  "Unload": "釋放記憶體",
+  "Linux beta testers": "Linux 測試玩家",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "感謝所有最先在 Linux 上試用 Onion Board 並告訴我哪裡壞掉的人。",
+  "Your name could be here: help test the Linux version on the Discord.": "你的名字也可以出現在這裡：來 Discord 幫忙測試 Linux 版吧。"
 }

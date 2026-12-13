@@ -502,11 +502,16 @@ def patch_settings(cls):
     """Privacy & security: no "Virtual cable download" switch, the app makes its own
     cable and downloads nothing for it. Add-ons & help: no Onion Watch card (there's
     no Triggers tab on Linux). Audio: no "Don't ask for admin each time" (the helper is
-    Windows': linux/michelper.py). `cls` is SettingsDialog; its pages get the patches."""
+    Windows': linux/michelper.py). About: a card thanking the Linux beta
+    testers by name (linux/testers.py). `cls` is SettingsDialog; its pages get the patches."""
     from soundboard.ui.settings.addons import AddonsPage
+    from soundboard.ui.settings.help import HelpPage
     from soundboard.ui.settings.keys import KeysPage
     from soundboard.ui.settings.privacy import PrivacyPage
     from soundboard.ui.setup.audiorecovery import RecoveryCard
+
+    from soundboard.linux import testers
+    testers.patch_about(HelpPage)   # About: the Linux beta testers, by name
     orig_tabs = cls._tabs
 
     def _tabs(self):   # Tabs: no switch for Triggers (hidden: patch_main_window)

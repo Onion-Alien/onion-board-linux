@@ -5775,5 +5775,8 @@
   "Preview privately": "自分だけで試聴",
   "Private preview": "自分だけの試聴",
   "Loaded tabs": "読み込み済みのタブ",
-  "Unload": "メモリを解放"
+  "Unload": "メモリを解放",
+  "Linux beta testers": "Linux ベータテスター",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "Linux で最初に Onion Board を試して、壊れたところを教えてくれたみなさん、ありがとう。",
+  "Your name could be here: help test the Linux version on the Discord.": "ここにあなたの名前が載るかも：Discord で Linux 版のテストを手伝ってください。"
 }

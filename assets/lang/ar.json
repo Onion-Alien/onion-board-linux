@@ -6360,5 +6360,8 @@
   "Preview privately": "معاينة خاصة",
   "Private preview": "معاينة خاصة",
   "Loaded tabs": "علامات التبويب المحمّلة",
-  "Unload": "إلغاء التحميل"
+  "Unload": "إلغاء التحميل",
+  "Linux beta testers": "مختبرو نسخة Linux التجريبية",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "شكرًا لكل من جرّب Onion Board على Linux أولًا وأخبرني بما تعطّل.",
+  "Your name could be here: help test the Linux version on the Discord.": "قد يكون اسمك هنا: ساعد في اختبار نسخة Linux على Discord."
 }

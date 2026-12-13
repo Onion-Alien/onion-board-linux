@@ -5892,5 +5892,8 @@
   "Preview privately": "Lyssna privat",
   "Private preview": "Privat förhandslyssning",
   "Loaded tabs": "Inlästa flikar",
-  "Unload": "Frigör"
+  "Unload": "Frigör",
+  "Linux beta testers": "Betatestare för Linux",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "Tack till alla som testade Onion Board på Linux först och berättade för mig vad som gick sönder.",
+  "Your name could be here: help test the Linux version on the Discord.": "Ditt namn kan stå här: hjälp till att testa Linux-versionen på Discord."
 }

@@ -5892,5 +5892,8 @@
   "Preview privately": "Kuuntele itse",
   "Private preview": "Yksityinen esikuuntelu",
   "Loaded tabs": "Ladatut välilehdet",
-  "Unload": "Vapauta"
+  "Unload": "Vapauta",
+  "Linux beta testers": "Linuxin beetatestaajat",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "Kiitos kaikille, jotka kokeilivat Onion Boardia Linuxilla ensimmäisinä ja kertoivat, mikä meni rikki.",
+  "Your name could be here: help test the Linux version on the Discord.": "Sinun nimesi voisi olla tässä: auta testaamaan Linux-versiota Discordissa."
 }

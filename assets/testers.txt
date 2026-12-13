@@ -1,0 +1,4 @@
+# The Linux beta testers, thanked by name on Settings > About (soundboard/linux/testers.py).
+#
+# One name per line, in the order they joined. Use the name each tester asked for:
+# their Discord name or a nickname, never a real name. Lines starting with # are skipped.

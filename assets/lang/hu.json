@@ -5892,5 +5892,8 @@
   "Preview privately": "Csak én halljam",
   "Private preview": "Privát előnézet",
   "Loaded tabs": "Betöltött lapok",
-  "Unload": "Felszabadítás"
+  "Unload": "Felszabadítás",
+  "Linux beta testers": "Linuxos bétatesztelők",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "Köszönöm mindenkinek, aki elsőként kipróbálta az Onion Boardot Linuxon, és szólt, mi romlott el.",
+  "Your name could be here: help test the Linux version on the Discord.": "Itt lehetne a neved: segíts tesztelni a linuxos verziót a Discordon."
 }
