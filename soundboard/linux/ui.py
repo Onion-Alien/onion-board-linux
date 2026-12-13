@@ -19,7 +19,7 @@ from __future__ import annotations
 import html
 import logging
 
-from soundboard.linux import portal, vcable, x11
+from soundboard.linux import portal, vcable, wording, x11
 
 log = logging.getLogger(__name__)
 
@@ -416,6 +416,12 @@ def patch_speech_panel(cls):
                             "press Reload voices.")
 
     cls._refresh_translation = _refresh_translation
+
+    # the Say bar's "Read by: {voice}" while the voice list loads (or speech isn't
+    # working) names upstream's "Windows default": inside a sentence, which the
+    # wording's whole-text match (linux/wording.py WHOLE) doesn't reach
+    orig_reader = cls.reader_name
+    _swap(cls, "reader_name", lambda self: wording.linux(orig_reader(self)))
 
 
 def patch_setup_wizard(cls):
