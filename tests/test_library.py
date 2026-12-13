@@ -1,4 +1,5 @@
 import json
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -288,13 +289,18 @@ def test_settings_reach_the_disk_before_they_replace_the_old_file(app_dir, monke
     """Renamed over config.json without a flush, a power cut could leave it empty or
     full of NULs."""
     steps, real_fsync, real_replace = [], library.os.fsync, Path.replace
+    # only this thread's writes: an earlier test's delayed save (cut-shares.json's
+    # timer) can land in the middle and fail it on a slow runner
+    me = threading.get_ident()
 
     def fsync(fd):
-        steps.append("fsync")
+        if threading.get_ident() == me:
+            steps.append("fsync")
         real_fsync(fd)
 
     def replace(self, target):
-        steps.append(("replace", Path(target).name))
+        if threading.get_ident() == me:
+            steps.append(("replace", Path(target).name))
         return real_replace(self, target)
 
     monkeypatch.setattr(library.os, "fsync", fsync)
