@@ -39,6 +39,11 @@ fi
 # required checks: gh exits 0 only when every one has passed
 checks_passed=$(gh pr checks "$n" --required --json bucket \
     --jq 'length > 0 and all(.[]; .bucket == "pass")' 2>/dev/null || true)
+# a repo with no required checks set (a private fork): every check that ran must pass
+if [ "$checks_passed" != true ] && ! gh pr checks "$n" --required >/dev/null 2>&1; then
+    checks_passed=$(gh pr checks "$n" --json bucket \
+        --jq 'length > 0 and all(.[]; .bucket == "pass" or .bucket == "skipping")' 2>/dev/null || true)
+fi
 if [ "$checks_passed" != true ]; then
     gh pr checks "$n" --required >&2 || true
     echo "PR #$n: its required checks haven't all passed yet." >&2
