@@ -1633,15 +1633,22 @@ def test_tab_play_stop_and_star_relabel_rows_without_rebuilding(tab, monkeypatch
     assert "No favorites" in tab.list.empty_text()
 
 
-def test_radio_animation_follows_the_playing_row_after_filtering(tab, monkeypatch):
+def test_radio_animation_follows_the_playing_row_after_filtering(tab, monkeypatch,
+                                                                  request):
     monkeypatch.setattr(tab.player, "play", lambda station: setattr(tab.player, "station", station))
     tab.play(tab._globe_list[-1])
     tab.show()
     repainted = []
     looked_up = []
     item = tab.list.item
-    monkeypatch.setattr(tab.list.viewport(), "update", lambda *args: repainted.append(args))
-    monkeypatch.setattr(tab.list, "item", lambda i: looked_up.append(i) or item(i))
+    # put back before the tab goes: conftest's _free_test_windows frees the shown tab
+    # before monkeypatch's own undo, and the viewport (made by Qt, not Python) isn't
+    # told it's gone, so putting its update back crashed the test run
+    patched = monkeypatch.context()
+    mp = patched.__enter__()
+    request.addfinalizer(lambda: patched.__exit__(None, None, None))
+    mp.setattr(tab.list.viewport(), "update", lambda *args: repainted.append(args))
+    mp.setattr(tab.list, "item", lambda i: looked_up.append(i) or item(i))
 
     def tick_rows():
         repainted.clear()
