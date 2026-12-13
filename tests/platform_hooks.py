@@ -588,6 +588,22 @@ LINUX_KNOWN.update({
     "tests/test_radio.py::test_the_radio_being_down_is_sad_bun_on_the_map_and_plain_words": _RUNNER,
     "tests/test_radio.py::test_the_station_list_never_says_it_needs_less_than_its_tabs": _RUNNER,
 })
+# upstream's "Windows isn't running the mic effect" check: switched off on Linux,
+# where there's no effect (linux/ui.py; tests/test_linux_directmic.py)
+WINDOWS_ONLY.update({
+    f"tests/test_directmic.py::{name}": "the Windows mic effect's not-running check"
+    for name in (
+        "test_a_not_running_log_waits_to_see_the_effect_still_off",
+        "test_effect_not_running_check_reads_no_registry",
+        "test_effect_running_per_its_ring_is_never_not_running",
+        "test_no_not_running_while_the_mic_is_being_set_up")})
+LINUX_KNOWN.update({
+    f"tests/test_net.py::{name}": _RUNNER for name in (
+        "test_a_redirect_cant_lead_into_this_pc_or_the_home_network",
+        "test_a_redirect_cant_leave_http",
+        "test_http_connect_proxy",
+        "test_socks5_carries_names_unresolved",
+        "test_socks5_login")})
 
 
 def _alive(pid: int) -> bool:
