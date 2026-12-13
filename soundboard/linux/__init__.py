@@ -333,6 +333,9 @@ if not WIN:
     # Linux translations (soundboard/linux/lang.py, assets/lang/linux/)
     from soundboard.linux import lang as _lang
     when_imported("soundboard.i18n", _lang.install)
+    # the dock's icon: a .desktop file and an icon file the desktop can find
+    from soundboard.linux import dockicon as _dockicon
+    when_imported("soundboard.ui.kit.theme", _dockicon.install)
 
 
 def poll_select(rlist, wlist, xlist, timeout: float | None = None):

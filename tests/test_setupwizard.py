@@ -1354,8 +1354,14 @@ def test_the_last_step_picks_the_tabs(mic_wizard):
 def test_each_tab_has_an_info_button_saying_what_it_is(mic_wizard, monkeypatch):
     """Voice starts ticked, Radio, Apps and Triggers are opt-in; each ⓘ drops down
     what its tab is for (+ More tabs' words), under the ⓘ."""
+    import runpy
+
     from soundboard.ui.sounds import dialogs
-    from soundboard.ui.window.moretabs import PITCH
+    from soundboard.ui.window import moretabs
+    # PITCH is worded once, when moretabs is first imported: maybe under the language
+    # an earlier test left on. Worded again here, in this test's language
+    monkeypatch.setattr(moretabs, "PITCH", runpy.run_path(moretabs.__file__)["PITCH"])
+    PITCH = moretabs.PITCH
     w, wiz = mic_wizard
     wiz.go(wiz.switch_index)
     assert [k for k, b in wiz.tab_buttons.items() if b.isChecked()] == ["voice"]

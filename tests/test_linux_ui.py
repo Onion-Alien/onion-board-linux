@@ -645,3 +645,30 @@ def test_read_by_never_names_windows(qapp):
     picked = SimpleNamespace(cb_voice=SimpleNamespace(
         isEnabled=lambda: True, currentData=lambda: "x", currentText=lambda: "Alan (en-gb)"))
     assert SpeechPanel.reader_name(picked) == "Alan (en-gb)"
+
+
+def test_a_maximised_window_stays_maximised_when_the_desktop_unmaximises_it(window, qapp):
+    """GNOME maps a maximised window, then sets it back to normal by itself a moment
+    later: that isn't the user's choice, so it's undone and not saved."""
+    from PySide6.QtCore import Qt
+    w, _ = window
+    w.cfg.window_maximized = True
+    w.showMaximized()
+    qapp.processEvents()
+    w.setWindowState(Qt.WindowState.WindowNoState)   # the desktop, just after the show
+    qapp.processEvents()
+    assert w.cfg.window_maximized
+    qapp.processEvents()
+    assert w.isMaximized()
+
+
+def test_the_users_own_unmaximise_is_kept(window, qapp):
+    w, _ = window
+    w.cfg.window_maximized = True
+    w.showMaximized()
+    qapp.processEvents()
+    w._max_settle_until = 0.0   # a while later
+    w.showNormal()
+    qapp.processEvents()
+    qapp.processEvents()
+    assert not w.isMaximized() and not w.cfg.window_maximized

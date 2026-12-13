@@ -282,6 +282,40 @@ def patch_main_window(cls):
     when_imported("soundboard.ui.apps.appspanel", lambda m: patch_apps_tab(m.AppsTab))
     from soundboard.ui.window.ffmpegcontrol import FfmpegControl
     patch_ffmpeg(FfmpegControl)
+    patch_maximized(cls)
+
+
+# how long after the window first shows a desktop's un-maximise counts as its own
+MAX_SETTLE_S = 2.0
+
+
+def patch_maximized(cls):
+    """A window maximised when it closed opens maximised again. GNOME (X11) maps it
+    maximised, then a moment later sets it back to normal by itself: the app saw that
+    as the user's choice, saved it, and every start came up small. For MAX_SETTLE_S
+    after the first show, an un-maximise nobody asked for is undone and not saved."""
+    import time
+    from PySide6.QtCore import QEvent, QTimer
+    orig_show = cls.showEvent
+    orig_change = cls.changeEvent
+
+    def showEvent(self, ev):
+        if not hasattr(self, "_max_settle_until"):
+            keep = bool(getattr(getattr(self, "cfg", None), "window_maximized", False))
+            self._max_settle_until = time.monotonic() + MAX_SETTLE_S if keep else 0.0
+        orig_show(self, ev)
+
+    def changeEvent(self, ev):
+        orig_change(self, ev)
+        if (ev.type() == QEvent.Type.WindowStateChange
+                and time.monotonic() < getattr(self, "_max_settle_until", 0.0)
+                and self.isVisible() and not self.isMinimized() and not self.isMaximized()
+                and not self.isFullScreen()):
+            self.cfg.window_maximized = True   # the desktop's doing, not the user's
+            QTimer.singleShot(0, self, self.showMaximized)
+
+    _swap(cls, "showEvent", showEvent)
+    _swap(cls, "changeEvent", changeEvent)
 
 
 def patch_ffmpeg(cls):
