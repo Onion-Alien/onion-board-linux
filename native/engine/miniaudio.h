@@ -30583,7 +30583,9 @@ static ma_result ma_device_init__pulse(ma_device* pDevice, const ma_device_confi
             } else {
                 ss.format = MA_PA_SAMPLE_FLOAT32BE;
             }
-            streamFlags |= MA_PA_STREAM_FIX_FORMAT;
+            /* Onion Board: no MA_PA_STREAM_FIX_FORMAT. It takes the sink's own format (s24-32le
+               on many sound cards), which miniaudio can't use, so the device never opened;
+               the server converts the float32 asked for here instead. */
             ma_log_postf(ma_device_get_log(pDevice), MA_LOG_LEVEL_INFO, "[PulseAudio] sample_spec.format not supported by miniaudio. Defaulting to PA_SAMPLE_FLOAT32.\n");
         }
         if (ss.rate == 0) {
@@ -30736,7 +30738,9 @@ static ma_result ma_device_init__pulse(ma_device* pDevice, const ma_device_confi
             } else {
                 ss.format = MA_PA_SAMPLE_FLOAT32BE;
             }
-            streamFlags |= MA_PA_STREAM_FIX_FORMAT;
+            /* Onion Board: no MA_PA_STREAM_FIX_FORMAT. It takes the sink's own format (s24-32le
+               on many sound cards), which miniaudio can't use, so the device never opened;
+               the server converts the float32 asked for here instead. */
             ma_log_postf(ma_device_get_log(pDevice), MA_LOG_LEVEL_INFO, "[PulseAudio] sample_spec.format not supported by miniaudio. Defaulting to PA_SAMPLE_FLOAT32.\n");
         }
         if (ss.rate == 0) {

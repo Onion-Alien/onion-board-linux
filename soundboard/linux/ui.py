@@ -272,8 +272,8 @@ def patch_main_window(cls):
     _swap(MicControl, "open_windows_mic", open_windows_mic)
     from soundboard.ui.voice.voicepanel import SpeechPanel
     patch_speech_panel(SpeechPanel)
-    from soundboard.ui.sounds.overlaywindow import OverlayWindow
-    patch_overlay(OverlayWindow)
+    from soundboard.linux import when_imported
+    when_imported("soundboard.ui.sounds.overlaywindow", lambda m: patch_overlay(m.OverlayWindow))
     from soundboard.ui.window.ffmpegcontrol import FfmpegControl
     patch_ffmpeg(FfmpegControl)
 

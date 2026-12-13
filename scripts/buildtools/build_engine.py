@@ -27,7 +27,9 @@ WIN = sys.platform == "win32"
 NAME = "obengine.dll" if WIN else "libobengine.so"
 FUZZ_NAME = "obengine_fuzz.dll" if WIN else "libobengine_fuzz.so"
 FLAGS = ["-O2", "-fno-exceptions", "-fno-rtti", "-std=c++17"]
-OURS = ["-Wall", "-Wextra"]
+# no fused multiply-adds: ARM64's g++ fuses by default, and a fade's last step then lands
+# on -2.6e-08 instead of 0 (x86-64 without -march has none to fuse)
+OURS = ["-Wall", "-Wextra", "-ffp-contract=off"]
 LINK = (["-static", "-static-libgcc", "-static-libstdc++", "-Wl,--no-insert-timestamp"]
         if WIN else ["-fPIC", "-static-libgcc", "-static-libstdc++"])
 LIBS = ["-lole32", "-lwinmm"] if WIN else ["-ldl", "-lpthread", "-lm"]

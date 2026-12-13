@@ -74,6 +74,42 @@ def through_upstream(name: str, upstream: str) -> None:
     importlib.import_module(upstream)
 
 
+class _WhenImported:
+    """(sys.meta_path) Calls fn(module) right after `name` is first imported."""
+
+    def __init__(self, name: str, fn):
+        self.name, self.fn = name, fn
+
+    def find_spec(self, name, path=None, target=None):
+        if name != self.name:
+            return None
+        sys.meta_path.remove(self)   # (before find_spec: it would ask this finder again)
+        import importlib.util
+        spec = importlib.util.find_spec(name)
+        if spec is None or spec.loader is None:
+            return spec
+        loader, fn = spec.loader, self.fn
+
+        class Then:
+            def create_module(self, spec):
+                return loader.create_module(spec)
+
+            def exec_module(self, module):
+                loader.exec_module(module)
+                fn(module)
+        spec.loader = Then()
+        return spec
+
+
+def when_imported(name: str, fn) -> None:
+    """fn(module) now if `name` is imported, else as soon as it is: a Linux patch for a
+    module the app imports late (tests/test_lazy_imports.py) without importing it early."""
+    if name in sys.modules:
+        fn(sys.modules[name])
+    else:
+        sys.meta_path.insert(0, _WhenImported(name, fn))
+
+
 def win_dll(name: str, **kw) -> Any:
     """ctypes.WinDLL(name, **kw) on Windows, a NoDLL elsewhere."""
     if WIN:
@@ -256,4 +292,4 @@ if not WIN:
     # the app's Windows wording, reworded for Linux as it reaches the screen
     # (soundboard/linux/wording.py: one table, no edits in the upstream modules)
     from soundboard.linux import wording as _wording
-    _wording.install()
+    _wording.install_with_qt()

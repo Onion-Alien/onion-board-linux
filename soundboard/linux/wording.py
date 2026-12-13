@@ -389,6 +389,13 @@ def _wrap_static(cls, name: str, args: tuple[int, ...]):
 _installed = False
 
 
+def install_with_qt() -> None:
+    """install() once Qt's widgets are imported: the app's own import stays free of them
+    (tests/test_prewarm.py), and nothing can set a text before the wrapping is in."""
+    from soundboard.linux import when_imported
+    when_imported("PySide6.QtWidgets", lambda _module: install())
+
+
 def install() -> None:
     """Wrap Qt's text calls (once). Text set from C++ (Qt's own dialogs) is untouched."""
     global _installed
