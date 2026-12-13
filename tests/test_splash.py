@@ -217,7 +217,10 @@ def test_rare_launch_glows_and_shows_its_drop_rate(qapp, monkeypatch):
         assert img.pixelColor(5, splash.CARD_H // 2).alpha() > 0, rare   # the glow
         assert img.height() == splash.CARD_H + splash.RARE_H, rare   # room for its line
         assert img.copy(0, 228, img.width(), 22) != plain.copy(0, 228, img.width(), 22), rare
-        looks.add(img.copy(80, 30, 80, 96).bits().tobytes())
+        # (the copy held while its bytes are read: a temporary's were read after it was
+        # freed, the same leftover memory for every tier on Linux)
+        part = img.copy(80, 30, 80, 96)
+        looks.add(part.bits().tobytes())
     assert len(looks) == len(splashacts.RARES)
     assert len({splash.tier_name(r) for r in splashacts.RARES}) == len(splashacts.RARES)
     splash._surfaces.clear()

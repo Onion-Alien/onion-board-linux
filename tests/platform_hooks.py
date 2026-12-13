@@ -260,6 +260,9 @@ WINDOWS_ONLY = {
         "the VB-Cable installer",
     "tests/test_setupwizard.py::test_installer_needing_a_restart_offers_restart_not_reinstall":
         "the VB-Cable installer's restart (Linux: tests/test_linux_ui.py)",
+    "tests/test_stability_ui.py::test_mic_route_with_a_restart_pending_shows_the_restart":
+        "the VB-Cable installer's restart: Linux makes the cable with no restart, and its "
+        "Restart button stays hidden (linux/ui.py patch_setup_wizard)",
     "tests/test_setupwizard.py::test_resume_after_restart_writes_and_removes_the_runonce_entry":
         "the RunOnce registry entry",
     "tests/test_setupwizard.py::test_resumed_guide_with_the_cable_still_missing_offers_to_install_again":
@@ -478,13 +481,16 @@ LINUX_KNOWN = {
         "the test window's mic goes out here (the stand-in sound server has one), so muted "
         "says 'Mic', as designed, not 'Muted' "
         "(test_muted_with_the_mic_on_the_rail_button_keeps_a_word is that case)",
-    **{f"tests/{name}": "open: new in the 2.12.0 catch-up, fails on Linux, not looked into yet"
-       for name in (
-        "test_splash.py::test_rare_launch_glows_and_shows_its_drop_rate",
-        "test_lazy_tabs.py::test_switched_off_while_made_drops_it",
-        "test_stability_ui.py::test_mic_route_with_a_restart_pending_shows_the_restart",
-        "test_voicepanel.py::test_say_bar_fit_settles_when_nothing_changes",
-        "test_mainwindow.py::test_the_voice_tab_stays_the_whole_window_near_the_mini_size_in_german")},
+    "tests/test_voicepanel.py::test_say_bar_fit_settles_when_nothing_changes":
+        "DejaVu Sans' widths: at 600 px the Say bar has 432 px beside Say and Stop, and Read "
+        "by's icon (48) with Save as sound (137) leaves the box 247 (it needs 175), so Save "
+        "as sound rightly keeps its words; the 600 was measured with Windows' fonts. The "
+        "settling itself (one fit, not one per pass) passes",
+    "tests/test_mainwindow.py::"
+    "test_the_voice_tab_stays_the_whole_window_near_the_mini_size_in_german[Light]":
+        "DejaVu Sans' widths: the hidden Triggers tab's German card measures 383 px, so at "
+        "450 px the window needs 452 and goes to the mini player (2 px over, Light only; "
+        "Dark fits). Linux doesn't offer that tab (linux/ui.py)",
     "tests/test_board_controls.py::test_ticking_others_hear_it_moves_nothing_in_the_rail":
         "DejaVu Sans' widths: 'Mic muted' sits the rail's second button 1 px right (361 "
         "against 360); with Segoe UI it stays put",

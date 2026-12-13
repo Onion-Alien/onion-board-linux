@@ -274,6 +274,7 @@ def patch_main_window(cls):
     patch_speech_panel(SpeechPanel)
     from soundboard.linux import when_imported
     when_imported("soundboard.ui.sounds.overlaywindow", lambda m: patch_overlay(m.OverlayWindow))
+    when_imported("soundboard.ui.apps.appspanel", lambda m: patch_apps_tab(m.AppsTab))
     from soundboard.ui.window.ffmpegcontrol import FfmpegControl
     patch_ffmpeg(FfmpegControl)
 
@@ -328,6 +329,25 @@ def patch_ffmpeg(cls):
     cls.fix_clicked = fix_clicked
     cls.on_answer = on_answer
     cls.show_bar = show_bar
+
+
+def patch_apps_tab(cls):
+    """With no PipeWire (plain PulseAudio) no list of programs ever comes, so the Apps
+    tab's first open waited out the whole READY_MAX_S (10 s) behind its circle before
+    showing the tab and its "needs PipeWire" note; and a tab switched off meanwhile
+    kept being made for those 10 s. It comes on as soon as it's made there."""
+    orig_prepare = cls.prepare
+
+    def prepare(self, size):
+        from soundboard.audio import appaudio
+        if appaudio.supported()[0]:
+            yield from orig_prepare(self, size)
+            return
+        self.resize(size)
+        self.start()
+        yield
+
+    cls.prepare = prepare
 
 
 def patch_overlay(cls):
