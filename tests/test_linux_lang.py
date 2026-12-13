@@ -101,6 +101,24 @@ def test_no_windows_words_and_the_names_kept():
     assert not bad, "\n".join(bad)
 
 
+def test_no_language_says_windows_where_the_english_doesnt(language):
+    """A translation can name Windows where upstream's English doesn't ("Start when I
+    sign in" → "…sign in to Windows"): its Linux file puts it right."""
+    i18n = language
+    from soundboard.linux import wording
+    left = []
+    for code in CODES:
+        i18n.set_language(code)
+        for msgid in _catalog(code):
+            if msgid.startswith("_") or WINDOWS.search(wording.linux(msgid)):
+                continue
+            t = i18n._catalog.get(msgid)
+            text = " ".join(t) if isinstance(t, list) else t or ""
+            if re.search(r"\bWindows\b", text):
+                left.append(f"{code}: {msgid[:50]!r} → {text[:60]!r}")
+    assert not left, "\n".join(left)
+
+
 def test_words_kept_in_every_language_are_still_there_for_linux_to_reword():
     """SAME_EVERYWHERE (tor.exe, %APPDATA%\\OnionBoard…) are reworded on screen, in any
     language: every catalog's translation has to keep them as they are."""

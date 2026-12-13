@@ -49,7 +49,7 @@ def _folder(msgid: str) -> str:
 
 def overlay(code: str, catalog: dict, lang_dir) -> dict:
     """msgid → its Linux translation (None: none yet, use the English) for every text
-    in `catalog` the Linux wording changes."""
+    in `catalog` the Linux wording changes, and every one the Linux file has."""
     import json
     try:
         own = json.loads((lang_dir / FOLDER_NAME / f"{code}.json").read_text(encoding="utf-8"))
@@ -61,7 +61,9 @@ def overlay(code: str, catalog: dict, lang_dir) -> dict:
         if msgid.startswith("_"):
             continue
         key = say(msgid)
-        if key == msgid:
+        # (a text the wording leaves alone still takes its Linux translation if it has
+        # one: "Start when I sign in" is "…sign in to Windows" in some languages)
+        if key == msgid and msgid not in own:
             continue
         t = own.get(key)
         if isinstance(t, str) and wording.FOLDER in t:
