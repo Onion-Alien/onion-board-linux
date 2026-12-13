@@ -1,9 +1,10 @@
 """A private Xvfb for the Linux tests that need an X server."""
 import os
-import select
 import subprocess
 
 import pytest
+
+from soundboard.linux import poll_select   # select(): no file number past 1023
 
 SOCKETS = "/tmp/.X11-unix"   # where every X server makes its socket
 
@@ -24,7 +25,7 @@ def start_xvfb(*args, wait: float = 20.0) -> tuple[subprocess.Popen, int]:
                             pass_fds=(w,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.close(w)
     with os.fdopen(r) as f:
-        ready, _, _ = select.select([f], [], [], wait)
+        ready, _, _ = poll_select([f], [], [], wait)
         # written once it takes connections; "" if it died
         line = f.readline().strip() if ready else ""
     if not line.isdigit():
