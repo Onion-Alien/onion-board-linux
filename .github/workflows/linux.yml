@@ -12,19 +12,21 @@ permissions:
 
 jobs:
   test:
-    # the suite in four parts, each on its own runner (as upstream's CI splits it): in one
-    # job it grew to half an hour, and the tests' own local servers started dropping
-    # connections under the load
+    # the suite in eight parts, each on its own runner: in one job it grew to half an
+    # hour, and the tests' own local servers started dropping connections under the
+    # load; in four the slowest part still took ~20 minutes
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+          cache: pip   # the wheels kept between runs: each part starts sooner
+          cache-dependency-path: requirements-*.txt
       - name: System libraries (PortAudio, Qt, Chromium for the radio globe, Xvfb)
         run: |
           sudo apt-get update -q
@@ -39,7 +41,7 @@ jobs:
       # a test that fails runs again (up to 2 more times) before the job fails, as
       # checks.yml's jobs do: a timing flake on a shared runner doesn't hold up a merge,
       # a real break fails every time
-      - run: python -m pytest --reruns 2 -rfER $(ls tests/test_*.py | awk 'NR % 4 == ${{ matrix.part }}')
+      - run: python -m pytest --reruns 2 -rfER $(ls tests/test_*.py | awk 'NR % 8 == ${{ matrix.part }}')
         env:
           QT_QPA_PLATFORM: offscreen
           # Ubuntu 24.04's AppArmor stops Chromium's sandbox in CI; the tests' pages are local
