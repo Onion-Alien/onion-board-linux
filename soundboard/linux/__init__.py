@@ -97,7 +97,8 @@ class _WhenImported:
             def exec_module(self, module):
                 loader.exec_module(module)
                 fn(module)
-        spec.loader = Then()
+        # settable at run time; the stub calls it read-only
+        spec.loader = Then()  # pyright: ignore[reportAttributeAccessIssue]
         return spec
 
 

@@ -84,8 +84,9 @@ ADMIN_DIGEST = {3: "89146326524eb7d36f3526e5f7b561046e846aa1ef2afccecba4c37132f4
                52: "98676b09269ab3a687b03c7cca8e56b8873c7ba96d6e06a8fa7beef3e75605f6",
                53: "79f1176525327c2b67f6b076cadc5803e8733f4235500e594f8f7d845fe45f4e",
                54: "e0f31e4dcecf7e59a46766298fa116e05d4e8a23dbc8e08590239c4f7abd8880",
-               # (the Linux port: micadmin imports winreg only where there is one)
-               55: "68a963a60f4f9d2e7c5aac2f57727a370e85667fa59bf953efd40aaccf52402b"}
+               # (the Linux port: micadmin and micdiag import winreg only where there is
+               # one, and michelper's end hands Linux its stand-in)
+               55: "7b280a7f01b36b7065804bb047910a115645f120ff868989c846d4874685beb0"}
 
 
 def _queue():
