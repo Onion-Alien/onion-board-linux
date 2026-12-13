@@ -3,6 +3,13 @@ import os as _os
 
 __version__ = "2.12.0"
 
+# Linux: %APPDATA% is the XDG data folder (soundboard/linux/__init__.py says why). Set here
+# too, before main.py's start breadcrumb (core/bootmark.py) and the loading screen read it:
+# both run before app.py imports soundboard.linux.
+if _os.name != "nt" and not _os.environ.get("APPDATA"):
+    _os.environ["APPDATA"] = (_os.environ.get("XDG_DATA_HOME")
+                              or _os.path.join(_os.path.expanduser("~"), ".local", "share"))
+
 # numpy and scipy each bring an OpenBLAS that starts one thread per CPU when it loads
 # and reserves ~32 MB for each: about 1 GB and 30 threads doing nothing. One thread
 # saves ~32 MB commit (~25 MB private WS) and avoids worker-thread wakeups while
