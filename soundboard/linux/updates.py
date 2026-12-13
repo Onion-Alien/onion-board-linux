@@ -92,9 +92,10 @@ def newer(latest: str, current: str | None = None) -> bool:
     u = _u()
     if _beta(latest) is None:
         return _upstream_newer(latest, u.__version__ if current is None else current)
-    if current is None or current == u.__version__:
-        current = BUILD_TAG or u.__version__
-    a, b = _rank(latest), _rank(current)
+    mine: str = BUILD_TAG or u.__version__
+    if current is not None and current != u.__version__:
+        mine = current
+    a, b = _rank(latest), _rank(mine)
     return a is not None and b is not None and a > b
 
 
