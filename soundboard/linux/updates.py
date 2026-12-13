@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,7 @@ log = logging.getLogger(__name__)
 
 __all__ = ["API", "ASSET", "OLD_DOWNLOADS", "RECENT", "RELEASES", "UPDATE_ASSET",
            "appimage", "can_install", "cleanup", "installer_env",
-           "installer_path", "start_install"]
+           "installer_path", "latest", "newer", "start_install"]
 
 # the Linux build's releases (and its AppImages) are this repo's, not Windows': the
 # release check reads them here. Sound packs and yt-dlp pins stay on the main project
@@ -54,6 +55,70 @@ def _u():
 # line of soundboard.core.updates (import that one, never this directly), which has defined
 # it by then and replaces it with this module's names right after
 _upstream_installer_env = sys.modules["soundboard.core.updates"].installer_env
+_upstream_newer = sys.modules["soundboard.core.updates"].newer
+
+# The release this copy was built for ("linux-2.12.0-beta.3"): the release build writes
+# soundboard/linux/_build.py (linux.yml); a source checkout or a PR build has none.
+try:
+    from soundboard.linux._build import TAG as BUILD_TAG
+except ImportError:
+    BUILD_TAG = ""
+
+# Linux releases are betas of one version ("linux-2.12.0-beta.3"), all marked
+# pre-release, so GitHub's /releases/latest (pre-releases left out) finds none of them
+# and the version alone can't tell beta 3 from beta 4: the check reads the release
+# list and counts the beta number too. A release with no beta number ranks above them.
+_BETA = re.compile(r"beta[.-]?(\d+)", re.IGNORECASE)
+FINAL = 1 << 30
+
+
+def _beta(text: str) -> int | None:
+    m = _BETA.search(text or "")
+    return int(m.group(1)) if m else None
+
+
+def _rank(text: str) -> tuple | None:
+    ver = _u().parse_version(text)
+    if ver is None:
+        return None
+    beta = _beta(text)
+    return ver, FINAL if beta is None else beta
+
+
+def newer(latest: str, current: str | None = None) -> bool:
+    """updates.newer, but a beta counts its number: "2.12.0-beta.4" is newer than this
+    copy when it was built as beta 3. Plain versions (add-ons, What's new) compare as
+    on Windows."""
+    u = _u()
+    if _beta(latest) is None:
+        return _upstream_newer(latest, u.__version__ if current is None else current)
+    if current is None or current == u.__version__:
+        current = BUILD_TAG or u.__version__
+    a, b = _rank(latest), _rank(current)
+    return a is not None and b is not None and a > b
+
+
+def latest():
+    """The newest published Linux release, pre-releases included (updates.latest
+    reads /releases/latest, which skips them); its version keeps the beta number."""
+    u = _u()
+    data = u._get(RECENT)
+    best, best_rank = None, None
+    for d in data if isinstance(data, list) else [data]:
+        if not isinstance(d, dict) or d.get("draft"):
+            continue
+        rel = u._release(d)
+        tag = str(d.get("tag_name") or "").removeprefix("linux-")
+        rank = _rank(tag) if _beta(tag) is not None else None
+        if rel is None:
+            continue
+        if rank is not None:
+            rel.version = tag
+        else:
+            rank = _rank(rel.version)
+        if rank is not None and (best_rank is None or rank > best_rank):
+            best, best_rank = rel, rank
+    return best
 
 
 def appimage() -> Path | None:

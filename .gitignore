@@ -75,3 +75,6 @@ vendor/
 
 # Redistributable CC0 voice backgrounds, with source and license credits.
 !assets/backgrounds/*.ogg
+
+# written by the Linux release build (linux.yml)
+soundboard/linux/_build.py

@@ -73,6 +73,12 @@ jobs:
           curl -sSfL -o appimagetool \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
+      - name: Stamp the release's tag
+        # the update check compares beta numbers (soundboard/linux/updates.py BUILD_TAG)
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: python -c "import os; open('soundboard/linux/_build.py', 'w').write('TAG = %r\n' % os.environ['TAG'])"
       - name: Build (PyInstaller, self-test, AppImage)
         env:
           APPIMAGETOOL: ./appimagetool
