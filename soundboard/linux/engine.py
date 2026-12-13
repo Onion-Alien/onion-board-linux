@@ -69,6 +69,63 @@ _SETTERS = (("main", "set_main_device"), ("mon", "set_mon_device"),
 MIC_PREFILL_S, MIC_GROW_TO_S, MIC_MAX_S = 0.03, 0.06, 0.12
 
 
+# Windows' mic drivers take the DC and the rumble out of a mic; ALSA hands some cards'
+# built-in mics over raw (found on an ARM64 Linux PC with PipeWire: an offset, a sub-25 Hz
+# rumble louder than the room and a 50 Hz hum). The rumble then counted as your voice:
+# the leveler turned it (and the hum) up ~10 dB and the voice was a small part of what
+# was sent. So the mic is high-passed as it comes in, before the meter and everything
+# after it, as voice chats do (Discord's is about this steep, a little higher).
+MIC_HIGHPASS_HZ = 80.0
+MIC_HIGHPASS_ORDER = 4
+# the high-pass and the leveler's floor below (False: the mic as upstream takes it in;
+# upstream's own tests run with it off, tests/platform_hooks.py)
+MIC_CLEANUP = True
+
+
+class MicHighpass:
+    """MIC_HIGHPASS_HZ's high-pass over the mic's blocks (frames, channels), its memory
+    carried from block to block; a new rate or channel count starts it over."""
+
+    def __init__(self):
+        self._key: tuple[int, int] | None = None
+        self._run = None
+
+    def process(self, x, rate: int):
+        import numpy as np
+        from soundboard.audio import dsp
+        if not len(x):
+            return x
+        key = (int(rate), x.shape[1])
+        if key != self._key:
+            self._key = key
+            self._run = dsp.SosRun(dsp.butter(MIC_HIGHPASS_ORDER, MIC_HIGHPASS_HZ, "high",
+                                              fs=key[0]))
+        assert self._run is not None
+        return np.ascontiguousarray(self._run.run(x), np.float32)
+
+
+def seeded_leveler(base):
+    """sendfx.VoiceLeveler whose noise floor starts at the first block's level, as the
+    Ducker's does. From its fixed -60 dB the floor rises 3 dB a second, so a mic whose
+    quiet room is ~-35 dB (a built-in one: hiss and a hum) counted as talking for the
+    first ~8 s: the gain went up to MAX_UP_DB and then held there between words, the
+    room's hiss and hum sent 15 dB louder than the mic hears them."""
+
+    class SeededLeveler(base):
+        _seeded = False
+
+        def process(self, x):
+            import numpy as np
+            if not self._seeded and len(x) and MIC_CLEANUP:
+                self._seeded = True
+                p = float(np.mean(np.square(x, dtype=np.float64)))
+                self.floor_db = 10.0 * np.log10(p + 1e-12)
+            return super().process(x)
+
+    SeededLeveler.__name__ = SeededLeveler.__qualname__ = base.__name__
+    return SeededLeveler
+
+
 def patch_engine(cls):
     """check_streams (the watchdog, about once a second on the UI thread) also closes a
     stream whose device has gone from the sound server, saying so as Windows does
@@ -129,6 +186,18 @@ def patch_engine(cls):
         return list(dict.fromkeys(touched))
 
     cls.check_streams = check_streams
+    orig_mic = cls._mic
+
+    def _mic(self, indata, direct: bool = False):
+        """The mic's way in starts with MIC_HIGHPASS_HZ's high-pass (MicHighpass)."""
+        if not MIC_CLEANUP:
+            return orig_mic(self, indata, direct)
+        hp = self.__dict__.get("_mic_hp")
+        if hp is None:
+            hp = self.__dict__["_mic_hp"] = MicHighpass()
+        return orig_mic(self, hp.process(indata, self.rates["mic"]), direct)
+
+    cls._mic = _mic
     orig_renew_mic = cls._renew_mic
 
     def _renew_mic(self):
@@ -190,6 +259,9 @@ def patch_engine(cls):
 
 
 patch_engine(sys.modules["soundboard.audio.engine"].Engine)   # this runs at its end
+# (the mic's chain makes its leveler in enginebus)
+_bus = sys.modules["soundboard.audio.enginebus"]
+_bus.VoiceLeveler = seeded_leveler(_bus.VoiceLeveler)  # pyright: ignore[reportAttributeAccessIssue]
 # the device side moved into enginedevices.py, which imports sounddevice itself (not a
 # part of engine's _Parts, so seat() doesn't reach it): its streams open through the
 # sound server's stand-in too (the mic: "Invalid number of channels" on PipeWire)

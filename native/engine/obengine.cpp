@@ -1334,6 +1334,26 @@ void estimate(InRing &g, i64 w, int n) {
     double se = sqrt((rem > 0 ? rem : 0.0) / (k - 2) / vxx);
     int side = (slope > 0) - (slope < 0);
     double floor_ = 6 * se > 0.00005 ? 6 * se : 0.00005;   // DRIFT_MIN
+#if defined(__linux__)
+    // the Linux port: the sound server hands the mic over a quantum at a time (PipeWire:
+    // 1024 frames, 21 ms), and when the app is busy a quantum now and then never reaches
+    // it. The frames written then run ahead of the reads in steps that high, while se
+    // takes its points for independent ones: one step fitted over a second or two tilts
+    // the line by up to six times the points' spread over the span. The fit "found" a
+    // 1-2 % clock difference that wasn't there, and the mic others heard came out that
+    // much slower or faster (a quarter of a semitone) for tens of seconds while the
+    // follower unwound it (an ARM64 Linux PC with PipeWire: its mic's clock was within
+    // 0.07 %). A slope counts only once it's past what the spread can tilt, and never
+    // past 0.5 %: sound cards' clocks are within ~0.1 % of each other, and with the app
+    // busy several late or lost quanta tilted it past the spread too. A real difference
+    // the fit doesn't take is followed after two gaps, as without the fit.
+    {
+        const double spread = 8.0 * sqrt((rem > 0 ? rem : 0.0) / (k - 2)) / (double)g.est_ex;
+        floor_ = spread > floor_ ? spread : floor_;
+        if ((slope < 0 ? -slope : slope) > 0.005)
+            side = 0;
+    }
+#endif
     if ((slope < 0 ? -slope : slope) < floor_)
         side = 0;
     if (side && side == g.est_side) {
