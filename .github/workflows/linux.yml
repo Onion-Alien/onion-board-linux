@@ -63,6 +63,7 @@ jobs:
             libxtst6 libxkbfile1 libasound2 libxcb-cursor0 file \
             libpulse0 pulseaudio-utils libsndfile1 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-image0 \
             libxcb-randr0 libxcb-render-util0 libxcb-xkb1 \
+            libgtk-3-0 `# Qt's GTK theme plugin: the runner has it, a bare 22.04 box doesn't` \
             build-essential libasound2-dev   # PortAudio, built without JACK
       - run: python -m venv .venv && .venv/bin/pip install -r requirements-linux.txt -r requirements-dev.txt
       - name: appimagetool

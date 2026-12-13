@@ -332,8 +332,8 @@ def endpoint_for(name: str | None) -> str | None:
 
 
 def installed_on() -> list[str]:
-    # upstream's "the effect never ran on the mic" check (_direct_not_running) asks
-    # whether the mic has the effect: there's no effect to fail to run here
+    # no effect on any mic here (upstream's "the effect never ran" check is switched
+    # off in linux/ui.py: MicControl._direct_not_running)
     return []
 
 

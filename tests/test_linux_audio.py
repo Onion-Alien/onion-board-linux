@@ -369,10 +369,13 @@ def test_device_watch_ends_pactl_when_the_app_is_gone(tmp_path, monkeypatch):
     pid = int(pid_file.read_text())
     p.stdin.close()                      # what the kernel does when the app dies
     p.wait(timeout=5)
+    # ended: gone, or a zombie (in a container whose first process never reaps
+    # orphans it stays one)
+    from platform_hooks import _alive
     deadline = time.monotonic() + 5
-    while __import__("os").path.exists(f"/proc/{pid}") and time.monotonic() < deadline:
+    while _alive(pid) and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert not __import__("os").path.exists(f"/proc/{pid}")
+    assert not _alive(pid)
 
 def test_the_server_is_asked_only_when_a_device_came_or_went(server, monkeypatch):
     """Asking the sound server for its devices stalled every stream for ~20 ms each

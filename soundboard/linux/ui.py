@@ -270,6 +270,11 @@ def patch_main_window(cls):
     TabControl._more_tab_keys = lambda self: [k for k in orig_more_tabs(self) if k != "triggers"]
     _swap(MicControl, "install_cable", install_cable)
     _swap(MicControl, "open_windows_mic", open_windows_mic)
+    # upstream's "Windows isn't running the mic effect" (no sign of the effect after a
+    # grace time: Not running + Repair, Voice only, a "not-running" mic report). Here
+    # there's no effect: the engine plays into Onion Board Mic like any output, and a
+    # failure to open it is the engine's own error. Seen on a working mic route
+    _swap(MicControl, "_direct_not_running", lambda self: False)
     from soundboard.ui.voice.voicepanel import SpeechPanel
     patch_speech_panel(SpeechPanel)
     from soundboard.linux import when_imported
