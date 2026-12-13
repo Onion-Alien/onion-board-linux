@@ -42,7 +42,7 @@ SIDE_KEYS = PRIVACY_KEYS + ("whats_new_seen",)
 CONFIG_VERSION = 4
 LOAD_TRIES = 12      # ~10 s of retries while config.json is locked
 # a new user's first window: Sounds, Voice and Setup; the rest wait under + More tabs
-BASIC_TABS_OFF = ("radio", "apps", "triggers")
+BASIC_TABS_OFF = ("radio", "apps", "triggers", "pocket")
 
 AUDIO_EXTS = {".wav", ".mp3", ".ogg", ".flac", ".opus", ".m4a", ".aac", ".wma",
               ".aiff", ".aif", ".webm", ".mp4", ".mkv", ".mov"}
@@ -168,12 +168,10 @@ ROUTES = ("cable", "device", "off", "mic")
 # settings whose unknown value (a newer version's choice) clean_setting replaces with
 # a safe one: the value as it was is still written back (see _with_raw)
 NEWER_CHOICES = ("route", "net_mode", "tor_bridges", "pad_sort", "pad_view", "list_rows",
-                 "app_clip_group", "app_view", "voice_view")
+                 "app_clip_group", "app_view")
 # the Sounds tab's orders: as dragged, A-Z, the newest first, the most played first
 PAD_SORTS = ("custom", "name", "newest", "plays")
 PAD_VIEWS = ("grid", "list")
-# the Voice tab's cards: Simple or Advanced (an older version's cards / list)
-VOICE_VIEWS = {"simple": "simple", "advanced": "advanced", "grid": "simple", "list": "advanced"}
 # the list view's row heights (ui.widgets.LIST_ROW_H)
 LIST_ROWS = ("small", "medium", "large")
 SETTING_RANGES = {"sound_vol": (0.0, VOLUME_MAX), "mic_vol": (0.0, VOLUME_MAX),
@@ -206,7 +204,7 @@ def clean_hotkey(combo: str, what: str) -> str:
         return ""
     from soundboard.control import winkeys  # Win32; only needed once there's a key
     if winkeys.check(combo, mouse=what == "ptt_key")[1]:   # a side button: PTT only
-        log.warning("dropped the hotkey %r of %s: no key can send it", combo[:80], what)
+        log.warning("dropped the hotkey %r of %s: invalid binding", combo[:80], what)
         return ""
     return combo
 
@@ -242,10 +240,12 @@ def clean_setting(k: str, v):
         return v if v in PAD_SORTS else "custom"
     if k == "light_voice":
         return v if v in ("auto", "on", "off") else "auto"
+    if k == "cache_mode":   # a newer version's mode: keep everything, the safe default
+        return v if v in ("fast", "lite", "off") else "fast"
+    if k == "cache_cap_gb":
+        return v if v in (1, 2, 5, 10) else 2
     if k in ("pad_view", "app_view"):
         return v if v in PAD_VIEWS else "grid"
-    if k == "voice_view":
-        return VOICE_VIEWS.get(v, "simple") if isinstance(v, str) else "simple"
     if k == "list_rows":
         return v if v in LIST_ROWS else "medium"
     if k == "subcategories":   # {category: [names]}; anything else is dropped
@@ -400,11 +400,19 @@ class SoundMeta:
     pack: str = ""            # the sound pack it came from (backup.packs()), or ""
     pack_item: str = ""       # its folder in that pack, to reset it to how it came
     source: dict = field(default_factory=dict)   # the video it came from (sourceinfo)
+    headphone_volume: float = 1.0  # 0..2, independent of the send volume
+    origin: str = ""          # the library folder it came from ("YouTube"): movejobs.origin_of
 
 
 @dataclass
 class Config:
     copy_local_sounds: bool = True   # new local imports get their own copy (False: a link)
+    save_edits_on_disk: bool = False
+    asked_save_edits: bool = False
+    organize_by_source: bool = True   # new sounds in a folder per source (files.home)
+    # with that off, the sources that still get their own folder ("YouTube"...)
+    own_folders: list[str] = field(default_factory=list)
+    library_cap_gb: int = 0   # the library's space limit (sounds.space.STEPS_GB); 0 = none
     packs_tidied: int = 0   # free packs put right once (importpacks.tidy_free_packs)
     version: int = CONFIG_VERSION
     route: str = "cable"      # where what others hear goes: ROUTES ("mic": see mic_first)
@@ -433,10 +441,13 @@ class Config:
     # engine.Engine.set_copy_devices)
     also_send: list[str] = field(default_factory=list)
     sound_vol: float = 1.0
+    sound_vol_name: str = ""          # Sounds for others renamed (double-click), "" = ours
     mic_vol: float = 1.0
+    mic_vol_name: str = ""            # My mic renamed (double-click), "" = ours
     mon_vol: float = 0.7
     mic_enabled: bool = True
     monitor_sounds: bool = True
+    overlap_sounds: bool = False      # the player's Overlap: a Solo press doesn't stop others
     level_volumes: bool = True
     stop_hotkey: str = "ctrl+alt+s"
     pause_hotkey: str = ""
@@ -460,7 +471,14 @@ class Config:
     theme_texture: bool = True
     # Lite mode (ui/settings/lite.py): animations, Bun's idle moves and the textures off
     lite_mode: bool = False
+    ram_release_interval: int = 0   # seconds between automatic cleanups (0 is Off)
     lite_hint_done: bool = False   # a slower PC was told about lite mode once
+    # how much room the unpacked copies of sounds took, before long sounds played from
+    # their files (soundboard.sounds.cachelimit): "fast", "lite" (long ones up to
+    # cache_cap_gb), "off". No longer used; kept so an older version finds them as it left them
+    cache_mode: str = "fast"
+    cache_cap_gb: int = 2
+    cache_big_asked: bool = False   # the "your sounds take a lot of space" pop-up was answered
     store_seen: bool = False   # the Community tab was opened once: its "New" mark is gone
     # Use less CPU for the voice features (the voice changer card): "on", "off", or
     # "auto" = on while lite mode is (soundboard.voicefx.set_light)
@@ -475,6 +493,7 @@ class Config:
     duck_on: bool = False     # older versions switch ducking on once unless this is set
     duck_off: bool = False    # the old -12 dB default went back to Off once (from_raw)
     clean_moved: bool = False   # Clean up my mic moved to Clean mic once (from_raw)
+    clean_on: bool = False   # Clean mic switched on once, when it became the default (from_raw)
     mic_gate: bool = False    # mute your mic while a sound plays (only the sound goes out)
     discord_restore: bool = True   # put Discord back for talking on quit (discordtalk)
     discord_off: bool = False   # Discord mode switched off on purpose: no Fix Discord bar
@@ -497,9 +516,8 @@ class Config:
     list_rows: str = "medium"  # the list view's row height: LIST_ROWS
     app_card_width: int = 300
     app_view: str = "grid"     # the Apps tab: cards or a list (PAD_VIEWS)
-    voice_view: str = "simple"   # the Voice tab's voice cards: "simple" or "advanced"
-    # Clean mic switches on whenever a voice is turned on (Settings > Audio). Older
-    # versions keep it untouched
+    # Clean mic switched on with a voice (Settings > Audio). No longer used (Clean mic is
+    # always on now, unless it's switched off); kept so an older version finds it
     clean_with_voice: bool = True
     app_clip_height: int = 0   # saved clips: 0 fits the rows, otherwise the dragged height
     app_clip_group: str = "app"   # saved clips grouped by app, day, or newest first
@@ -661,6 +679,11 @@ class Config:
     # the installer's "Where did you hear about Onion Board?", sent once with the
     # first-start event (usage.heard_tag tidies it, or drops it)
     stats_heard: str = ""
+    # when the installer's one `installed` count was tried (usage.installed), and whether
+    # the first-start event already went with a quit before the first daily count
+    # (usage.at_quit), so the daily count doesn't send it again
+    stats_installed: float = 0.0
+    stats_first_sent: bool = False
     # tabs opened since the last daily count, and the newest crash / freeze report
     # already counted (its file time)
     stats_tabs: list[str] = field(default_factory=list)
@@ -674,6 +697,9 @@ class Config:
     stats_plays: int = 0
     # seconds the app was open since the last daily count (usage.open_tick)
     stats_open_s: float = 0.0
+    # *Enjoying Onion Board?* (soundboard.core.enjoy): things done per date, "" / "done"
+    enjoy_days: dict = field(default_factory=dict)
+    enjoy_state: str = ""
     # sounds fetched from a link or web search since the last daily count (usage.downloaded)
     stats_downloads: int = 0
     # starts since the last daily count, the version that last ran here (for
@@ -841,6 +867,7 @@ class Config:
         cfg.duck_on = True
         cfg.duck_off = True
         cfg.clean_moved = True
+        cfg.clean_on = True
         # a plain soundboard first; + More tabs adds them ("chat": the removed Chat tab, so
         # 2.3.0 / 2.3.1 opening this config keep it hidden)
         cfg.tabs_off = [*BASIC_TABS_OFF, "chat"]
@@ -940,6 +967,9 @@ class Config:
         if not raw.get("clean_moved"):
             _move_clean_up(raw)
             raw["clean_moved"] = True
+        if not raw.get("clean_on"):
+            _clean_on(raw)
+            raw["clean_on"] = True
         _rename_theme(raw, "Barbie", "Bubblegum")   # the pink theme's old name
         sounds = []
         blank = SoundMeta(id="", name="", file="")
@@ -983,6 +1013,9 @@ class Config:
                               ("plays", 0, 10**9), ("added", 0.0, 1e11)):
                 if k in s:   # the Edit dialog's slider can't take any number
                     s[k] = min(max(s[k], lo), hi)
+            # Older boards used the same gain on both outputs.
+            headphones = s.get("headphone_volume", s.get("volume", 1.0))
+            s["headphone_volume"] = min(2.0, max(0.0, headphones))
             m = SoundMeta(**s)
             if extra:   # not dataclass fields on purpose (see _raw_extra above)
                 m._raw_extra = extra   # pyright: ignore[reportAttributeAccessIssue]
@@ -1199,6 +1232,19 @@ def _move_clean_up(raw: dict) -> None:
         return
     raw["speech"] = {**(speech if isinstance(speech, dict) else {}),
                      "clean": {"on": True, "strength": "normal"}}
+
+
+def _clean_on(raw: dict) -> None:
+    """Once: Clean mic became the default, on for everyone. Switched off before, it goes
+    on too: it used to go off by itself whenever a voice did, and turning it off never
+    said what that does, so an old "off" isn't a choice made knowing that. Its strength
+    and mic settings stay as they were; switched off from now on, it stays off."""
+    speech = raw.get("speech")
+    if not isinstance(speech, dict):
+        return   # (nothing saved: clean_settings starts it on)
+    clean = speech.get("clean")
+    if isinstance(clean, dict):
+        speech["clean"] = {**clean, "on": True, "by_voice": False}
 
 
 def _migrate_1_to_2(raw: dict) -> dict:

@@ -128,7 +128,7 @@ given back; the compressor columns are on top of the 80 Hz cut.)
   and the codec's ceiling (12 kHz for Steam and Photon, 8 kHz for the low-bandwidth
   codecs). Epic Online Services came out the same as Vivox; it stays its own entry
   so its players find it, with a note to turn its noise suppression off (and to use
-  *Clean mic* on the Voice tab for the background noise instead).
+  *Clean mic* in Settings → Audio for the background noise instead).
 - **The compressor never paid.** Even behind an automatic gain it cost 2-5 dB and
   added distortion. Mumble's AGC levels everything anyway, and there a light
   compressor did pump a little less (6.3 → 5.5 dB), for more distortion and less
@@ -190,7 +190,7 @@ the same way it lists the ones playing, so the program recording the virtual cab
 far end names the listener directly: Discord, TeamSpeak and Mumble by their exe, a
 game by the same library scan as above. It beats the game in front (playing Valorant
 while talking in Discord suggests Discord; when both record the cable, the game in
-front wins). A browser recording the cable gets the new *Browser voice (WebRTC)* mode:
+front wins). A browser recording the cable gets the new *Browser, Zoom, Teams* mode:
 the same 80 Hz cut as Epic Online Services, whose cleanup is the same WebRTC code (in
 the sweep above the browser profile measured −1.4 dB at 80 Hz and −1.3 at 90; the
 99-song numbers are below). With *Pick the mode by itself* ticked, the picker uses

@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+from soundboard.audio import mapped
 from soundboard.sounds import library
 from soundboard.sounds.library import (SR, SoundMeta, cache_path, fingerprint, import_file,
                                        load_cached, load_sound, prune_cache, save_clip,
@@ -63,6 +64,7 @@ def test_cache_round_trip_and_damage_tolerance(app_dir):
     assert cache_path("abc").exists() and not list(library.CACHE_DIR.glob("*.tmp.npy"))
     back = load_cached("abc")
     assert back.dtype == np.int16 and np.array_equal(back, i)
+    del i, back  # Windows locks the file while either array maps it.
     cache_path("abc").write_bytes(b"garbage")
     assert load_cached("abc") is None
     np.save(cache_path("abc"), np.zeros((10, 3), np.int16))     # wrong shape
@@ -74,6 +76,9 @@ def test_two_writers_of_one_cache_leave_a_whole_file_and_no_temp(app_dir, monkey
     """A pack import or Undo during a slow first load could store one sound's cache on
     two threads at once. With one shared temp name the second writer overwrote the
     first's half-written file and then found it gone; each has its own now."""
+    # Exercise the two replacements without either result keeping the file locked.
+    # The mapped-file fallback is covered in test_mapped.py.
+    monkeypatch.setattr(mapped, "RAM_BUDGET", 64 << 20)
     a = np.full((SR, 2), 0.25, np.float32)
     b = np.full((SR, 2), -0.5, np.float32)
     both = threading.Barrier(2, timeout=10)
@@ -127,7 +132,9 @@ def test_load_all_skips_sounds_an_earlier_load_is_still_decoding(app_dir, monkey
     sounds = [slow]
     win = SimpleNamespace(cfg=SimpleNamespace(sounds=sounds), audio={},
                           engine=SimpleNamespace(prepare=lambda *a: None),
-                          bridge=SimpleNamespace(loaded=SimpleNamespace(emit=lambda *a: None)))
+                          bridge=SimpleNamespace(loaded=SimpleNamespace(emit=lambda *a: None),
+                                                 cache_size=SimpleNamespace(emit=lambda *a: None)),
+                          cachectl=SimpleNamespace(sleeps=lambda m: False))
     w = SimpleNamespace(soundctl=SimpleNamespace(mw=win, _loading=set(), _load_thread=None,
                                                  _tidied=True,
                                                  _live_metas=lambda: list(sounds)))
@@ -143,6 +150,53 @@ def test_load_all_skips_sounds_an_earlier_load_is_still_decoding(app_dir, monkey
     first.join(10)
     second.join(10)
     assert sorted(decoded) == ["other", "slow"] and not w.soundctl._loading
+
+
+def test_load_all_loads_side_by_side_on_a_pc_with_cores(app_dir, monkeypatch):
+    """A big board's sounds load on a few threads at once (each lets go of Python's
+    lock for most of its work); every one still arrives once, a failure included.
+    A PC with few cores keeps one thread."""
+    from soundboard.ui.window import soundscontrol as mw
+    monkeypatch.setattr(mw.os, "cpu_count", lambda: 16)
+    assert mw.load_workers(100) == 3 and mw.load_workers(2) == 2
+    monkeypatch.setattr(mw.os, "cpu_count", lambda: 4)
+    assert mw.load_workers(100) == 1
+    monkeypatch.setattr(mw.os, "cpu_count", lambda: 16)
+    metas = [SoundMeta(id=f"s{i}", name=f"s{i}", file=f"s{i}.wav") for i in range(12)]
+    lock, busy, most, threads = threading.Lock(), [0], [0], set()
+
+    def load(m):
+        with lock:
+            busy[0] += 1
+            most[0] = max(most[0], busy[0])
+            threads.add(threading.get_ident())
+        time.sleep(0.05)
+        with lock:
+            busy[0] -= 1
+        if m.id == "s5":
+            raise OSError("unreadable")
+        return np.zeros((10, 2), np.int16)
+    monkeypatch.setattr(mw, "load_sound", load)
+    for f in ("prune_cache", "cache_keep"):
+        monkeypatch.setattr(mw, f, lambda *a: set())
+    monkeypatch.setattr(mw.thumbs, "prune", lambda *a: None)
+    monkeypatch.setattr(mw.trash, "prune", lambda *a: None)
+    loaded = []
+    win = SimpleNamespace(cfg=SimpleNamespace(sounds=metas), audio={},
+                          engine=SimpleNamespace(prepare=lambda *a: None),
+                          bridge=SimpleNamespace(
+                              loaded=SimpleNamespace(emit=lambda sid, d, err: loaded.append(
+                                  (sid, err != ""))),
+                              cache_size=SimpleNamespace(emit=lambda *a: None)),
+                          cachectl=SimpleNamespace(sleeps=lambda m: False))
+    ctl = SimpleNamespace(mw=win, _loading=set(), _load_thread=None, _tidied=True,
+                          _fingerprints={},
+                          _live_metas=lambda: list(metas))
+    mw.SoundsControl._load_all(ctl)
+    ctl._load_thread.join(10)
+    assert not ctl._load_thread.is_alive()
+    assert sorted(loaded) == sorted((m.id, m.id == "s5") for m in metas)
+    assert most[0] == 3 and len(threads) == 3 and not ctl._loading
 
 
 def test_load_sound_decodes_once_then_uses_the_cache(app_dir, monkeypatch):
@@ -179,10 +233,24 @@ def test_import_copies_plain_audio_and_caches_it(app_dir):
     assert meta.fingerprint == fingerprint(str(src))
 
 
+def test_import_takes_the_fingerprint_it_was_given(app_dir, monkeypatch):
+    """An import has read the file's fingerprint already (to skip a file that's in):
+    import_file keeps that one instead of reading the file's ends again."""
+    src = wav(app_dir / "given.wav")
+    reads = []
+    real = library.fingerprint
+    monkeypatch.setattr("soundboard.sounds.files.fingerprint",
+                        lambda path: reads.append(path) or real(path))
+    meta, _ = import_file(str(src), "#123456", fp="known-fp")
+    assert meta.fingerprint == "known-fp" and reads == []
+    meta, _ = import_file(str(src), "#123456")   # not given: read as before, once
+    assert meta.fingerprint == real(str(src)) and reads == [str(src)]
+
+
 def test_import_of_ffmpeg_decoded_file_stores_mp3_not_the_source(app_dir, monkeypatch):
     src = wav(app_dir / "video.wav").rename(app_dir / "video.mp4")   # pretend it's a video
     real = library._read
-    monkeypatch.setattr(library, "_read", lambda p, *a: (real(p)[0], True))
+    monkeypatch.setattr(library, "_read", lambda p, *a, **k: (real(p)[0], True))
     meta, _ = import_file(str(src), "#123456")
     assert meta.file.endswith(".mp3") and sf.info(meta.file).format == "MP3"
     assert not any(p.suffix == ".mp4" for p in library.SOUNDS_DIR.rglob("*"))
@@ -201,10 +269,12 @@ def test_save_clip_writes_mp3_on_time_and_returns_int16(app_dir):
 
 
 def test_delete_removes_library_file_and_cache(app_dir):
-    meta, _ = import_file(str(wav(app_dir / "x.wav")), "#000000")
+    meta, audio = import_file(str(wav(app_dir / "x.wav")), "#000000")
+    assert Path(meta.file).is_file() and cache_path(meta.id).is_file()
+    del audio  # Simulate removal after the engine has released the audio.
     library.delete_file(meta)
     assert not cache_path(meta.id).exists()
-    assert not (library.SOUNDS_DIR / f"{meta.id}_x.wav").exists()
+    assert not Path(meta.file).exists()
 
 
 def test_fingerprint_identifies_same_content(app_dir):
@@ -266,6 +336,21 @@ def test_a_streamed_import_makes_what_a_whole_one_does(app_dir, monkeypatch, rat
     assert diff.max() <= (0 if rate == SR else 1)
     assert np.array_equal(np.load(cache_path(streamed.id)), np.asarray(b))
     assert not list(library.CACHE_DIR.glob("*.tmp.npy"))   # nothing left half-written
+
+
+def test_a_streamed_import_keeps_its_waveform_at_once(app_dir, monkeypatch):
+    """A long song's waveform is made as it's imported (the file fresh in memory), so
+    Edit sound never reads the whole song for it later."""
+    from soundboard.sounds import decoding
+    monkeypatch.setattr(library, "STREAM_S", 1)
+    monkeypatch.setattr(decoding, "WAVE_LONG", SR)   # (a short song stands in for a long one)
+    src = _music(app_dir / "song.wav", 3.3, SR)
+    meta, data = import_file(str(src), "#000000")
+    kept = np.load(decoding.wave_path(meta.id))
+    assert np.allclose(kept, library.peaks(np.asarray(data), decoding.WAVE_PEAKS))
+    monkeypatch.setattr(decoding, "_read_wave", lambda *a: pytest.fail("read again"))
+    got, _ = library.original_peaks(meta, 400)
+    assert np.allclose(got, library.peaks(np.asarray(data), 400))
 
 
 def test_a_streamed_import_over_full_scale_is_limited_not_clipped(app_dir, monkeypatch):

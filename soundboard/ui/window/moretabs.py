@@ -7,6 +7,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QPushButton,
                                QVBoxLayout, QWidget, QWidgetAction)
 
+from soundboard.ui.kit import fit
 from soundboard.ui.kit import theme
 from soundboard.i18n import _
 from soundboard.ui.kit import icons
@@ -27,6 +28,8 @@ PITCH = {
                "speak what you type."),
     "store": _("Free sounds and voices other players shared and voted on. Add one in a "
                "click, or share your own."),
+    "pocket": _("Your pads on your phone: scan a code and tap a pad on the phone to play "
+                "it here. Nothing to install on the phone."),
 }
 
 
@@ -47,7 +50,7 @@ class Menu(QMenu):
             return
         at = btn.mapToGlobal(QPoint(0, 0))   # its outer side: the right, or mirrored the left
         x = at.x() - GAP - self.width() if btn.isRightToLeft() else at.x() + btn.width() + GAP
-        room = btn.screen().availableGeometry()
+        room = fit.screen_room(btn)
         self.move(max(room.left(), min(x, room.right() + 1 - self.width())),
                   max(room.top(), min(at.y(), room.bottom() + 1 - self.height())))
 

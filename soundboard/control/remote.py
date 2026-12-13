@@ -117,7 +117,7 @@ import weakref
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, Signal
 
@@ -177,30 +177,36 @@ def _network_refusal(host: str) -> str:
 # every endpoint, in the order they're listed (the 404 answer, /api/help, the
 # setup prompt and Settings all read this)
 ENDPOINTS = {
-    "status": "version, what's playing and what's queued, the category showing, live / "
+    "status": "version, what's playing (playing_progress: how far each is, 0-1) and what's "
+              "queued, the category showing, live / "
               "voice (and which voice) / voices_on (what's changing your mic: fx, ai, lang) / "
               "setup_ok (false: others can't hear your sounds yet) / mic / hear / hotkeys / "
-              "mic_gate / volume, the live speed and effects, the sound mode, the radio",
+              "mic_gate / alerts_on / chat_on / volume, the live speed and effects, the "
+              "sound mode, the radio",
     "sounds": "every sound: [{id, name, hotkey, categories, color, playing, volume (%), "
               "loop, press (what pressing does), plays, duration (s), effects, look (changes "
               "when its key_image would)}]; "
               "?q=horn keeps the names holding that, ?category=Chill one category's",
     "categories": "the category names",
     "key_image": "a sound's pad as a picture for a Stream Deck key, drawn as on the board: "
-                 "?id=… or ?name=…, &playing=1 lit up (default: as it is now), &size=72-288 "
-                 "px (144); answers {id, look, image: a data:image/png URL}. ?control=stop / "
-                 "random / live / voice / mic / hotkeys [&on=1|0] draws that key instead "
+                 "?id=… or ?name=…, &playing=1 lit up (default: as it is now), &progress=0-1 "
+                 "how far it has played, &size=72-288 px (144); answers {id, look, image: a "
+                 "data:image/png URL}. ?control=stop / random / live / voice / mic / hotkeys "
+                 "/ … (a wrong one lists them all) [&on=1|0] draws that key instead, with "
+                 "&label= / &sub= (the text under it) / &color=#rrggbb to change it "
                  "(status's keys changes when those would)",
     "play": "play one sound: ?name=Airhorn (exact name, any case) or ?id=…",
     "stop": "stop one sound (?name= or ?id=); with neither, stop everything",
-    "pause": "pause everything (?on=1), resume it (?on=0), or flip (?on=toggle or nothing)",
+    "seek": "?id= and &at=0-1 jump to that fraction of a playing pad",
+    "pause": "pause one pad with ?id= or set all pads with ?on=1 / 0 / toggle",
     "random": "a random sound from ?category=… (default: the one showing; "
               "category= blank: any sound)",
     "last": "play the last sound again",
     "queue": "?name= / ?id= plays that sound once the ones playing now finish (answers "
              "\"playing\" when nothing was, so it played at once, else \"queued\"); "
              "?category=Chill plays every sound in it one after another (&shuffle=1: "
-             "in a random order); ?clear=1 empties the queue; alone: what's up next",
+             "in a random order); ?clear=1 empties the queue; alone: what's up next. "
+             "?edit=play/up/down/remove with index, id and revision edits one entry",
     "category": "show a category: ?name=Memes (name= blank: All) or ?step=next / prev",
     "volume": "the sounds' volume in %: ?set=0-1000 (100: normal) or ?step=up / down "
           "(10 % a step)",
@@ -287,7 +293,7 @@ ACTIONS = tuple(ENDPOINTS)
 # action belongs to. _PRESSED always do something; _SET only when the request says what to
 # (without, they read what's on now). An action in neither only reads, and isn't counted
 _PRESSED = {"play": "pads", "stop": "pads", "pause": "pads", "random": "pads", "last": "pads",
-            "queue": "queue", "replay": "replay", "reset": "sound", "say": "voice",
+            "seek": "pads", "queue": "queue", "replay": "replay", "reset": "sound", "say": "voice",
             "radio": "radio", "radio_random": "radio", "radio_star": "radio",
             "app": "apps", "setup": "setups"}
 _SET = {"category": "pads", "volume": "pads", "live": "pads", "speed": "sound", "pitch": "sound",
@@ -300,7 +306,23 @@ def phone_part(action: str, params: dict) -> str:
     """The part of the app a phone's request used (one of usage.PHONE_PARTS), or "" for one
     that only read something."""
     return _PRESSED.get(action) or (_SET.get(action, "") if params else "")
+
+
 BODY_MAX = 64 * 1024    # bytes in a POST's body
+
+# lan: the home networks a phone may be on (a VPN, a test range or a carrier's shared range
+# is not one of them); the PC itself (loopback) always may. (The standard private ranges,
+# no one's own address.)
+LOCAL_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",  # sensitive-scan: allow
+    "169.254.0.0/16", "fc00::/7", "fe80::/10"))
+
+
+def _keys_in_order(text: str) -> tuple[str, ...]:
+    """A query or form body's keys, in the order they came."""
+    return tuple(k for k, _ in parse_qsl(text, keep_blank_values=True))
+
+
 _NONCE = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
@@ -608,14 +630,15 @@ class RemoteControl(QObject):
         try:
             job.status, job.body = self.dispatch(job.action, job.params)
             if job.status == 200:   # the name only (usage.py)
-                usage.used("remote-used-phone" if self.lan else "remote-used-api")
+                # once a run: a script or a Stream Deck asks many times a minute
+                usage.used_once("remote-used-phone" if self.lan else "remote-used-api")
                 part = phone_part(job.action, job.params) if self.lan else ""
                 if part:
                     usage.used(f"phone-{part}")
                 if self.lan and job.action == "play":
                     achievements.played_by("phone")
                 if job.action == "key_image":   # only the Stream Deck plugin asks for these
-                    usage.used("remote-stream-deck")
+                    usage.used_once("remote-stream-deck")
         except Exception:  # noqa: BLE001 - a bad request must never take the app down
             log.exception("%s request %s failed", self.name, job.action)
             job.status, job.body = 500, {"error": "internal error (see the log)"}
@@ -678,7 +701,9 @@ class RemoteControl(QObject):
             ip = ipaddress.ip_address(peer)
         except ValueError:
             return False
-        return ip.is_private or ip.is_link_local
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback or any(ip in net for net in LOCAL_NETS)
 
     def locked(self, peer: str) -> bool:
         if not self.lan:
@@ -773,8 +798,11 @@ def _handler_for(ctl: RemoteControl):
             text = self.rfile.read(n).decode("utf-8", "replace")
             kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             if kind == "application/x-www-form-urlencoded":
-                return {k: v[0] for k, v in parse_qs(text, keep_blank_values=True).items()
-                        if k != "token"}
+                form: dict[str, object] = {
+                    k: v[0] for k, v in parse_qs(text, keep_blank_values=True).items()
+                    if k != "token"}
+                form["_encoded"] = [_keys_in_order(text)]
+                return form
             try:
                 data = json.loads(text)
             except ValueError:
@@ -831,7 +859,14 @@ def _handler_for(ctl: RemoteControl):
                 # a bot pasting a viewer's text in unencoded: "x&mod=1" would add a
                 # second mod= (the first one won), so a name could make itself a mod
                 return self._answer(400, {"error": "a value was sent twice"})
+            encoded = sent.pop("_encoded", None)   # (only the form's: a JSON one is dropped)
+            encoded = list(encoded) if isinstance(encoded, list) else []
             params = {**sent, **{k: v[0] for k, v in query.items() if k != "token"}}
+            if query:
+                encoded.append(_keys_in_order(url.query))
+            if encoded and action in ("chat", "event"):
+                # the keys' order: what a viewer's text pasted in unencoded could have added
+                params["_encoded"] = encoded
             if ctl.lan and "clipboard" in params:   # this PC's clipboard: never a phone's ask
                 return self._answer(403, {"error": "clipboard= works only from this PC"})
             job = Job(action, params)

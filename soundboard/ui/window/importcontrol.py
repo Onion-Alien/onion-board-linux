@@ -20,11 +20,7 @@ from PySide6.QtCore import QFileSystemWatcher, Qt, QTimer, QUrl, QVariantAnimati
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from soundboard.core import (
-    backup,
-    errors,
-    usage,
-)
+from soundboard.core import errors, usage
 from soundboard.ui.bun import bunny
 from soundboard import otherboards
 from soundboard.sounds import (
@@ -107,6 +103,9 @@ class ImportControl(BackupImport, PackImport, Controller):
         # sound id -> the hotkey it had in another soundboard (Import from Soundpad),
         # given to it once it's in if nothing here has that key
         self._import_keys: dict[str, str] = {}
+        # sound id -> the file on the PC it was copied from, in this batch: the "Your
+        # library is full" pop-up can link to it instead (ui/sounds/libraryfull.py)
+        self._import_src: dict[str, str] = {}
         # the pads come in a few at a time while a big import runs, each playable at once
         # (the first one at once, as the card says; the ones landing right after it
         # wait for this, so a big import doesn't rebuild the board for every sound)
@@ -148,12 +147,27 @@ class ImportControl(BackupImport, PackImport, Controller):
         self._folder_watch.directoryChanged.connect(lambda _p: self._loose_timer.start())
         self._loose_timer.start()
 
+    def rewatch_sounds_folder(self, old: Path):
+        """The sounds folder moved (Settings > Storage): watch the new one, and take in
+        the sound files already there."""
+        watch = getattr(self, "_folder_watch", None)
+        if watch is None:
+            self._watch_sounds_folder()
+            return
+        watch.removePath(str(old))
+        watch.addPath(str(library.SOUNDS_DIR))
+        self._loose_sizes, self._loose_empty = {}, {}
+        self._loose_timer.start()
+
     def _take_loose(self):
         """Import the sounds folder's loose files once they're done copying in (the
         same size on two looks in a row). The folder is listed on a thread (it can be
         big, or on OneDrive): _loose_found does the rest."""
         mw = self.mw
-        if self._loose_looking:   # one look at a time: this one looks again after it
+        movectl = getattr(mw, "movectl", None)
+        if self._loose_looking or (movectl is not None and movectl.busy()):
+            # one look at a time (this one looks again after it); and not while sounds
+            # are being moved about in the folder: they aren't new
             self._loose_timer.start()
             return
         self._loose_looking = True
@@ -238,6 +252,7 @@ class ImportControl(BackupImport, PackImport, Controller):
         categories from another soundboard; those already here are skipped quietly.
         A folder opens up into the sounds in it (and its subfolders) on the worker: a
         whole drive or a big Music folder froze the window while it was looked through."""
+        from soundboard.core import backup
         files = [f for f in files if f]
         extras = extras or {}
         if any(os.path.isdir(f) and not self._is_package(f) for f in files):
@@ -278,6 +293,7 @@ class ImportControl(BackupImport, PackImport, Controller):
     def _import_now(self, files: list[str], extras: dict[str, otherboards.Entry],
                     zips: dict[str, list[str]]):
         """import_files once the zips are sorted: `zips` maps a plain zip to its sounds."""
+        from soundboard.core import backup
         mw = self.mw
         count = len(files) + sum(len(n) for n in zips.values())
         if not count:
@@ -348,10 +364,17 @@ class ImportControl(BackupImport, PackImport, Controller):
                             continue
                         raise importreport.AlreadyAdded(had)
                     x = extras.get(shown)   # from another soundboard: named as it was there
+                    local = shown in local_files and not library.owns(Path(f))
+                    # put straight into the sounds folder with no folders by source:
+                    # it's there already, used as it is (a copy came out "Name (2)")
+                    in_place = (Path(f).parent == library.SOUNDS_DIR
+                                and not library.home(library.MY_SOUNDS))
                     meta, data = import_file(f, PAD_COLORS[(start + i) % len(PAD_COLORS)],
                                              name=x.name if x is not None else "",
-                                             copy=copy_local or shown not in local_files
-                                             or library.owns(Path(f)))
+                                             copy=(copy_local or not local) and not in_place,
+                                             fp=fp)
+                    if local and library.owns(meta.file):   # a copy of a file on the PC
+                        self._import_src[meta.id] = f
                     if x is not None:
                         meta.name = x.name or meta.name
                         meta.tags = clean_tags(x.tags)
@@ -363,8 +386,11 @@ class ImportControl(BackupImport, PackImport, Controller):
                         known[fp] = meta.name   # the same file twice in one drop
                     mw.engine.prepare(meta.id, data)
                     if Path(f).parent == library.SOUNDS_DIR and Path(meta.file) != Path(f):
-                        Path(f).unlink(missing_ok=True)   # dragged into the folder: now
-                    emit(meta, data, None)   # it's in there as ours
+                        try:   # dragged into the folder: now it's in there as ours
+                            Path(f).unlink(missing_ok=True)
+                        except OSError as e:   # the import itself worked: keep it
+                            log.warning("couldn't remove %s after adding it: %s", f, e)
+                    emit(meta, data, None)
                 except Exception as e:  # noqa: BLE001
                     log.warning("can't import %s: %s", f, e)
                     emit(None, None, importreport.classify(shown, e))
@@ -397,11 +423,20 @@ class ImportControl(BackupImport, PackImport, Controller):
         text = "<b>{}</b><br>{}".format(text, _("Each sound shows up as soon as it's in. "
                                                  "Closing this doesn't stop it."))
         t = mw.toast(text, "busy", 0, key="import", on_window=True, progress=(done, total),
-                       action=(_("Stop"), self._stop_import),
-                       picture=bunny.bunny_pixmap(44, dpr=mw.devicePixelRatioF()))
+                       action=(_("Stop"), self._stop_import), picture=self._card_bunny())
         if t is not None and not t.property("import_card"):
             t.setProperty("import_card", True)
             t.card.btn_close.clicked.connect(self._shut_import_card)
+
+    def _card_bunny(self):
+        """The import card's Bun, drawn once for each screen scale: the card is shown
+        again for every sound that lands, and each time he was drawn from scratch on
+        the window's thread."""
+        dpr = self.mw.devicePixelRatioF()
+        kept = getattr(self, "_bunny_pic", None)
+        if kept is None or kept[0] != dpr:
+            kept = self._bunny_pic = (dpr, bunny.bunny_pixmap(44, dpr=dpr))
+        return kept[1]
 
     def _owed_pads(self):
         """The import's pad timer: the sounds that landed since the last rebuild."""
@@ -436,11 +471,13 @@ class ImportControl(BackupImport, PackImport, Controller):
             mw.cfg.sounds.append(meta)
             mw._index()
             mw.audio[meta.id] = data
+            mw.cachectl.on_loaded(meta.id, data)   # renders kept to their size while it adds
             self._imported_ok += 1
             if meta.duration < SHORT_SOUND_S:
                 self._imported_short = True
             self._import_ids.append(meta.id)
-            usage.used("add-files")
+            if self._imported_ok == 1:   # once per import, not once per file in it
+                usage.used("add-files")
             usage.step(mw.cfg, "added-sound")
         elif err:
             self._import_errors.append(err)
@@ -466,6 +503,7 @@ class ImportControl(BackupImport, PackImport, Controller):
         short, self._imported_short = self._imported_short, False
         ids, self._import_ids = self._import_ids, []
         skipped, self._import_errors = self._import_errors, []
+        sources, self._import_src = self._import_src, {}
         self._import_total = 0
         busy.set_busy(mw.btn_add, False)
         mw.triggers.import_done()   # a trigger's sound that failed to import
@@ -491,6 +529,9 @@ class ImportControl(BackupImport, PackImport, Controller):
         if short:
             mw.toast(_("A sound you added is very short, so it may be barely "
                          "heard."), "warn", on_window=True)
+        from soundboard.ui.sounds import libraryfull
+        libraryfull.after_add(mw, [m for m in mw.cfg.sounds if m.id in set(ids)],
+                              {i: f for i, f in sources.items() if i in set(ids)})
 
     def _show_board(self, name: str):
         """Another soundboard's sounds are on their way in: its category is made and

@@ -92,6 +92,13 @@ NOT_ON_LINUX = {
     ("soundboard/audio/engine.py", "vb-audio"): "a device-name hint for spotting cables",
     ("soundboard/online/net.py", "Installing the virtual cable from the app is switched off"):
         "the cable download's switch, hidden on Linux (linux/ui.py): nothing downloads",
+    ("soundboard/core/procdetail.py", "Windows thread pool"): "Windows' thread names "
+        "(procdetail reads threads on Windows only)",
+    ("soundboard/online/aichat.py", "Windows Credential Manager"): "an OSError the Voice "
+        "design dialog catches (the key just isn't remembered)",
+    ("soundboard/speech/voicetrainer.py", "C:\\Windows"): "Windows' nvidia-smi folder",
+    ("soundboard/ui/setup/virtualmicbox.py", ""): "the mic effect's virtual-mic warning: "
+        "Linux's mic is its own (linux/directmic.py), never a virtual mic's",
     ("soundboard/ui/settings/settings.py", "The setup guide's Install button downloads VB-Cable"):
         "the cable download switch's hint, hidden on Linux (linux/ui.py)",
     # the setup guide's VB-Cable installer: its steps and outcomes (Linux makes its

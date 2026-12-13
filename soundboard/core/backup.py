@@ -71,7 +71,8 @@ STORED = {".mp3", ".ogg", ".opus", ".m4a", ".aac", ".flac", ".wma", ".webm", ".m
 # (they make the app go online / run downloaded code): never exported or imported
 LOCAL_SETTINGS = {"version", "sounds", "categories", "category", "main_device", "mon_device",
                   "mic_device", "obs_device", "also_send", "route", "mic_first", "cable_tip_done",
-                  "lite_mode", "lite_hint_done", "light_voice",
+                  "lite_mode", "lite_hint_done", "light_voice", "cache_mode", "cache_cap_gb",
+                  "cache_big_asked",
                   "duck_on", "duck_off", "mute_warning_off", "settings_advanced",
                   "setup_done", "use_mode", "tab", "apps", "apps_paths", "screen",
                   "ytdlp_auto_optin", "update_check", "update_checked", "update_skip",
@@ -86,7 +87,7 @@ LOCAL_SETTINGS = {"version", "sounds", "categories", "category", "main_device", 
                   "stats_plays", "stats_open_s",
                   "stats_downloads", "stats_launches", "stats_version", "stats_pending",
                   "tips_seen", "tip_day",
-                  "achievements",
+                  "enjoy_days", "enjoy_state", "achievements",
                   # this install's own: the store's vote id, the privacy switches, what
                   # was sent about it, and this PC's Discord as it was
                   "store_id", "netlog_keep", "app_log", "stats_ffmpeg_failed",
@@ -95,13 +96,14 @@ LOCAL_SETTINGS = {"version", "sounds", "categories", "category", "main_device", 
                   # it speak or post as you (and what): set here, by hand, never by a file
                   "ptt_key", "hotkeys_share", "api_stream"}
 # per-sound fields that are written to sound.json (the paths are replaced by names)
-SOUND_FIELDS = ("name", "volume", "hotkey", "mode", "loop", "color", "level_gain",
-                "duration", "fingerprint", "fx", "tags", "fade_in", "fade_out", "volume_line",
-                "hold", "only_them", "delay", "cooldown")
+SOUND_FIELDS = ("name", "volume", "headphone_volume", "hotkey", "mode", "loop", "color",
+                "level_gain", "duration", "fingerprint", "fx", "tags", "fade_in", "fade_out",
+                "volume_line", "hold", "only_them", "delay", "cooldown")
 
 
 class BackupError(Exception):
     """An archive that can't be read: the message is shown to the user as is."""
+    expected = True   # (ui/kit/worker: a warning in the log, not an error)
 
 
 # --------------------------------------------------------------------------- export
@@ -544,7 +546,7 @@ def install(pkg: Package, known_fingerprints: AbstractSet[str] | Mapping[str, Ab
     try:
         budget = _Budget(_check_room(src, pkg))
         for i, ps in enumerate(pkg.sounds):
-            name = str(ps.entry.get("name") or Path(ps.audio).stem)[:40]
+            name = str(ps.entry.get("name") or Path(ps.audio).stem)[:library.SOUND_NAME_MAX]
             fp = ps.entry.get("fingerprint")
             if (pkg.pack_id, ps.folder) in on_board:
                 out.skipped.append(name)
@@ -603,7 +605,7 @@ def _install_one(src: _Source, ps: PackedSound, name: str, color: str | None,
                  budget: _Budget | None = None) -> SoundMeta:
     sid = uuid.uuid4().hex[:10]
     ext = PurePosixPath(_safe(PurePosixPath(ps.audio).name, keep_ext=True)).suffix
-    dest = library.new_file(name, ext, _lib_folder(ps.entry.get("folder")))
+    dest = library.new_file(name, ext, library.home(_lib_folder(ps.entry.get("folder"))))
     try:
         _extract(src, ps.audio, dest, budget=budget)
         return _fill_meta(src, ps, sid, name, color, dest, budget)
@@ -662,6 +664,8 @@ def _apply_entry(meta: SoundMeta, entry: dict, color: str | None):
     if meta.hotkey and _typing_key(meta.hotkey):
         meta.hotkey = ""   # a pack (no prompt) taking a key every app uses: set by hand only
     meta.volume = min(max(meta.volume, 0.0), 2.0)
+    meta.headphone_volume = (min(max(meta.headphone_volume, 0.0), 2.0)
+                             if "headphone_volume" in entry else meta.volume)
     meta.level_gain = min(max(meta.level_gain, 0.1), 6.0)
     meta.fade_in, meta.fade_out = clean_fade(meta.fade_in), clean_fade(meta.fade_out)
     meta.volume_line = clean_volume_line(
@@ -983,7 +987,7 @@ def reset_sounds(pkg: Package, on_board: dict[str, SoundMeta]) -> list[SoundMeta
             m = on_board.get(ps.folder)
             if m is None:
                 continue
-            m.name = str(ps.entry.get("name") or Path(ps.audio).stem)[:40]
+            m.name = str(ps.entry.get("name") or Path(ps.audio).stem)[:library.SOUND_NAME_MAX]
             _apply_entry(m, ps.entry, m.color)
             m.image = ""
             _put_picture(src, ps, m)
@@ -1047,6 +1051,8 @@ def apply_settings(cfg: Config, raw: dict) -> list[str]:
             v = clean_setting(k, v)   # into its control's range (None: unusable)
             if v is None:
                 continue
+            if k.endswith("_hotkey") and isinstance(v, str) and v and _typing_key(v):
+                continue   # a key every app uses, as a sound's from a pack: by hand only
         if k == "speech":
             v = _clean_speech(clean_speech_settings(v))
         elif k == "voice_fx":

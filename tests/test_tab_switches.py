@@ -15,10 +15,11 @@ from soundboard.ui.radio.radiopanel import RadioTab
 from soundboard.ui.store.storetab import StoreTab
 from soundboard.ui.window.tabcontrol import TAB_INDEX, TABS
 from soundboard.ui.triggers.triggerstab import TriggersTab
+from soundboard.ui.pocket.pockettab import PocketTab
 from soundboard.ui.voice.voicepanel import VoicePanel
 
 REAL = {"radio": RadioTab, "apps": AppsTab, "triggers": TriggersTab, "voice": VoicePanel,
-        "store": StoreTab}
+        "store": StoreTab, "pocket": PocketTab}
 
 
 @pytest.fixture
@@ -35,10 +36,12 @@ def test_off_hides_the_tab_and_on_builds_it_again(window):
         assert not isinstance(getattr(w, key), cls)
         assert not w.tabs.isTabVisible(i)
         assert key in w.cfg.tabs_off
-    assert w.engine.voice_chain is None        # the voice chain went with the tab
+    # the voices went with the tab; the chain stays for Clean mic (Settings → Audio)
+    assert w.engine.voice_chain is w.voice_chain and not w.voice_chain.changes_voice
     assert w.tabs.count() == len(TABS)    # every tab keeps its place
     for key, cls in REAL.items():
         w.tabctl.set_tab_on(key, True)
+        w.tabctl.load_tab(key)   # (Radio, Apps, Store, Pocket: made when first opened)
         i = TAB_INDEX[key]
         assert isinstance(getattr(w, key), cls) and w.tabs.isTabVisible(i)
         page = w.radio_page if key == "radio" else getattr(w, key)
@@ -46,7 +49,21 @@ def test_off_hides_the_tab_and_on_builds_it_again(window):
         # no description on hover: just the name, and only while the tab is icon-only
         assert w.tabs.tabToolTip(i) in ("", TABS[i][0])
     assert w.cfg.tabs_off == []
-    assert w.engine.voice_chain is w.voice.chain
+    assert w.engine.voice_chain is w.voice_chain is w.voice.chain
+
+
+def test_switching_tabs_doesnt_write_the_settings_each_time(window):
+    """The open tab was saved 0.1 s after every switch: the whole settings file
+    written for each click. It's saved with the next save (or a while later)."""
+    w = window
+    w._save_timer.stop()
+    w._quiet_save.stop()
+    for key in ("voice", "triggers", "sounds"):
+        w.tabs.setCurrentIndex(TAB_INDEX[key])
+    assert w.cfg.tab == TAB_INDEX["sounds"]
+    assert not w._save_timer.isActive() and w._quiet_save.isActive()
+    w._save_now()   # any other save takes it along
+    assert not w._quiet_save.isActive()
 
 
 def test_switching_off_the_open_tab_goes_to_sounds(window):
@@ -98,8 +115,8 @@ def test_a_switched_off_tab_is_never_built(qapp, app_dir, monkeypatch):
         assert w.cfg.tabs_off == list(taboff.KEYS)
         assert w.tabs.isTabVisible(w.tabs.currentIndex())   # not the saved, hidden one
         assert [w.tabs.isTabVisible(i) for i in range(w.tabs.count())] == [
-            True, False, False, False, False, True, False]
-        assert w.engine.voice_chain is None
+            True, False, False, False, False, True, False, False]
+        assert w.engine.voice_chain is w.voice_chain and not w.voice_chain.changes_voice
     finally:
         w.close()
         w.soundctl._load_thread.join(15)
@@ -284,6 +301,20 @@ def test_the_onion_watch_fix_banner_with_the_tab_off(window):
     assert w.urgent_bar.isHidden()
 
 
+def test_a_newer_onion_watch_with_the_tab_off_and_auto_updates_on(window, monkeypatch):
+    """The start's update check finds a newer Onion Watch while its Triggers tab is
+    switched off and add-ons update by themselves: nothing happens (the tab isn't
+    there), where the stand-in once raised AttributeError for auto_update."""
+    from soundboard.addons import autoupdate, watchaddon
+    w = window
+    w.tabctl.set_tab_on("triggers", False)
+    monkeypatch.setattr(autoupdate, "wanted", lambda cfg: True)
+    w.updctl._addons_auto = True
+    w.updctl._on_watch_update(watchaddon.Offer("9.9.9", notes="Fixes."))
+    w.updctl._on_watch_update(watchaddon.Offer("9.9.9", urgent="triggers stop firing"))
+    assert w.urgent_bar.isHidden()
+
+
 def test_importing_settings_switches_the_tabs_live(window, qapp):
     """A settings backup carries tabs_off: the window follows it at once, never a
     saved list that says one thing while the window shows another."""
@@ -291,8 +322,10 @@ def test_importing_settings_switches_the_tabs_live(window, qapp):
     assert isinstance(window.voice, taboff.VoiceOff)
     assert not isinstance(window.radio, RadioTab)
     assert not window.tabs.isTabVisible(TAB_INDEX["voice"])
-    assert window.engine.voice_chain is None
+    assert window.engine.voice_chain is window.voice_chain   # (kept: Clean mic)
     window.impctl._apply_backup_settings({"tabs_off": []})
+    assert isinstance(window.radio, taboff.TabLoading)   # made when it's first opened
+    window.tabctl.load_tab("radio")
     assert isinstance(window.voice, VoicePanel) and isinstance(window.radio, RadioTab)
     assert window.tabs.isTabVisible(TAB_INDEX["voice"])
     assert window.engine.voice_chain is window.voice.chain
@@ -381,6 +414,7 @@ def test_off_on_cycles_leave_nothing_behind(window, qapp, fake_watch):
     for key in taboff.KEYS:   # once round, so every count below is a settled one
         w.tabctl.set_tab_on(key, False)
         w.tabctl.set_tab_on(key, True)
+        w.tabctl.load_tab(key)   # (Radio, Apps, Store, Pocket: as if opened)
     w.load_triggers()         # (already in: does nothing)
 
     def counts():
@@ -416,12 +450,13 @@ def test_off_on_cycles_leave_nothing_behind(window, qapp, fake_watch):
             if key == "triggers":
                 calls.append(w.triggers.panel.calls)
             w.tabctl.set_tab_on(key, False)
-            assert w.engine.voice_chain is (None if key == "voice" else w.voice.chain)
+            assert w.engine.voice_chain is w.voice_chain   # (Clean mic's: never goes)
             w.tabctl.set_tab_on(key, True)
+            w.tabctl.load_tab(key)   # (Radio, Apps, Store, Pocket: as if opened)
             assert isinstance(getattr(w, key), REAL[key])
             if key == "triggers":   # switched back on: Onion Watch is loaded again at once
                 assert not w.triggers.pending and w.triggers.panel is not None
-        assert w.engine.voice_chain is w.voice.chain
+        assert w.engine.voice_chain is w.voice_chain is w.voice.chain
         assert w.triggers.panel is not None
         assert counts() == before
     assert len(calls) == 4 and all("shutdown" in c for c in calls)
@@ -461,14 +496,17 @@ def test_off_from_the_start_then_on_and_off_again(qapp, app_dir, monkeypatch, fa
         for _ in range(2):
             for key, cls in REAL.items():
                 w.tabctl.set_tab_on(key, True)
+                if key in w.tabctl.LAZY:   # made when it's first opened
+                    assert isinstance(getattr(w, key), taboff.TabLoading)
+                    w.tabctl.load_tab(key)
                 assert isinstance(getattr(w, key), cls)
                 assert w.tabs.isTabVisible(TAB_INDEX[key])
-            assert w.engine.voice_chain is w.voice.chain
+            assert w.engine.voice_chain is w.voice_chain is w.voice.chain
             assert not w.triggers.pending   # switched on: Onion Watch loads at once
             assert w.triggers.panel is not None
             for key in REAL:
                 w.tabctl.set_tab_on(key, False)
-            assert w.engine.voice_chain is None
+            assert w.engine.voice_chain is w.voice_chain and not w.voice_chain.changes_voice
             assert len(w.fitctl._fit.steps) == steps
         w.resize(500, 400)
         w.fitctl._refit()
@@ -481,7 +519,8 @@ def test_off_from_the_start_then_on_and_off_again(qapp, app_dir, monkeypatch, fa
 
 def test_a_new_user_starts_with_the_basic_tabs():
     cfg = Config.first_start()
-    assert cfg.tabs_off == ["radio", "apps", "triggers", "chat"]   # Sounds, Voice, Store and Setup
+    # Sounds, Voice, Store and Setup
+    assert cfg.tabs_off == ["radio", "apps", "triggers", "pocket", "chat"]
     assert Config().tabs_off == []   # settings saved before keep every tab they had
 
 
@@ -603,7 +642,7 @@ def test_a_small_window_and_setup_leave_nothing_collapsed_for_good(window, qapp,
     w.resize(1700, 950)
     w.show()
     w.tabs.setCurrentIndex(TAB_INDEX["voice"])
-    bar = w.voice.clean_bar
+    bar = w.voice.lang_bar
     monkeypatch.setattr(bar, "_is_on", lambda: True)
     bar.show_picked_row(True)
     process_events(qapp, lambda: False, 0.3)
@@ -612,7 +651,7 @@ def test_a_small_window_and_setup_leave_nothing_collapsed_for_good(window, qapp,
     gave_way, mixer = dict(fit_ctl._fit.applied()), w.mixer.minimumSizeHint().width()
     w.resize(700, 600)
     process_events(qapp, lambda: False, 0.3)
-    assert bar.picked.property("pinned") is False   # no room: it went into its card
+    assert bar.picked.property("pinned") is True   # stays pinned even in a short window
     fits = []
     real = fit_ctl._refit_layout
     monkeypatch.setattr(fit_ctl, "_refit_layout", lambda: (fits.append(1), real())[1])

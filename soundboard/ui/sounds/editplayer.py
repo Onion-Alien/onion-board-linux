@@ -26,15 +26,18 @@ from soundboard.i18n import _
 from soundboard.ui.kit import icons
 from soundboard.ui.kit.panel import CONTROL_H, Flow, VolumeControl, vsep
 from soundboard.ui.kit.playbutton import PlayButton
+from soundboard.ui.kit.panellabels import steady_number
+from soundboard.ui.kit.seek import TIME_WIDEST
 from soundboard.ui.kit.wheelguard import no_wheel
 from soundboard.ui.kit.widgets import NameAndSeek, SeekSlider
+from soundboard.ui.kit.layouts import take_out, widgets_of
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
 
 log = logging.getLogger(__name__)
 
-CHIPS_GAP = 6   # as the main window's Now playing row
+CHIPS_GAP = 8   # as the main window's Now playing row
 NAME_MIN = 60   # the name, at the least: cut short before the window is made wider
 
 
@@ -131,8 +134,7 @@ class EditPlayer(QFrame):
         self._name_seek = _NameAndSeek(self.name, self.seek, 190)
         lh.addWidget(self._name_seek, 1)
         self.time = QLabel()
-        self.time.setFixedWidth(self.time.fontMetrics().horizontalAdvance("888:88 / 888:88") + 4)
-        self.time.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        steady_number(self.time, TIME_WIDEST)   # (in the theme's font, as the board's)
         self.time.setObjectName("muted")
         self.time.hide()   # until there is a time to show (set_time)
         lh.addWidget(self.time)
@@ -210,9 +212,10 @@ class EditPlayer(QFrame):
     def set_chips(self, groups: Sequence[tuple[str, list[str]]],
                   make_chip: Callable[[str], QFrame]):
         """`groups`: (Now playing / Paused, their sounds); make_chip(sid) one chip."""
+        gone = widgets_of(self._chips_hl)
         while self._chips_hl.count():
-            item = self._chips_hl.takeAt(0)
-            w = item.widget() if item else None
+            take_out(self._chips_hl)
+        for w in gone:
             if w:
                 w.deleteLater()
         self._chips = {}

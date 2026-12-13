@@ -2,6 +2,7 @@
 voices (with Undo), pitch, the backup voice. Mixed into AiVoicePanel (aivoicepanel.py)."""
 from __future__ import annotations
 
+import logging
 import html
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,8 @@ from soundboard.speech import aivoicelist as avl
 from soundboard.ui.kit import busy
 from soundboard.ui.voice import art, voicepics
 from soundboard.ui.voice.aivoicebrowser import AiVoiceEditor
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     class _Panel(QWidget):
@@ -59,9 +62,10 @@ class AiVoiceMine(_Panel):
     def change_picture(self, vid: str):
         """Pick a picture for one of your voices (one of the app's, a file or a pasted
         one)."""
-        if self.store.get(vid) is None:
+        vo = self.store.get(vid)
+        if vo is None:
             return
-        ok, img = voicepics.ask(self.window())
+        ok, img = voicepics.ask(self.window(), str(vo.get("name", "") or ""))
         if not ok:
             return
         if not voicepics.write(img, avl.picture_path(vid)):
@@ -69,6 +73,35 @@ class AiVoiceMine(_Panel):
             return
         self._resync()
         self.voice_pictured.emit(vid)
+
+    def _share_payload(self, vid: str) -> tuple[dict, dict] | None:
+        """(voice, payload) for one of your own AI voices if it can be shared as a code."""
+        from soundboard.online import storevoices
+        vo = self.store.get(vid) or next((v for v in self.voices if v.get("id") == vid), None)
+        if vo is None:
+            return None
+        payload = storevoices.pack_ai(vo)
+        return (vo, payload) if storevoices.can_share(payload) else None
+
+    def can_copy_code(self, vid: str) -> bool:
+        """True if this AI voice has a blend that can be copied as a share code."""
+        return self._share_payload(vid) is not None
+
+    def copy_code(self, vid: str) -> str:
+        """One of your own AI voices as a share code, onto the clipboard. Returns the code."""
+        from PySide6.QtGui import QGuiApplication
+
+        from soundboard.online import storevoices
+        found = self._share_payload(vid)
+        if found is None:
+            return ""
+        vo, payload = found
+        code = storevoices.share_code(payload)
+        QGuiApplication.clipboard().setText(code)
+        usage.used("voice-code-shared")
+        busy.toast(self, html.escape(_("Copied “{name}” as a share code",
+                                       name=vo["name"])), "ok")
+        return code
 
     def save_copy(self, vo: dict, name: str) -> dict | None:
         """One of your own voices made from `vo` as it is (its speakers, depth, height
@@ -94,11 +127,13 @@ class AiVoiceMine(_Panel):
         item = self.store.remove(vid)
         if item is None:
             return
+        log.info("my AI voices: deleted %s", vid)
         self._resync()
         self.undo_bar.show_for(_("Deleted “{name}”", name=item.name),
                                lambda: self._undo(item.id))
 
     def _undo(self, item_id: str):
+        log.info("my AI voices: delete of %s undone", item_id)
         it = self.store.take(item_id)
         if it is not None and self.store.restore(it) is not None:
             self._resync()

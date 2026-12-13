@@ -58,7 +58,11 @@ def main() -> int:
     beep = np.repeat(beep[:, None], 2, axis=1)
     eng.prepare("check", beep)
     eng.play("check", beep, 1.0, only="main")
-    time.sleep(1.6)
+    # the app's UI timer is what switches a lane on (Engine.native_tick): tick as it does
+    end = time.monotonic() + 1.6
+    while time.monotonic() < end:
+        eng.native_tick()
+        time.sleep(0.03)
     rec.terminate()
     rec.wait(2)
     eng.shutdown()

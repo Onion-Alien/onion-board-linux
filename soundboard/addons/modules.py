@@ -65,12 +65,14 @@ import zipfile
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 from soundboard import voicefx
 from soundboard.sounds import library
 from soundboard.online import net
 from soundboard.core import errors
+from soundboard.win import systools
 from soundboard.i18n import _, ngettext
 
 log = logging.getLogger(__name__)
@@ -125,6 +127,7 @@ class ModuleInfo:
     api_version: int = 0
     package: str = ""
     imports: list[str] = field(default_factory=list)
+    keep: list[str] = field(default_factory=list)   # folders its install made that an update keeps
     error: str = ""
     loaded: bool = False
 
@@ -217,13 +220,20 @@ def _strings(v, what: str) -> list[str]:
     return list(v)
 
 
+@lru_cache(maxsize=128)
+def _manifest(path: Path, modified: int, size: int):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
 def _read(folder: Path) -> ModuleInfo | None:
     mf = folder / "module.json"
-    if not mf.is_file():
+    try:
+        stat = mf.stat()
+    except FileNotFoundError:
         return None
     try:
         # utf-8-sig: Notepad and PowerShell save JSON with a byte-order mark
-        d = json.loads(mf.read_text(encoding="utf-8-sig"))
+        d = _manifest(mf, stat.st_mtime_ns, stat.st_size)
         if not isinstance(d, dict):
             raise ValueError("not a JSON object")
         install = d.get("install", [])
@@ -244,7 +254,9 @@ def _read(folder: Path) -> ModuleInfo | None:
                           voice=dict(d.get("voice") or {}),
                           credits=str(d.get("credits", "")),
                           package=str(d.get("package", "")),
-                          imports=_strings(d.get("imports", []), "imports"))
+                          imports=_strings(d.get("imports", []), "imports"),
+                          keep=[k for k in _strings(d.get("keep", []), "keep")
+                                if KEEP_NAME.fullmatch(k)])
         api = d.get("api_version", 0)
         info.api_version = api if isinstance(api, int) and not isinstance(api, bool) else 0
     except (OSError, ValueError, KeyError, TypeError) as e:
@@ -300,12 +312,18 @@ def dirs_stamp(dirs: list[Path] | None = None) -> tuple:
     return tuple(out)
 
 
+@lru_cache(maxsize=16)
+def _module_folders(base: Path, modified: int) -> tuple[Path, ...]:
+    return tuple(sorted(p for p in base.iterdir() if p.is_dir()))
+
+
 def discover(dirs: list[Path] | None = None) -> list[ModuleInfo]:
     """Every module found; the first folder wins when two have the same id."""
     found: dict[str, ModuleInfo] = {}
-    for base in dirs if dirs is not None else search_dirs():
+    for folder, modified in dirs_stamp(dirs):
+        base = Path(folder)
         try:
-            subs = sorted(p for p in base.iterdir() if p.is_dir()) if base.is_dir() else []
+            subs = _module_folders(base, modified) if modified is not None else ()
         except OSError as e:
             log.warning("can't list the add-ons in %s: %s", base, e)
             continue
@@ -412,6 +430,61 @@ def _count_loaded(module_id: str):
 def _forget(package: str):
     for name in [n for n in sys.modules if n == package or n.startswith(package + ".")]:
         del sys.modules[name]
+
+
+def _dunder(name: str) -> bool:
+    return name.startswith("__") and name.endswith("__")
+
+
+def unload(package: str, after=None) -> None:
+    """Forget a removed add-on's package (as _forget) and let go of its code: see let_go.
+    `after`: a widget of the add-on still being deleted (deleteLater), to wait for."""
+    gone = [m for n, m in sys.modules.items() if n == package or n.startswith(package + ".")]
+    _forget(package)
+    let_go(gone, after)
+
+
+def let_go(mods, after=None) -> None:
+    """Empty these forgotten modules' globals once nothing of theirs runs any more: when
+    `after` (a QObject) is destroyed, else at the event loop's next turn. Forgetting a
+    package isn't enough to free it: an add-on's module-level Qt object (an event filter
+    kept in a global) holds its class, and PySide hides that link from Python's garbage
+    collector, so the class's methods kept every module of the add-on alive through their
+    globals: tens of MB more each time it was removed and got again in one run. Emptied,
+    the globals let go of that object and the cycle is gone. A module loaded again
+    meanwhile (the same object back in sys.modules) is left alone."""
+    mods = [m for m in mods if m is not None]
+    if not mods:
+        return
+
+    def clear(*_args):
+        for m in mods:
+            name = getattr(m, "__name__", None)
+            if name is not None and sys.modules.get(name) is m:
+                continue
+            d = vars(m)
+            own = [v for v in d.values() if isinstance(v, type) and v.__module__ == name]
+            for k in [k for k in d if not _dunder(k)]:
+                del d[k]
+            for cls in own:   # (PySide keeps some Qt classes: they keep no code then)
+                for k in [k for k in vars(cls) if not _dunder(k)]:
+                    try:
+                        delattr(cls, k)
+                    except (AttributeError, TypeError):
+                        pass
+        mods.clear()
+
+    from PySide6.QtCore import QCoreApplication, QTimer
+    if after is not None:
+        try:
+            after.destroyed.connect(clear)
+            return
+        except RuntimeError:   # already gone
+            pass
+    if QCoreApplication.instance() is None:
+        clear()
+    else:
+        QTimer.singleShot(0, clear)
 
 
 def _load_all(package: str, pkg_dir: Path):
@@ -583,12 +656,18 @@ def install_zip(path: Path, module_id: str, kind: str,
         raise ModuleError(_("it couldn't be installed ({error})", error=errors.plain(e))) from e
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+    _module_folders.cache_clear()
+    _manifest.cache_clear()
     info = _read(dest)
     if info is None:   # read fine in staging a moment ago
         raise ModuleError(_("it has no module.json"))
     log.info("installed module %s %s into %s", module_id, info.version, dest)
     precompile([info])   # (on the download's thread) it's loaded straight after
     return info
+
+
+# a "keep" entry: one plain folder name inside the add-on, never a path or a dot name
+KEEP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 def _carry_env(old: Path, new: Path) -> list[str]:
@@ -599,11 +678,17 @@ def _carry_env(old: Path, new: Path) -> list[str]:
     add-on working instead of half made: the whole environment used to be made again
     on every update, and thrown away when that failed. A half-made .venv (its install
     cut short) isn't kept; one that can't be moved (a file in it in use) is left, and
-    the new copy's install makes its own. Returns the names it moved."""
+    the new copy's install makes its own. The folders the new copy's module.json lists
+    under "keep" (what its install downloaded, such as the voice trainer's 445 MB
+    beatrice-trainer) come along too: its install then checks they're still the ones it
+    wants. Returns the names it moved."""
     from soundboard.online import pyget
     keep, moved = [pyget.FOLDER], []
     if (old / ".venv" / "Scripts" / "python.exe").exists() and not (old / INSTALLING).exists():
         keep.append(".venv")
+        new_info = _read(new)
+        if new_info is not None and not new_info.error:
+            keep += new_info.keep
     for name in keep:
         src, to = old / name, new / name
         if not src.is_dir() or to.exists():   # (a zip never brings either)
@@ -634,6 +719,8 @@ def uninstall(module_id: str, base: Path | None = None) -> None:
         shutil.rmtree(gone, ignore_errors=True)
         log.info("removed module %s from %s", module_id, dest)
     _remove_old_copies(module_id, base)
+    _module_folders.cache_clear()
+    _manifest.cache_clear()
 
 
 def _remove_old_copies(module_id: str, base: Path) -> None:
@@ -662,6 +749,9 @@ def install_fetched(path: Path, module_id: str, kind: str, base: Path | None,
     local one stays). Raises ModuleError."""
     try:
         return install_zip(path, module_id, kind, base)
+    except ModuleError as e:
+        log.warning("add-on %s: install from %s failed: %s", module_id, path.name, e)
+        raise
     finally:
         if path.parent == downloads:
             path.unlink(missing_ok=True)
@@ -786,7 +876,7 @@ def _kill_tree(p: subprocess.Popen, job) -> None:
         job.close()             # kill-on-close: the step and all its children
     elif os.name == "nt" and p.poll() is None:
         try:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)],
+            subprocess.run([systools.tool("taskkill"), "/T", "/F", "/PID", str(p.pid)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            stdin=subprocess.DEVNULL, timeout=15,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -859,7 +949,8 @@ def _step_word(step: Sequence[str]) -> str:
 
 # why a failed install step failed, read from the end of what it printed (_output_why):
 # the first of these whose pattern matches, else "other". Counted as these words only
-# (usage.failed "addon-step"), never the output itself.
+# (usage.failed "addon-step"; an "other" as its error class or exit code, _other_why),
+# never the output itself.
 OUTPUT_WHY = (
     ("cert", r"CERTIFICATE_VERIFY_FAILED"),
     ("ssl", r"SSLError|SSL: "),
@@ -878,6 +969,9 @@ OUTPUT_WHY = (
     ("build", r"Failed building wheel|Failed to build|subprocess-exited-with-error|"
               r"Microsoft Visual C\+\+|metadata-generation-failed"),
     ("memory", r"MemoryError|out of memory"),
+    # venv made the folder but couldn't put pip in it ("...ensurepip... returned
+    # non-zero exit status 1")
+    ("ensurepip", r"ensurepip"),
     ("python", r"No module named|DLL load failed|ImportError"),
 )
 # what the relay itself saw (net.relay_failure): said instead of what a step made of it
@@ -885,7 +979,7 @@ RELAY_WORDS = ("off", "home", "dns", "conn-timeout", "refused", "no-connect")
 OUTPUT_WORDS = (*(w for w, _ in OUTPUT_WHY), *RELAY_WORDS, "silent", "other")
 # worth another go: a connection problem may pass, and a new .exe can be held by a virus
 # scan for a while. Not a certificate, a site that's refused, or a full disk
-RETRY_WHY = frozenset({"ssl", "proxy", "network", "hash", "in-use", "denied",
+RETRY_WHY = frozenset({"ssl", "proxy", "network", "hash", "in-use", "denied", "ensurepip",
                        "dns", "conn-timeout", "refused", "no-connect"})
 
 
@@ -933,12 +1027,36 @@ def _why_words(why: str, failure: net.RelayFailure | None) -> str:
     return ""
 
 
+# an error's class in what a step printed ("OSError: [Errno 22] ...", "...due to an
+# OSError: [WinError 1920] ..."), and the Windows error or errno number with it
+_ERROR_CLASS = re.compile(r"(?<![\w.])(?:[a-z_]\w*\.)*([A-Z]\w{0,40}?(?:Error|Exception))\b")
+_ERROR_NUMBER = re.compile(r"\[(WinError|Errno) (\d{1,10})\]")
+
+
+def _other_why(lines: Sequence[str], code: int | None) -> str:
+    """A name for a failure _output_why called "other", from fixed parts only: the last
+    error class it printed with its number (`OSError-errno-22`, `OSError-err-1920`), else
+    how it ended (`exit-1`, `exit-3221225477` for a crash, `timed-out`). Never the text."""
+    for line in reversed(lines):
+        found = [c for c in _ERROR_CLASS.findall(line) if c != "WinError"]
+        if found:
+            name = found[-1]
+            if m := _ERROR_NUMBER.search(line):
+                name += f"-{'err' if m.group(1) == 'WinError' else 'errno'}-{m.group(2)}"
+            return name
+    return "timed-out" if code is None else f"exit-{code}"
+
+
 def _step_failed(info: ModuleInfo, argv: Sequence[str], word: str,
-                 lines: Sequence[str], how: str, why: str):
+                 lines: Sequence[str], how: str, why: str, code: int | None = None):
     """Log a failed install step with the end of what it printed (the user's log is what
-    a report carries), and count which step and why (_step_why)."""
+    a report carries), and count which step and why (_step_why; one it can't name says
+    its error class or how it ended, _other_why). `code` is its exit code, None when it
+    hung."""
     log.warning("install of %s %s at: %s (%s); it printed last:\n%s", info.id, how,
                 argv, why, "\n".join(lines[-15:]) or "(nothing)")
+    if why == "other":
+        why = _other_why(lines, code)
     from soundboard.core import usage
     usage.failed("addon-step", usage.addon_tag(info.id), word, why)
 
@@ -1041,7 +1159,7 @@ def _install(info: ModuleInfo, on_line: Callable[[str], object],
                 time.sleep(wait)
                 continue
             on_line(_("failed (exit code {code})", code=code))
-            _step_failed(info, argv, word, last, f"failed (exit code {code})", why)
+            _step_failed(info, argv, word, last, f"failed (exit code {code})", why, code)
             if words := _why_words(why, failure):   # the last line is what the toast shows
                 on_line(words)
             return word

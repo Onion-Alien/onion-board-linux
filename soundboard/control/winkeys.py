@@ -26,7 +26,7 @@ import threading
 import time
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QKeyEvent
 
 from soundboard.control import midi
 from soundboard.i18n import _
@@ -146,7 +146,8 @@ def _split(combo: str) -> list[str]:
 def check(combo: str, mouse: bool = False) -> tuple[str, str]:
     """Can `combo` ever fire? (the combo as saved, "") if so, else ("", why) with the
     reason in plain words (HTML-escaped, for a toast). One key plus any of Ctrl, Alt,
-    Shift and Windows, each once; or a MIDI pad; with `mouse`, a mouse side button too.
+    Shift and Windows, each once; or a MIDI pad. For auto push-to-talk
+    (`mouse`), a single key or a mouse side button.
     Everywhere a hotkey is set goes through this, so text no keyboard can send is never
     saved and shown as working."""
     combo = combo if isinstance(combo, str) else ""
@@ -189,6 +190,9 @@ def check(combo: str, mouse: bool = False) -> tuple[str, str]:
             return "", _("“{key}” isn't a key on a keyboard, so that hotkey could never be "
                          "pressed.", key=html.escape(key))
         keys.append(p)
+    # Auto push-to-talk holds the entire combo system-wide throughout playback.
+    if mouse and mods:
+        return "", _("Use one key like F8. Holding Ctrl, Alt, Shift or Windows affects typing.")
     if not keys:
         return "", _("{mod} alone can't be a hotkey: add a key, like {mod}+1.",
                      mod="+".join(m.title() for m in mods))
@@ -371,6 +375,8 @@ class Hotkeys(QObject):
     broken = Signal()
     _died = Signal(str)   # from the hotkey thread as it ends: why (see _loop)
     RESTARTS = 3
+    _typing_combos: frozenset[tuple[int, int]] = frozenset()   # (set in __init__)
+    _typing_box = None
 
     def __init__(self, midi_in: midi.MidiIn | None = None):
         super().__init__()
@@ -388,7 +394,7 @@ class Hotkeys(QObject):
         # keyboard), and a shared key still reaches the board, so it typed into the
         # focused text box while its hotkey fired (eventFilter)
         self._typing_combos: frozenset[tuple[int, int]] = frozenset()
-        self._filtering = False          # eventFilter installed on the app (_set_typing)
+        self._typing_box = None          # the text box eventFilter is on (_watch)
         app = QGuiApplication.instance()
         if isinstance(app, QGuiApplication):
             app.focusObjectChanged.connect(self._focus_changed)
@@ -428,6 +434,10 @@ class Hotkeys(QObject):
                         self._pending = self._last
                 if user32.PostThreadMessageW(self._tid, WM_APP, 0, 0):
                     return True
+                if not self._post_retry:
+                    self._post_retry = True
+                    QTimer.singleShot(50, self, self._retry_post)
+                return True
         self._broken = True
         log.error("hotkey thread couldn't be started again; hotkeys don't work this session")
         self.broken.emit()
@@ -441,21 +451,31 @@ class Hotkeys(QObject):
 
     def _focus_changed(self, obj):
         self.text_focus = takes_text(obj)   # read on the hotkey thread: a plain bool
+        self._watch(obj)
 
     def _set_typing(self, combos: frozenset[tuple[int, int]]):
-        """The combos eventFilter guards; the filter is on the app only while there are
-        some. An app-wide filter sees every event (paints, timers): with none to guard it
-        isn't installed at all, and every Hotkeys a test made left one behind."""
+        """The combos eventFilter guards. The filter goes on the focused text box only, and
+        only while there are some: on the whole app it ran Python for every event the app
+        had (paints, timers, mouse moves), and freeze reports from PCs short of memory
+        kept landing in it."""
         self._typing_combos = combos
         app = QGuiApplication.instance()
-        if not isinstance(app, QGuiApplication):
+        self._watch(app.focusObject() if isinstance(app, QGuiApplication) else None)
+
+    def _watch(self, obj):
+        """Put eventFilter on `obj` (the new focus) if it's a text box and there are combos
+        to guard, off the one it was on. A key press goes to the focused widget first."""
+        want = obj if self._typing_combos and takes_text(obj) else None
+        if want is self._typing_box:
             return
-        if combos and not self._filtering:
-            app.installEventFilter(self)
-            self._filtering = True
-        elif not combos and self._filtering:
-            app.removeEventFilter(self)
-            self._filtering = False
+        if self._typing_box is not None:
+            try:
+                self._typing_box.removeEventFilter(self)
+            except RuntimeError:   # the box is gone already, and its filter with it
+                pass
+        self._typing_box = want
+        if want is not None:
+            want.installEventFilter(self)
 
     def eventFilter(self, obj, ev) -> bool:
         """A shared hotkey with Ctrl, Alt or Windows, pressed in one of the board's text
@@ -463,6 +483,10 @@ class Hotkeys(QObject):
         typed into the box too. Only a press that would type a printable character, and
         only an exact hotkey: AltGr characters people type (@ on a German keyboard) still
         type, and Ctrl+C / Ctrl+V still copy and paste."""
+        # (the class first: this sees every event the box gets, and ev.type() builds a
+        # Python enum each time)
+        if not isinstance(ev, QKeyEvent):
+            return False
         if (ev.type() == QEvent.Type.KeyPress and self._typing_combos
                 and ev.text() and ev.text().isprintable() and takes_text(obj)):
             if (held_mods(), ev.nativeVirtualKey()) in self._typing_combos:
@@ -807,14 +831,23 @@ def key_sequence(combo: str, up: bool) -> list[tuple[int, bool]] | None:
     return [(m, False) for m in mod_vks] + [(vk, False)]
 
 
+_send_warned_err: int | None = None
+
+
 def _send_all(events: list[tuple[int, bool]]) -> bool:
+    global _send_warned_err
     arr = (_INPUT * len(events))(*[mouse_input(vk, up) if vk in (0x05, 0x06)
                                    else key_input(vk, up) for vk, up in events])
     sent = user32.SendInput(len(events), arr, ctypes.sizeof(_INPUT))
     if sent != len(events):
-        log.warning("SendInput sent %d of %d events (error %d)", sent, len(events),
-                    ctypes.get_last_error())
+        err = ctypes.get_last_error()
+        if _send_warned_err != err:
+            _send_warned_err = err
+            log.warning("SendInput sent %d of %d events (error %d)", sent, len(events), err)
+        else:
+            log.debug("SendInput sent %d of %d events (error %d)", sent, len(events), err)
         return False
+    _send_warned_err = None
     return True
 
 

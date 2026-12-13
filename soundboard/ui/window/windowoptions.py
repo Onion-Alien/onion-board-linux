@@ -12,6 +12,21 @@ from soundboard.i18n import _
 from soundboard.ui.window.windowparts import WindowParts
 log = logging.getLogger("soundboard.ui.window.mainwindow")
 
+QUIET_SAVE_MS = 10_000   # _save_quietly: where you were, saved at most this late
+# set_option's log line: a slider sends many (debug run only); a proxy can hold a
+# password and bridges are private: only that it changed
+_SLIDERS = frozenset({"sound_vol", "mic_vol", "mon_vol", "obs_vol", "playing_background_opacity"})
+_PRIVATE = frozenset({"net_proxy", "tor_bridges"})
+
+
+def _log_option(attr: str, old, v, quiet: bool) -> None:
+    say = log.debug if quiet or attr in _SLIDERS else log.info
+    plain = isinstance(v, (bool, int, float, str, type(None))) and len(repr(v)) <= 80
+    if plain and attr not in _PRIVATE:
+        say("setting %s: %r -> %r", attr, old, v)
+    else:   # a whole dict or list (speech, data...), or private: only that it changed
+        say("setting %s changed", attr)
+
 
 class WindowOptions(WindowParts):
     """MainWindow's option setters and saving (a mixin)."""
@@ -24,16 +39,40 @@ class WindowOptions(WindowParts):
         self._save_later()
 
     # ------------------------------------------------------------------ settings
-    def set_option(self, attr: str, v):
+    def set_option(self, attr: str, v, quiet: bool = False):
         """Change one config value (mirrored onto the engine when it has the same
         attribute) and save shortly after. The small public surface the Settings
-        window and dialogs use."""
+        window and dialogs use. `quiet`: only where you were (the open tab), saved
+        with the next save or QUIET_SAVE_MS after (_save_quietly)."""
+        old = getattr(self.cfg, attr, None)
         setattr(self.cfg, attr, v)
+        if old != v:
+            _log_option(attr, old, v, quiet)
         if attr in ("playing_background", "playing_background_opacity"):
             self.transctl._update_playing_background(self.engine.playing())
         if hasattr(self.engine, attr):
             setattr(self.engine, attr, v)
-        self._save_later()
+        if attr == "organize_by_source":   # where new sounds' files go
+            from soundboard.sounds import files
+            files.ORGANIZE_BY_SOURCE = bool(v)
+        if attr == "own_folders":
+            from soundboard.sounds import files
+            files.OWN_FOLDERS = set(v)
+        if quiet:
+            self._save_quietly()
+        else:
+            self._save_later()
+
+    def _clean_mic_changed(self, s: dict):
+        """Clean mic's settings, kept with the speech settings (as before it left the
+        Voice tab, so older versions find them where they look)."""
+        speech = self.cfg.speech if isinstance(self.cfg.speech, dict) else {}
+        self.set_option("speech", {**speech, "clean": dict(s)})
+
+    def _speech_changed(self, s: dict):
+        """The Voice tab's speech settings: Clean mic's are the window's own (its copy
+        there is from when the tab was made)."""
+        self.set_option("speech", {**s, "clean": dict(self.clean_mic.s)})
 
     def light_voice_on(self) -> bool:
         """Use less CPU for the voice features: the switch's choice, or lite mode's."""
@@ -58,10 +97,18 @@ class WindowOptions(WindowParts):
     def _save_later(self):
         self._save_timer.start(100)   # short: a crash loses at most this much
 
+    def _save_quietly(self):
+        """Save what only says where you were (the open tab) with the next save, or
+        QUIET_SAVE_MS after the first such change: saved 0.1 s after each, clicking
+        through the tabs wrote the whole settings file every time. Quitting saves it."""
+        if not self._quiet_save.isActive():
+            self._quiet_save.start()
+
     def _save_now(self, then=None):
         """The debounced save: the settings are copied now and written on the saver's
         thread (library.Saver), then _on_saved says how it went. `then(ok)` is called on
         the UI thread once this copy (or a newer one) is written, or failed to be."""
+        self._quiet_save.stop()   # (this copy has it)
         self._saver.cfg = self.cfg
         self._saver.save(then)
 
@@ -83,7 +130,8 @@ class WindowOptions(WindowParts):
     def on_level_toggle(self, b):
         self.set_option("level_volumes", b)
         for m in self.cfg.sounds:
-            self.engine.set_gain(m.id, self.gain_for(m))
+            self.engine.set_gain(m.id, self.gain_for(m),
+                                 mon_gain=self.gain_for(m, m.headphone_volume))
 
     def set_pad_width(self, w):
         self._pad_size_wait.stop()

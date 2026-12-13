@@ -11,18 +11,21 @@ import sys
 import threading
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
 
 from soundboard.sounds import sourceinfo
 from soundboard.audio.engine import SR
 from soundboard.i18n import _
-from soundboard.sounds import decoding, paths
+from soundboard.sounds import decoding, paths, tags
 from soundboard.sounds.cachefiles import cache_path, store_cached, unlink_cache
 from soundboard.sounds.config import _OUR_SOUND_FILE, AUDIO_EXTS, Config, SoundMeta
 from soundboard.sounds.decoding import _Long, stored_ext, write_stored
 from soundboard.sounds.levels import level_gain
+from soundboard.sounds.saving import retry_locked
 
 log = logging.getLogger("soundboard.sounds.library")
 
@@ -53,6 +56,24 @@ def fingerprint(path: str) -> str:
 RECORDINGS = "Recordings"   # recorded clips, Replay, voice lines saved as sounds
 MY_SOUNDS = "My sounds"     # files added from the PC, other soundboards, old sounds
 DOWNLOADS = "Downloads"     # a link from a site not named in _SITES
+# Settings > Storage > Sounds folder (Config.organize_by_source, Config.own_folders), set
+# by the window: "All in one folder" puts new sounds straight into SOUNDS_DIR, except
+# for the sources ticked under it, which keep their own folder
+ORGANIZE_BY_SOURCE = True
+OWN_FOLDERS: set[str] = set()
+
+
+def home(folder: str) -> str:
+    """The library folder a new sound goes in: `folder` ("YouTube"), or "" (the
+    sounds folder itself) when sounds aren't sorted by source and that one isn't ticked."""
+    return folder if ORGANIZE_BY_SOURCE or folder in OWN_FOLDERS else ""
+
+
+def source_folders() -> list[str]:
+    """Every folder a new sound can go in, the ones most people use first (the ticks
+    under "All in one folder")."""
+    sites = list(dict.fromkeys(_SITES.values()))
+    return [RECORDINGS, MY_SOUNDS, *sites, DOWNLOADS]
 _SITES = {"youtube.com": "YouTube", "youtu.be": "YouTube", "tiktok.com": "TikTok",
           "soundcloud.com": "SoundCloud", "instagram.com": "Instagram",
           "twitter.com": "X", "x.com": "X", "reddit.com": "Reddit", "redd.it": "Reddit",
@@ -95,10 +116,18 @@ def file_stem(name: str) -> str:
     return s or "Sound"
 
 
+@lru_cache(maxsize=1)
+def _sound_prefix(folder: Path) -> str:
+    return os.path.join(os.path.normcase(os.path.normpath(folder)), "")
+
+
 def owns(path: str | Path) -> bool:
     """A file the library keeps itself: anywhere in SOUNDS_DIR (its own folders too)."""
-    p = Path(path)
-    return p.is_absolute() and p != paths.SOUNDS_DIR and p.is_relative_to(paths.SOUNDS_DIR)
+    raw = os.fspath(path)
+    if ".." in raw and ".." in Path(raw).parts:
+        return False
+    normalized = os.path.normcase(os.path.normpath(raw))
+    return normalized.startswith(_sound_prefix(paths.SOUNDS_DIR)) and os.path.isabs(normalized)
 
 
 def _folder_of(p: Path) -> str:
@@ -160,16 +189,16 @@ def drop_unfinished(keep: list[str]) -> int:
         notes = [n for n in _adding_dir().glob("*.txt") if n.stat().st_mtime < _STARTED]
     except OSError:
         return 0
-    used = {os.path.normcase(f) for f in keep}
+    used = {os.path.normcase(os.path.normpath(f)) for f in keep}
     gone = 0
     for n in notes:
         try:
             p = Path(n.read_text(encoding="utf-8").strip())
-            if owns(p) and p.is_file() and os.path.normcase(str(p)) not in used:
-                log.warning("taking out %s: its add didn't finish", p)
+            if owns(p) and p.is_file() and os.path.normcase(os.path.normpath(str(p))) not in used:
                 if not (USE_RECYCLE_BIN and recycle(p)):
                     p.unlink()
                 discard(p)   # its folder too, when that's empty now
+                log.info("took out %s: its add didn't finish", p)
                 gone += 1
             n.unlink()
         except (OSError, ValueError):
@@ -188,22 +217,31 @@ def discard(p: Path) -> None:
 
 
 def import_file(src: str, color: str, name: str = "",
-                folder: str = MY_SOUNDS, *, copy: bool = True) -> tuple[SoundMeta, np.ndarray]:
+                folder: str = MY_SOUNDS, *, copy: bool = True,
+                fp: str = "") -> tuple[SoundMeta, np.ndarray]:
     """Decode, optionally bring into the library, and return metadata + int16 audio.
     `copy=False` links a persistent local source without changing its format. Both
     modes populate the same decoded cache; temporary sources must keep `copy=True`.
     The copy is SOUNDS_DIR/`folder`/`name`.ext (`name`: the sound's name, else the
     file's own; a download passes its title, its temp file is named by video id).
 
-    Plain audio files are copied as they are. Anything that needed ffmpeg (a
+    Plain audio files are copied as they are, unless the picked Sound quality would
+    save them a good deal smaller (decoding.shrinks): then as stored_ext() says, like
+    a download. Anything that needed ffmpeg (a
     download, video, m4a, aac, wma) is stored as an MP3 of its *audio* instead
     (stored_ext()): a 300 MB video used to be copied whole, and the library stays
     playable if ffmpeg goes away. So is a file libsndfile reads under a name outside
     AUDIO_EXTS (.au, .caf, .w64…): only those come back in from a backup
-    (soundboard.core.backup)."""
+    (soundboard.core.backup).
+    `fp`: `src`'s fingerprint() when the caller has it already (an import checks it
+    first): read again from the file otherwise."""
     sid = uuid.uuid4().hex[:10]
+    origin, folder = folder, home(folder)
+    fp = fp or fingerprint(src)
     srcp = Path(src)
     name = name.strip() or srcp.stem.replace("_", " ").strip()
+    display_name = name[:tags.SOUND_NAME_MAX].strip() or "Sound"
+    smaller = copy and decoding.shrinks(srcp)   # re-saved at the picked quality
     # Never fall back to using `src` in place: a download's temp folder is deleted
     # right after this. A failed copy leaves nothing behind and says what to do.
     dest = None
@@ -211,21 +249,23 @@ def import_file(src: str, color: str, name: str = "",
     def store(via_ffmpeg: bool) -> Path | None:
         """A long sound to convert is saved while it's decoded (_read): here."""
         nonlocal dest
-        if copy and (via_ffmpeg or srcp.suffix.lower() not in AUDIO_EXTS):
+        if copy and (via_ffmpeg or smaller or srcp.suffix.lower() not in AUDIO_EXTS):
             dest = dest or new_file(name, stored_ext(), folder)
             return dest
         return None
 
     try:
-        got = decoding._read(src, sid, store)
+        got = decoding._read(src, sid, store, stream_ok=True)
         if isinstance(got, _Long):
             if copy and dest is None:          # plain audio: copied as it is
                 dest = new_file(name, srcp.suffix, folder)
                 shutil.copy2(srcp, dest)
-            meta = SoundMeta(id=sid, added=time.time(), name=name[:40].strip() or "Sound",
+            meta = SoundMeta(id=sid, added=time.time(), name=display_name,
                              file=str(dest) if copy else str(srcp.absolute()), color=color,
                              level_gain=got.gain, duration=got.frames / SR,
-                             fingerprint=fingerprint(src))
+                             fingerprint=fp, origin=origin)
+            if got.audio is None:   # it plays from its file (sounds.stream): no cache
+                return meta, decoding.load_original(meta)
             return meta, got.audio
     except Exception as e:
         if dest is None and not isinstance(e, OSError):
@@ -240,13 +280,13 @@ def import_file(src: str, color: str, name: str = "",
     data, via_ffmpeg = got
     if not len(data):
         raise ValueError(_("this file has no audio in it"))
-    convert = via_ffmpeg or srcp.suffix.lower() not in AUDIO_EXTS
+    convert = via_ffmpeg or smaller or srcp.suffix.lower() not in AUDIO_EXTS
     if not copy:
         # The same decoded cache feeds playback and effects in either storage mode.
         # Only persistent local files may use this path; temporary imports must copy.
-        meta = SoundMeta(id=sid, added=time.time(), name=name[:40].strip() or "Sound",
+        meta = SoundMeta(id=sid, added=time.time(), name=display_name,
                          file=str(srcp.absolute()), color=color, level_gain=level_gain(data),
-                         duration=len(data) / SR, fingerprint=fingerprint(src))
+                         duration=len(data) / SR, fingerprint=fp, origin=origin)
         return meta, store_cached(sid, data)
     try:
         dest = new_file(name, stored_ext() if convert else srcp.suffix, folder)
@@ -254,9 +294,9 @@ def import_file(src: str, color: str, name: str = "",
             write_stored(dest, data)
         else:
             shutil.copy2(srcp, dest)
-        meta = SoundMeta(id=sid, added=time.time(), name=name[:40].strip() or "Sound",
+        meta = SoundMeta(id=sid, added=time.time(), name=display_name,
                          file=str(dest), color=color, level_gain=level_gain(data),
-                         duration=len(data) / SR, fingerprint=fingerprint(src))
+                         duration=len(data) / SR, fingerprint=fp, origin=origin)
         return meta, store_cached(sid, data)
     except Exception as e:
         log.warning("couldn't copy %s into the library", src, exc_info=True)
@@ -273,7 +313,7 @@ def save_clip(data: np.ndarray, name: str, color: str,
     """Store recorded audio ((n, 2) float32 at SR) as stored_ext() says; return
     metadata + int16 audio."""
     sid = uuid.uuid4().hex[:10]
-    dest = new_file(name, stored_ext(), folder)
+    dest = new_file(name, stored_ext(), home(folder))
     try:
         write_stored(dest, data)
     except BaseException:
@@ -281,8 +321,22 @@ def save_clip(data: np.ndarray, name: str, color: str,
         raise
     meta = SoundMeta(id=sid, name=name[:40], file=str(dest), color=color, added=time.time(),
                      level_gain=level_gain(data), duration=len(data) / SR,
-                     fingerprint=fingerprint(str(dest)))
+                     fingerprint=fingerprint(str(dest)), origin=folder)
     return meta, store_cached(sid, data)
+
+
+def save_edited_copy(source: Path, data) -> Path:
+    """Write the pad's rendered audio beside its source, never replacing a file.
+    Read a streamed song in pieces instead of decoding the whole thing into RAM."""
+    dest = new_file(f"{source.stem} (edit)", ".wav", str(source.absolute().parent), note=False)
+    try:
+        with sf.SoundFile(dest, "w", SR, 2, subtype="PCM_16") as out:
+            for a in range(0, len(data), SR * 10):
+                out.write(np.asarray(data[a:a + SR * 10]))
+        return dest
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
 
 
 def duplicate(meta: SoundMeta, name: str) -> SoundMeta:
@@ -292,7 +346,7 @@ def duplicate(meta: SoundMeta, name: str) -> SoundMeta:
     src = Path(meta.file)
     dest = src
     if src.is_file():   # next to the original (one from outside: in My sounds)
-        dest = new_file(name, src.suffix, _folder_of(src) or MY_SOUNDS)
+        dest = new_file(name, src.suffix, _folder_of(src) or home(MY_SOUNDS))
         try:
             shutil.copy2(src, dest)
         except BaseException:
@@ -321,7 +375,7 @@ def duplicate(meta: SoundMeta, name: str) -> SoundMeta:
                      fade_in=meta.fade_in, fade_out=meta.fade_out,
                      volume_line=[list(p) for p in meta.volume_line], hold=meta.hold,
                      only_them=meta.only_them, delay=meta.delay, cooldown=meta.cooldown,
-                     source=dict(meta.source))
+                     source=dict(meta.source), origin=meta.origin)
 
 
 def recycle(path: Path, warn_if_permanent: bool = False) -> bool:
@@ -377,7 +431,7 @@ def delete_file(meta: SoundMeta):
     p = Path(meta.file)
     try:
         if owns(p) and not (USE_RECYCLE_BIN and recycle(p)):
-            p.unlink(missing_ok=True)
+            retry_locked(lambda: p.unlink(missing_ok=True), 0.3)   # a scanner holds it
         if owns(p) and meta.source:
             sourceinfo.remove(p)
         if meta.image and Path(meta.image).parent == paths.THUMBS_DIR:
@@ -471,7 +525,8 @@ def tidy_files(cfg: Config) -> int:
             rest = Path(p.name[11:]).stem
             dest = None
             try:
-                dest = new_file(m.name or rest, p.suffix, _old_folder(rest), note=False)
+                dest = new_file(m.name or rest, p.suffix, home(_old_folder(rest)),
+                                note=False)
                 if journal is None:
                     journal = open(_tidy_journal(), "a", encoding="utf-8")  # noqa: SIM115
                 journal.write(f"{p}\t{dest}\n")

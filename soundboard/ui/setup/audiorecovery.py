@@ -5,8 +5,8 @@ two mics can share a name, and one can be unplugged) as a row of its own: the mi
 name, where the mic effect stands on it, and each action it can take as a button,
 with nothing behind a menu. A mic with the effect gets its fix (update, or repair
 when Windows took it off), a clean reinstall and remove; a mic without it gets install
-and a clean-up of anything a cut-off set-up left. The effect sits on one mic at a time
-(they'd share one ring), so installing it on another mic says it moves there. While a
+and a clean-up of anything a cut-off set-up left. The effect can be on several mics
+(the board tells it which one it sends into: micring only_mic), and stays on each. While a
 fix runs, the setup guide's show plays under the list (ui/setup/setupshow.py: Bun builds a
 speaker, then it thumps and he cheers, or it goes BOOM)."""
 from __future__ import annotations
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame,
 from shiboken6 import isValid as qt_valid
 
 from soundboard.mic import directmic, michelper
+from soundboard.online import micreport
 from soundboard.ui.kit import theme
 from soundboard.core import errors, usage
 from soundboard.core.pollthread import PollThread
@@ -59,6 +60,13 @@ def action_text(action):
             "repair": _("Repair driver"), "update": _("Update driver"),
             "reinstall": _("Clean reinstall"), "cleanup": _("Clean up leftovers"),
             "remove": _("Remove driver")}[action]
+
+
+def busy_text(action):
+    """The button's words while its job runs."""
+    return {"install": _("Installing…"), "repair": _("Repairing…"),
+            "update": _("Updating…"), "reinstall": _("Reinstalling…"),
+            "cleanup": _("Cleaning up…"), "remove": _("Removing…")}[action]
 
 
 def explanation(action, mic=None):
@@ -130,7 +138,9 @@ class Recovery(QObject):
             self.mw.toast(_("Plug this mic in to repair it."), "warn")
             return False
         self.running = True
+        self.action = action
         self.target = target
+        self._report_mic = target["name"] if target else mic
         self.say_done = say_done
         self.mw._attaching = True
         threading.Thread(target=self._work, args=(action, mic, target), daemon=True,
@@ -173,6 +183,8 @@ class Recovery(QObject):
             log.exception("audio recovery failed")
             err, why = errors.plain(exc), "error"
         self._why = why   # read by _finished (one run at a time; the signal carries str)
+        # Read the admin log here, before another step can mark it, off the UI thread.
+        self._unstarted = directmic.unstarted_why() if why == "code-8" else ""
         busy.emit(self.finished, action, err, state)
 
     def _finished(self, action, err, state):
@@ -186,6 +198,15 @@ class Recovery(QObject):
         elif err:   # why, as a fixed word (never err)
             usage.used("recovery-failed")
             usage.used(f"recovery-failed-{why or 'code-other'}")
+            how = getattr(self, "_unstarted", "")
+            if why == "code-8" and how in directmic.UNSTARTED_WHY:
+                usage.used(f"recovery-code-8-{how}")
+            # Recovery used to count failures without sending their diagnostic log.
+            # Use the row's endpoint, which need not be the mic the app currently uses.
+            target = getattr(self, "target", None)
+            micreport.send(self.mw.cfg, f"recovery-{done}-{why or 'code-other'}",
+                           getattr(self, "_report_mic", None),
+                           guid=target["guid"] if target else None)
         self.mw._attaching = False
         target, self.target = getattr(self, "target", None), None
         pa = target and target.get("pa")
@@ -211,13 +232,21 @@ def recovery_of(mw):
     return mw.audio_recovery
 
 
+def taking_off(mw):
+    """The words for a job that takes the driver off while it runs ("Removing…",
+    "Cleaning up…"), else "": setting up isn't what the mic card should say then."""
+    r = getattr(mw, "audio_recovery", None)
+    job = getattr(r, "action", "") if r is not None and r.running else ""
+    return busy_text(job) if job in ("remove", "cleanup") else ""
+
+
 def ask(parent, action, lines, go_on):
     """The are-you-sure box for `action`: `lines` say what it does, then what Windows
     and the audio will do. `go_on(dialog)` runs on its button. Returns the box (open)."""
     from soundboard.ui.kit.modalframe import ModalDialog
     from soundboard.ui.setup.wizardkit import SMALL_W, aligned, small_ask
     # kit's small modal, the same box as every short question (confirm)
-    d = ModalDialog(parent, action_text(action), mascot="bun", width=SMALL_W)
+    d = ModalDialog(parent, action_text(action), mascot="bun:repair", width=SMALL_W)
     f = small_ask(d)
     lines = list(lines)
     # the mic helper does it without Windows' prompt (setting up: only with this
@@ -305,6 +334,12 @@ class MicRow(QFrame):
         self.hint.setWordWrap(True)
         self.hint.setVisible(not mic["active"])
         v.addWidget(self.hint)
+        # while a job runs on this mic: that all the PC's sound stops a moment
+        self.drops = QLabel(self)
+        self.drops.setObjectName("hint")
+        self.drops.setWordWrap(True)
+        self.drops.hide()
+        v.addWidget(self.drops)
 
 
 HEAR = ("headphones", "speakers")   # config hear_on's answers ("" = never asked)
@@ -550,14 +585,20 @@ class RecoveryCard(QFrame):
         self.helper_hint.setObjectName("hint")
         self.helper_hint.setWordWrap(True)
         v.addWidget(self.helper_hint)
-        # the same job as the setup guide's mic step, so the same show (hides itself)
+        # the same job as the setup guide's mic step, so the same show (hides itself).
+        # It and the result line sit right under the row of the mic the job is on
+        # (_place), here only when that mic has no row
+        self.feedback = QVBoxLayout()
+        self.feedback.setSpacing(8)
+        v.addLayout(self.feedback)
         self.show_ = SetupShow()
-        v.addWidget(self.show_)
+        self.feedback.addWidget(self.show_)
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.note.setObjectName("hint")
         self.note.hide()
-        v.addWidget(self.note)
+        self.feedback.addWidget(self.note)
+        self._job = None   # (action, GUID or None) of the job running or last done
         self.checked.connect(self._checked)
         self.listed.connect(self._listed)
         self.recovery.finished.connect(self._done)
@@ -704,6 +745,7 @@ class RecoveryCard(QFrame):
         focus = QApplication.focusWidget()
         keep = next(((g, a) for g, r in self.rows.items() for a, b in r.buttons.items()
                      if b is focus), None)
+        self._place(home=True)   # (not between rows that are going)
         for r in self.rows.values():
             r.hide()
             self.list.removeWidget(r)
@@ -737,11 +779,6 @@ class RecoveryCard(QFrame):
         target = mic if mic["guid"] else None   # unlisted: the app's mic, by name
         lines = [explanation(action, name)]
         if target is not None and action in INSTALLS:
-            moved = [self.name_of(m) for m in self.mics
-                     if has_effect(m["state"]) and m is not mic]
-            if moved:
-                lines.append(_("It comes off {mic}: the driver works on one mic at a "
-                               "time.", mic=moved[0]))
             if mic["pa"] and mic["pa"] != self.mw.cfg.mic_device:
                 lines.append(_("Onion Board will send your sounds into {mic} from now on.",
                                mic=name))
@@ -756,14 +793,43 @@ class RecoveryCard(QFrame):
         self._target_name = name
         if self.recovery.start(action, target):
             dialog.accept()
+            self._job = (action, target["guid"] if target else None)
             self.note.hide()
             self._sync_busy()
 
+    def _place(self, home=False):
+        """The show and the result line right under the row of the job's mic. Only
+        moved between the card's own layouts: never a new parent, which would hide them
+        (and stop the show) or make them a window of their own for a moment."""
+        row = None if home or not self._job else self.rows.get(self._job[1])
+        at = self.list.indexOf(row) + 1 if row is not None else -1
+        if at > 0 and self.list.indexOf(self.show_) == at:
+            return   # already there
+        for w in (self.show_, self.note):
+            self.list.removeWidget(w)
+            self.feedback.removeWidget(w)
+        if at > 0:
+            self.list.insertWidget(at, self.show_)
+            self.list.insertWidget(at + 1, self.note)
+        else:
+            self.feedback.addWidget(self.show_)
+            self.feedback.addWidget(self.note)
+
     def _sync_busy(self):
         running = self.recovery.running
-        for r in self.rows.values():
-            for b in r.buttons.values():
+        action, on = self._job if running and self._job else ("", False)
+        for g, r in self.rows.items():
+            mine = on is not False and on == g
+            for a, b in r.buttons.items():
                 busy.set_busy(b, running)
+                b.setText(busy_text(a) if mine and a == action else action_text(a))
+            if mine:
+                r.drops.setText(_("If anything is found, audio will briefly stop.")
+                                if action == "cleanup" else
+                                _("Your PC's sound drops out for a second while Windows "
+                                  "reloads it."))
+            r.drops.setVisible(mine)
+        self._place()
         if running:
             self.pill.setText(_("Working…"))
             self.pill.show()

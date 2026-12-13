@@ -273,7 +273,8 @@ def clean_settings(raw) -> dict:
     "light" | "normal" | "strong", "volume": 0-200 (%), "auto_sense": bool, "sense_db":
     -100-0, "agc": bool, "by_voice": bool (a voice going on switched it on: it goes off
     with the voice)}. (Versions before the ⚙ saved only on and strength, and drop the
-    rest; "off" there reads as Normal.)"""
+    rest; "off" there reads as Normal.) On unless it was switched off: nothing saved yet
+    (a new user) is on."""
     raw = raw if isinstance(raw, dict) else {}
     s = raw.get("strength")
 
@@ -282,7 +283,7 @@ def clean_settings(raw) -> dict:
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v):
             return default
         return min(max(round(v), lo), hi)
-    return {"on": raw.get("on") is True, "strength": s if s in LEVELS else DEFAULT,
+    return {"on": raw.get("on") is not False, "strength": s if s in LEVELS else DEFAULT,
             "volume": num("volume", 0, VOLUME_MAX, 100),
             "auto_sense": raw.get("auto_sense") is not False,
             "sense_db": num("sense_db", SENSE_LO, 0, SENSE_DEFAULT),
@@ -370,17 +371,28 @@ class Cleaner:
         t = self._tidy
         return t.peak_db, t.open_db
 
-    def set_strength(self, strength: str):
+    def wants_deep(self, strength: str) -> bool:
+        """Switching to `strength` starts Strong's stream (set_strength's `deep`)."""
+        return strength == "strong" and self._deep is None
+
+    def set_strength(self, strength: str, deep=None):
+        """`deep`: Strong's voicefx.deepfilter.Stream, made ahead off the audio thread
+        (it starts a thread); made here when it's needed and not given, closed when
+        it isn't needed."""
         self.strength = strength if strength in LEVELS else DEFAULT
         self._mix = LIGHT_DRY if self.strength == "light" else 0.0
         self._set_gate()
         if self.strength == "strong" and self._deep is None:
-            from soundboard.voicefx import deepfilter
+            if deep is None:
+                from soundboard.voicefx import deepfilter
+                deep = deepfilter.Stream()
             self.note = ""
-            self._deep = deepfilter.Stream()
+            self._deep, deep = deep, None
         elif self.strength != "strong" and self._deep is not None:
             self._deep.close()
             self._deep = None
+        if deep is not None:
+            deep.close()
 
     def latency(self) -> float:
         deep = self._deep

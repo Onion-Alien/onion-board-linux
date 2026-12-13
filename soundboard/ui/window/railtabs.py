@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QSizePolicy, QStyle, QStyleOptionTabWidgetFrame,
                                QTabWidget, QToolButton)
+from shiboken6 import isValid as qt_valid
 
 from soundboard.ui.kit import theme
 from soundboard.i18n import _, ngettext
@@ -58,6 +59,10 @@ class SideTabs(QTabWidget):
         follows their width) every resize step laid out the text of all of them again,
         the hidden tabs' too: ~10 frames a second while dragging the window's edge. The
         tabs that aren't showing still count in the window's smallest size."""
+        if not qt_valid(self._bar):
+            # being torn down (its bar goes first) while the window still measures it, as
+            # when tabs are switched off and on quickly: no height for width, like QWidget
+            return -1
         page = self.currentWidget()
         if page is None or not page.hasHeightForWidth():
             return super().heightForWidth(w)
@@ -73,11 +78,15 @@ class SideTabs(QTabWidget):
         return page.heightForWidth(w - pad.width()) + bar + pad.height()
 
     def setCurrentIndex(self, i):
+        if not qt_valid(self):
+            return
         with keep_focus_off(self):
             super().setCurrentIndex(i)
         self.picked.emit()
 
     def setCurrentWidget(self, w):
+        if not qt_valid(self) or w is None or not qt_valid(w):
+            return
         with keep_focus_off(self):
             super().setCurrentWidget(w)
         self.picked.emit()
@@ -171,12 +180,15 @@ class RailTab(QToolButton):
     def mouseMoveEvent(self, e):
         if self._press_pos is not None and e.buttons() & Qt.MouseButton.LeftButton:
             pos = e.globalPosition().toPoint()
+            if not self._dragging and monotonic() - self._press_at < HOLD_TO_MOVE_S:
+                # A hand on a fast mouse wobbles while it waits: that's still a hold. Only
+                # leaving the tab before the hold is up makes it a click; a move then needs
+                # a new press.
+                if not self.rect().contains(e.position().toPoint()):
+                    self._press_pos = None
+                return super().mouseMoveEvent(e)
             if (not self._dragging and (pos - self._press_pos).manhattanLength()
                     >= QApplication.startDragDistance()):
-                if monotonic() - self._press_at < HOLD_TO_MOVE_S:
-                    # moved too soon: a click, however it ends; a move needs a new press
-                    self._press_pos = None
-                    return super().mouseMoveEvent(e)
                 self._dragging = True
                 self.setDown(False)
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)

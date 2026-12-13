@@ -9,6 +9,7 @@ the server keeps to a few a day from one address. Call send() from the UI thread
 reading and sending happens on its own thread, and a failure to send is only a log line."""
 from __future__ import annotations
 
+import _thread
 import logging
 import os
 import re
@@ -90,7 +91,8 @@ def verdict(kind: str, parts: list[tuple[str, str]]) -> str:
     """The one verdict on top. The admin step's, when this failure had one: it looked as
     admin or SYSTEM, into the audio engine too, which the look as the signed-in user can't
     (the two once said opposite things on top of the same log). Else the look's."""
-    if kind == "virtual-mic":   # directmic._never_runs_effects: no step ran, none was due
+    if kind == "virtual-mic" or kind.endswith("-virtual-mic"):
+        # directmic.blocking_app: no step ran, none was due
         return "virtual-mic-skipped"
     for _name, text in parts:   # the admin step comes first
         found = re.findall(r"^.*?verdict: (.*)$", text, re.M)
@@ -116,7 +118,8 @@ def allowed(cfg) -> bool:
     return usage.enabled() and not usage._off(cfg)
 
 
-def send(cfg, kind: str, mic: str | None, still: Callable[[], bool] | None = None) -> bool:
+def send(cfg, kind: str, mic: str | None, still: Callable[[], bool] | None = None, *,
+         guid: str | None = None) -> bool:
     """Send the log of this failure, on its own thread. Whether one is on its way.
     `still`: asked once the log is built (that takes seconds); False = it works again by
     now (a mic stream restarting), and nothing goes."""
@@ -129,7 +132,7 @@ def send(cfg, kind: str, mic: str | None, still: Callable[[], bool] | None = Non
 
     def run():
         try:
-            body = build(kind, mic)
+            body = build(kind, mic, guid) if guid is not None else build(kind, mic)
             if still is not None and not still():
                 log.info("the mic log wasn't sent: it works again (%s)", kind)
                 return
@@ -144,5 +147,10 @@ def send(cfg, kind: str, mic: str | None, still: Callable[[], bool] | None = Non
 
 
 def _spawn(run):
-    """Run `run` on its own thread (tests never do: conftest)."""
-    threading.Thread(target=run, name="mic-log", daemon=True).start()
+    """Run `run` on its own thread without waiting for it to get going (`Thread.start`
+    waits with no limit, freezing the window while a thread can't start). Tests never do:
+    conftest swaps this out."""
+    def body():
+        threading.current_thread().name = "mic-log"
+        run()
+    _thread.start_new_thread(body, ())

@@ -41,6 +41,44 @@ def test_a_clean_quit_leaves_nothing_to_explain(app_dir):
     assert not (app_dir / exitwatch.NATIVE).exists()
 
 
+def test_writes_from_every_thread_land_and_none_after_a_clean_quit(app_dir):
+    """The UI thread, the heartbeat and hangwatch's thread all write the black box: one
+    at a time (on its one .tmp file two lost each other's write), and a late note from
+    hangwatch can't bring it back after a clean quit (the next start saw a crash)."""
+    import threading
+    w = exitwatch.start(app_dir)
+    lost = []
+    real_replace = exitwatch.os.replace
+
+    def replace(a, b):
+        try:
+            real_replace(a, b)
+        except OSError as e:
+            lost.append(e)
+            raise
+
+    exitwatch.os.replace = replace
+    try:
+        stop = time.monotonic() + 0.5
+        jobs = [lambda: w.note_stuck("soundboard/x.py:1", 6.0), w.note_unstuck, w.quitting]
+
+        def hammer(job):
+            while time.monotonic() < stop:
+                job()
+        threads = [threading.Thread(target=hammer, args=(j,)) for j in jobs]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        exitwatch.os.replace = real_replace
+    assert not lost
+    assert exitwatch.read_last(app_dir)[0]["quitting"] is True
+    exitwatch.stopped()
+    w.note_stuck("soundboard/x.py:1", 6.0)   # hangwatch, a moment too late
+    assert exitwatch.read_last(app_dir) == ({}, "")
+
+
 def test_faulthandler_is_armed_early_and_exitwatch_takes_over(app_dir):
     """app.py reads the last run's native-crash.txt, then arm_faulthandler before the
     window is built (a native crash while Qt/modules load is caught); ExitWatch's own
@@ -91,8 +129,9 @@ def test_windows_log_events_for_this_pid_only():
     xml = _events(("Application Error", other_pid), ("Application Error", other_app),
                   ("Application Error", err), ("Application Hang", hang))
     assert exitwatch.parse_events(xml, 0x1F40) == [
-        {"kind": "windows-error", "code": "access-violation", "module": "Qt6Core.dll"},
-        {"kind": "not-responding", "code": "", "module": ""}]
+        {"kind": "windows-error", "code": "access-violation", "module": "Qt6Core.dll",
+         "offset": "0x1c8d8"},
+        {"kind": "not-responding", "code": "", "module": "", "offset": ""}]
     assert exitwatch.parse_events("garbage <Event>not xml", 5) == []
 
 
@@ -131,7 +170,7 @@ def test_check_last_counts_it_and_saves_a_report_not_counted_twice(app_dir, monk
         app_dir, state, native, usage.event("unclean_exit", version="1.9.8"))
     assert event["attrs"] == {"version": "1.9.8", "why": "native-crash",
                               "detail": "access-violation@soundboard/audio/engine.py:1090",
-                              "lasted_s": 60}
+                              "closing": "yes", "lasted_s": 60}
     # read with the run that crashed (it came in with no run, so its events couldn't
     # be matched), not with this fresh start's place and screen
     assert event["from_run"] == "r-0123456789ab"
@@ -217,9 +256,23 @@ def test_a_thread_that_was_only_running_is_never_blamed():
     kind, tag = exitwatch.diagnose({}, dump, events, 0.0)
     assert kind == "native-crash" and tag.startswith("access-violation@")   # (split: not
     assert tag.endswith("Qt6Core.dll")                                      # an e-mail)
-    # our own line on the crashing thread still wins over the DLL
-    assert exitwatch.diagnose({}, _native(), events, 0.0) == (
-        "native-crash", "access-violation@soundboard/audio/engine.py:1090")
+    # our own line on the crashing thread, and the DLL after it: the line is often only
+    # where Python was (the event loop) when the DLL's own code crashed
+    kind, tag = exitwatch.diagnose({}, _native(), events, 0.0)
+    assert kind == "native-crash"
+    assert tag.startswith("access-violation@soundboard/audio/engine.py:1090@")
+    assert tag.endswith("Qt6Core.dll")
+
+
+def test_the_report_says_where_in_the_dll():
+    """The fault's offset in the DLL goes in the saved report (to look the function
+    up), never in the count."""
+    events = [{"kind": "windows-error", "code": "access-violation", "module": "Qt6Gui.dll",
+               "offset": "0x1c8d8"}]
+    kind, tag = exitwatch.diagnose({}, _native(), events, 0.0)
+    assert "0x1c8d8" not in tag
+    text = exitwatch.report_text({}, _native(), events, kind, tag, "")
+    assert "Qt6Gui.dll+0x1c8d8" in text
 
 
 def test_a_dump_of_a_harmless_code_cut_off_by_a_crash_is_a_crash():
@@ -300,3 +353,309 @@ def test_a_harmless_windows_code_is_not_a_warning_or_a_crash(app_dir, caplog):
     assert exitwatch.diagnose({}, both, [], 0.0)[0] == "native-crash"
     assert not exitwatch.only_harmless("Windows fatal exception: code 0xc0000005\n")
     assert not exitwatch.only_harmless("")
+
+
+def test_a_qt_fatal_is_kept_for_the_next_start(tmp_path, monkeypatch):
+    """A real qFatal (a QThread freed while it runs) through applog's Qt message handler:
+    the process ends with Windows' fast-fail (0xC0000409, in Qt6Core.dll), which
+    faulthandler never sees and before the log writer gets the line. qt-fatal.txt has
+    what Qt said and our line, and the next start counts both."""
+    folder = tmp_path / "soundboard"
+    folder.mkdir()
+    script = folder / "qtkiller.py"
+    script.write_text(textwrap.dedent(f"""
+        import pathlib, sys
+        sys.path.insert(0, {str(Path(exitwatch.__file__).parents[2])!r})
+        import shiboken6
+        from PySide6.QtCore import QCoreApplication, QThread
+        from soundboard.core import applog
+        app = QCoreApplication([])
+        applog.install_hooks(pathlib.Path({str(tmp_path)!r}) / applog.LOG_NAME, "9.9.9")
+
+        def free_it():
+            t = QThread()
+            t.setObjectName("my-private-name")
+            t.start()
+            shiboken6.delete(t)   # Qt: "QThread: Destroyed while thread ... is still running"
+
+        free_it()
+        """), encoding="utf-8")
+    r = subprocess.run([sys.executable, "-I", str(script)], timeout=60, capture_output=True)
+    if sys.platform == "win32":
+        assert r.returncode & 0xFFFFFFFF == 0xC0000409, (hex(r.returncode), r.stderr)
+    assert r.returncode != 0
+    state, native = exitwatch.read_last(tmp_path)
+    qt = state["qt_fatal"]
+    assert "Destroyed while thread" in qt["message"] and qt["thread"] == "MainThread"
+    assert qt["frames"][-1].startswith("soundboard/qtkiller.py:") and \
+        qt["frames"][-1].endswith(":free_it")
+
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / applog.LOG_NAME)
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [
+        {"kind": "windows-error", "code": "fast-fail", "module": "Qt6Core.dll"}])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    try:
+        exitwatch.start(tmp_path)   # this run starts with none of the last run's
+        assert not (tmp_path / exitwatch.QT_FATAL).exists()
+        event, path = exitwatch.check_last(
+            tmp_path, state, native, usage.event("unclean_exit", version="9.9.9"))
+    finally:
+        exitwatch.stopped()
+    attrs = event["attrs"]
+    assert attrs["why"] == "windows-error"
+    assert attrs["detail"] == "@".join(("fast-fail", "Qt6Core.dll"))
+    assert attrs["qt_fatal"] == "qthread-destroyed-while-thread-is-still-running"
+    assert attrs["qt_thread"] == "MainThread"
+    assert attrs["qt_where"].startswith("soundboard/qtkiller.py:")
+    assert "my-private-name" not in json.dumps(event)   # the quoted name stays local
+    text = path.read_text(encoding="utf-8")
+    assert "Qt ended it (qFatal)" in text and "my-private-name" in text
+
+
+def test_a_qt_fatal_key_keeps_only_qts_own_words():
+    key = exitwatch.qt_fatal_key
+    assert key("QThread: Destroyed while thread 'bob' is still running") == \
+        "qthread-destroyed-while-thread-is-still-running"
+    assert key('ASSERT failure in QList::at: "index out of range", '
+               r"file D:\Apps\bob\x.h, line 459") == "assert-failure-in-qlist-at-file-d-h-line"
+    assert key("") == "" and len(key("word " * 50)) <= 60
+
+
+def test_a_clean_quit_or_a_new_start_drops_the_qt_fatal(app_dir):
+    (app_dir / exitwatch.QT_FATAL).write_text("message: old\nthread: Dummy-3\n",
+                                              encoding="utf-8")
+    state, _ = exitwatch.read_last(app_dir)
+    assert exitwatch.qt_fatal_attrs(state) == {"qt_fatal": "old", "qt_thread": "Dummy-N"}
+    exitwatch.start(app_dir)
+    assert not (app_dir / exitwatch.QT_FATAL).exists()
+    exitwatch.note_qt_fatal(app_dir, "again")
+    exitwatch.stopped()
+    assert not (app_dir / exitwatch.QT_FATAL).exists()
+    assert exitwatch.qt_fatal_attrs({}) == {}
+
+
+def test_closing_is_sent_with_a_windows_error(app_dir, monkeypatch):
+    """A windows-error wins over while-closing, so whether a quit had started is its own
+    attribute: a crash at close and one hours in are told apart."""
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [
+        {"kind": "windows-error", "code": "fast-fail", "module": "Qt6Core.dll"}])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    now = time.time()
+    state = {"version": "1", "pid": 7, "started": now - 5, "alive": now, "quitting": True}
+    event, _ = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert event["attrs"]["closing"] == "yes"
+    state["quitting"] = False
+    event, _ = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert "closing" not in event["attrs"]
+
+
+def test_stuck_where_is_recorded_for_not_responding_and_frozen(app_dir, monkeypatch):
+    """HangWatch notes where the UI thread froze so a Not Responding kill or frozen exit
+    says which line was stuck (and clears it once the window responds again)."""
+    w = exitwatch.start(app_dir)
+    exitwatch.note_stuck("soundboard/ui/window/mainwindow.py:867", 6.2)
+    state, _ = exitwatch.read_last(app_dir)
+    assert state["stuck_where"] == "soundboard/ui/window/mainwindow.py:867"
+    assert state["stuck_s"] == 6.2
+    assert exitwatch.diagnose(
+        state, "", [{"kind": "not-responding", "code": "", "module": "", "offset": ""}], 0.0
+    ) == ("not-responding", "soundboard/ui/window/mainwindow.py:867")
+    assert exitwatch.diagnose(state, "", [], 0.0) == (
+        "frozen", "soundboard/ui/window/mainwindow.py:867")
+    text = exitwatch.report_text(state, "", [], "not-responding",
+                                 "soundboard/ui/window/mainwindow.py:867", "")
+    assert "Window stuck at: soundboard/ui/window/mainwindow.py:867" in text
+    exitwatch.note_unstuck()
+    cleared, _ = exitwatch.read_last(app_dir)
+    assert "stuck_where" not in cleared and cleared["stuck_s"] == 0.0
+    # tampered or non-soundboard paths in last-run.json are never sent
+    assert exitwatch.diagnose(
+        {"stuck_s": 9.0, "stuck_where": "other/secret.py:1"}, "", [], 0.0
+    ) == ("frozen", "")
+    w.stopped()
+
+
+def test_quitting_step_is_persisted_on_slow_shutdown_and_diagnosed(app_dir, monkeypatch):
+    """quitting_step() records the active shutdown step in memory (zero UI-thread disk
+    I/O); if shutdown takes longer than QUITTING_BEAT_S, the heartbeat persists it."""
+    monkeypatch.setattr(exitwatch, "QUITTING_BEAT_S", 0.02)
+    w = exitwatch.start(app_dir)
+    exitwatch.quitting()
+    exitwatch.quitting_step("tor.shutdown")
+    seen, deadline = "", time.time() + 5
+    while seen != "tor.shutdown" and time.time() < deadline:
+        seen = exitwatch.read_last(app_dir)[0].get("quit_step", "")
+        time.sleep(0.02)
+    assert seen == "tor.shutdown"
+    state, _ = exitwatch.read_last(app_dir)
+    assert exitwatch.diagnose(state, "", [], 0.0) == ("while-closing", "tor.shutdown")
+    text = exitwatch.report_text(state, "", [], "while-closing", "tor.shutdown", "")
+    assert "Closing step: tor.shutdown" in text
+    # when a windows-error happens during shutdown, closing_step goes in attrs too
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [
+        {"kind": "windows-error", "code": "access-violation", "module": "Qt6Gui.dll",
+         "offset": "0x1c8d8"}])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    event, _ = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert event["attrs"]["closing"] == "yes"
+    assert event["attrs"]["closing_step"] == "tor.shutdown"
+    assert event["attrs"]["offset"] == "0x1c8d8"
+    assert "0x1c8d8" not in event["attrs"]["detail"]
+    w.stopped()
+
+
+# ------------------------------------------------------------- the screens (screenkeep)
+
+NO_SCREENS_APP = r'''
+import ctypes, json, pathlib, sys
+from ctypes import wintypes as wt
+sys.path.insert(0, sys.argv[1])
+from PySide6.QtCore import qFatal
+from PySide6.QtWidgets import QApplication, QWidget
+from soundboard.core import applog
+from soundboard.win import screenkeep
+app = QApplication([])
+applog.install_hooks(pathlib.Path(sys.argv[2]) / applog.LOG_NAME, "9.9.9")
+keep = "keep" in sys.argv
+if keep:
+    assert screenkeep.install()
+print(json.dumps([s.name() for s in app.screens()]), flush=True)
+w = QWidget(); w.winId()
+u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+k.VirtualProtect.argtypes = (ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, ctypes.c_void_p)
+addr = ctypes.cast(u.EnumDisplayMonitors, ctypes.c_void_p).value
+assert k.VirtualProtect(addr, 8, 0x40, ctypes.byref(wt.DWORD()))
+ctypes.memmove(addr, b"\xb8\x01\x00\x00\x00\xc3", 6)   # Windows lists no monitor
+u.SendMessageW(wt.HWND(screenkeep._observer(screenkeep._user32())), 0x7E, 32, 0)
+app.processEvents()
+if keep:   # it kept the screens: Qt's own words from the reports, by hand
+    qFatal("Cannot create window: no screens available")
+x = QWidget(); x.winId()   # Qt without it: "Cannot create window: no screens available"
+'''
+
+
+def _no_screens_run(tmp_path, *args):
+    r = subprocess.run(
+        [sys.executable, "-c", NO_SCREENS_APP, str(Path(exitwatch.__file__).parents[2]),
+         str(tmp_path), *args],
+        env={**__import__("os").environ, "QT_QPA_PLATFORM": "windows"}, timeout=60,
+        capture_output=True, text=True, creationflags=0x08000000)
+    assert r.returncode & 0xFFFFFFFF == 0xC0000409, (hex(r.returncode), r.stdout, r.stderr)
+    return json.loads(r.stdout.splitlines()[0])   # the monitors' names, to look for
+
+
+def _next_start(tmp_path, monkeypatch):
+    state, native = exitwatch.read_last(tmp_path)
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / applog.LOG_NAME)
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [
+        {"kind": "windows-error", "code": "fast-fail", "module": "Qt6Core.dll"}])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    event, path = exitwatch.check_last(tmp_path, state, native,
+                                       usage.event("unclean_exit", version="9.9.9"))
+    return event, path
+
+
+windows_x64 = pytest.mark.skipif(
+    sys.platform != "win32" or __import__("platform").machine().upper() != "AMD64",
+    reason="Windows x64 only")
+
+
+@windows_x64
+def test_qt_losing_every_screen_says_so_at_the_next_start(tmp_path, monkeypatch):
+    """The reports' crash, for real: no monitor, Qt drops its screens and the next
+    window ends the app. The next start says screenkeep wasn't on and Windows listed no
+    monitor, and never a monitor's name."""
+    names = _no_screens_run(tmp_path)
+    event, path = _next_start(tmp_path, monkeypatch)
+    attrs = event["attrs"]
+    assert attrs["qt_fatal"] == "cannot-create-window-no-screens-available"
+    assert attrs["screen_keep"] == "no" and attrs["screen_held"] == 0
+    assert attrs["screen_stood_in"] == 0
+    assert attrs["screen_monitors"] == 0
+    assert "screen_change_s" not in attrs   # only screenkeep hears the change
+    assert names and not any(n in json.dumps(event) for n in names)
+    assert "Screens:  keep no, held 0, stood_in 0, monitors 0" in path.read_text(encoding="utf-8")
+
+
+@windows_x64
+def test_with_screenkeep_on_the_report_has_what_it_held(tmp_path, monkeypatch):
+    names = _no_screens_run(tmp_path, "keep")
+    event, _ = _next_start(tmp_path, monkeypatch)
+    attrs = event["attrs"]
+    assert attrs["screen_keep"] == "yes" and attrs["screen_held"] == 1
+    assert attrs["screen_monitors"] == 0 and 0 <= attrs["screen_change_s"] <= 5
+    assert not any(n in json.dumps(event) for n in names)
+
+
+def test_the_heartbeat_keeps_the_screens(app_dir, monkeypatch):
+    monkeypatch.setattr(exitwatch, "HEARTBEAT_S", 0.05)
+    monkeypatch.setattr(exitwatch, "screen_status",
+                        lambda: {"keep": "yes", "held": 2, "monitors": 1, "change_s": 40})
+    try:
+        exitwatch.start(app_dir)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and "screens" not in exitwatch.read_last(app_dir)[0]:
+            time.sleep(0.05)
+        state = exitwatch.read_last(app_dir)[0]
+    finally:
+        exitwatch.stopped()
+    assert exitwatch.screen_attrs(state) == {"screen_keep": "yes", "screen_held": 2,
+                                             "screen_monitors": 1, "screen_change_s": 40}
+
+
+def test_the_heartbeats_screen_count_makes_nothing_new():
+    """Every heartbeat (HEARTBEAT_S) counts the monitors: each count made a struct
+    class, and without the screen keeper a WinDLL too, garbage that piled up between
+    the app's full collections."""
+    import ctypes
+    import gc
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    from soundboard.win import screenkeep
+
+    def made():
+        objs = gc.get_objects()
+        return (sum(isinstance(o, ctypes.CDLL) for o in objs),
+                sum(type(o) is type(ctypes.Structure) for o in objs))
+    assert "monitors" in screenkeep.status()
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        before = made()
+        for _ in range(50):
+            screenkeep.status()
+        assert made() == before
+    finally:
+        if was:
+            gc.enable()
+
+
+@pytest.mark.parametrize("screens, want", [
+    (None, {}),
+    ({"keep": "maybe", "held": True, "monitors": -1, "change_s": "12",
+      "name": "Generic PnP Monitor"}, {}),
+    ({"keep": "no", "held": 0, "monitors": 0}, {"screen_keep": "no", "screen_held": 0,
+                                                "screen_monitors": 0}),
+])
+def test_screen_attrs_send_only_counts_seconds_and_yes_no(screens, want):
+    assert exitwatch.screen_attrs({"screens": screens}) == want
+
+
+def test_a_qt_fatal_names_our_line_in_the_built_app(monkeypatch):
+    r"""The built app names its code files from the bundle's root (`soundboard\ui\x.py`,
+    no folder in front). Qt's fatal still gets our line, or a report can't say which of
+    our calls made Qt give up."""
+    import traceback
+    frames = [traceback.FrameSummary("main.py", 84, "<module>"),
+              traceback.FrameSummary(r"soundboard\core\app.py", 924, "main"),
+              traceback.FrameSummary(r"soundboard\ui\window\windowtoasts.py", 12, "toast"),
+              traceback.FrameSummary(r"soundboard\core\applog.py", 227, "qt_handler"),
+              traceback.FrameSummary(r"C:\src\soundboard\core\exitwatch.py", 357, "x")]
+    monkeypatch.setattr(traceback, "extract_stack", lambda: frames)
+    assert exitwatch._own_frames() == ["soundboard/core/app.py:924:main",
+                                       "soundboard/ui/window/windowtoasts.py:12:toast"]
+    attrs = exitwatch.qt_fatal_attrs({"qt_fatal": {
+        "message": "Cannot create window: no screens available", "thread": "MainThread",
+        "frames": exitwatch._own_frames()}})
+    assert attrs["qt_where"] == "soundboard/ui/window/windowtoasts.py:12"
+    assert attrs["qt_fatal"] == "cannot-create-window-no-screens-available"

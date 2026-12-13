@@ -50,13 +50,10 @@ def test_the_app_and_the_addon_list_the_same_voices():
 
 
 def test_new_voices_use_only_speakers_the_released_model_has():
-    """The released model holds only the speakers its voices use: a new built-in voice
-    must be a blend of those, or come with a new ai-voices release (old downloads leave
-    out a voice whose speakers they lack, sync)."""
-    first_six = {171, 60, 85, 188, 80, 5, 156, 151, 127, 29, 108, 27, 136, 53, 18, 110, 141}
-    added_0_3_0 = {189, 24, 118, 109, 147, 22, 96, 112, 128, 51, 170, 93, 17, 3, 196,
-                   120, 68, 184, 2, 133, 167, 193, 174}
-    assert all_speakers() <= first_six | added_0_3_0
+    """The released model holds all 200 pretrained Beatrice 2 speakers as of 0.5.0: a new
+    built-in voice must stay within those IDs (older downloads leave out any voice whose
+    speakers they lack, sync)."""
+    assert all_speakers() <= set(range(200))
 
 
 def test_pitch_words_and_tag_lines():
@@ -243,7 +240,7 @@ def test_your_voice_can_have_its_own_picture(qapp, app_dir, monkeypatch):
         d.save_picture()
         assert not avl.picture_path(d.vid).exists()     # nothing picked: nothing written
         from soundboard.ui.voice import voicepics      # Pick a picture: a file of yours
-        monkeypatch.setattr(voicepics, "ask", lambda parent: (True, QImage(str(src))))
+        monkeypatch.setattr(voicepics, "ask", lambda parent, name="": (True, QImage(str(src))))
         d.b_pic.click()
         assert not d.b_pic_clear.isHidden()
         d.reject()                                      # Cancel: not kept
@@ -304,8 +301,9 @@ def test_card_shows_every_voice_as_a_card_under_its_kind(qapp, app_dir, monkeypa
         p.bar.choose("women")
         g = p._tile_grid
         order = sorted(shown(), key=lambda vid: (g.getItemPosition(g.indexOf(p._tile[vid]))))
-        assert order == ["onyx", "ivy", "sage", "nana", "luna", "vera", "nova", "poppy",
-                         "willow", "zoe", "hazel", "daisy", "pixie"]   # lowest first
+        assert order == ["onyx", "raven", "ivy", "margo", "sage", "nana", "claire", "luna",
+                         "vera", "ruby", "nova", "faye", "poppy", "willow", "zoe", "chloe",
+                         "hazel", "daisy", "pip", "pixie"]   # lowest first
         p.bar.choose("mine")
         # none of yours yet: just the card that makes one
         assert shown() == [] and not p.make_tile.isHidden()
@@ -323,6 +321,32 @@ def test_card_shows_every_voice_as_a_card_under_its_kind(qapp, app_dir, monkeypa
         assert not p.is_on() and not p._tile["bear"].isChecked()
         p.b_hear.click()
         assert p.previewer.heard == ["bear"]
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
+def test_card_has_a_tab_per_kind_of_voice_and_opens_on_the_last(qapp, app_dir,
+                                                                 monkeypatch):
+    from soundboard.speech import aivoice
+    p = ready_panel(app_dir, monkeypatch, {"tab": "clip"})
+    try:
+        shown = lambda: [k for k, pg in p._pages.items() if not pg.isHidden()]  # noqa: E731
+        assert list(p._tab_btns) == ["onion", "trained", "clip", "computer"]
+        assert p.current_tab() == "clip" and shown() == ["clip"]
+        assert p.sec_clip.parentWidget() is p._pages["clip"]
+        assert p.sec_clips.parentWidget() is p._pages["clip"]
+        assert p.sec_import.parentWidget() is p._pages["trained"]
+        assert p.sec_trained.parentWidget() is p._pages["trained"]
+        assert p.sec_computer.parentWidget() is p._pages["computer"]
+        saved = []
+        p.changed.connect(saved.append)
+        p._tab_btns["computer"].click()
+        assert shown() == ["computer"] and saved[-1]["tab"] == "computer"
+        p._tab_btns["onion"].click()                     # the first: nothing kept
+        assert shown() == ["onion"] and "tab" not in saved[-1]
+        assert aivoice.clean_settings({"tab": "nope"}).get("tab") is None
+        assert aivoice.clean_settings({"tab": "trained"})["tab"] == "trained"
     finally:
         p.shutdown()
         p.deleteLater()
@@ -393,7 +417,7 @@ def test_card_makes_your_own_voices_with_a_copy_shipped_with_the_app(qapp, app_d
     try:
         p._refresh()
         assert p.make_tile.isEnabled() and p.b_make.isEnabled()
-        assert not p.b_remove.isHidden()           # Remove shows for this copy too
+        assert p.b_remove.isVisible()              # Remove shows for this copy too
         p.make_tile.click()
         assert made["id"] in p._tile and p.current_voice() == made["id"]
         assert (app_dir / "ai-voices" / "voices.json").read_bytes() == before
@@ -450,9 +474,8 @@ def test_card_works_like_the_voice_changer(qapp, app_dir, monkeypatch):
         p.edit_wanted.connect(lambda: asked.append(1))
         p.btn_tweak.click()                           # Edit voice: the Voice tab opens it
         assert asked == [1]
-        p.set_view("advanced")                        # the voice changer's Advanced
+        p.show_detailed()                             # (the Voice tab does it)
         assert all(b.detailed for b in p._tile.values()) and p.make_tile.detailed
-        assert p.view_toggle.view() == "advanced"
         assert p._tile["bear"].detail == "Masculine · 88 Hz · deeper 1"
         p.b_start.setChecked(False)
         assert not p.is_on() and p.b_start.text() == "Off"

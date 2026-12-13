@@ -233,3 +233,154 @@ def test_a_report_link_never_carries_the_home_folder_in_what_it_said(monkeypatch
                        reportable=True)
     url = unquote(errors.report_url(p))
     assert str(tmp_path / "Ann") not in url and "%USERPROFILE%" in url
+
+
+def test_a_drm_track_and_an_unsupported_link_say_why_and_count_as_known():
+    """SoundCloud's big labels' tracks only have encrypted streams: yt-dlp says "DRM
+    protected". That reads as plain words, not "the downloader ran into a problem" with
+    a Report button, and both it and a page yt-dlp can't read are counted as what they
+    are, not as an unknown failure to look into."""
+    from soundboard.core import usage
+    drm = DownloadError("ERROR: [soundcloud] 718846078: This video is DRM protected")
+    p = errors.describe(drm, downloader=True)
+    assert p.text == "That track is copy-protected, so it can't be downloaded."
+    assert not p.reportable
+    assert errors.download_reason(drm) == "drm"
+    odd = DownloadError("ERROR: Unsupported URL: https://example.com/some/page")
+    assert errors.download_reason(odd) == "unsupported"
+    assert {"drm", "unsupported"} <= set(usage.DL_FAILS)
+
+
+def test_helper_timeout_and_refused_links_count_as_known_reasons(monkeypatch):
+    """A lookup helper timeout counts as timeout/helper (not search-other), and refused
+    playlists/live streams or stalled downloads keep their reason in any language."""
+    from soundboard.core import usage
+    from soundboard.online import ytfetch, ytworker
+
+    monkeypatch.setattr(ytworker, "enabled", True)
+    monkeypatch.setattr(ytworker, "run", lambda *a, **kw: (_ for _ in ()).throw(TimeoutError()))
+    with pytest.raises(ytfetch.FetchError) as got:
+        ytfetch._extract_once("ytsearch1:bruh", {})
+    assert errors.download_reason(got.value) == "timeout"
+    assert usage.failure_detail("timeout", got.value) == ["helper"]
+
+    for info in ({"_type": "playlist"}, {"is_live": True}):
+        with pytest.raises(ytfetch.DownloadError) as refused:
+            ytfetch._check(info)
+        assert errors.download_reason(refused.value) == "unsupported"
+
+    stalled = ytfetch._stalled()
+    stalled.args = ("Der Download bewegt sich nicht mehr.",)
+    assert errors.download_reason(stalled) == "stalled"
+
+
+@pytest.mark.parametrize("raw, why", [
+    ("ERROR: [youtube] abc: Premieres in 2 hours", "gone"),
+    ("ERROR: [youtube] abc: This live event will begin in 10 minutes", "gone"),
+    ("ERROR: [soundcloud] 123: Track not found", "gone"),
+    ("ERROR: unable to download video data: HTTP Error 410: Gone", "gone"),
+    ("ERROR: [twitter] 1: Rate-limit reached. Please wait", "429"),
+    ("ERROR: [tiktok] 1: Your IP address is blocked from accessing this post", "bot"),
+    ("ERROR: [youtube] abc: Unusual traffic from your network", "bot"),
+    ("ERROR: [tiktok] 1: Only images are available for download", "no-formats"),
+    ("ERROR: HTTP Error 451: Unavailable For Legal Reasons", "region"),
+    ("ERROR: HTTP Error 401: Unauthorized", "sign-in"),
+    ("ERROR: The downloaded file is empty", "cut-off"),
+    ("ERROR: [youtube] Incomplete YouTube ID abc", "unsupported"),
+    # a missing tool or proxy isn't the link being gone (no Try again would be wrong)
+    ("ERROR: Postprocessing: ffprobe and ffmpeg not found. Please install", "no-ffmpeg"),
+    ("ERROR: Tor proxy not found on 127.0.0.1:9050", "proxy"),
+])
+def test_site_refusals_and_extractor_errors_classify_cleanly(raw, why):
+    from soundboard.core import usage
+    e = RuntimeError("shown")
+    e.raw = raw
+    assert errors.download_reason(e) == why
+    assert why in usage.DL_FAILS
+
+
+def test_ffmpeg_decode_failures_carry_known_reasons_or_exit_code():
+    """No-audio or damaged files decoded by ffmpeg classify cleanly (not dl-other);
+    an unexpected silent non-zero exit keeps its exit code for diagnosis."""
+    import io
+    from soundboard.sounds import decoding
+
+    class _FakeProc:
+        def __init__(self, rc):
+            self._rc = rc
+
+        def wait(self):
+            return self._rc
+
+    class _FakeWatch:
+        def __init__(self, fired=False):
+            self.fired = fired
+
+        def read(self, _n):
+            return b""
+
+    def run(rc, stderr, fired=False):
+        buf = io.BytesIO(stderr.encode())
+        with pytest.raises(RuntimeError) as got:
+            list(decoding._ffmpeg_pieces("x.mp4", _FakeProc(rc), buf, _FakeWatch(fired)))
+        return got.value
+
+    no_audio = run(1, "[out#0/f32le] Output file does not contain any stream")
+    assert errors.download_reason(no_audio) == "no-formats"
+    empty_ok = run(0, "")
+    assert errors.download_reason(empty_ok) == "no-formats"
+    damaged = run(1, "x.mp4: Invalid data found when processing input")
+    assert errors.download_reason(damaged) == "unsupported"
+    slow = run(1, "", fired=True)
+    assert errors.download_reason(slow) == "timeout"
+    crashed = run(-1073741515, "")
+    assert errors.download_reason(crashed) == "other"
+    assert getattr(crashed, "kind", "") == "ffmpeg-exit-3221225781"
+
+
+@pytest.mark.parametrize("helper", [False, True])
+def test_a_channels_live_page_while_its_off_air_says_live_streams_cant_be_added(helper):
+    """yt-dlp's UserNotLive ("The channel is not currently live", from a TikTok or
+    Twitch live page nobody is streaming on) had no plain words: it showed as a problem
+    to report and was counted as search-other. It's a live-stream link, refused like
+    one, here and through the download helper (its DownloadError wraps the class)."""
+    from yt_dlp.utils import UserNotLive
+    from soundboard.online import ytdl, ytworker
+    if helper:
+        err = ytdl._remote(ytworker.RemoteError(
+            "yt_dlp.utils.DownloadError", "ERROR: [tiktok:live] x: The channel is not "
+            "currently live", "UserNotLive"))
+    else:
+        err = UserNotLive()
+    out = ytdl._readable(err)
+    assert str(out) == "Can't add a live stream, use Record instead."
+    assert errors.download_reason(out) == "unsupported"
+    assert "Report it" not in errors.html(out)
+
+
+def test_firewall_blocked_connection_is_not_worded_as_a_file():
+    # WinError 10013 (WSAEACCES) is errno EACCES too: a firewall blocking the
+    # connection, not a read-only file
+    e = urllib.error.URLError(PermissionError(13, "access forbidden", None, 10013))
+    assert errors.plain(e) == "The connection was refused."
+
+
+@pytest.mark.parametrize("text, inside", [
+    ("The connection was refused.", "The connection was refused"),
+    ("Couldn't reach GitHub (The disk is full.).", "Couldn't reach GitHub (The disk is full.)"),
+    ("it stopped", "it stopped"),
+    ("Downloading...", "Downloading..."),
+    ("", ""),
+])
+def test_inside_drops_the_errors_own_full_stop(text, inside):
+    assert errors.inside(text) == inside
+
+
+def test_offline_addon_error_has_no_doubled_punctuation():
+    from soundboard.addons import aiaddon
+    import socket
+    e = urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+    text = aiaddon.friendly(e)
+    assert ".)." not in text and ".." not in text
+    assert text == ("Couldn't reach GitHub (Couldn't reach the internet (the address "
+                    "couldn't be looked up)). Check your internet connection.")

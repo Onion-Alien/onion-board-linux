@@ -184,19 +184,17 @@ class _SubmenuEdge(QObject):
             if ev.type() == QEvent.Type.Show:
                 opener = getattr(obj, "_opener", None)
                 parent = obj.parentWidget()
+                levels = []   # the parents a setMenu() button is looked for under
                 while opener is None and parent is not None:
                     if isinstance(parent, QMenu):
                         break
                     if isinstance(parent, (QAbstractButton, QComboBox)):
                         opener = parent
-                    elif isinstance(obj, QMenu):
-                        # setMenu() does not require the button to own the menu. Only
-                        # Qt's own setMenu() buttons: other buttons' `menu` is theirs
-                        # (a sound pad's is a signal, and calling it raised TypeError).
-                        opener = next((button for button in parent.findChildren(QAbstractButton)
-                                       if isinstance(button, (QPushButton, QToolButton))
-                                       and button.menu() is obj), None)
+                        break
+                    levels.append(parent)
                     parent = parent.parentWidget()
+                if isinstance(obj, QMenu) and levels:
+                    opener = _menu_button(obj, levels) or opener
                 # Submenus and context menus have no dropdown opener.
                 # Qt's Python wrappers allow per-instance bookkeeping attributes.
                 obj._click_opener = opener  # pyright: ignore[reportAttributeAccessIssue]
@@ -235,6 +233,39 @@ class _SubmenuEdge(QObject):
                          else pg.left() - self.GAP - g.width())
                     obj.move(x, g.top())
         return False
+
+
+def _menu_button(menu: QMenu, levels: list[QWidget]) -> QAbstractButton | None:
+    """The button `menu` was set on (setMenu() doesn't make the button own it), looked
+    for under `levels` (the menu's parents, nearest first): the one under the nearest.
+    Asked through menu.menuAction().associatedObjects() instead of findChildren():
+    setMenu() registers the button on the menu's action, so this touches only the
+    attached button(s) (zero for a context menu) instead of walking every button in the
+    window and paging an idle app back from disk."""
+    act = menu.menuAction()
+    if act is None:
+        return None
+    root = levels[-1]
+    found = [b for b in act.associatedObjects()
+             if isinstance(b, (QPushButton, QToolButton)) and b.menu() is menu
+             and _under(root, b)]
+    if len(found) < 2:
+        return found[0] if found else None
+    for level in levels:   # (rare) more than one: the nearest, as before
+        for b in found:
+            if _under(level, b):
+                return b
+    return found[0]
+
+
+def _under(level: QWidget, w: QWidget | None) -> bool:
+    """Is `w` `level` or inside it, through dialogs too? (isAncestorOf stops at a
+    window's edge: a button in a dialog the menu's window owns was missed.)"""
+    while w is not None:
+        if w is level:
+            return True
+        w = w.parentWidget()
+    return False
 
 
 def _mouse_on(w: QWidget) -> bool:
@@ -346,10 +377,9 @@ def snug_combo(cb: QComboBox, cap: int = AppStyle.COMBO_CAP):
         refit = lambda *_a: _refit_soon(cb, cap)  # noqa: E731
         for sig in (m.rowsInserted, m.rowsRemoved, m.modelReset, m.dataChanged):
             sig.connect(refit)
-        _refit(cb, cap)
     elif not managed:
         return
-    # (again) once the theme's stylesheet has polished it too (its padding counts)
+    # once the theme's stylesheet has polished it too (coalesced across all combos)
     _refit_soon(cb, cap)
 
 

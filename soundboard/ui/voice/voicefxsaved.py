@@ -4,6 +4,7 @@ sharing them as codes."""
 from __future__ import annotations
 
 import html
+import logging
 import uuid
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,8 @@ from soundboard.ui.voice import art, voicepics
 from soundboard.ui.voice.aivoicebrowser import HEAR
 from soundboard.ui.voice.voicetiles import CUSTOM
 
+log = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from typing import Any
 
@@ -32,6 +35,7 @@ class VoiceFxSaved(_Base):
     if TYPE_CHECKING:   # what VoiceFxPanel has that these use
         _based_on: Any
         _custom: Any
+        _state: Any
         _emit: Any
         _favs: Any
         _fill_saved: Any
@@ -97,7 +101,8 @@ class VoiceFxSaved(_Base):
         name = self._ask_name(_("Save as a voice"), suggestion)
         if not name:
             return
-        effects = {t: r.state() for t, r in self.rows.items()}
+        log.info("voice changer: saving a voice of your own")
+        effects = self._state()
         if self._mine():
             self._custom = effects   # "My own mix" stays what it was too
         name = self.store.put(name, effects)
@@ -125,7 +130,7 @@ class VoiceFxSaved(_Base):
         """Pick a picture for a saved voice (one of the app's, a file or a pasted one)."""
         if name not in self.store.voices:
             return
-        ok, img = voicepics.ask(self._parent())
+        ok, img = voicepics.ask(self._parent(), name)
         if not ok:
             return
         pic = ""
@@ -173,6 +178,8 @@ class VoiceFxSaved(_Base):
         if key:
             m.addAction(icons.icon("close"), _("Clear hotkey"),
                         lambda: self.hotkey_cleared.emit(name))
+        if (tile := self._tile.get(name)) is not None:
+            tile.add_star_action(m)
         if name in self.store.voices:
             m.addSeparator()
             m.addAction(icons.icon("edit"), _("Rename"), lambda: self.rename_voice(name))
@@ -291,6 +298,7 @@ class VoiceFxSaved(_Base):
         if item is None:
             return
         was_on = self._preset == name
+        log.info("voice changer: a saved voice deleted (was on: %s)", was_on)
         if was_on:
             self._preset = CUSTOM
         if self._based_on == name:
@@ -307,7 +315,7 @@ class VoiceFxSaved(_Base):
         name = self.store.restore(item, item.index)
         # still sounding just like it (nothing touched since): it's the one that's on
         if was_on and self._preset == CUSTOM and \
-                {t: r.state() for t, r in self.rows.items()} == self.store.voices[name]:
+                self._state() == self.store.voices[name]:
             self._preset = name
         self._fill_saved()
         self._emit()

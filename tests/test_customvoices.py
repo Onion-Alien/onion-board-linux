@@ -249,6 +249,29 @@ def test_language_voices_need_ai_voices():
         r.synth("hola", Path("es.onnx"))
 
 
+def test_a_reader_closed_by_another_thread_mid_line_says_so():
+    """The bug: turning the Live voice off (or closing the app) closes the reader from
+    the UI thread while a line is being read, and the reader failed with an
+    AssertionError, reported as an app error. Now it's the plain "stopped" error."""
+    import io
+    from soundboard.speech import piper
+    r = piper.PiperReader(lambda: None)
+    r._start = lambda: None                    # started, then closed under it
+    with pytest.raises(RuntimeError, match="stopped"):
+        r.synth("hola", Path("es.onnx"))
+
+    class Gone:                                # closed while a line is written to it
+        stdin = io.StringIO()
+
+        def kill(self):
+            pass
+    Gone.stdin.close()
+    r._proc = Gone()
+    with pytest.raises(RuntimeError, match="stopped"):
+        r.synth("hola", Path("es.onnx"))
+    assert r._proc is None
+
+
 def test_the_reader_answers_each_line_and_survives_a_bad_one(tmp_path, monkeypatch):
     """modules/ai-voices/reader.py's own loop, with Piper stood in for."""
     import importlib.util
@@ -358,7 +381,7 @@ def test_voice_servers_list_switches_and_removes(vdir, server, qapp, monkeypatch
         p.show_tab("ai")
         process_events(qapp, lambda: False, timeout=1.5)
         assert asked == []
-        p.b_custom.click()
+        p.ai.add_tile.click()
         assert process_events(qapp, lambda: len(asked) == 2)
         p.custom.reject()
         k.switch.click()
@@ -442,9 +465,10 @@ def test_voice_server_picture(vdir, qapp, monkeypatch, modal_answers):
 
 
 def test_custom_voices_are_found_from_ai_voices_and_from_settings(window):  # noqa: F811
-    """Custom voices are a dialog (no tab of their own), opened from the button at the
-    end of AI voices' head, from Add voices beside the Voice list and from Settings →
-    Audio's card (from any other tab): each shows AI voices with the dialog under it."""
+    """Custom voices are a dialog (no tab of their own), opened from Computer voices'
+    Add voices card, from Add voices beside the Voice list and from Settings → Audio's
+    card (from any other tab): each shows AI voices' Computer voices with the dialog
+    under it. No button of their own on the top bar."""
     from PySide6.QtWidgets import QPushButton
     from soundboard.ui.settings.settings import SettingsDialog
     w = window
@@ -452,13 +476,17 @@ def test_custom_voices_are_found_from_ai_voices_and_from_settings(window):  # no
     vp = w.voice
     assert "custom" not in vp._tabs and "addons" not in vp._tabs
     assert vp.custom.isAncestorOf(s.custom_box) and not s.isAncestorOf(s.custom_box)
-    assert vp._ai_card.isAncestorOf(vp.b_custom) and not vp.custom.isVisible()
-    vp.b_custom.click()
+    bar = [vp._tab_flow.itemAt(i).widget() for i in range(vp._tab_flow.count())]
+    assert not any(isinstance(b, QPushButton) and b.text() in ("Custom voices", "AI")
+                   for b in bar)
+    assert not vp.custom.isVisible()
+    vp.ai.add_tile.click()
     assert vp.custom.isVisible() and s.custom_box.isVisibleTo(vp.custom)
     vp.custom.reject()
     vp.show_tab("fx")
     s.b_add_voices.click()
     assert vp.current_tab() == "ai" and vp.custom.isVisible()
+    assert vp.ai.current_tab() == "computer"
     assert not s.btn_opts.isChecked()
     vp.custom.reject()
     vp.show_tab("fx")
@@ -485,7 +513,7 @@ def test_custom_voices_dialog_layout(window):  # noqa: F811
     words = [b.text() for b in long]
     for b, w in zip(long, words):   # a long language, or a wide font
         b.setText(w + " " + w)
-    vp.b_custom.click()
+    vp.ai.add_tile.click()
     try:
         assert vp.custom.isVisible()
         head = vp.custom.frame.heading
@@ -511,9 +539,9 @@ def test_custom_voices_dialog_layout(window):  # noqa: F811
 
 
 def test_voice_servers_are_cards_on_ai_voices(vdir, server, qapp, monkeypatch):
-    """Each voice server is a card at the top of AI voices (even with AI voices not
+    """Each voice server is a card under Computer voices on AI voices (even with AI voices not
     installed): a click makes it read your typed lines, as its switch does, and they
-    agree both ways; with no server, no Custom voices group."""
+    agree both ways; with no server, only the card that adds one."""
     from tests.conftest import process_events
     from tests.test_voicepanel import FakeEngine
     from soundboard.ui.voice.voicepanel import VoicePanel
@@ -523,12 +551,13 @@ def test_voice_servers_are_cards_on_ai_voices(vdir, server, qapp, monkeypatch):
     try:
         s, ai = p.speech, p.ai
         assert process_events(qapp, lambda: not s.installs._loading())
-        assert ai.server_box.isHidden() and not ai._server_tiles
+        assert not ai._server_tiles   # only the card that adds one
         customvoices.save_server("Kokoro", url + "/v1/audio/speech", "af_bella")
         s.installs._recheck_voices_asked()
         assert process_events(qapp, lambda: "custom:Kokoro" in ai._server_tiles)
         p.resize(900, 700)
         p.show()
+        ai._tab_btns["computer"].click()   # Computer voices' own tab
         card = ai._server_tiles["custom:Kokoro"]
         assert card.isVisibleTo(p) and card.star.isHidden() and not card.isChecked()
         assert process_events(qapp, lambda: card.detail == "Online")
@@ -545,26 +574,49 @@ def test_voice_servers_are_cards_on_ai_voices(vdir, server, qapp, monkeypatch):
         p.deleteLater()
 
 
-def test_custom_voices_button_goes_down_to_its_icon_when_narrow(qapp):
-    """On a narrow window the button at the end of AI voices' head is just its icon (its
-    words cut off read "Custom voice"); wide again, its name comes back."""
+def test_say_bar_read_by_names_the_voice_and_opens_computer_voices(vdir, server, qapp,
+                                                                  monkeypatch):
+    """The Say bar's Read by names the computer voice reading typed lines (what the
+    voice list has picked, a voice server too) and a click shows AI voices' Computer
+    voices to pick another. Narrow, it keeps just the name, then just its icon, before
+    the box is cut."""
     from soundboard.ui.voice.voicepanel import VoicePanel
     from tests.conftest import process_events
     from tests.test_voicepanel import FakeEngine
-    vp = VoicePanel(FakeEngine(), None, {"tab": "ai"})
+    url, _seen = server
+    monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: ["Microsoft Zira Desktop"])
+    customvoices.save_server("Kokoro", url + "/v1/audio/speech", "af_bella")
+    vp = VoicePanel(FakeEngine(), None, {"voice": "", "tab": "fx"})
     try:
-        b = vp.b_custom
-        vp.resize(1200, 700)
+        s = vp.speech
+        r = s.b_reader
+        assert process_events(qapp, lambda: not s.installs._loading())
+        assert "Windows default" in r.accessibleName() and not r.icon().isNull()
+        s.cb_voice.setCurrentIndex(s.cb_voice.findData("custom:Kokoro"))
+        assert r.accessibleName() == "Read by: Kokoro (custom)"
+        assert "Kokoro (custom) reads what you type" in r.toolTip()
+        vp.resize(1400, 700)
         vp.show()
-        process_events(qapp, lambda: b.text() == "Custom voices")
-        vp.resize(330, 700)
-        assert process_events(qapp, lambda: b.text() == "")
-        assert b.toolTip() and b.accessibleName() == "Custom voices" and not b.icon().isNull()
-        vp.resize(1200, 700)
-        assert process_events(qapp, lambda: b.text() == "Custom voices")
+        assert process_events(qapp, lambda: r.text() == "Read by: Kokoro (custom)")
+        r.click()
+        assert vp.current_tab() == "ai" and vp.ai.current_tab() == "computer"
+        assert vp.ai._server_tiles["custom:Kokoro"].isChecked()
+        assert not vp.custom.isVisible()
+        vp.resize(560, 700)
+        room = s.ed.fontMetrics().horizontalAdvance("Type here")
+        assert process_events(qapp, lambda: r.text() in ("Kokoro (custom)", "")
+                              and s.ed.width() >= room)
+        assert not r.icon().isNull()   # its icon stays
     finally:
         vp.shutdown()
         vp.deleteLater()
+
+
+def test_short_voice_names_on_the_say_bar():
+    from soundboard.ui.voice.speechsay import READER_MAX, short_name
+    assert short_name("Amy") == "Amy"
+    long = short_name("A very long voice name indeed")
+    assert len(long) == READER_MAX and long.endswith("…")
 
 
 @pytest.mark.parametrize("old", ["custom", "addons"])
@@ -741,3 +793,31 @@ def test_add_other_without_a_list_types_the_voice(vdir, server, qapp):
         assert {cv.name for cv in customvoices.load()[0]} == {"nova", f"nova ({label})"}
     finally:
         host.deleteLater()
+
+
+def test_computer_voices_add_card_opens_custom_voices(vdir, qapp, monkeypatch):
+    """AI voices is split by where the voices come from: Onion voices first, then
+    Computer voices, which always ends with an Add voices card (its only card while
+    there's no server) that opens the Custom voices dialog."""
+    from tests.test_voicepanel import FakeEngine
+    from soundboard.ui.voice.voicepanel import VoicePanel
+    monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: ["Microsoft Zira Desktop"])
+    p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}}, {"voice": "", "tab": "ai"})
+    try:
+        ai = p.ai
+        p.resize(900, 700)
+        p.show()
+        for _ in range(5):
+            qapp.processEvents()
+        assert ai.sec_computer.parentWidget() is ai._pages["computer"]
+        ai._tab_btns["computer"].click()   # its own tab
+        assert ai.ready_box.parentWidget() is ai.sec_onion
+        assert ai.missing.parentWidget() is ai.sec_onion
+        assert ai.add_tile.isVisibleTo(p) and not ai._server_tiles
+        assert not p.custom.isVisible()
+        ai.add_tile.click()
+        assert p.custom.isVisible()
+    finally:
+        p.custom.reject()
+        p.shutdown()
+        p.deleteLater()

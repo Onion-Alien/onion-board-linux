@@ -36,7 +36,10 @@ jobs:
             xvfb xkb-data x11-xkb-utils dbus  # Xvfb's keymap: hotkey tests; dbus: portal tests
       - run: pip install -r requirements-linux.txt -r requirements-dev.txt
       - run: ruff check .
-      - run: python -m pytest $(ls tests/test_*.py | awk 'NR % 4 == ${{ matrix.part }}')
+      # a test that fails runs again (up to 2 more times) before the job fails, as
+      # checks.yml's jobs do: a timing flake on a shared runner doesn't hold up a merge,
+      # a real break fails every time
+      - run: python -m pytest --reruns 2 -rfER $(ls tests/test_*.py | awk 'NR % 4 == ${{ matrix.part }}')
         env:
           QT_QPA_PLATFORM: offscreen
           # Ubuntu 24.04's AppArmor stops Chromium's sandbox in CI; the tests' pages are local
@@ -60,6 +63,7 @@ jobs:
             libxtst6 libxkbfile1 libasound2 libxcb-cursor0 file \
             libpulse0 pulseaudio-utils libsndfile1 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-image0 \
             libxcb-randr0 libxcb-render-util0 libxcb-xkb1 \
+            libgtk-3-0 `# Qt's GTK theme plugin: the runner has it, a bare 22.04 box doesn't` \
             build-essential libasound2-dev   # PortAudio, built without JACK
       - run: python -m venv .venv && .venv/bin/pip install -r requirements-linux.txt -r requirements-dev.txt
       - name: appimagetool

@@ -26,12 +26,16 @@ guide* and *Copy AI prompt* buttons there help you set it up.
 
 | Endpoint | Does |
 |---|---|
-| `/api/status` | what's playing and queued, the category, live / voice / mic / hear, `voices_on` (what's changing your mic: `fx`, `ai`, `lang`), `setup_ok` (false: others can't hear your sounds yet), volume, live speed and effects, sound mode, radio |
+| `/api/status` | what's playing (`playing_progress`: how far each is, 0-1) and queued, the category, live / voice / mic / hear, `alerts_on`, `chat_on`, `voices_on` (what's changing your mic: `fx`, `ai`, `lang`), `setup_ok` (false: others can't hear your sounds yet), volume, live speed and effects, sound mode, radio |
 | `/api/sounds[?q=&category=]` | every sound with its hotkey, categories, colour, volume, loop, press mode, plays, length, effects, look |
-| `/api/key_image?id=…[&playing=1&size=144]` | the sound's pad drawn as on the board (theme, picture, name), as a PNG `data:` URL for a Stream Deck key; `look` in `/api/sounds` changes when it would. `?control=stop`, `random`, `live`, `voice`, `mic` or `hotkeys` `[&on=1\|0]` draws that key as the same card (`keys` in `/api/status` changes when those would) |
+| `/api/key_image?id=…[&playing=1&progress=0.5&size=144]` | the sound's pad drawn as on the board (theme, picture, name), as a PNG `data:` URL for a Stream Deck key; `look` in `/api/sounds` changes when it would. `?control=stop`, `random`, `live`, `voice`, `mic`, `hotkeys`, … (a wrong name lists them all) `[&on=1\|0&label=…&sub=…&color=#rrggbb]` draws that key as the same card (`keys` in `/api/status` changes when those would) |
 | `/api/play?name=` / `?id=` | play a sound |
 | `/api/stop[?name=]` | stop one sound, or everything |
 | `/api/pause`, `/api/random[?category=]`, `/api/last`, `/api/queue` | pause, a random sound, the last one again, the play queue |
+| `/api/status?pads=1` | also returns the PC's `pad_sort`, `paused_ids`, and opaque `library_revision` and `queue_revision` values |
+| `/api/sounds?orders=1` | returns an object with `sounds` in custom order (including `name_rank` and `newest_rank`), `categories` and `library_revision`. Refresh when the revision changes. For `plays`, sort by descending play count, keeping ties in custom order. |
+| `/api/seek?id=…&at=0.5`, `/api/pause?id=…&on=1` | jump to a fraction from 0 to 1 or pause/resume one playing pad |
+| `/api/queue?edit=up&index=1&id=…&revision=…` | play now, move or remove one entry (`play`, `up`, `down`, `remove`). Use its zero-based index, sound id and the queue revision from the same status response. A stale edit returns 409. |
 | `/api/category`, `/api/volume` | the category showing, the sounds' volume |
 | `/api/live`, `/api/mic`, `/api/hear`, `/api/mic_gate` | the Live / Muted panic switch, your mic, *Hear what they hear*, *Mute my mic while a sound plays* |
 | `/api/voice?name=` / `?random=1` `[&seconds=30]` | the voice changer: a voice, a random one, for a while or for good |
@@ -49,10 +53,12 @@ guide* and *Copy AI prompt* buttons there help you set it up.
 Have your bot send **every chat line** here:
 
 ```
-/api/chat?user=NAME&message=MESSAGE&mod=0&sub=0&vip=0&broadcaster=0&token=KEY
+/api/chat?mod=0&sub=0&vip=0&broadcaster=0&token=KEY&user=NAME&message=MESSAGE
 ```
 
-(`badges=` as Twitch sends them, or `role=mod`, work too.) Onion Board runs the commands
+(`badges=` as Twitch sends them, or `role=mod`, work too.) Put `message=` **last** and
+URL-encode it: a role sent after it isn't used, because a bot that pastes a viewer's text
+in as it is would let them type `!stop&broadcaster=1`. Onion Board runs the commands
 itself:
 
 | Command | Does | Who by default |
@@ -111,7 +117,9 @@ What each type does is set once with `/api/alerts`:
 counts from that amount up; the highest one reached is used. `clear=1` removes a rule,
 `on=0` switches every alert off. `/api/alerts` alone lists every rule; `?type=raid` alone
 lists that type's rules (an empty list when it has none). A request can also say it all itself
-(`/api/event?type=raid&sound=Airhorn`), which needs nothing set.
+(`/api/event?type=raid&sound=Airhorn`), which needs nothing set: put its `sound=`, `category=`,
+`say=` or `voice=` before `user=` and `message=`. After them they're not used, as a viewer's
+name pasted in unencoded (`Ann&sound=Scream`) could have added them.
 
 Viewer text that's spoken goes through the chat rules' blocked words, links and length.
 
@@ -125,7 +133,7 @@ not to your PC, so let Streamer.bot or Firebot receive them and forward them her
 ### Where each tool sends a request
 
 - **Streamer.bot:** a sub-action *Core → Network → Fetch URL*. Chat: a *Twitch → Chat
-  Message* trigger calling `/api/chat?user=%user%&message=%rawInput%&mod=%isModerator%&sub=%isSubscriber%&vip=%isVip%`.
+  Message* trigger calling `/api/chat?mod=%isModerator%&sub=%isSubscriber%&vip=%isVip%&user=%user%&message=%rawInputUrlEncoded%`.
   Alerts: each event's trigger calling `/api/event?type=…` with its variables.
 - **Firebot:** the *HTTP Request* effect on events and commands.
 - **TikFinity:** *Actions → Call webhook*: `/api/event?type=gift&user={nickname}&reward={giftname}&count={repeatcount}`.

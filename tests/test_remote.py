@@ -156,6 +156,59 @@ def test_window_endpoints(qapp, window):
     assert d("status")[1]["version"]
 
 
+def test_phone_orders_and_playback(window, monkeypatch):
+    def call(action, **params):
+        return remote.dispatch(window, action, params)
+
+    window.cfg.pad_sort = "name"
+    state = call("status", pads="1")[1]
+    data = call("sounds", orders="1")[1]
+    assert state["pad_sort"] == "name"
+    assert data["library_revision"] == state["library_revision"]
+    assert [s["name_rank"] for s in data["sounds"]] == [1, 0]
+    assert [s["newest_rank"] for s in data["sounds"]] == [1, 0]
+    window.cfg.sounds[0].plays += 1
+    assert call("status", pads="1")[1]["library_revision"] != data["library_revision"]
+    monkeypatch.setattr(window.engine, "playing", lambda: {"s0": (0.2, True)})
+    assert call("status", pads="1")[1]["paused_ids"] == ["s0"]
+    calls = []
+    monkeypatch.setattr(window.engine, "seek", lambda sid, at: calls.append((sid, at)) or True)
+    monkeypatch.setattr(window.engine, "set_paused", lambda sid, on: calls.append((sid, on)))
+    for bad in ("nan", "1.3", "-1", "abc"):
+        assert call("seek", id="s0", at=bad)[0] == 400
+    assert call("seek", id="s1", at="0.1")[0] == 409
+    assert call("seek", id="s0", at="0.5")[0] == 200
+    assert call("pause", id="s0", on="0")[0] == 200
+    assert calls == [("s0", 0.5), ("s0", False)]
+
+
+def test_phone_queue_edits(window, monkeypatch):
+    ctl = window.playctl
+    ctl._queue = ["s0", "s1", "s0"]
+    played = []
+    monkeypatch.setattr(ctl, "play", lambda sid, now: played.append(sid))
+    monkeypatch.setattr(window.cachectl, "playable", lambda sid: True)
+
+    def revision():
+        return remote.dispatch(window, "status", {"pads": "1"})[1]["queue_revision"]
+
+    def change(edit, i, rev):
+        return remote.dispatch(window, "queue", {"edit": edit, "index": str(i),
+                                                "revision": rev, "id": "s0"})[0]
+
+    old = revision()
+    assert change("up", 0, old) == 400
+    assert change("down", 0, old) == 200
+    assert ctl._queue == ["s1", "s0", "s0"]
+    assert change("remove", 2, old) == 409
+    assert change("remove", 1, revision()) == 200
+    assert change("play", 1, revision()) == 200
+    assert played == ["s0"] and ctl._queue == ["s1"]
+    ctl._queue = ["deleted", "s0", "s1"]
+    assert change("remove", 0, revision()) == 200
+    assert ctl._queue == ["deleted", "s1"]
+
+
 def test_status_says_whether_hotkeys_are_on(qapp, window):
     # a Stream Deck key showing the hotkeys switch reads it from here
     w = window
@@ -578,11 +631,9 @@ def test_key_image_draws_the_pad_as_a_stream_deck_key(qapp, window):
     img = picture(body)
     assert (img.width(), img.height()) == (144, 144)
     assert img.pixelColor(72, 72).alpha() == 255          # the card fills the key
-    # outside the key's curve: the card colour, never the window's darker background
-    from soundboard.ui.kit.widgets import pad_colours
-    card = pad_colours()["card"].name()
+    # a rounded tile: see-through outside the key's curve, all four corners alike
     corners = ((0, 0), (143, 0), (0, 143), (143, 143))
-    assert [img.pixelColor(x, y).name() for x, y in corners] == [card] * 4
+    assert [img.pixelColor(x, y).alpha() for x, y in corners] == [0] * 4
     lit = d("key_image", id="s0", playing="1")[1]
     assert lit["image"] != body["image"]                  # lit up while it plays
     assert picture(d("key_image", name="airhorn", size="9999")[1]).width() == 288
@@ -624,6 +675,15 @@ def test_key_image_draws_stop_random_and_the_switches_as_cards_too(qapp, window)
     assert d("key_image", control="hotkeys")[1]["on"] is False
     assert d("key_image", control="nope")[0] == 404
     assert d("key_image", control="mic", on="maybe") == (400, remote.BAD_ON)
+    plain = d("key_image", control="queue", on="0")[1]["image"]
+    labelled = d("key_image", control="queue", on="0", label="Chill", sub="2 queued")[1]
+    assert labelled["image"] != plain
+    assert d("key_image", control="queue", on="0", color="#12ab34")[1]["image"] != plain
+    assert d("key_image", control="queue", on="0", color="red;x")[1]["image"] == plain  # ignored
+    sid = d("sounds")[1][0]["id"]
+    half = d("key_image", id=sid, playing="1", progress="0.5")[1]["image"]
+    assert half != d("key_image", id=sid, playing="1")[1]["image"]
+    assert d("key_image", id=sid, playing="1", progress="nope")[0] == 200
     w.cfg.theme = "Light" if w.cfg.theme != "Light" else "Dark"
     assert d("status")[1]["keys"] != tag               # a plugin draws them again
 

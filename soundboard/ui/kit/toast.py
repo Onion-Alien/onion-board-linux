@@ -34,6 +34,7 @@ from __future__ import annotations
 import logging
 import re
 import sys
+import time
 from collections.abc import Callable
 
 import shiboken6
@@ -50,6 +51,7 @@ from soundboard.i18n import _
 from soundboard.ui.kit import icons
 from soundboard.ui.settings import lite
 from soundboard.ui.kit.pixels import snap_to_pixels
+from soundboard.ui.kit.layouts import take_out
 
 log = logging.getLogger(__name__)
 
@@ -97,21 +99,32 @@ def animations_on() -> bool:
 
 
 class _Spinner(QWidget):
-    """The "busy" card's icon: an arc going round (still when animations are off)."""
+    """The "busy" card's icon: an arc going round (still when animations are off).
+    `ring` is the circle's width: 13 on a toast, bigger on a tab still loading
+    (taboff.TabLoading). `always`: it goes round with Windows' animation effects off
+    too (only Lite mode stops it): a still circle on a page that's loading looks like
+    the app has hung."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, ring: int = 13, always: bool = False):
         super().__init__(parent)
-        self.setFixedSize(18, LINE)
+        self._ring = ring
+        self._always = always
+        if ring == 13:
+            self.setFixedSize(18, LINE)
+        else:
+            self.setFixedSize(ring + 6, ring + 6)
         self._angle = 0
         # (PySide takes properties and signals as keywords; the stubs don't know)
         self._timer = QTimer(self, interval=33, timeout=self._step)   # pyright: ignore[reportCallIssue]
 
     def _step(self):
-        self._angle = (self._angle + 12) % 360
+        # by the clock, not a step a tick: on a busy PC ticks come late, and the arc
+        # still goes round at its pace (about once a second)
+        self._angle = int(time.monotonic() * 360) % 360
         self.update()
 
     def showEvent(self, ev):
-        if animations_on():
+        if animations_on() or (self._always and not lite.on()):
             self._timer.start()
         super().showEvent(ev)
 
@@ -123,8 +136,12 @@ class _Spinner(QWidget):
         p = QPainter(self)
         snap_to_pixels(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(2.5, (self.height() - 13) / 2, 13, 13)
-        pen = QPen(QColor(theme.T.get("border_hi", "#888")), 2.2)
+        d = self._ring
+        r = QRectF((self.width() - d) / 2 if d != 13 else 2.5, (self.height() - d) / 2, d, d)
+        ring = QColor(theme.T.get("border_hi", "#888"))
+        if d != 13:   # a page's: the ring faint, so the arc stands out in every theme
+            ring.setAlpha(70)
+        pen = QPen(ring, 2.2 if d == 13 else d / 10)
         p.setPen(pen)
         p.drawEllipse(r)
         pen.setColor(QColor(theme.T.get("accent", "#7c5cff")))
@@ -208,7 +225,7 @@ class _Card(QFrame):
         wide = self.action.sizeHint().width() > ACTION_INLINE
         self._row.removeWidget(self.action)
         while self._under.count():   # the button and its stretch, if it was under
-            self._under.takeAt(0)
+            take_out(self._under)
         if wide:
             # the button's words start where the text does: past the icon, less the
             # button's own padding
@@ -493,12 +510,21 @@ class _Stack(QObject):
     def __init__(self, host: QWidget):
         super().__init__(host)
         self.setObjectName("toaststack")
+        host.installEventFilter(self)
+        self._start(host)
+
+    def _start(self, host: QWidget):
+        """Its Python side: also what _stack_for gives back a stack that lost it."""
         self.host = host
         self.toasts: list[_Toast] = []   # oldest first
         self.compact = False             # too small to read: icons (_Dot) instead
         self.dots: list[_Dot] = []
         self.mode = "cards"              # or "icons" / "hidden" (host.toast_mode)
-        host.installEventFilter(self)
+        # held here too, not only by Qt's parent: with Qt alone holding it, its Python
+        # side (the cards, the icons) could be freed while the window lives on
+        key = id(self)
+        _STACKS[key] = self
+        self.destroyed.connect(lambda *_a: _STACKS.pop(key, None))
 
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.Type.Resize and self.toasts:
@@ -645,7 +671,8 @@ class _Dot(QPushButton):
         p = QPainter(self)
         snap_to_pixels(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        tone = QColor(theme.T.get(self._tone, theme.T.get("accent", "#7c5cff")))
+        tone_key = getattr(self, "_tone", "accent")   # (see _stack_for)
+        tone = QColor(theme.T.get(tone_key, theme.T.get("accent", "#7c5cff")))
         p.setPen(QPen(tone, 2))
         bg = QColor(theme.T.get("card_hi" if self.underMouse() else "card", "#232633"))
         p.setBrush(bg)
@@ -668,9 +695,23 @@ def _strip_tags(text: str) -> str:
     return QTextDocumentFragment.fromHtml(text).toPlainText().replace(BREAK, "")
 
 
+_STACKS: dict[int, _Stack] = {}
+
+
 def _stack_for(host: QWidget) -> _Stack:
     s = host.findChild(_Stack, "toaststack", Qt.FindChildOption.FindDirectChildrenOnly)
-    return s if s is not None else _Stack(host)
+    if s is None:
+        return _Stack(host)
+    if "toasts" not in vars(s):
+        # Qt kept the stack but its Python side is gone (no list of cards): start it
+        # again, and take down the cards and icons it showed (nothing tracks them now),
+        # rather than fail on every notice
+        for w in host.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if isinstance(w, (_Toast, _Dot)):
+                w.hide()
+                w.deleteLater()
+        s._start(host)
+    return s
 
 
 def _announce(t: _Toast, text: str):
@@ -748,6 +789,7 @@ def show(window: QWidget | None, text: str, kind: str = "", ms: int = TOAST_MS, 
     if (t is not None and key is None and progress is None and not action and not on_close
             and picture is None):
         t.bump(ms)
+        _remeasure(t)   # "×2" can wrap the words onto another line
         stack.place()
         return t
     if t is None and kind != "busy" and key is None:
@@ -767,15 +809,20 @@ def show(window: QWidget | None, text: str, kind: str = "", ms: int = TOAST_MS, 
             t.glide_to(t.pos(), from_below=True)
             stack.place()   # the older cards make room
     else:
-        # its layouts still hold the old text's height: a longer one was cut off
-        for w in (*t.findChildren(QWidget), t):
-            w.updateGeometry()
-            lay = w.layout()
-            if lay is not None:
-                lay.invalidate()
+        _remeasure(t)
         stack.place()
     _announce(t, text)
     return t
+
+
+def _remeasure(t: _Toast):
+    """A card already up got new words: its layouts still hold the old text's height,
+    so a longer one was cut off. Make them measure again (place() then sizes it)."""
+    for w in (*t.findChildren(QWidget), t):
+        w.updateGeometry()
+        lay = w.layout()
+        if lay is not None:
+            lay.invalidate()
 
 
 def close(window: QWidget | None, key: str):

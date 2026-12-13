@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -27,12 +28,13 @@ from pathlib import Path
 
 from soundboard.mic import micdiag, safefs
 from soundboard.win import systools
-from soundboard.mic.micbase import (CAPTURE_KEY, CLSID, COMPOSITE_EFX, COMPOSITE_SFX,
-                                    DISABLE_SYSFX, EFX, ENDPOINTS_KEY, ENDPOINT_SLOTS, FX, GFX,
+from soundboard.mic.micbase import (CAPTURE_KEY, CLSID, COMPOSITE, COMPOSITE_EFX,
+                                    COMPOSITE_SFX, DISABLE_SYSFX, EFX, ENDPOINTS_KEY,
+                                    ENDPOINT_SLOTS, FX, GFX,
                                     LEGACY, LFX, MODERN, MODES_KEY, MODE_DEFAULT, OUR_SLOTS, SFX,
                                     SLOTS_FX, STATE_KEY, STREAM_ONLY_KEY, _CREATE_NO_WINDOW, _GUID,
                                     _old_install_dirs, bundled_dll, data_dir, install_dir, log,
-                                    ring_path)
+                                    program_data, ring_path)
 from soundboard.mic.micring import make_ring_ok, new_ring_bytes
 from soundboard.mic.micstate import (_digest, _eapo_hand_back, _fx_values, _is_eapo, _is_ours,
                                      anything_installed, capture_endpoints, eapo_runs_us,
@@ -405,14 +407,14 @@ def _restart_audio(while_off=None) -> bool:
 
 def _register_com(dll: Path):
     clsid_key = rf"SOFTWARE\Classes\CLSID\{CLSID}"
-    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, clsid_key, 0, winreg.KEY_ALL_ACCESS) as k:
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, clsid_key, 0, winreg.KEY_WRITE) as k:
         winreg.SetValueEx(k, None, 0, winreg.REG_SZ, "Onion Board mic")
     with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, clsid_key + r"\InprocServer32", 0,
-                            winreg.KEY_ALL_ACCESS) as k:
+                            winreg.KEY_WRITE) as k:
         winreg.SetValueEx(k, None, 0, winreg.REG_SZ, str(dll))
         winreg.SetValueEx(k, "ThreadingModel", 0, winreg.REG_SZ, "Both")
     apo_key = rf"SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\{CLSID}"
-    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, apo_key, 0, winreg.KEY_ALL_ACCESS) as k:
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, apo_key, 0, winreg.KEY_WRITE) as k:
         for name, value in (("FriendlyName", "Onion Board mic"),
                             ("Copyright", "Onion Board contributors"),
                             ("APOInterface0", "{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}")):
@@ -439,9 +441,12 @@ def pick_slot(values: Mapping[int, object]) -> tuple[str, int]:
     ({pid: value}): ('wrap', LFX) on a driver with only the old kind of effects;
     ('composite', 15) joins an endpoint effect list Windows chains by itself; otherwise
     ('wrap', EFX), the endpoint effect raw streams get too. 'wrap' replaces that slot's
-    effect, and the effect runs the one it replaced first."""
+    effect, and the effect runs the one it replaced first. An effect list of any kind
+    makes the driver a modern one, as a modern slot does: Windows runs none of its
+    old-style effects then (a USB headset with an LFX and an endpoint effect list never
+    started the effect in LFX)."""
     if any(values.get(p) for p in LEGACY) and not any(values.get(p) for p in MODERN) \
-            and not values.get(COMPOSITE_SFX):
+            and not any(values.get(p) for p in COMPOSITE):
         return "wrap", LFX
     if values.get(COMPOSITE_EFX) and _clsid_list(values[COMPOSITE_EFX]) is not None:
         return "composite", COMPOSITE_EFX
@@ -457,6 +462,16 @@ def _clsid_list(value) -> list[str] | None:
     if isinstance(value, list) and all(isinstance(c, str) for c in value):
         return value
     return None
+
+
+def _joins_stream_list(values: Mapping[int, object]) -> bool:
+    """The stream slot of a mic whose endpoint effects are a list (the effect joins that one)
+    is a list too: the mic's own, or a new one when it has none. A plain stream effect on
+    such a mic keeps its slot, wrapped, and a list that isn't texts isn't joined."""
+    if pick_slot(values)[0] != "composite":
+        return False
+    streams = values.get(COMPOSITE_SFX)
+    return _clsid_list(streams) is not None if streams else not values.get(SFX)
 
 
 def _original(values: Mapping[int, object], pid: int) -> str:
@@ -475,10 +490,12 @@ def _install_endpoint(guid: str, slot: str | None):
     with _BackupKey(base + r"\FxProperties") as fx, \
             _StateKey(rf"{ENDPOINTS_KEY}\{guid}") as state:
         values = {p: (fx.get(FX % p) or (None,))[0]
-                  for p in (*MODERN, *LEGACY, COMPOSITE_SFX, COMPOSITE_EFX)}
+                  for p in (*MODERN, *LEGACY, *COMPOSITE)}
         if not slot and stream_only(guid):
             slot = "sfx"   # (the endpoint slot was tried on this mic: it never started there)
         kind, pid = pick_slot(values) if not slot else ("wrap", SLOTS_FX[slot])
+        if slot == "sfx" and _joins_stream_list(values):
+            kind, pid = "composite", COMPOSITE_SFX
         if _is_eapo(values.get(pid)) and eapo_runs_us(guid):
             # Equalizer APO went on after this effect and runs it: wrapping it back
             # would make each run the other. Notes kept (or, lost, made: nothing to
@@ -497,7 +514,7 @@ def _install_endpoint(guid: str, slot: str | None):
         names = (FX % pid, MODES_KEY % SFX, MODES_KEY % EFX, FX % LFX, FX % GFX, DISABLE_SYSFX)
         state.set("Before", winreg.REG_MULTI_SZ, [_note(n, fx.get(n)) for n in names])
         if kind == "composite":
-            cur = _clsid_list(values[pid]) or []
+            cur = _clsid_list(values.get(pid)) or []
             fx.set(FX % pid, winreg.REG_MULTI_SZ,
                    [CLSID] + [c for c in cur if c.upper() != CLSID])
             state.set("Original", winreg.REG_SZ, "")
@@ -672,9 +689,14 @@ def _remove_entry(path: Path):
         raise PermissionError(f"couldn't remove {left[0]} (in use)")
 
 
-def _make_dir(path: Path, sddl: str):
+_MAKE_TRIES = 5   # someone else's folder made again each time it's removed: give up then
+
+
+def _make_dir(path: Path, sddl: str) -> bool:
     """A new folder with `sddl`'s access from the moment it exists: never a moment with
-    what it would inherit from %ProgramData%, where anyone may add to it."""
+    what it would inherit from %ProgramData%, where anyone may add to it. True if it was
+    made now, False if something of that name is there already (never adopted here:
+    _secure_dir checks it on a handle)."""
     from ctypes import wintypes
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -687,35 +709,27 @@ def _make_dir(path: Path, sddl: str):
         _fields_ = [("length", wintypes.DWORD), ("sd", ctypes.c_void_p),
                     ("inherit", wintypes.BOOL)]
     sd = ctypes.c_void_p()
-    if advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd),
-                                                                   None):
-        try:
-            if kernel.CreateDirectoryW(str(path), ctypes.byref(
-                    Attributes(ctypes.sizeof(Attributes), sd, False))):
-                return
-        finally:
-            kernel.LocalFree(sd)
-    path.mkdir()   # (an owner this account can't set: _secure_dir then says so)
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd),
+                                                                       None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if kernel.CreateDirectoryW(str(path), ctypes.byref(
+                Attributes(ctypes.sizeof(Attributes), sd, False))):
+            return True
+        err = ctypes.get_last_error()
+    finally:
+        kernel.LocalFree(sd)
+    if err == 183:   # ERROR_ALREADY_EXISTS
+        return False
+    # never a plain mkdir instead: that folder would have %ProgramData%'s access until
+    # it's set, time enough for someone to open it with rights they keep
+    raise ctypes.WinError(err)
 
 
-def _secure_dir(path: Path, sddl: str) -> str | None:
-    """Make `path` a real folder owned by Administrators with exactly `sddl`'s access, set
-    on an open handle to the folder itself: never through a link, and without touching
-    anything inside (no inheritance walk a planted link could steer). Its owner SID
-    before (None if it was made just now). One someone else made (only the admin step
-    makes these) is replaced, not re-secured: a handle they opened before keeps the
-    access it was opened with, enough to change it back or swap it later."""
+def _open_dir_handle(path: Path):
+    """`path` itself (never a link's target), opened to read and set its owner and access;
+    None if it isn't there, or isn't a plain folder."""
     from ctypes import wintypes
-    if _is_link(path) or (path.exists() and not path.is_dir()):
-        log.warning("%s wasn't a plain folder: replaced", path)
-        _remove_entry(path)
-    owner = _owner(path) if path.exists() else None
-    if owner is not None and owner not in _ADMIN_SIDS:
-        log.warning("%s was made by %s: replaced", path, owner)
-        _remove_entry(path)   # (in use by them: PermissionError, the step stops)
-    if not path.exists():
-        _make_dir(path, sddl)
-    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.restype = wintypes.HANDLE
     kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
@@ -723,34 +737,112 @@ def _secure_dir(path: Path, sddl: str) -> str | None:
                                    wintypes.HANDLE]
     kernel.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    # READ_CONTROL | WRITE_DAC | WRITE_OWNER; FILE_FLAG_BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+    h = kernel.CreateFileW(str(path), 0x000E0000, 7, None, 3, 0x02200000, None)
+    if h in (None, wintypes.HANDLE(-1).value):
+        err = ctypes.get_last_error()
+        if err in (2, 3):
+            return None
+        raise ctypes.WinError(err)
+    info = (ctypes.c_ulong * 13)()   # BY_HANDLE_FILE_INFORMATION
+    if not kernel.GetFileInformationByHandle(wintypes.HANDLE(h), info):
+        err = ctypes.get_last_error()
+        kernel.CloseHandle(h)
+        raise ctypes.WinError(err)
+    if info[0] & _REPARSE or not info[0] & 0x10:   # swapped for a link or a file
+        kernel.CloseHandle(h)
+        return None
+    return h
+
+
+def _handle_owner(h) -> str | None:
+    """The owner SID of the entry `h` is open on (with READ_CONTROL): asked of the open
+    folder itself, never by a path someone could have re-made in between."""
+    from ctypes import wintypes
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
+                                       ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                       ctypes.c_void_p, ctypes.c_void_p,
+                                       ctypes.POINTER(ctypes.c_void_p)]
+    advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    sid, sd = ctypes.c_void_p(), ctypes.c_void_p()
+    if advapi.GetSecurityInfo(h, 1, 1, ctypes.byref(sid), None, None, None, ctypes.byref(sd)):
+        return None
+    try:
+        text = ctypes.c_wchar_p()
+        if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            return None
+        value = text.value
+        kernel.LocalFree(text)
+        return value
+    finally:
+        kernel.LocalFree(sd)
+
+
+def _set_security(h, sddl: str):
+    """`sddl`'s owner (if it has one) and access on the open entry `h`: its own security
+    only, no inheritance walk a planted link could steer."""
+    from ctypes import wintypes
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.LocalFree.argtypes = [ctypes.c_void_p]
     advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
     advapi.SetKernelObjectSecurity.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p]
-    # READ_CONTROL | WRITE_DAC | WRITE_OWNER; FILE_FLAG_BACKUP_SEMANTICS | OPEN_REPARSE_POINT
-    h = kernel.CreateFileW(str(path), 0x000E0000, 7, None, 3, 0x02200000, None)
-    if h in (None, wintypes.HANDLE(-1).value):
+    sd = ctypes.c_void_p()
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, 1, ctypes.byref(sd), None):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        info = (ctypes.c_ulong * 13)()   # BY_HANDLE_FILE_INFORMATION
-        if not kernel.GetFileInformationByHandle(wintypes.HANDLE(h), info):
+        # (OWNER |) DACL | PROTECTED_DACL
+        what = 0x80000004 | (1 if sddl.startswith("O:") else 0)
+        if not advapi.SetKernelObjectSecurity(h, what, sd):
             raise ctypes.WinError(ctypes.get_last_error())
-        if info[0] & _REPARSE or not info[0] & 0x10:   # swapped for a link since the check
-            raise PermissionError(f"{path} isn't a plain folder")
-        sd = ctypes.c_void_p()
-        if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl, 1, ctypes.byref(sd), None):
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            # (OWNER |) DACL | PROTECTED_DACL: the folder's own security only, no walk
-            what = 0x80000004 | (1 if sddl.startswith("O:") else 0)
-            if not advapi.SetKernelObjectSecurity(h, what, sd):
-                raise ctypes.WinError(ctypes.get_last_error())
-        finally:
-            kernel.LocalFree(sd)
     finally:
-        kernel.CloseHandle(h)
-    return owner
+        kernel.LocalFree(sd)
+
+
+def _secure_dir(path: Path, sddl: str) -> str | None:
+    """Make `path` a real folder owned by Administrators with exactly `sddl`'s access, set
+    on an open handle to the folder itself: never through a link, and without touching
+    anything inside (no inheritance walk a planted link could steer). Its owner SID
+    before (None if it was made just now).
+
+    Never adopts a folder someone else made (only the admin step makes these): a handle
+    they opened before keeps the access it was opened with, enough to change it back or
+    swap it later. So it's made here, with its access in the create call itself; one
+    already there is kept only if its owner, read from the handle that's then secured
+    (not looked up by path again), is Administrators or SYSTEM. Anything else is removed
+    and the folder made again, a few times at most: someone who keeps making it again the
+    moment it's gone stops the step (PermissionError), it's never secured in place."""
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    replaced = None
+    for _ in range(_MAKE_TRIES):
+        if _is_link(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+            log.warning("%s wasn't a plain folder: replaced", path)
+            _remove_entry(path)
+        made = _make_dir(path, sddl)
+        h = _open_dir_handle(path)
+        if h is None:   # gone again, or swapped for a link or a file meanwhile
+            continue
+        try:
+            # one made just now had `sddl`'s access from the start: nobody else holds
+            # more on it than that gives. One that was there: only if it's admins'
+            owner = None if made else _handle_owner(h)
+            if made or owner in _ADMIN_SIDS:
+                _set_security(h, sddl)
+                return replaced if made else owner
+        finally:
+            kernel.CloseHandle(h)
+        log.warning("%s was made by %s: replaced", path, owner)
+        replaced = replaced or owner
+        _remove_entry(path)   # (in use by them: PermissionError, the step stops)
+    raise PermissionError(f"{path} was made again by someone else each time it was "
+                          f"removed")
 
 
 def _owner(path: Path) -> str | None:
@@ -859,6 +951,9 @@ def secure_data_dirs():
     _secure_dir(data_dir(), _MIC_SDDL)
 
 
+_RING_TRIES = 5
+
+
 def _make_ring():
     """A fresh ring file for the effect to find when the audio starts, made without
     ever writing through a link someone else put in the (user-writable) folder: a new
@@ -877,8 +972,16 @@ def _make_ring():
     # all of it relative to the folder's handle: signed-in users write in it, and could
     # turn it into a link between one step and the next
     with folder:
-        tmp = f"ring2.{os.getpid()}-{int(time.monotonic() * 1000)}.tmp"
-        folder.write_new(tmp, new_ring_bytes())
+        # a name nobody can guess and make first (the folder is the users'): one that's
+        # taken anyway is just another try
+        for tries in range(_RING_TRIES, 0, -1):
+            tmp = f"ring2.{secrets.token_hex(16)}.tmp"
+            try:
+                folder.write_new(tmp, new_ring_bytes())
+                break
+            except FileExistsError:
+                if tries == 1:
+                    raise
         try:
             folder.replace(tmp, path.name)   # replaces the entry itself, never a link's target
         except BaseException:
@@ -1018,27 +1121,36 @@ def _starts_in_stream_slot() -> bool:
     PC: exit code 8 every time in EFX, started at once in SFX). So it goes in the stream
     slot, what most apps' streams get (raw ones skip it), and stays there on this mic if it
     starts (stream_only). If it doesn't, it goes back in the endpoint slot, one more restart:
-    nothing says that slot is the wrong one, and raw streams get it there. A check: never
-    fails."""
+    nothing says that slot is the wrong one, and raw streams get it there. A mic whose
+    endpoint effects are a list (Realtek's) gets the same try: it used to fail with no slot
+    tried but that list. A check: never fails."""
     try:
-        mics = [g for g in installed_on() if installed_slot(g) == EFX]
+        was = {g: installed_slot(g) for g in installed_on()}
+        mics = [g for g in was if was[g] in ENDPOINT_SLOTS]
         mics = sorted(_mics_open(mics))   # one that won't open says nothing about its slot
         if not mics:
             return False
         log.warning("moving the effect to the stream slot on %s", ", ".join(mics))
         mark = _log_mark()
 
-        def move(slot: str):
+        def move(slots: Mapping[str, str | None]):
             for g in mics:
                 _uninstall_endpoint(g)
-                _install_endpoint(g, slot)
-        if not _restart_audio(lambda: move("sfx")):
+                _install_endpoint(g, slots[g])
+        if not _restart_audio(lambda: move(dict.fromkeys(mics, "sfx"))):
             return False   # (it never ran: still in the endpoint slot)
         micdiag.stage("moved to the stream slot", mics)
         if not _effect_runs(mics, mark):
             log.warning("not started in the stream slot either: back in the endpoint slot")
-            _restart_audio(lambda: move("efx"))
-            return False
+            mark = _log_mark()
+            # (None: the endpoint list it came from, which pick_slot picks again)
+            back = {g: "efx" if was[g] == EFX else None for g in mics}
+            if not _restart_audio(lambda: move(back)):
+                return False
+            micdiag.stage("restored to the endpoint slot", mics)
+            # Restoring it restarts the audio too. A late driver may now load it:
+            # report what actually runs in the configuration we leave behind.
+            return _effect_runs(mics, mark)
         with _StateKey(STREAM_ONLY_KEY) as k:
             for g in mics:
                 k.set(g, winreg.REG_DWORD, 1)
@@ -1141,18 +1253,21 @@ def _unwritten() -> str:
         return ""
 
 
+# the most of the effect's log read after a mark: it starts again at 256 kB, but the
+# folder is the users', so anyone could make it far bigger (or anything else)
+APO_LOG_READ = 512 << 10
+
+
 def _effect_started(mark: int) -> str:
     """What the effect logged since `mark` (all of it if the log was started again
-    meanwhile: it does at 256 kB), lowercased. A check: never fails."""
+    meanwhile: it does at 256 kB), lowercased, at most its last APO_LOG_READ bytes; read
+    through the checked folder, never through a link. A check: never fails."""
     try:
-        with open(data_dir() / APO_LOG, "rb") as f:
-            if f.seek(0, 2) >= mark:
-                f.seek(mark)
-            else:
-                f.seek(0)
-            return f.read().decode("utf-8", "replace").lower()
+        with safefs.Folder(data_dir()) as folder:
+            data = folder.read_tail(APO_LOG, mark, APO_LOG_READ)
     except OSError:
         return ""
+    return (data or b"").decode("utf-8", "replace").lower()
 
 
 APO_LOG_BURST = 40   # the effect logs at most this many lines a process per 10 s (obmic.cpp
@@ -1232,13 +1347,21 @@ def _effect_runs(guids: Sequence[str], mark: int) -> bool:
     try:
         active = {e["guid"].lower() for e in capture_endpoints() if e["active"]}
         waiting = [g.lower() for g in guids if g.lower() in active]
-        end = time.monotonic() + EFFECT_START_S
+        began = time.monotonic()
+        end = began + EFFECT_START_S
+        attempts = 0
+        opened: set[str] = set()
+        log.info("effect start check: targets %s, active %s, log offset %d, budget %d s",
+                 list(guids), waiting, mark, EFFECT_START_S)
         while waiting:
             text = _effect_started(mark)
             waiting = [g for g in waiting if f"initialize: endpoint {g}" not in text]
             if not waiting or time.monotonic() > end:
                 break
-            _mics_open(waiting)   # opening one starts the effect on it (muted too)
+            attempts += 1
+            opened.update(_mics_open(waiting) or ())   # opening starts it (muted too)
+        log.info("effect start check: %.2f s, %d attempts, opened %s, waiting %s",
+                 time.monotonic() - began, attempts, sorted(opened), waiting)
         text = _effect_started(mark) if waiting else ""
         if waiting and _apo_log_capped(text):
             log.info("the effect's log was full: can't tell it started on %s",
@@ -1355,7 +1478,7 @@ def _mic_apps_back(quiet: Collection[str] = ()) -> None:
 # device: so the devices it had before a step are noted (_sonar_keep) and set again after
 # each audio restart (_sonar_back), with Sonar left running. Ending Sonar for SteelSeries
 # GG to start it again did the same, but GG starts it again only 3 times in a session.
-GG_PROPS = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "SteelSeries" / "GG" / \
+GG_PROPS = program_data() / "SteelSeries" / "GG" / \
     "coreProps.json"
 SONAR_ROUTES = (("classicRedirections", "id"), ("streamRedirections", "streamRedirectionId"))
 SONAR_BACK_S = 20    # how long Sonar's devices get to be set again after an audio restart
@@ -1533,7 +1656,10 @@ def _sonar_back() -> None:
         except Exception:  # noqa: BLE001 - Sonar's server not back yet
             log.debug("Sonar didn't answer", exc_info=True)
         waited = time.monotonic() - start
-        if wrong == [] and waited >= SONAR_SETTLE_S:
+        # all set, or only channels Sonar refused are left (never its mic): Sonar picks
+        # those itself, and _sonar_mic_runs still checks the mic really runs
+        if wrong is not None and all(k in refused and k[1] != "mic" for k in wrong) \
+                and waited >= SONAR_SETTLE_S:
             _sonar_fixed = _sonar_mic_runs(address, now)
             if _sonar_fixed:
                 log.info("Sonar's devices are set as before the step")
@@ -1681,10 +1807,19 @@ def _mics_come_back_live(before: Sequence[str], quiet: Collection[str] = ()) -> 
     `quiet` were silent before the step already (_silent_before): left alone. So are
     virtual mics (_all_virtual): one another app makes (Voicemod's) sends exact zeros
     whenever nothing feeds it, so its silence says nothing about the step, and the extra
-    restarts only made the set-up a minute longer."""
+    restarts only made the set-up a minute longer. And so are the mics the effect just
+    came off: with nothing of ours left on one, its silence isn't ours to fix (a mic
+    that's switched off), and each extra restart cut all the PC's sound and showed the
+    speakers muted for a moment, long after the removal was done."""
     try:
-        silent = [g for g in dict.fromkeys([*before, *installed_on()])
-                  if g.lower() not in quiet and not _all_virtual([g]) and _silent(g)]
+        now = installed_on()
+        off = {g.lower() for g in before} - {g.lower() for g in now}
+        if off:
+            log.info("%s: the effect came off it, its sound isn't checked",
+                     ", ".join(sorted(off)))
+        silent = [g for g in dict.fromkeys([*before, *now])
+                  if g.lower() not in quiet and g.lower() not in off
+                  and not _all_virtual([g]) and _silent(g)]
         for n in range(1, EXTRA_RESTARTS + 1):
             if not silent:
                 break
@@ -1737,18 +1872,23 @@ def _put_on(guid: str, slot: str | None, dll: Path) -> int:
         tmp = target.with_suffix(".new")
         shutil.copyfile(dll, tmp)   # whole, then in place: never a half-copied effect
         os.replace(tmp, target)
+    # the ring first: a step that fails on it leaves nothing registered for Windows to load
+    _make_ring()
     _register_com(target)
     for old in [*install_dir().glob("obmic*.dll"), *_old_install_dirs()]:
         if old != target:
             _remove(old)
-    _make_ring()
     _unmark([target, ring_path()])
-    for other in installed_on():   # one mic at a time; this one is done afresh
-        _uninstall_endpoint(other)
+    # the effect stays on the other mics it's on (the board tells it which one it sends
+    # into: micring only_mic), so switching back to one needs no set-up again. This one
+    # is done afresh
+    kept = [g for g in installed_on() if g != guid.lower()]
+    if guid.lower() in installed_on():
+        _uninstall_endpoint(guid)
     for e in capture_endpoints():
         # an older version's set-up cut off (or its notes lost) left the effect in
         # this mic's slots with nothing to put back: just take it out
-        if e["guid"] != guid and any(without_ours(v)[0]
+        if e["guid"] != guid and e["guid"] not in kept and any(without_ours(v)[0]
                                      for v in _fx_values(e["guid"]).values()):
             _strip_endpoint(e["guid"])
     try:
@@ -1764,7 +1904,8 @@ def _put_on(guid: str, slot: str | None, dll: Path) -> int:
 
 
 def admin_reinstall(guid: str) -> int:
-    """The old effect off completely, then this app's on: one admin prompt, one lock
+    """The old effect off this mic completely (the other mics keep theirs), then this
+    app's on: one admin prompt, one lock
     and one restart of Windows' audio (it was two, ~35 s; now ~18 s). Never leaves the
     mic without a working effect: a failed install is tried once more, and if that
     fails too the part that was there is put back."""
@@ -1789,7 +1930,7 @@ def admin_reinstall(guid: str) -> int:
             backup = None
 
     def work() -> int:
-        result = _take_off(None)
+        result = _take_off(guid)   # (only this mic: the others keep theirs)
         if result:
             return result   # keep the failed endpoint's recovery notes for another attempt
         result = _try_put_on(guid, dll)
@@ -1911,7 +2052,9 @@ def admin_cleanup(guid: str) -> int:
             _sonar_back()
             _mic_apps_back(apps_quiet)
     if not installed_on() and anything_installed():
-        return admin_uninstall()   # on no mic: the rest of it goes too
+        # on no mic: the rest of it goes too. Just after the strip's restart nothing
+        # holds the effect, so not another restart of all the PC's sound for it
+        return _take_off(None) if leftover else admin_uninstall()
     return 0
 
 
@@ -2069,6 +2212,9 @@ def cli(args: list[str]) -> int:
         step = lambda: admin_uninstall(guid)  # noqa: E731
     else:
         return 2
+    # the admin copy never follows a junction a non-admin made (Windows 11), whatever it
+    # opens: on top of the handle work in the folders users can write to
+    safefs.guard()
     lock = _admin_lock()
     if lock is None:
         return 4   # another copy is at it (a set-up the board stopped waiting for)

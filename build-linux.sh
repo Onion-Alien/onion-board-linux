@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a self-contained Onion Board for Linux (the Linux counterpart of build.ps1):
 #   dist/OnionBoard/OnionBoard           (one folder)
-#   dist/OnionBoard-x86_64.AppImage      (the one file to give people)
+#   dist/OnionBoard-x86_64.AppImage      (the one file to give people; -aarch64 on ARM64)
 #
 # Needs: a Python 3.12+ venv with requirements-dev.txt and requirements-linux.txt
 # (.venv), git + a C compiler + the ALSA headers (PortAudio: build-essential
@@ -29,9 +29,11 @@ done
 scripts/build_portaudio.sh
 # QuickJS for YouTube's player challenge (most desktops have no Deno or Node)
 "$py" scripts/fetch_qjs_linux.py build/qjs
-# the audio maths in C++ (native/dsp), as build.ps1: libobdsp.so, bundled as dsp/ (the
-# Python versions still run if it's missing)
+# the audio maths in C++ (native/dsp), as build.ps1: libobdsp.so, bundled as dsp/
 "$py" scripts/buildtools/build_dsp.py
+# the playback engine in C++ (native/engine), as build.ps1: libobengine.so, bundled as
+# engine/ (without it no sound plays)
+"$py" scripts/buildtools/build_engine.py
 
 # the same as build.ps1, with ":" between source and destination; no VB-Cable
 # installer (the app makes its own cable on Linux)
@@ -44,6 +46,7 @@ mkdir -p build
     --add-data "assets/backgrounds:backgrounds" \
     --add-data "assets/lang:lang" \
     --add-binary "build/dsp/libobdsp.so:dsp" \
+    --add-binary "build/engine/libobengine.so:engine" \
     --add-binary "build/qjs/qjs:qjs" --add-data "build/qjs/LICENSE.txt:qjs" \
     --copy-metadata yt-dlp --collect-all yt_dlp_ejs \
     --collect-all curl_cffi --hidden-import yt_dlp.networking._curlcffi \
@@ -118,5 +121,6 @@ cp LICENSE dist/OnionBoard/LICENSE.txt
 tool="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
 [ -n "$tool" ] || { echo "appimagetool not found: set APPIMAGETOOL or use --no-appimage" >&2; exit 1; }
 "$py" scripts/make_appdir.py dist/OnionBoard dist/OnionBoard.AppDir
-ARCH=x86_64 "$tool" --no-appstream dist/OnionBoard.AppDir dist/OnionBoard-x86_64.AppImage
-echo "built dist/OnionBoard-x86_64.AppImage"
+arch=$(uname -m)
+ARCH=$arch "$tool" --no-appstream dist/OnionBoard.AppDir "dist/OnionBoard-$arch.AppImage"
+echo "built dist/OnionBoard-$arch.AppImage"

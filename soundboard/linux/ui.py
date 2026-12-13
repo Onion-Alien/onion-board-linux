@@ -270,10 +270,16 @@ def patch_main_window(cls):
     TabControl._more_tab_keys = lambda self: [k for k in orig_more_tabs(self) if k != "triggers"]
     _swap(MicControl, "install_cable", install_cable)
     _swap(MicControl, "open_windows_mic", open_windows_mic)
+    # upstream's "Windows isn't running the mic effect" (no sign of the effect after a
+    # grace time: Not running + Repair, Voice only, a "not-running" mic report). Here
+    # there's no effect: the engine plays into Onion Board Mic like any output, and a
+    # failure to open it is the engine's own error. Seen on a working mic route
+    _swap(MicControl, "_direct_not_running", lambda self: False)
     from soundboard.ui.voice.voicepanel import SpeechPanel
     patch_speech_panel(SpeechPanel)
-    from soundboard.ui.sounds.overlay import OverlayWindow
-    patch_overlay(OverlayWindow)
+    from soundboard.linux import when_imported
+    when_imported("soundboard.ui.sounds.overlaywindow", lambda m: patch_overlay(m.OverlayWindow))
+    when_imported("soundboard.ui.apps.appspanel", lambda m: patch_apps_tab(m.AppsTab))
     from soundboard.ui.window.ffmpegcontrol import FfmpegControl
     patch_ffmpeg(FfmpegControl)
 
@@ -330,6 +336,25 @@ def patch_ffmpeg(cls):
     cls.show_bar = show_bar
 
 
+def patch_apps_tab(cls):
+    """With no PipeWire (plain PulseAudio) no list of programs ever comes, so the Apps
+    tab's first open waited out the whole READY_MAX_S (10 s) behind its circle before
+    showing the tab and its "needs PipeWire" note; and a tab switched off meanwhile
+    kept being made for those 10 s. It comes on as soon as it's made there."""
+    orig_prepare = cls.prepare
+
+    def prepare(self, size):
+        from soundboard.audio import appaudio
+        if appaudio.supported()[0]:
+            yield from orig_prepare(self, size)
+            return
+        self.resize(size)
+        self.start()
+        yield
+
+    cls.prepare = prepare
+
+
 def patch_overlay(cls):
     """"The one the game is on" follows the game on X11 too: upstream asks only on
     Windows; linux/keys.py's foreground_monitor_info finds the window in front."""
@@ -338,7 +363,7 @@ def patch_overlay(cls):
     def _screen(self, follow_game: bool):
         from PySide6.QtGui import QGuiApplication
         from soundboard.control import winkeys
-        from soundboard.ui.sounds import overlay
+        from soundboard.ui.sounds import overlaywindow as overlay
         if follow_game and self.ov.s.monitor == overlay.MONITOR_GAME \
                 and QGuiApplication.platformName() == "xcb":
             name, rect = winkeys.foreground_monitor_info()

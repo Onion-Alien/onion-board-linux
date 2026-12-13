@@ -5,6 +5,7 @@ says it does."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from soundboard.online import net
 from soundboard.sounds.library import Config
 from test_mainwindow import window  # noqa: F401 - the real window, offscreen
 from usage_flat import name, names
+from test_voicepanel import panel  # noqa: F401 - the Voice tab, offscreen
 
 
 @pytest.fixture
@@ -272,6 +274,49 @@ def test_unticking_sends_one_anonymous_opt_out(sent, app_dir, monkeypatch):
     assert _names(_body(sent[-1][0])["events"]) == ["opt-out/settings"]
 
 
+def test_a_new_install_sends_one_installed_count_with_its_id(sent, app_dir, monkeypatch):
+    """The installer's last step with Count me in ticked: one `installed` with the tag the
+    first start then sends too, so an install that never starts shows. Only once, and
+    never for a copy counted before (an update or a reinstall over old settings)."""
+    monkeypatch.setattr(app, "APP_DIR", app_dir)
+    monkeypatch.setattr(applog, "setup", lambda d: d / "log")
+    assert app.set_usage_count(True, "Reddit") == 0
+    ((req, feature),) = sent
+    body = _body(req)
+    assert feature == usage.FEATURE and _names(body["events"]) == ["installed"]
+    cfg = Config.load()
+    assert cfg.stats_id and cfg.stats_installed and body["install"] == usage.user_tag(cfg.stats_id)
+    usage.maybe_send(cfg)   # the app's first count: the same tag, and its first start
+    assert _body(sent[1][0])["install"] == body["install"]
+    assert "first-start/heard-reddit" in _names(_body(sent[1][0])["events"])
+    assert app.set_usage_count(True) == 0 and len(sent) == 2   # ticked again: nothing
+    Config(stats_sent=5.0, stats_id="a" * 32).save()   # a reinstall over old settings
+    assert app.set_usage_count(True) == 0 and len(sent) == 2
+
+
+@pytest.mark.parametrize("why", ["unticked", "offline", "tor", "no-stats", "source"])
+def test_the_installed_count_follows_every_switch(sent, app_dir, monkeypatch, why):
+    monkeypatch.setattr(app, "APP_DIR", app_dir)
+    monkeypatch.setattr(applog, "setup", lambda d: d / "log")
+    if why == "unticked":
+        assert app.set_usage_count(False) == 0
+        sent.clear()   # its one anonymous opt-out
+        assert not usage.installed(Config.load())
+    else:
+        if why == "offline":
+            Config(net_offline=True).save()
+        elif why == "tor":
+            Config(net_mode=net.TOR).save()
+            monkeypatch.setattr(net, "_mode", net.TOR)
+            monkeypatch.setattr(net, "configure_from", lambda cfg: None)
+        elif why == "no-stats":
+            monkeypatch.setenv("ONIONBOARD_NO_STATS", "1")
+        else:
+            monkeypatch.setattr(sys, "frozen", False, raising=False)
+        assert app.set_usage_count(True) == 0
+    assert sent == []
+
+
 def test_no_opt_out_in_tor_mode(sent, monkeypatch):
     """SECURITY.md: the opt-out is never sent in Tor mode, from Settings either (the
     installer's path already checked; Settings' switch didn't)."""
@@ -311,10 +356,11 @@ def test_the_daily_count_says_which_tabs_were_opened_then_forgets_them(sent):
     usage.tab_opened(cfg, "radio")
     usage.tab_opened(cfg, "voice")
     usage.tab_opened(cfg, "radio")          # once
+    usage.tab_opened(cfg, "pocket")
     usage.tab_opened(cfg, "my secret tab")  # not a tab we know: never sent
     usage.maybe_send(cfg)
     paths = [h["path"] for h in _hits(sent[0][0])]
-    assert paths == [f"/app/{__version__}", "tab/radio", "tab/voice"]
+    assert paths == [f"/app/{__version__}", "tab/radio", "tab/voice", "tab/pocket"]
     assert cfg.stats_tabs == []
     usage.tab_opened(cfg, "sounds")
     usage.maybe_send(cfg)                  # the same day: kept for tomorrow
@@ -393,7 +439,8 @@ def test_new_crash_and_freeze_reports_are_counted_once_never_sent(sent, app_dir)
     saved = []
     usage.maybe_send(cfg, lambda apply: (apply(), saved.append(1)), app_dir=app_dir)
     hits = _hits(sent[0][0])
-    assert [h["path"] for h in hits] == ["crash/1.9.6", "error/1.9.6", "freeze/1.9.7"]
+    assert [h["path"] for h in hits] == [
+        "crash/1.9.6/Unparsed", "error/1.9.6/Unparsed", "freeze/1.9.7"]   # never blank
     assert "Bob" not in sent[0][0].data.decode()
     assert cfg.stats_problems_seen == 2002 and saved == [1]
     usage.maybe_send(cfg, app_dir=app_dir)   # nothing new: nothing sent
@@ -542,6 +589,14 @@ def test_a_freeze_says_its_caller_what_it_waited_in_how_long_and_who_was_busy(tm
     _freeze(f, "still frozen", 0, 'Thread "calm" (13), 2% CPU:\n'
             '  File "soundboard\\audio\\engine.py", line 9, in _loop\n')
     assert name(usage._report_event(f)).endswith("~threading.wait/never-ended/idle")
+    # a thread on the CPU that ran none of its Python (waiting for Python's lock that
+    # the window held) is never the one blamed; a thread that worked still is
+    waiter = ('Thread "mic" (14), 93% CPU, likely waiting for Python\'s lock:\n'
+              '  File "soundboard\\mic\\micring.py", line 709, in _loop\n')
+    _freeze(f, "12 s", 0, waiter)
+    assert name(usage._report_event(f)).endswith("/lasted-10-30s/busy-waiting")
+    _freeze(f, "12 s", 0, waiter + hog)
+    assert name(usage._report_event(f)).endswith("/busy-thread@soundboard/online/radio.py:400")
     # stuck in our own line (time.sleep has no frame): no library part
     _freeze(f, "12 s", 0, "", inner="")
     assert name(usage._report_event(f)) == ("freeze/1.9.28@soundboard/mic/voicesdk.py:80"
@@ -623,7 +678,7 @@ def test_problem_events_keep_paths_outside_our_package_out(tmp_path):
     assert name(usage._report_event(f)) == "error/1.9.8/KeyError~decoder.f"   # lower case too
     f.write_text("Onion Board crash report\nVersion:  1.9.8\n\nError\n-----\nboom\n",
                  encoding="utf-8")
-    assert name(usage._report_event(f)) == "error/1.9.8"
+    assert name(usage._report_event(f)) == "error/1.9.8/Unparsed"   # never a blank one
 
 
 def test_reports_from_before_counting_existed_arent_sent(sent, app_dir):
@@ -679,7 +734,7 @@ def test_a_start_that_never_finished_is_counted_never_the_message(monkeypatch):
         {"kind": "not-responding", "code": "", "module": ""}])
     assert name(usage.startup_failed("/x", "1.9.28", 42)) == "startup-failed/1.9.28/not-responding"
     monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
-    assert name(usage.startup_failed("/x", "1.9.28", 42)) == "startup-failed/1.9.28"
+    assert name(usage.startup_failed("/x", "1.9.28", 42)) == "startup-failed/1.9.28/no-trace"
 
 
 def test_a_start_cut_short_by_the_pc_restarting_isnt_counted(monkeypatch):
@@ -691,8 +746,9 @@ def test_a_start_cut_short_by_the_pc_restarting_isnt_counted(monkeypatch):
     monkeypatch.setattr(exitwatch, "boot_time", lambda: 2000.0)
     assert name(usage.startup_failed("/x", "1.9.28", 42, started=1000.0)) == ""
     # left after Windows started (or no date known): still counted
-    assert name(usage.startup_failed("/x", "1.9.28", 42, started=3000.0)) == "startup-failed/1.9.28"
-    assert name(usage.startup_failed("/x", "1.9.28", 42)) == "startup-failed/1.9.28"
+    assert name(usage.startup_failed("/x", "1.9.28", 42, started=3000.0)) == (
+        "startup-failed/1.9.28/no-trace")
+    assert name(usage.startup_failed("/x", "1.9.28", 42)) == "startup-failed/1.9.28/no-trace"
     # a crash it left a trace of is still counted, restart or not
     assert name(usage.startup_failed("/x", "1.9.28", 42, _NATIVE, started=1000.0)).startswith(
         "startup-failed/1.9.28/access-violation@")
@@ -1100,6 +1156,28 @@ def test_a_quit_sends_what_waits_for_the_next_count(sent, app_dir):
     assert cfg.stats_sent == 1e18                  # the daily count is still its own
 
 
+def test_a_quit_before_the_first_count_sends_the_first_start_once(sent, app_dir):
+    """Closed within the first minute: the first start still counts (marked at_quit), and
+    the next start's daily count doesn't send it again."""
+    cfg = Config(stats_problems_seen=1.0, stats_heard="YouTube")
+    finish = usage.at_quit(cfg, app_dir=app_dir)
+    assert finish() is True
+    assert _names(_body(sent[0][0])["events"]) == ["first-start/heard-youtube/at-quit"]
+    assert cfg.stats_first_sent and not cfg.stats_sent
+    assert usage.at_quit(cfg, app_dir=app_dir) is None   # a second quick quit: nothing waits
+    usage.maybe_send(cfg)   # the next start's daily count
+    assert not any(n.startswith("first-start") for n in _names(_body(sent[-1][0])["events"]))
+    assert cfg.stats_sent
+
+
+def test_a_quick_quit_that_cant_send_leaves_the_first_start_to_the_daily(sent, app_dir,
+                                                                        monkeypatch):
+    monkeypatch.setattr(usage, "send", lambda *a, **k: False)
+    cfg = Config(stats_problems_seen=1.0)
+    assert usage.at_quit(cfg, app_dir=app_dir)() is False
+    assert not cfg.stats_first_sent
+
+
 def test_a_quit_with_nothing_waiting_sends_nothing(sent, app_dir):
     cfg = Config(stats_sent=1e18, stats_problems_seen=1.0, route="mic")
     assert usage.at_quit(cfg, app_dir=app_dir) is None
@@ -1331,10 +1409,10 @@ def test_views_hotkeys_leveler_and_sound_voices_count_every_day():
     the leveler off and sounds with a voice: names only, every day they're set."""
     ai = library.SoundMeta(id="a", name="A", file="a.wav",
                            fx={"voice": {"name": "Robot", "ai": {"id": "x"}}})
-    cfg = Config(pad_view="list", app_view="list", voice_view="advanced", hotkeys_share=False,
+    cfg = Config(pad_view="list", app_view="list", hotkeys_share=False,
                  voice_hotkeys={"Robot": "F9"}, ptt_key="v", voice_level=False, sounds=[ai])
     got = set(usage.features_now(cfg))
-    assert {"view-list-sounds", "view-list-apps", "view-advanced-voice", "hotkeys-share-off",
+    assert {"view-list-sounds", "view-list-apps", "hotkeys-share-off",
             "voice-hotkeys", "auto-ptt", "voice-leveler-off", "sound-voice",
             "sound-ai-voice"} <= got
     assert got <= set(usage.FEATURES)
@@ -1487,7 +1565,7 @@ def test_pack_voice_server_and_edit_follow_counts_are_fixed_names():
     kinds = {k for k, *_rest in customvoices.PRESETS}
     assert kinds == set(usage.VOICE_SERVERS)
     names = {*(f"pack-started-{k}" for k in usage.PACKS), "pack-failed",
-             "pack-links-try-later", "voice-view-simple", "voice-view-advanced",
+             "pack-links-try-later",
              "voice-server-card", *(f"voice-server-added-{k}" for k in kinds),
              "edit-followed"}
     assert names <= set(usage.FEATURES)
@@ -1786,3 +1864,314 @@ def test_what_an_older_version_left_waiting_still_goes(sent):
     assert [e["attrs"]["raw"] for e in json.loads(sent[0][0].data)["events"]] == [
         "unclean-exit/2.0.0"]
     assert cfg.stats_pending == [] and cfg.stats_events == []
+
+
+# ---- counted once per real action, not once per slider step, request or refresh
+
+
+def _counts(*keys: str) -> dict[str, int]:
+    return {k: usage._use_counts.get(k, 0) for k in keys}
+
+
+def test_used_once_counts_once_a_run(sent, monkeypatch):
+    monkeypatch.setattr(usage, "_once", set())
+    for _ in range(50):
+        usage.used_once("remote-used-api")
+    assert _counts("remote-used-api") == {"remote-used-api": 1}
+
+
+def test_shown_counts_once_each_time_it_comes_up(sent, monkeypatch):
+    monkeypatch.setattr(usage, "_showing", set())
+    for _ in range(50):   # 50 refreshes while it shows
+        usage.shown("voice-no-mic")
+    usage.shown("voice-no-mic", False)
+    usage.shown("voice-no-mic", False)
+    usage.shown("voice-no-mic")   # back again: another time it was shown
+    assert _counts("voice-no-mic") == {"voice-no-mic": 2}
+
+
+def test_a_live_controls_slider_drag_counts_once(qapp, sent):
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+    b = SpeedPitchButton("sounds")
+    try:
+        b._open()
+        s = b.pitch.slider
+        for i in range(1, 51):   # a 50-step drag
+            s.setValue(s.minimum() + i)
+        b.set_fx({"bass": 3})
+        for v in range(4, 54):   # and one on an effect
+            b.set_fx({"bass": v / 10})
+        assert _counts("live-changed-sounds", "live-pitch", "live-fx-bass") == {
+            "live-changed-sounds": 1, "live-pitch": 1, "live-fx-bass": 1}
+        b.pop.close()
+        b._open()   # opened again: a new use
+        s.setValue(s.value() - 1)
+        assert _counts("live-changed-sounds", "live-pitch") == {
+            "live-changed-sounds": 2, "live-pitch": 2}
+    finally:
+        b.pop.close()
+
+
+def test_the_control_api_counts_once_a_run_not_every_request(qapp, sent, monkeypatch):
+    from soundboard.control import remote
+    monkeypatch.setattr(usage, "_once", set())
+    c = remote.RemoteControl(lambda a, p: (200, {}))
+    for _ in range(50):   # a Stream Deck asking for its keys and the state
+        c._on_request(remote.Job("key_image", {"id": "s0"}))
+        c._on_request(remote.Job("state", {}))
+    assert _counts("remote-used-api", "remote-stream-deck") == {
+        "remote-used-api": 1, "remote-stream-deck": 1}
+
+
+def test_the_no_mic_strip_counts_once_while_it_shows(panel, sent, monkeypatch):  # noqa: F811
+    panel = panel[0]
+    monkeypatch.setattr(usage, "_showing", set())
+    why = [panel._no_mic_text()]
+    monkeypatch.setattr(panel, "problem", lambda: why[0])
+    for _ in range(50):   # the status timer, while no mic opens
+        panel.poll()
+    assert _counts("voice-no-mic") == {"voice-no-mic": 1}
+    why[0] = ""           # the mic opened
+    panel.poll()
+    why[0] = panel._no_mic_text()
+    panel.poll()
+    panel.poll()          # gone again
+    assert _counts("voice-no-mic") == {"voice-no-mic": 2}
+
+
+def test_the_muted_ring_counts_once_per_long_mute(qapp, sent, monkeypatch):
+    from PySide6.QtWidgets import QPushButton, QWidget
+    from soundboard.ui.window import onaircard
+    monkeypatch.setattr(usage, "_showing", set())
+    now = [1000.0]
+    monkeypatch.setattr(onaircard.time, "monotonic", lambda: now[0])
+    power, connection = QPushButton(), QPushButton()
+    power.setCheckable(True)
+    power.setChecked(True)
+    host = QWidget()
+    host.resize(60, 200)
+    out = onaircard.OutputBlock(power, connection)
+    out.setParent(host)
+    host.show()
+    try:
+        power.setChecked(False)
+        for _ in range(50):   # the clock ticking, the card moving
+            now[0] += 61
+            out._muted_tick()
+            out._follow_ring()
+        assert _counts("muted-ring") == {"muted-ring": 1}
+        power.setChecked(True)
+        power.setChecked(False)
+        now[0] += 61
+        out._muted_tick()
+        assert _counts("muted-ring") == {"muted-ring": 2}
+    finally:
+        host.close()
+
+
+def test_the_mic_card_counts_unplugged_once_while_it_says_so(window, sent, monkeypatch):  # noqa: F811
+    from soundboard.mic import directmic as dm
+    from soundboard.audio import engine as eng
+    w = window
+    monkeypatch.setattr(usage, "_showing", set())
+    monkeypatch.setattr(dm, "status", lambda name=None: "ready")
+    monkeypatch.setattr(dm, "sound_only", lambda name: "")
+    monkeypatch.setattr(eng, "virtual_outputs", lambda: [])
+    w.cfg.route, w.cfg.mic_device = "mic", "My mic"
+    gone = [True]
+    monkeypatch.setattr(w.micctl, "mic_unplugged", lambda: gone[0])
+    for _ in range(50):   # every status refresh
+        w.micctl._show_mic_status("ready", "ok", False, "")
+    assert w.mic_line.text() == "Is your headset plugged in?"
+    gone[0] = False
+    w.micctl._show_mic_status("ready", "ok", False, "")
+    gone[0] = True
+    w.micctl._show_mic_status("ready", "ok", False, "")
+    assert _counts("mic-unplugged") == {"mic-unplugged": 2}
+
+
+def test_the_voice_search_counts_once_a_search_not_a_letter(panel, sent, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(usage, "_showing", set())
+    s = panel[0].fx.bar.search
+    for t in ("r", "ro", "rob", "robo", "robot"):
+        s.textEdited.emit(t)
+        s.setText(t)
+    s.clear()
+    s.textEdited.emit("d")
+    assert _counts("voice-search") == {"voice-search": 2}
+
+
+def test_the_waveform_zoom_counts_once_per_sound_not_per_scroll(qapp, sent):
+    from soundboard.ui.sounds.trim import Waveform
+    wave = Waveform([0.5] * 100, 10.0)
+    wave.set_big(True)
+    for i in range(50):   # a scroll: one zoom per notch (a touchpad sends many more)
+        wave.zoom(1.25 if i % 2 else 0.8)
+    assert _counts("edit-wave-zoom") == {"edit-wave-zoom": 1}
+    other = Waveform([0.5] * 100, 4.0)   # the next sound edited
+    other.set_big(True)
+    other.zoom(1.25)
+    assert _counts("edit-wave-zoom") == {"edit-wave-zoom": 2}
+
+
+def test_the_settings_search_counts_once_a_search_not_each_pause(window, sent, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(usage, "_showing", set())
+    w = window
+    w.setctl.open_settings("audio")
+    dlg = w.setctl._settings_dlg
+    try:
+        before = {k: v for k, v in usage._use_counts.items() if k.startswith("settings-page-")}
+        for t in ("h", "ho", "hot", "hotk", "hotke", "hotkey"):   # typing, with pauses
+            dlg._apply_search(t)
+        assert _counts("settings-search") == {"settings-search": 1}
+        # the search moved the page: no page counted as opened
+        assert {k: v for k, v in usage._use_counts.items()
+                if k.startswith("settings-page-")} == before
+        for t in ("hotkeyzq", "hotkeyzqx", "hotkeyzqxw"):
+            dlg._apply_search(t)
+        assert _counts("settings-search-nothing") == {"settings-search-nothing": 1}
+        dlg._apply_search("")   # emptied: the next one is a new search
+        dlg._apply_search("mic")
+        assert _counts("settings-search") == {"settings-search": 2}
+    finally:
+        dlg._apply_search("")
+        w.setctl.close_settings()
+
+
+def test_an_import_counts_add_files_once_not_once_a_file(window, sent, monkeypatch):  # noqa: F811
+    from soundboard.sounds.library import SoundMeta
+    monkeypatch.setattr(usage, "step", lambda *a, **k: None)   # (it sends, and empties the counts)
+    imp = window.impctl
+    imp._pending_imports = 50
+    for i in range(50):   # a folder of 50 sounds dropped on the board
+        imp.on_imported(SoundMeta(id=f"many{i}", name=f"n{i}", file="x.wav"), None, "")
+    assert _counts("add-files") == {"add-files": 1}
+    imp._pending_imports = 1   # the next import
+    imp.on_imported(SoundMeta(id="one", name="one", file="x.wav"), None, "")
+    assert _counts("add-files") == {"add-files": 2}
+
+
+def test_needs_ffmpeg_counts_once_a_run_not_once_a_file(sent, monkeypatch):
+    from soundboard.sounds import decoding
+    monkeypatch.setattr(usage, "_once", set())
+    monkeypatch.setattr(decoding, "_ffmpeg", lambda: None)
+    for i in range(50):   # every pad and file that needs it, at start and on import
+        with pytest.raises(decoding.NeedsFFmpeg):
+            with decoding._ffmpeg_source(f"sound{i}.m4a"):
+                pass
+    assert _counts("needs-ffmpeg") == {"needs-ffmpeg": 1}
+
+
+def test_an_empty_or_cut_short_report_is_not_a_blank_error(tmp_path):
+    """A crash-*.txt with no header (an app ended mid-write, or one read while it was
+    written) was counted as error/<the reader's version>, with no type and no place."""
+    f = tmp_path / "crash-x.txt"
+    for text in ("", "Onion Bo", "\x00\x00\x00"):
+        f.write_text(text, encoding="utf-8")
+        assert usage._report_event(f) is None
+
+
+def test_an_error_with_no_traceback_still_says_its_type(tmp_path):
+    """An exception that was never raised prints only its last line: its type is read
+    from that, never its message."""
+    f = tmp_path / "crash-x.txt"
+    f.write_text("Onion Board crash report\nVersion:  1.9.8\n\nError\n-----\n"
+                 "soundboard.core.errors.BackupError: C private words\n", encoding="utf-8")
+    assert name(usage._report_event(f)) == "error/1.9.8/BackupError"
+
+
+def test_reports_are_written_whole_or_not_at_all(tmp_path, monkeypatch):
+    """Saved under another name, then renamed: the usage count never sees a half one,
+    and two reports in the same second both stay."""
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    a = applog._save(applog.Report(title="a", text="Onion Board crash report\nA"))
+    b = applog._save(applog.Report(title="b", text="Onion Board crash report\nB"))
+    assert a and b and a != b
+    assert a.read_text(encoding="utf-8").endswith("A")
+    assert b.read_text(encoding="utf-8").endswith("B")
+    folder = tmp_path / applog.REPORTS_DIR
+    assert sorted(p.name for p in folder.iterdir()) == sorted([a.name, b.name])   # no .part
+
+
+def test_noting_a_freeze_end_never_leaves_an_empty_report(tmp_path, monkeypatch):
+    """note_freeze_end rewrote the report in place: an app ended between emptying it and
+    putting the old time back left an empty report with a new time (a blank error)."""
+    from soundboard.core import applog as al
+    monkeypatch.setitem(al._state, "log_path", tmp_path / "onionboard.log")
+    path = al.save_freeze(5, '  File "soundboard\\audio\\engine.py", line 9, in f\n')
+    os.utime(path, (1_000_000, 1_000_000))
+    real = os.replace
+
+    def ended(*_a):
+        raise OSError("ended here")
+    monkeypatch.setattr(os, "replace", ended)
+    al.note_freeze_end(path, 23.4)                 # cut off before the swap
+    assert "froze for" in path.read_text(encoding="utf-8")   # the old one, whole
+    assert path.stat().st_mtime == 1_000_000
+    monkeypatch.setattr(os, "replace", real)
+
+
+def test_a_start_that_died_is_never_a_blank_startup_failed(monkeypatch):
+    """Nothing but the breadcrumb to go on: how far it got, its Python error, or at least
+    no-trace (a breadcrumb from a version that didn't write these down)."""
+    from soundboard.core import exitwatch
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    assert name(usage.startup_failed("/x", "2.9.9", 42, why="stage-window")) == (
+        "startup-failed/2.9.9/stage-window")
+    assert name(usage.startup_failed("/x", "2.9.9", 42)) == "startup-failed/2.9.9/no-trace"
+    # a Python error is the answer, before Windows' log is even asked
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: 1 / 0)
+    assert name(usage.startup_failed("/x", "2.9.9", 42,
+                                     why="AttributeError@soundboard/core/app.py:650")) == (
+        "startup-failed/2.9.9/AttributeError@soundboard/core/app.py:650")
+
+
+def test_startup_failed_uses_qt_fatal_stall_and_prev_log(monkeypatch, tmp_path):
+    """When starting.txt only has a stage (e.g. stage-window or stage-boot),
+    startup_failed surfaces qt-fatal, startup-stall.txt, or a traceback in the
+    previous run's log in the existing `<word>@soundboard/x.py:N` shape."""
+    from soundboard.core import applog, exitwatch
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+
+    # 1. qt-fatal recorded in last_run state
+    qt_state = {"qt_fatal": {
+        "message": "QThread: Destroyed while thread is still running",
+        "category": "default",
+        "thread": "MainThread",
+        "frames": ["soundboard/core/app.py:751:main",
+                   "soundboard/ui/window/mainwindow.py:120:__init__"],
+    }}
+    ev = usage.startup_failed(tmp_path, "2.10.0", 42, why="stage-window", state=qt_state)
+    assert name(ev) == "startup-failed/2.10.0/qt-fatal@soundboard/ui/window/mainwindow.py:120"
+    assert ev["attrs"]["qt_where"] == "soundboard/ui/window/mainwindow.py:120"
+
+    # 2. startup-stall.txt from a hung/killed startup
+    stall = (
+        "Thread 0x1 (MainThread):\n"
+        '  File "C:\\app\\_internal\\soundboard\\ui\\window\\mainwindow.py",'
+        " line 245, in __init__\n"
+    )
+    assert name(usage.startup_failed(tmp_path, "2.10.0", 42, why="stage-window",
+                                     stall=stall)) == (
+        "startup-failed/2.10.0/stalled@soundboard/ui/window/mainwindow.py:245")
+
+    # 3. Traceback in the previous run's onionboard.log (before this run's starting line)
+    (tmp_path / applog.LOG_NAME).write_text(
+        "2026-11-25 10:00:00 INFO Onion Board 2.10.0 starting\n"
+        "Traceback (most recent call last):\n"
+        '  File "C:\\app\\_internal\\soundboard\\core\\app.py", line 680, in main\n'
+        '  File "C:\\app\\_internal\\soundboard\\core\\earlystart.py", line 64, in show\n'
+        "OSError: secret user path\n"
+        "2026-11-25 10:01:00 INFO Onion Board 2.10.0 starting\n",
+        encoding="utf-8",
+    )
+    assert name(usage.startup_failed(tmp_path, "2.10.0", 42, why="stage-boot")) == (
+        "startup-failed/2.10.0/OSError@soundboard/core/earlystart.py:64")
+
+
+
+def test_a_failed_downloads_site_is_its_own_field_only_from_the_fixed_list():
+    assert usage._detail_fields(["ExtractorError", "site-soundcloud"]) == {"site": "soundcloud"}
+    assert usage._detail_fields(["site-evil.example"]) == {}

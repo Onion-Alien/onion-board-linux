@@ -25,9 +25,8 @@ BOARD_QUICK = ["idle_front", "idle_behind", "settle", "idle_settled", "minimised
                "tabs_tour", "dialogs", "voice_preset", "mic_check_front", "mic_check_behind",
                "apps_tab_shown", "apps_tab_wait",
                "apps_tab_rested", "apps_tab_left", "route_mic", "leak_loop", "idle_end",
-               "tray_rested", "shown_after_rest"]
-BOARD_FULL = BOARD_QUICK[:-3] + ["stereo_mic", "voice_heavy", "idle_end", "tray_rested",
-                                 "shown_after_rest"]
+               "shown_after_rest"]
+BOARD_FULL = BOARD_QUICK[:-2] + ["stereo_mic", "voice_heavy", "idle_end", "shown_after_rest"]
 TRIGGERS = ["trig_idle_off", "trig_watch_hidden", "trig_tab_shown", "trig_tray_watching"]
 WATCH = ["ow_shown", "ow_tray", "ow_watching_tray"]
 # idle_front is the first seconds after start (the kept Settings' pages being built,
@@ -195,6 +194,9 @@ class Run:
             m = self.scenarios.get(name)
             if m is None:
                 return
+            if msg.get("skipped"):
+                self.scenarios[name] = {"run": self.name, "skipped": True}
+                return
             names = msg.pop("thread_names", None) or {}
             self.tracker.names.update({int(k): v for k, v in names.items()})
             streams = msg.pop("streams", {}) or {}
@@ -233,6 +235,8 @@ class Run:
                         pass
             if ev == "done":
                 break
+        else:
+            self.errors.append(f"{self.name}: child closed its output before reporting completion")
 
     def run(self) -> dict:
         print(f"  {self.name}: starting", flush=True)
@@ -265,6 +269,9 @@ class Run:
                 self.popen.wait(10)
             except subprocess.TimeoutExpired:
                 self.popen.kill()
+                self.popen.wait()
+            if self.popen.returncode:
+                self.errors.append(f"{self.name}: child exited with code {self.popen.returncode}")
         if self.tracker is not None:
             self.tracker.close()
         if self.proc is not None:
@@ -282,7 +289,9 @@ def child_env(profile: Path, instance: str, real_window: bool, extra: dict) -> d
     for d in ("Roaming", "Local", "Temp"):
         (profile / d).mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
-    for k in ("PYTHONHOME", "PYTHONSTARTUP", "QT_SCALE_FACTOR"):
+    # (never a debug run: its extra logging would be in every number measured)
+    for k in ("PYTHONHOME", "PYTHONSTARTUP", "QT_SCALE_FACTOR", "ONIONBOARD_DEBUG",
+              "ONIONBOARD_DEBUG_FROZEN"):
         env.pop(k, None)
     fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
     env.update({
@@ -581,4 +590,4 @@ def main(argv=None) -> int:
         for o in over:
             print("  " + o)
         return 1
-    return 1 if report["errors"] and not report["scenarios"] else 0
+    return 1 if report["errors"] else 0

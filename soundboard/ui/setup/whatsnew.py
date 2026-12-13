@@ -35,7 +35,81 @@ def recent() -> tuple[Note, ...]:
     release (tests/test_whats_new.py checks this version has one): what a player
     notices, in their words, never the fixes only a log would show."""
     return (
-        Note("2.9.5", _("Fewer freezes, and more mics that work"), (
+        Note("2.12.0", _("A faster audio engine and voices of your own"), (
+            ("check", _("Fewer cut-outs, less CPU"),
+             _("Your sounds, the radio and your mic now run in a new C++ audio engine, so a "
+               "busy game or a slower PC cuts them out far less, and the app uses less CPU "
+               "and memory.")),
+            ("voice", _("Train, copy or download a voice"),
+             _("Train an AI voice from about 10 minutes of clips, make a sound say something "
+               "in the voice from a 10-second clip, or download 41 Kokoro and 100 Piper "
+               "voices to read what you type.")),
+            ("voice", _("New silly pitch voices"),
+             _("Rollercoaster, Helium leak, Pitch roulette, Staircase and Shouty squeak bend "
+               "your pitch around while you talk.")),
+            ("sounds", _("A space limit for your sounds"),
+             _("Settings → Storage shows how much room your sounds take and lets you set a "
+               "limit, pick the sound quality and shrink the sounds you already have.")),
+        ), "storage", _("Open Storage")),
+        Note("2.11.0", _("Christmas theme, AI voice design, and a lighter app"), (
+            ("star_filled", _("Christmas theme, for December only"),
+             _("Pine green, berry red and gold with snowflakes, plus festive outfits for Bun "
+               "and Hoot. Pick it before the end of December and it's yours to keep.")),
+            ("voice", _("Describe a voice, plus 41 new voices"),
+             _("Click Describe a voice in the Voice tab to build a voice from a short "
+               "description, try 20 new AI voices and 21 new offline presets, and see the "
+               "full signal flow in Edit voice.")),
+            ("check", _("Resource monitor and lighter storage"),
+             _("Check CPU, RAM and sounds in RAM from the toolbar, free memory with Release "
+               "RAM, and cap cache size for big libraries in Settings.")),
+            ("play", _("Faster startup and instant link cards"),
+             _("Onion Board starts faster, and pasting a YouTube link shows its card right "
+               "away so Play and Add start sooner.")),
+        ), "appearance", _("Open Appearance")),
+        Note("2.10.0", _("Voices you can layer"), (
+            ("voice", _("Mix in a voice"),
+             _("The whole voice now goes on top of yours. Turn it down or take it off "
+               "whenever you like.")),
+            ("play", _("Switches in the overlay"),
+             _("In the in-game overlay, press L, M or V for Live, your mic and your "
+               "voice.")),
+            ("check", _("Fewer cut-outs"),
+             _("Your headphones cut out less, and the app stays open when your monitors "
+               "turn off.")),
+        )),
+        Note("2.9.9", _("A new Advanced voice editor"), (
+            ("voice", _("Advanced voice editing"),
+             _("Edit voice has an Advanced tab: search for effects, type exact values and "
+               "use an equalizer.")),
+            ("voice", _("More voices for Harmony and Chorus"),
+             _("Harmony can stack up to four voices, and Chorus up to eight copies of your "
+               "voice.")),
+            ("check", _("Fewer freezes on a busy PC"),
+             _("Long songs no longer freeze the window, and searches work again when a virus "
+               "scanner holds the downloader.")),
+        )),
+        Note("2.9.8", _("Fewer freezes on a busy PC"), (
+            ("check", _("Smoother when memory is low"),
+             _("The window freezes far less often on a PC that is short of memory.")),
+        )),
+        Note("2.9.7", _("Fewer freezes on a busy PC"), (
+            ("play", _("Long sounds start at once"),
+             _("Pressing a pad for a long sound no longer freezes the window while a slow "
+               "drive reads it.")),
+            ("check", _("Smoother when memory is low"),
+             _("The window freezes far less often on a PC that is short of memory.")),
+        )),
+        Note("2.9.6", _("A simpler Community tab, and mics with the same name"), (
+            ("mic", _("Mics with the same name"),
+             _("Two mics with the very same name can each be picked now: the second one "
+               "shows as \"#2\".")),
+            ("sounds", _("A simpler Community list"),
+             _("Community sounds are one line each now, and voice cards show their whole "
+               "description.")),
+            ("play", _("Hear the volume line"),
+             _("In Edit sound, dragging the volume line changes the sound while it plays.")),
+        )),
+        Note("2.9.5",_("Fewer freezes, and more mics that work"), (
             ("mic", _("More mics work"),
              _("The mic effect now works on more USB mics that it couldn't use before.")),
             ("check", _("Hotkeys come back"),

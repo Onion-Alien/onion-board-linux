@@ -44,6 +44,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <new>
+#include <xmmintrin.h>
 
 // ------------------------------------------------------------------ APO definitions
 // audioenginebaseapo.h isn't in MinGW's headers; these match the Windows SDK.
@@ -190,7 +191,7 @@ static const wchar_t *STATE_KEY = L"SOFTWARE\\OnionBoard\\MicPlugin\\Endpoints";
 #ifndef OBMIC_STATE_ROOT   // a test build reads the notes from HKEY_CURRENT_USER
 #define OBMIC_STATE_ROOT HKEY_LOCAL_MACHINE
 #endif
-static const uint32_t EFFECT_VERSION = 5;        // directmic.EFFECT_VERSION
+static const uint32_t EFFECT_VERSION = 6;        // directmic.EFFECT_VERSION
 // Windows' device class of audio effects ("AudioProcessingObject"): a Windows 11 driver's
 // effect is registered in its device's key under this (createDriverApo).
 static const wchar_t *APO_CLASS_KEY =
@@ -280,6 +281,9 @@ struct RingHeader {                // offset
     uint32_t pad1;                 // 92
     volatile uint64_t sync_wp;     // 96
     volatile uint64_t sync_mic;    // 104
+    // board: micHash() of the mic it sends into (0 = every mic). The effect can be on
+    // several mics; only that one's instances add the board's audio and publish the mic
+    volatile uint32_t only_mic;    // 112
 };
 #pragma pack(pop)
 
@@ -297,6 +301,18 @@ static void initDataDir() {
     if (!n || n >= MAX_PATH) wcscpy(base, L"C:\\ProgramData");
     _snwprintf(g_dataDir, MAX_PATH, L"%ls\\OnionBoard\\MicPlugin", base);
     g_dataDir[MAX_PATH - 1] = 0;
+}
+
+// The board's only_mic for an endpoint GUID string: FNV-1a over its lower-case text
+// (soundboard/mic/micring.py mic_hash). Never 0, which means every mic.
+static uint32_t micHash(const wchar_t *s) {
+    uint32_t h = 2166136261u;
+    for (; *s; s++) {
+        wchar_t c = *s;
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+        h = (h ^ (uint32_t)(c & 0xFFFF)) * 16777619u;
+    }
+    return h ? h : 1;
 }
 
 // Windows' Application event log, source "Onion Board mic": for problems only.
@@ -566,6 +582,19 @@ extern "C" __declspec(dllexport) LONG ObmicFuzzFaults(DWORD *code, void **addr) 
 }
 #endif
 
+// Very quiet tails turn into denormal floats, which cost a hundred times as much per
+// operation, on the audio engine's real-time thread: flushed to zero (FTZ | DAZ) for the
+// length of a block, and put back after it (the thread is the engine's, not ours).
+struct Denormals {
+    unsigned old;
+    Denormals() : old(_mm_getcsr()) { _mm_setcsr(old | 0x8040); }
+    ~Denormals() { _mm_setcsr(old); }
+};
+
+// The most entries a registry key's list is walked through: a key that keeps failing
+// (deleted while it's read) ends the walk instead of spinning on the audio thread.
+static const DWORD REG_ENUM_MAX = 4096;
+
 static double besselI0(double x) {
     double sum = 1.0, term = 1.0;
     for (int k = 1; k < 64; k++) {
@@ -681,6 +710,7 @@ public:
                 PropVariantClear(&v);
             }
             loadChild(endpoint, cb, data);
+            m_micHash = endpoint[0] ? micHash(endpoint) : 0;
         }
         logf("initialize: endpoint %ls, %u bytes, discovery %d, child %s", endpoint, cb,
              (int)discovery, m_child ? "yes" : "no");
@@ -887,12 +917,13 @@ private:
         HKEY h;
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &h) != ERROR_SUCCESS) return false;
         bool found = false;
-        for (DWORD i = 0; !found; i++) {
+        for (DWORD i = 0; !found && i < REG_ENUM_MAX; i++) {
             wchar_t name[256], value[64];
             DWORD nlen = 256, vlen = sizeof value, type = 0;
             LONG r = RegEnumValueW(h, i, name, &nlen, NULL, &type, (BYTE *)value, &vlen);
-            if (r == ERROR_NO_MORE_ITEMS) break;
-            if (r != ERROR_SUCCESS || type != REG_SZ) continue;
+            if (r == ERROR_MORE_DATA) continue;   // a long name or value: not ours
+            if (r != ERROR_SUCCESS) break;        // the end, or the key went
+            if (type != REG_SZ) continue;
             value[63] = 0;
             found = _wcsicmp(value, ours) == 0;
         }
@@ -911,12 +942,12 @@ private:
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, APO_CLASS_KEY, 0, KEY_READ, &cls) != ERROR_SUCCESS)
             return REGDB_E_CLASSNOTREG;
         HRESULT hr = REGDB_E_CLASSNOTREG;
-        for (DWORD i = 0; hr == REGDB_E_CLASSNOTREG; i++) {
+        for (DWORD i = 0; hr == REGDB_E_CLASSNOTREG && i < REG_ENUM_MAX; i++) {
             wchar_t sub[64], key[192], raw[MAX_PATH], path[MAX_PATH];
             DWORD n = 64;
             LONG r = RegEnumKeyExW(cls, i, sub, &n, NULL, NULL, NULL, NULL);
-            if (r == ERROR_NO_MORE_ITEMS) break;
-            if (r != ERROR_SUCCESS) continue;
+            if (r == ERROR_MORE_DATA) continue;   // a long name: not a driver's NNNN
+            if (r != ERROR_SUCCESS) break;        // the end, or the key went
             _snwprintf(key, 192, L"%ls\\Classes\\CLSID\\%ls\\InprocServer32", sub, clsidText);
             key[191] = 0;
             DWORD size = sizeof raw;
@@ -1266,6 +1297,7 @@ private:
         size_t bytes = (size_t)frames * m_channels * sizeof(float);
         memcpy(m_snap, (const void *)o->pBuffer, bytes);
         ProcessCall call = {this, o};
+        Denormals ftz;   // (outside the guard: put back however the block ends)
         if (guarded([](void *p) {
                 ProcessCall *c = (ProcessCall *)p;
                 c->self->process(c->o);
@@ -1338,6 +1370,13 @@ private:
             *nowhere = 1;   // cppcheck-suppress nullPointer ; the fault, on purpose
         }
 #endif
+        uint32_t only = h->only_mic;
+        if (only && m_micHash && only != m_micHash) {
+            // on this mic too, but the board sends into another one: the mic as it is
+            InterlockedCompareExchange(&h->publisher, 0, m_id);
+            standDown();
+            return;
+        }
         uint64_t now = GetTickCount64();
         if (m_slot && m_slot->owner != m_id) m_slot = NULL;
         if (!m_slot && m_locked) claimSlot(true);
@@ -1556,6 +1595,7 @@ private:
     uint32_t m_mask = 0;
     uint32_t m_micMask = 0;
     uint32_t m_boardRate = 48000;
+    uint32_t m_micHash = 0;    // micHash() of this instance's mic (0: unknown, runs anyway)
     UINT32 m_channels = 0;
     UINT32 m_rate = 0;
     SampleKind m_kind = KIND_NONE;   // the locked format's samples

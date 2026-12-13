@@ -33,6 +33,7 @@ def board(app_dir):
     img.fill(QColor("#ff0000"))
     assert img.save(str(pic))
     sounds = [SoundMeta(id="s0", name="Air horn", file=str(a), hotkey="f1", volume=1.5,
+                        headphone_volume=0.35,
                         fx={"speed": 1.5, "start": 0.05}, tags=["Memes"],
                         fingerprint=library.fingerprint(str(a))),
               SoundMeta(id="s1", name="Boom", file=str(b), image=str(pic), color="#13ce66",
@@ -79,6 +80,7 @@ def test_board_round_trips_into_a_fresh_library(board, tmp_path, app_dir, monkey
     assert [m.name for m in res.sounds] == ["Air horn", "Boom"] and not res.failed
     a, b = res.sounds
     assert a.id not in ("s0", "s1") and a.id != b.id
+    assert a.headphone_volume == 0.35
     assert a.hotkey == "f1" and a.volume == 1.5 and a.fx["speed"] == 1.5
     assert a.tags == ["Memes"] and b.tags == ["Memes", "Game"] and b.color == "#13ce66"
     for m in res.sounds:
@@ -123,6 +125,7 @@ def test_single_sound_zip_and_folder_import(app_dir, tmp_path):
         z.write(folder / "sound.json", "sound.json")
     res = backup.install(backup.read(zp), set())
     (m,) = res.sounds
+    assert m.headphone_volume == 0.5
     assert m.name == "Bruh" and m.volume == 0.5 and m.tags == ["Memes"] and m.fingerprint
 
 
@@ -285,6 +288,18 @@ def test_a_backup_never_brings_keys_sent_elsewhere_ids_or_twitch_chat_rules():
     for k in theirs:
         assert getattr(cfg, k) == getattr(Config(), k), k
     assert not set(theirs) & set(backup.settings_of(cfg))   # nor exported
+
+
+def test_a_backup_never_sets_a_global_hotkey_every_app_uses():
+    """As a pack's sound keys: a bare letter, Enter or Ctrl+C as the stop key would fire
+    while typing anywhere and be lost to every other app."""
+    cfg = Config()
+    changed = backup.apply_settings(cfg, {"stop_hotkey": "a", "mic_hotkey": "enter",
+                                          "pause_hotkey": "ctrl+c", "skip_hotkey": "f9",
+                                          "last_hotkey": "ctrl+shift+l"})
+    assert sorted(changed) == ["last_hotkey", "skip_hotkey"]
+    assert cfg.stop_hotkey == Config().stop_hotkey and cfg.mic_hotkey == ""
+    assert cfg.pause_hotkey == "" and cfg.skip_hotkey == "f9"
 
 
 def test_apply_settings_never_takes_the_windows_own_state():

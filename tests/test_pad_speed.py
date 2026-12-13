@@ -47,7 +47,8 @@ def test_empty_board_drop_box_matches_populated_board(qapp, width):
     try:
         empty = grid.drop_area()
         bunny = grid.bun.geometry().translated(grid.empty.pos())
-        instructions = grid.empty_text.geometry().translated(grid.empty.pos())
+        # (the box: its words and, on a board with no sounds, the buttons to a first one)
+        instructions = grid.empty_box.geometry().translated(grid.empty.pos())
         assert empty.top() > bunny.bottom()
         assert empty.top() == instructions.top()
         assert empty.height() == instructions.height()
@@ -190,6 +191,54 @@ def test_a_category_click_shows_and_hides_only_the_pads_it_changes(qapp):
     for i, p in enumerate(grid.pads):
         assert grid.grid.getItemPosition(grid.grid.indexOf(p))[:2] == (i // 4, i % 4)
         assert not p.isHidden()
+
+
+def test_filtered_pads_resize_when_they_are_shown_again(qapp):
+    grid = grid_of(12)
+    hidden = grid.pads[-1]
+    hidden.setProperty("filtered", True)
+    grid.relayout(force=True)
+    old_size = hidden.size()
+    grid.set_pad_width(140)
+    assert grid.pads[0].size() != old_size
+    assert hidden.isHidden() and hidden.size() == old_size
+
+    hidden.setProperty("filtered", False)
+    grid.relayout(force=True)
+    assert not hidden.isHidden() and hidden.size() == grid.pads[0].size()
+    assert grid.grid.indexOf(hidden) >= 0
+
+
+def test_changing_columns_preserves_pad_focus_order_without_rebuilding_it(qapp, monkeypatch):
+    from PySide6.QtWidgets import QPushButton, QWidget
+    grid = grid_of(12)
+    host = QWidget()
+    grid.setParent(host)
+    grid.tab_after = QPushButton(host)
+    grid.set_pads(grid.pads)
+    edits = []
+    original = QWidget.setTabOrder
+
+    def tab_order():
+        pads = []
+        widget = grid.tab_after.nextInFocusChain()
+        while widget is not grid.tab_after:
+            if isinstance(widget, Pad):
+                pads.append(widget)
+            widget = widget.nextInFocusChain()
+        return pads
+
+    def record(before, after):
+        edits.append(after)
+        original(before, after)
+
+    monkeypatch.setattr(QWidget, "setTabOrder", record)
+    grid.set_pad_width(155)
+    assert grid._cols != 4 and not edits
+    assert tab_order() == grid.pads
+    grid.set_pads(list(reversed(grid.pads)))
+    assert edits == grid.pads
+    assert tab_order() == grid.pads
 
 
 def test_a_new_order_moves_only_the_pads_that_moved(qapp):
@@ -449,6 +498,23 @@ def test_pad_footer_is_worked_out_only_when_it_changes(qapp, monkeypatch):
     assert len(calls) == 2 and pad._foot[1][1] == "⟳ 1.0s"
 
 
+@pytest.mark.parametrize("secs, shown", [(4.24, "4.2s"), (9.9, "9.9s"), (9.96, "0:10"),
+                                          (45.0, "0:45"), (185.3, "3:05"), (3725.0, "62:05")])
+def test_a_pads_length_reads_as_minutes_from_ten_seconds_on(qapp, secs, shown):
+    """A downloaded song's pad said "185.3s", and "59.0s" sat beside "1:06": from ten
+    seconds on every pad reads m:ss, as the player's time does."""
+    m = SoundMeta(id="p", name="Song", file="f", duration=secs)
+    pad = Pad(m, 200)
+    pad.state = "ready"
+    pad.grab()
+    assert pad._foot[1][1] == shown
+    m.loop = True
+    pad.grab()
+    assert pad._foot[1][1] == "⟳ " + shown
+    assert widgets.fmt_len(secs) == shown
+    assert widgets.fmt_pos(0, secs).endswith(" / " + shown)   # the player says the same
+
+
 def test_pad_colours_follow_the_theme(qapp, monkeypatch):
     from soundboard.ui.kit import theme
     first = widgets.pad_colours()
@@ -512,6 +578,66 @@ def test_saving_stores_library_files_by_name(app_dir):
         assert [(s["file"], s["image"]) for s in raw["sounds"]] == [
             ("a.wav", "a.png"), (sounds[1].file, ""), ("c.wav", "")]
     assert sounds[0].file == inside   # the settings themselves keep the full path
+
+
+def test_pad_paint_paths_always_end_painter(qapp, monkeypatch):
+    """Card, slim and strip paint paths explicitly end their QPainter (even if painting
+    raises) and return cleanly when QPainter fails to begin."""
+    from PySide6.QtGui import QPainter, QPaintEvent
+    from soundboard.ui.kit import pad as pad_mod
+
+    ended = []
+    real_painter = QPainter
+
+    class TrackedPainter(real_painter):
+        def end(self):
+            ended.append(self.isActive())
+            return super().end()
+
+    monkeypatch.setattr(pad_mod, "QPainter", TrackedPainter)
+    card = Pad(SoundMeta(id="p1", name="Card", file=""), 120)
+    card.resize(120, 88)
+    card.grab()
+    assert ended and all(ended)
+
+    ended.clear()
+    slim = Pad(SoundMeta(id="p2", name="Slim", file=""), 120)
+    slim.resize(240, pad_mod.ROW_MAX_H)
+    slim.grab()
+    assert ended and all(ended)
+
+    card.set_playing(0.2)
+    card._save_cards()
+    card.set_playing(0.5)
+    ended.clear()
+    card.grab(card.rect().adjusted(0, 0, -10, 0))
+    assert ended == [True]   # _paint_strip ended its painter
+
+    # outside a paint event, QPainter(self) is inactive: returns cleanly without crashing
+    ended.clear()
+    card._paint_strip(card._cards)
+    assert ended == []
+
+    # an exception mid-paint still ends the active painter via finally
+    ended.clear()
+    monkeypatch.setattr(card, "_paint_card", lambda _p: (_ for _ in ()).throw(RuntimeError("boom")))
+    card._cards = None
+
+    class ActiveFakePainter:
+        def __init__(self, _dev):
+            pass
+
+        def isActive(self):
+            return True
+
+        def end(self):
+            ended.append(True)
+            return True
+
+    monkeypatch.setattr(pad_mod, "QPainter", ActiveFakePainter)
+    with pytest.raises(RuntimeError, match="boom"):
+        card.paintEvent(QPaintEvent(card.rect()))
+    assert ended == [True]
 
 
 @pytest.fixture(autouse=True)

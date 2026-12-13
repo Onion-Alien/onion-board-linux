@@ -37,6 +37,48 @@ def test_moving_from_all_only_adds(window):
     assert window.meta("s2").tags == ["lol"]
 
 
+def test_menu_move_from_all_leaves_every_other_category_and_undo_puts_it_back(
+        window, monkeypatch):
+    window.cfg.categories.append("memes")
+    window.cfg.subcategories = {"test": ["a"]}
+    window.meta("s0").tags = ["test", "test / a", "memes"]
+    toasts = []
+    monkeypatch.setattr(window, "toast", lambda *a, **kw: toasts.append((a, kw)))
+    window.catctl.set_category("")
+    window.catctl.move_to_category(["s0"], "lol", undo=True, everywhere=True)
+    assert window.meta("s0").tags == ["lol"]
+    assert toasts[-1][0][0].startswith("Moved")
+    toasts[-1][1]["action"][1]()   # Undo
+    assert window.meta("s0").tags == ["test", "test / a", "memes"]
+
+
+def test_copy_keeps_the_sound_where_it_is(window):
+    window.catctl.set_category("test")
+    window.catctl.move_to_category(["s0"], "lol", copy=True)
+    assert window.meta("s0").tags == ["test", "lol"]
+
+
+def test_pad_menu_has_move_and_copy(window, monkeypatch):
+    from PySide6.QtWidgets import QMenu
+    from soundboard.ui.window import padcontrol
+    window.catctl.set_category("")
+    pick = {}
+
+    class Shown(QMenu):   # Qt's own exec can't be patched on the class
+        def exec(self, *a):
+            cats = next(a for a in self.actions() if a.text() == "Categories").menu()
+            sub = next(a for a in cats.actions() if a.text() == pick["menu"]).menu()
+            return next(a for a in sub.actions() if a.text() == "lol")
+    monkeypatch.setattr(padcontrol, "QMenu", Shown)
+    pick["menu"] = "Copy to category"
+    window.padctl.pad_menu("s0", QPoint(0, 0))
+    assert window.meta("s0").tags == ["test", "lol"]
+    window.meta("s0").tags = ["test"]
+    pick["menu"] = "Move to category"
+    window.padctl.pad_menu("s0", QPoint(0, 0))
+    assert window.meta("s0").tags == ["lol"]
+
+
 def test_moving_takes_the_subcategories_along_and_ignores_the_same_category(window):
     window.cfg.subcategories = {"test": ["a"]}
     window.meta("s0").tags = ["test", "test / a"]
@@ -139,3 +181,39 @@ def test_tab_menu_leaves_move_all_out_when_empty_or_nowhere_to_go(window, monkey
     window.cfg.categories = ["test"]
     window.catctl._fill_categories()
     assert tab_menu_shows(window, monkeypatch, "test") is None  # no other category
+
+
+def drop_on_chip(chip, kind, sid="s0"):
+    md = QMimeData()
+    KEEP.append(md)
+    md.setData(PAD_MIME, sid.encode())
+    pos = QPointF(chip.rect().center())
+    ev = kind(pos.toPoint(), Qt.MoveAction, md, Qt.LeftButton, Qt.NoModifier) \
+        if kind is not QDropEvent else QDropEvent(pos, Qt.MoveAction, md, Qt.LeftButton,
+                                                  Qt.NoModifier)
+    ev.setAccepted(False)
+    chip.event(ev)
+    return ev
+
+
+def sub_chips(window):
+    flow = window.catctl._sub_flow
+    chips = [flow.itemAt(i).widget() for i in range(flow.count())]
+    return {c.text().rsplit(" ", 1)[0]: c for c in chips if c.objectName() == "subchip"}
+
+
+def test_dropping_a_pad_on_a_subcategory_chip_files_it_there(window):
+    window.cfg.subcategories = {"test": ["a", "b"]}
+    window.catctl.set_category("test")
+    chips = sub_chips(window)
+    assert drop_on_chip(chips["All"], QDragMoveEvent).isAccepted() is False
+    assert drop_on_chip(chips["a"], QDragMoveEvent).isAccepted() is True
+    assert drop_on_chip(chips["a"], QDropEvent).isAccepted() is True
+    assert window.meta("s0").tags == ["test", "test / a"]
+    # from inside "a", a drop on "b" is a move; "a" itself (showing) takes nothing
+    window.catctl.set_subcategory("a")
+    chips = sub_chips(window)
+    assert drop_on_chip(chips["a"], QDragMoveEvent).isAccepted() is False
+    drop_on_chip(chips["b"], QDropEvent)
+    assert window.meta("s0").tags == ["test", "test / b"]
+    assert sub_chips(window)["b"].text() == "b 1"

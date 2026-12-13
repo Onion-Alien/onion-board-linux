@@ -126,6 +126,46 @@ def bring_to_front(w):
         log.debug("couldn't bring the window to the front", exc_info=True)
 
 
+HWND_NOTOPMOST = -2
+
+
+def behind(front: int, pinned: bool) -> int:
+    """What to put the window after so it sits behind `front`. Right after an
+    always-on-top window would make ours always-on-top too (Windows does that), and it
+    stayed over every other app; then it goes on top of the ordinary windows instead,
+    which is still under `front`."""
+    return HWND_NOTOPMOST if pinned else front
+
+
+def stay_behind(w):
+    """The window is up, but the user went on to another window while it loaded: put
+    it right behind the one they're in and flash its taskbar button, like any app that
+    finishes loading in the background (shown with WA_ShowWithoutActivating)."""
+    try:
+        from ctypes import wintypes
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_int, ctypes.c_int, wintypes.UINT)
+
+        class FLASHWINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND),
+                        ("dwFlags", wintypes.DWORD), ("uCount", wintypes.UINT),
+                        ("dwTimeout", wintypes.DWORD)]
+
+        u32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+        hwnd = int(w.winId())
+        front = u32.GetForegroundWindow()
+        if front and front != hwnd:   # SWP_NOSIZE | NOMOVE | NOACTIVATE
+            pinned = bool(u32.GetWindowLongW(front, -20) & 0x8)   # GWL_EXSTYLE: TOPMOST
+            u32.SetWindowPos(hwnd, behind(front, pinned), 0, 0, 0, 0, 0x13)
+        # FLASHW_TRAY | FLASHW_TIMERNOFG: the button glows until they open it
+        info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd, 0x2 | 0xC, 0, 0)
+        u32.FlashWindowEx(ctypes.byref(info))
+    except Exception:  # noqa: BLE001 - it's up either way
+        log.debug("couldn't keep the window behind", exc_info=True)
+
+
 def running() -> bool:
     """Whether an Onion Board holds the lock (in this Windows session)."""
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)

@@ -38,12 +38,41 @@ OWNER_ROOM = "fit_owner_room"   # a card window: (left, top, right, bottom) of s
                                 # on the screen
 
 
+NO_SCREEN = QRect(0, 0, 1920, 1080)   # what windows are sized for while Windows has no screen
+
+
+def _live_screen(o) -> QScreen | None:
+    """o's screen (o a widget, a window or a screen), the main screen for None, if it's
+    a live QScreen; else None. After a display change the wrapper Qt hands back can be
+    stale (deleted, or another type at the old address): no screen then. (Never
+    shiboken's invalidate() on it: that wrapper may be another object's, in use.)"""
+    try:
+        s = (QApplication.primaryScreen() if o is None else
+             o if isinstance(o, QScreen) else o.screen())
+    except (AttributeError, RuntimeError):   # no screen(), or its widget is gone
+        return None
+    return s if isinstance(s, QScreen) and qt_valid(s) else None
+
+
+def screen_room(*of) -> QRect:
+    """The free room (task bar left out) of the first screen found: each of `of` is a
+    widget, a window, a screen or None; then the main screen. For a moment Windows can
+    have no screen at all (every monitor off, a remote session going away): NO_SCREEN."""
+    for o in (*(o for o in of if o is not None), None):
+        screen = _live_screen(o)
+        if screen is not None:
+            try:
+                return screen.availableGeometry()
+            except RuntimeError:   # gone in between
+                continue
+    return QRect(NO_SCREEN)
+
+
 def room(w: QWidget) -> QRect:
     """Where window `w` may be: its screen's free room, or, for a card window
     (OWNER_ROOM), the inside of the window it opens from, on that screen. Its shadow's
     see-through room may reach past that window's edge; its panel doesn't."""
-    screen = w.screen() or QApplication.primaryScreen()
-    avail = screen.availableGeometry()
+    avail = screen_room(w)
     pad = w.property(OWNER_ROOM)
     above = w.parentWidget()
     if pad is None or above is None:
@@ -159,7 +188,7 @@ def resize_on_screen(w: QWidget, size: QSize, screen: QScreen | None = None):
     # "native siblings"). The main window's page would then lie over its toasts, which it
     # paints but Windows gives their mouse to the page
     w.create()
-    avail = (screen or w.screen() or QApplication.primaryScreen()).availableGeometry()
+    avail = screen_room(screen, w)
     frame = w.frameGeometry().size() - w.size()
     w.resize(min(size.width(), avail.width() - frame.width()),
              min(size.height(), avail.height() - frame.height()))
@@ -167,7 +196,7 @@ def resize_on_screen(w: QWidget, size: QSize, screen: QScreen | None = None):
 
 def move_on_screen(w: QWidget):
     """Move a window back inside its screen's room, if it's past an edge of it."""
-    avail = (w.screen() or QApplication.primaryScreen()).availableGeometry()
+    avail = screen_room(w)
     g = w.frameGeometry()
     x = max(min(g.x(), avail.right() - g.width() + 1), avail.x())
     y = max(min(g.y(), avail.bottom() - g.height() + 1), avail.y())
@@ -187,8 +216,7 @@ def shrink(w: QWidget, height: int):
     g = w.frameGeometry()
     if lifted <= 0 or g.y() != at:
         return
-    screen = w.screen() or QApplication.primaryScreen()
-    y = min(g.y() + lifted, screen.availableGeometry().bottom() - g.height() + 1)
+    y = min(g.y() + lifted, screen_room(w).bottom() - g.height() + 1)
     if y > g.y():
         w.move(g.x(), y)
 

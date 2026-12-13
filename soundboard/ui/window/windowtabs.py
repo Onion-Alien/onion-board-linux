@@ -4,7 +4,7 @@ the Onion Watch add-on."""
 from __future__ import annotations
 
 import logging
-from typing import Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from PySide6.QtCore import QTimer
 
@@ -13,58 +13,123 @@ from soundboard.core import achievements
 from soundboard.online import net
 from soundboard.core import usage
 from soundboard.ui.kit import busy, icons
+from soundboard.ui.kit.steps import finish
 from soundboard.ui.window import taboff
 from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
-from soundboard.ui.apps.appspanel import AppsTab
-from soundboard.ui.triggers.triggershost import BoardHost
-from soundboard.ui.triggers.triggerstab import TriggersTab
-from soundboard.ui.radio.radiopanel import RadioOff, RadioTab
-from soundboard.ui.store.storetab import PREVIEW as STORE_PREVIEW, StoreTab
-from soundboard.ui.voice.voicepanel import VoicePanel
 from soundboard.ui.kit.widgets import Meter
 from soundboard.i18n import _
 
 from soundboard.ui.window.windowparts import WindowParts
+
+if TYPE_CHECKING:
+    from soundboard.ui.apps.appspanel import AppsTab
+    from soundboard.ui.store.storetab import StoreTab
+    from soundboard.ui.triggers.triggerstab import TriggersTab
+    from soundboard.ui.voice.voicepanel import VoicePanel
+
 log = logging.getLogger("soundboard.ui.window.mainwindow")
 
 
 class WindowTabs(WindowParts):
     """MainWindow's tabs and their hooks (a mixin)."""
 
-    def _make_radio(self):
+    def _home_tab(self, key: str, tab):
+        """Put a LAZY tab being made, hidden, where it'll be shown (not the page shown:
+        it stays hidden). Begun there, while it's still empty: its widgets are styled
+        as they're made. Put there made, Qt styled the whole tab at once (~50 ms)."""
+        if tab.parentWidget() is not None:
+            return
+        old = getattr(self, key, None)   # (none yet while the window's being built)
+        if key == "radio":
+            tab.hide()
+            self.radio_page.addWidget(tab)
+        elif old is not None and (here := old.parentWidget()) is not None:
+            tab.hide()
+            tab.setParent(here)
+
+    def _new_tab(self, key: str):
+        """The Radio, Apps, Store or Pocket tab, bare (not wired to the window yet), made
+        a piece at a time: a generator that yields between pieces and returns the tab
+        (TabControl.load_tab drives it a few pieces a frame)."""
+        if key == "radio":
+            from soundboard.ui.radio.radiopanel import RadioTab
+            yield
+            tab = RadioTab(self.engine, self.cfg, self._save_later, Meter, steps=True)
+            self._home_tab(key, tab)
+            yield from tab.build_steps
+            del tab.build_steps
+            return tab
+        if key == "apps":
+            from soundboard.ui.apps.appspanel import AppsTab
+            yield
+            apps = AppsTab(self.engine, self.cfg, self._save_later, Meter, steps=True)
+            self._home_tab(key, apps)
+            yield from apps.build_steps
+            del apps.build_steps
+            return apps
+        if key == "pocket":
+            from soundboard.ui.pocket.pockettab import PocketTab
+            yield
+            # (self is the MainWindow this mixin makes)
+            return PocketTab(self)  # pyright: ignore[reportArgumentType]
+        from soundboard.ui.store.storetab import StoreTab
+        yield
+        return StoreTab(self.cfg, lambda path: self.impctl.import_files([path]),
+                        self._store_sample, lambda: self.setctl.open_settings("privacy"),
+                        self._save_later, self._store_link, self._voice_hooks(),
+                        self._store_link_state, self.linkbar.play_audio)
+
+    def _made_tab(self, key: str) -> Any:
+        """The `key` tab made ahead in steps (TabControl.load_tab), or made now."""
+        made = self.tabctl.made.pop(key, None)
+        return made if made is not None else finish(self._new_tab(key))
+
+    def _make_radio(self, now: bool = False):
         """The Radio tab, or with Radio switched off in Settings > Privacy & security a
         panel saying so: then no directory, player or web view is made at all. (The
-        same panel stands in, hidden, while the tab is switched off in Settings > Tabs.)"""
-        if net.allowed("radio") and self.tabctl.tab_on("radio"):
-            r = RadioTab(self.engine, self.cfg, self._save_later, Meter)
+        same panel stands in, hidden, while the tab is switched off in Settings > Tabs.)
+        Switched on, it's only made when first opened (or `now`): until then a
+        taboff.TabLoading stands in."""
+        if net.allowed("radio") and self.tabctl.tab_on("radio") and not now:
+            r = taboff.TabLoading("radio")
+        elif net.allowed("radio") and self.tabctl.tab_on("radio"):
+            r = self._made_tab("radio")
             r.clip_ready.connect(self.soundctl.on_clip)
+            self._hook_live_setups("radio", r)
         else:
-            r = RadioOff()
+            r = taboff.RadioOff()
             r.open_settings.connect(lambda: self.setctl.open_settings("privacy"))
         r.active_changed.connect(self.tabctl._radio_live)
-        self.radio_page.addWidget(r)
+        if self.radio_page.indexOf(r) < 0:   # (one made ahead is in already, hidden)
+            self.radio_page.addWidget(r)
         self.radio_page.setCurrentWidget(r)
         return r
 
     @overload
-    def _make_tab(self, key: Literal["voice"]) -> VoicePanel | taboff.VoiceOff: ...
+    def _make_tab(self, key: Literal["voice"],
+                  now: bool = False) -> VoicePanel | taboff.VoiceOff: ...
 
     @overload
-    def _make_tab(self, key: Literal["apps"]) -> AppsTab | taboff.TabOff: ...
+    def _make_tab(self, key: Literal["apps"], now: bool = False) -> AppsTab | taboff.TabOff: ...
 
     @overload
-    def _make_tab(self, key: Literal["triggers"]) -> TriggersTab | taboff.TabOff: ...
+    def _make_tab(self, key: Literal["triggers"],
+                  now: bool = False) -> TriggersTab | taboff.TabOff: ...
 
     @overload
-    def _make_tab(self, key: Literal["store"]) -> StoreTab | taboff.TabOff: ...
+    def _make_tab(self, key: Literal["store"], now: bool = False) -> StoreTab | taboff.TabOff: ...
 
     @overload
-    def _make_tab(self, key: str) -> (VoicePanel | AppsTab | TriggersTab | StoreTab
-                                      | taboff.TabOff): ...
+    def _make_tab(self, key: str, now: bool = False) -> (VoicePanel | AppsTab | TriggersTab
+                                                         | StoreTab | taboff.TabOff): ...
 
-    def _make_tab(self, key: str):
-        """The Apps, Triggers, Voice, Store or Chat tab, wired to the window; or, switched off in
-        Settings > Tabs, its stand-in (nothing of the tab is made or loaded)."""
+    def _make_tab(self, key: str, now: bool = False):
+        """The Apps, Triggers, Voice, Store or Pocket tab, wired to the window; or, switched off in
+        Settings > Tabs, its stand-in (nothing of the tab is made or loaded). Apps, Store
+        and Pocket are only made when first opened (or `now`): until then a
+        taboff.TabLoading stands in (TabControl.LAZY)."""
+        if self.tabctl.tab_on(key) and key in self.tabctl.LAZY and not now:
+            return taboff.TabLoading(key)
         if not self.tabctl.tab_on(key):
             self.tab_info.pop(key, None)
             if key != "voice":
@@ -74,9 +139,11 @@ class WindowTabs(WindowParts):
             modules.load_effects(modules.discover())
             return taboff.VoiceOff()
         if key == "voice":
-            v = VoicePanel(self.engine, self.cfg.voice_fx, self.cfg.speech)
+            from soundboard.ui.voice.voicepanel import VoicePanel
+            v = VoicePanel(self.engine, self.cfg.voice_fx, self.cfg.speech,
+                           chain=self.voice_chain)
             v.fx_changed.connect(self._voice_fx_changed)
-            v.speech_changed.connect(lambda s: self.set_option("speech", s))
+            v.speech_changed.connect(self._speech_changed)
             v.clip_ready.connect(self.soundctl.on_clip)
             v.fx.hotkey_asked.connect(self.hkctl.set_voice_hotkey)
             v.share_asked.connect(self.share_voice)
@@ -100,35 +167,38 @@ class WindowTabs(WindowParts):
             v.fx.renamed.connect(self.hkctl.voice_renamed)
             v.fx.keys = dict(self.cfg.voice_hotkeys)
             v.board_sounds = lambda: self.cfg.sounds   # the Background's "from my board"
-            v.clean_with_voice = lambda: self.cfg.clean_with_voice
             v.board_changed()
-            v.set_view(self.cfg.voice_view)   # all three cards: Simple or Advanced
-            v.fx.view_toggle.changed.connect(lambda view: (
-                usage.used(f"voice-view-{view}"), self.set_option("voice_view", view)))
-            v.room_changed.connect(   # (before the window fits the first time: nothing to do)
-                lambda: hasattr(getattr(self, "fitctl", None), "_fit") and self.fitctl._refit())
+            v.room_changed.connect(self.fitctl.voice_room_changed)
+            v.live_tabs_changed.connect(self.fitctl.voice_room_changed)
         elif key == "apps":
-            v = AppsTab(self.engine, self.cfg, self._save_later, Meter)
+            v = self._made_tab("apps")
             v.clip_ready.connect(self.soundctl.on_clip)
             self.tab_info["apps"] = v.info
-        elif key == "store":
-            v = StoreTab(self.cfg, lambda path: self.impctl.import_files([path]),
-                         self._store_sample, lambda: self.setctl.open_settings("privacy"),
-                         self._save_later, self._store_link, self._voice_hooks(),
-                         self._store_link_state, self.linkbar.play_audio)
-            return v
+            self._hook_live_setups("apps", v)
+        elif key in ("pocket", "store"):
+            # (Pocket: nothing live on it, no live dot)
+            return self._made_tab(key)
         else:
             # the Onion Watch add-on, or Hoot and its download button until it's
             # installed; loaded by load_triggers
+            from soundboard.ui.triggers.triggershost import BoardHost
+            from soundboard.ui.triggers.triggerstab import TriggersTab
             v = TriggersTab(BoardHost(self), defer=True)
         v.active_changed.connect(lambda on, k=key: self.tabctl._tab_live(k, on))
         return v
 
+    def _hook_live_setups(self, key: str, tab):
+        """My voice combos in a Radio or Apps tab made after the window (LiveSetups wires
+        the ones there when it's made)."""
+        live = getattr(self, "livesetups", None)
+        if live is not None:
+            live.hook(key, getattr(tab, "fx_btn", None))
+
     def _voice_hooks(self):
         """What the Store's Voices use of the Voice tab (its lists of your voices)."""
         from soundboard.ui.store.storevoices import VoiceHooks
-        return VoiceHooks(lambda: (self.voice if isinstance(getattr(self, "voice", None),
-                                                            VoicePanel) else None))
+        return VoiceHooks(lambda: (
+            self.voice if type(getattr(self, "voice", None)).__name__ == "VoicePanel" else None))
 
     def share_voice(self, pick: str = ""):
         """The Voice tab's "Share to the store…": the Share a voice window on that voice."""
@@ -178,6 +248,7 @@ class WindowTabs(WindowParts):
     def _store_sample(self, data, gain: float) -> bool:
         """The Store tab's "hear it first": to your headphones only (None stops it).
         False: no headphones to play it on."""
+        from soundboard.ui.store.storetab import PREVIEW as STORE_PREVIEW
         if data is None:
             self.engine.stop(STORE_PREVIEW)
             return True
@@ -189,8 +260,7 @@ class WindowTabs(WindowParts):
         At the start it's done while the window is built, behind the loading screen (it
         draws on its own thread), so opening the tab is instant; also when the tab is
         switched back on in Settings > Tabs. Runs once."""
-        if not isinstance(self.triggers, TriggersTab) or not self.triggers.pending \
-                or self._shut_down:   # (switched off: its stand-in has nothing pending)
+        if not getattr(self.triggers, "pending", False) or self._shut_down:
             return
         self.triggers.load()
         if self.triggers.needs_nudge():

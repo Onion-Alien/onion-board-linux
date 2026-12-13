@@ -17,6 +17,34 @@ from soundboard.ui.kit import busy
 from test_mainwindow import window  # noqa: F401  (the real MainWindow fixture)
 
 
+@pytest.mark.parametrize("size", [(440, 520), (800, 600), (1180, 720)])
+def test_category_highlight_leaves_room_before_scrollbar(window, qapp, size):  # noqa: F811
+    """Selected rows leave a clear gutter, even while the short settings rail scrolls."""
+    from soundboard.ui.kit import theme
+
+    d = _open_in_window(window, qapp, "connection", *size)
+    d._set_advanced(True)
+    cats = d.categories
+    for name in theme.THEMES:
+        window.themectl.apply_theme(name)
+        cats.scrollToItem(cats.currentItem())
+        for _ in range(3):
+            qapp.processEvents()
+        if size[1] <= 600:
+            assert cats.verticalScrollBar().isVisible(), (name, size)
+        rect = cats.visualItemRect(cats.currentItem())
+        selected = cats.viewport().grab().toImage()
+        cats.clearSelection()
+        qapp.processEvents()
+        plain = cats.viewport().grab().toImage()
+        y = rect.center().y()
+        changed = [x for x in range(selected.width())
+                   if selected.pixel(x, y) != plain.pixel(x, y)]
+        assert changed, (name, size)
+        assert max(changed) < selected.width() - 8, (name, size, max(changed))
+        cats.currentItem().setSelected(True)
+
+
 def test_saved_clip_retention_setting_persists(window, qapp):  # noqa: F811
     window.setctl.open_settings("tabs")
     qapp.processEvents()
@@ -425,7 +453,8 @@ def test_switching_radio_off_swaps_the_tab_and_stops_a_station(window, monkeypat
         assert window.radio_page.currentWidget() is window.radio
     finally:
         net.configure_features()
-    assert isinstance(window.radio, RadioTab)   # back on: built again
+    window.tabctl.load_tab("radio")   # back on: built again when it's next opened
+    assert isinstance(window.radio, RadioTab)
 
 
 def test_remote_page_copies_an_ai_prompt_with_the_key_only_when_ticked(window):  # noqa: F811
@@ -907,6 +936,13 @@ def test_count_me_in_eye_opens_the_table(window):  # noqa: F811
         d.close()
 
 
+def _hide_toasts():
+    from soundboard.ui.kit.toast import _Toast
+    for w in QApplication.allWidgets():
+        if isinstance(w, _Toast) and w.isVisible():
+            w.hide()
+
+
 @pytest.mark.parametrize("rtl", [False, True])
 def test_tab_moves_from_the_category_list_into_the_page_and_out_again(window, qapp, rtl):  # noqa: F811
     """Keyboard and screen-reader users: Tab from the category list goes into the open
@@ -922,11 +958,13 @@ def test_tab_moves_from_the_category_list_into_the_page_and_out_again(window, qa
             d.categories.setCurrentRow(row)
             d.categories.setFocus()
             qapp.processEvents()
+            _hide_toasts()   # (one that comes up on a slow PC takes Tab's focus: not this test's)
             QTest.keyClick(d.categories, Qt.Key_Tab)
             first = QApplication.focusWidget()
             page = d.tabs.currentWidget()
             assert first is not d.categories, d.categories.item(row).text()
-            assert page.isAncestorOf(first), (d.categories.item(row).text(), first)
+            toasts = [t.text() for t in window.findChildren(QLabel, "toasttext") if t.isVisible()]
+            assert page.isAncestorOf(first), (d.categories.item(row).text(), first, toasts)
             QTest.keyClick(first, Qt.Key_Backtab)
             assert QApplication.focusWidget() is d.categories
             QTest.keyClick(d.categories, Qt.Key_Tab)
@@ -1391,7 +1429,8 @@ def test_narrow_rail_icons_sit_in_the_middle_of_their_highlight(window, qapp):  
         xs = [x for x in range(img.width()) for y in range(img.height())
               if img.pixelColor(x, y).red() > 200 and img.pixelColor(x, y).green() < 60]
         assert xs
-        assert abs(min(xs) - (img.width() - 1 - max(xs))) <= 2
+        # The highlight ends before the scrollbar; the icon stays centred in it.
+        assert abs(min(xs) - (img.width() - 8 - 1 - max(xs))) <= 2
     finally:
         d.close()
 
@@ -1429,3 +1468,104 @@ def test_send_my_mic_box_follows_every_other_way_of_changing_it(window, qapp):  
     send.click()              # and from here, as before
     assert not window.chk_mic.isChecked() and not window.mini_mic.isChecked()
     assert not window.cfg.mic_enabled and not window.engine.mic_enabled
+
+
+def test_search_builds_lazy_pages_in_slices(window, qapp, monkeypatch):  # noqa: F811
+    """Typing in Settings search builds unbuilt pages across event-loop ticks rather than
+    blocking the UI thread while constructing all 13 pages synchronously."""
+    from tests.conftest import process_events
+
+    d = SettingsDialog(window, "audio", lazy=True)
+    try:
+        before = len(d._unbuilt)
+        assert before >= 5
+        monkeypatch.setattr(d, "SEARCH_SLICE_S", 0.0)   # one page per slice
+        d.search_box.setText("proxy")
+        d._start_search()
+        assert len(d._unbuilt) == before - 1
+        assert d._search_step.isActive()
+        process_events(qapp, lambda: not d._unbuilt and not d._search_step.isActive(), 10)
+        assert not d._unbuilt
+        assert d._page_keys[d.tabs.currentIndex()] == "connection"
+    finally:
+        d.done(0)
+
+
+
+def test_building_connection_page_with_search_text_does_not_crash(window):  # noqa: F811
+    """Typing in Settings' search box before its debounce fires, then opening an
+    unbuilt or stale page that calls _offline_sync (Connection, Tabs), ran
+    _apply_search mid-build and crashed in _tab_page before the page was placed."""
+    d = SettingsDialog(window, "general", lazy=True)
+    try:
+        conn = d._page_keys.index("connection")
+        tabs = d._page_keys.index("tabs")
+        assert conn in d._unbuilt and tabs in d._unbuilt
+        d.search_box.setText("tor")   # debounce pending: _searching is still False
+        d._build_page(conn)
+        d._build_page(tabs)
+        assert conn not in d._unbuilt and d._tab_page(conn) is not None
+        assert tabs not in d._unbuilt and d._tab_page(tabs) is not None
+
+        # Same hazard when rebuilding a stale Connection page while search text is present
+        d.mark_stale({"connection"})
+        assert conn in d._stale
+        d._build_page(conn)
+        assert conn not in d._stale and d._tab_page(conn) is not None
+
+        # When the search runs afterwards, it still finds Connection cleanly
+        d._apply_search("tor")
+        assert not d.categories.item(conn).isHidden()
+    finally:
+        d.done(0)
+
+
+def test_apply_search_skips_tab_with_missing_widget(window):  # noqa: F811
+    """If a Settings tab's scroll area has no widget yet, _tab_page returns None
+    and _apply_search skips it instead of raising AssertionError."""
+    d = SettingsDialog(window, "general", lazy=True)
+    try:
+        app = d._page_keys.index("appearance")
+        assert app in d._unbuilt
+        assert d._tab_page(app) is None
+        d._unbuilt.pop(app)   # simulate a tab whose widget was never placed
+        d._apply_search("")
+        assert not d.categories.item(app).isHidden()
+    finally:
+        d.done(0)
+
+
+def test_failed_rebuild_restores_old_page_and_keeps_search_working(window):  # noqa: F811
+    """A stale page whose builder raises must not leave its scroll area empty
+    (which would later break _apply_search) and stays marked stale."""
+    import pytest
+    d = SettingsDialog(window, "general", lazy=True)
+    try:
+        gen = d._page_keys.index("general")
+        old_page = d._tab_page(gen)
+        assert old_page is not None
+        d.mark_stale({"general"})
+        orig_builder = d._builders[gen]
+        kept = {n: vars(d)[n] for n in d._page_attrs[gen]
+                if not isinstance(vars(d)[n], (dict, list))}
+        assert kept
+
+        def half_built():
+            d.half_made = object()
+            raise RuntimeError("boom")
+        d._builders[gen] = half_built
+        try:
+            with pytest.raises(RuntimeError, match="boom"):
+                d._build_page(gen)
+            assert d._tab_page(gen) is old_page
+            assert all(vars(d).get(n) is v for n, v in kept.items())   # its widgets back
+            assert not hasattr(d, "half_made")
+            assert gen in d._stale
+            assert gen not in d._building
+        finally:
+            d._builders[gen] = orig_builder
+        d._apply_search("theme")
+    finally:
+        d.done(0)
+
+

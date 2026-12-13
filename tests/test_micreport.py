@@ -8,6 +8,8 @@ import pytest
 from soundboard.mic import micdiag
 from soundboard.online import micreport
 
+_REAL_SPAWN = micreport._spawn   # before conftest's per-test NO_SPAWN guard
+
 
 GUID = "{11111111-2222-3333-4444-555555555555}"
 
@@ -142,6 +144,15 @@ def test_a_failure_sends_its_log_a_few_times_a_launch(sends):
 def test_a_kind_is_only_a_fixed_word(sends):
     micreport.send(Cfg(), "name with spaces\n", "Mic")
     assert sends[0][0] == "other"
+
+
+def test_a_recovery_report_uses_its_explicit_endpoint(monkeypatch, sends):
+    looked = []
+    monkeypatch.setattr(micreport, "build", lambda kind, mic, guid=None:
+                        looked.append((kind, mic, guid)) or "report")
+    assert micreport.send(Cfg(), "recovery-repair-code-8", "Other mic", guid=GUID)
+    assert looked == [("recovery-repair-code-8", "Other mic", GUID)]
+    assert sends == [("recovery-repair-code-8", "report")]
 
 
 def test_nothing_goes_with_the_count_off(monkeypatch, sends):
@@ -315,6 +326,15 @@ def test_formats_the_effect_was_asked_for_and_never_ran_with(monkeypatch, tmp_pa
     assert micdiag.effect_said() == ([], [])
 
 
+def test_a_drivers_effects_in_the_audio_engine_are_named():
+    """They're under Windows' folder: every log said "its other files: none"."""
+    store = r"C:\Windows\System32\DriverStore\FileRepository\x.inf_amd64\RltkAPOU64.dll"
+    for path, named in ((store, True), (r"C:\Windows\System32\SomeApo.dll", True),
+                        (r"C:\Windows\System32\ntdll.dll", False),
+                        (r"C:\Program Files\X\x.dll", True)):
+        assert micdiag._worth_naming(path, r"c:\windows") is named, path
+
+
 def test_not_loaded_is_found_without_rights_to_the_audio_engine(monkeypatch, tmp_path):
     """As admin the engine's files can't be listed (error 5): the verdict said
     nothing-found, and the same set-up as SYSTEM said engine-did-not-load-effect. The
@@ -372,3 +392,27 @@ def test_one_verdict_on_top_the_admin_steps(monkeypatch, tmp_path):
     assert head.endswith("verdict: nothing-found")
     head = micreport.build("virtual-mic", "Microphone", GUID).split("\n\n")[0]
     assert head.endswith("verdict: virtual-mic-skipped")
+
+
+def test_spawn_never_waits_for_the_thread_to_get_going(monkeypatch):
+    """micreport.send runs on the UI thread; Thread.start waits with no limit for the new
+    thread to run and froze the window permanently when a thread couldn't start."""
+    import threading
+    import time
+
+    def stuck(self):
+        time.sleep(3)
+        raise AssertionError("Thread.start was used")
+    monkeypatch.setattr(threading.Thread, "start", stuck)
+    done = threading.Event()
+    names = []
+
+    def work():
+        names.append(threading.current_thread().name)
+        done.set()
+
+    t0 = time.monotonic()
+    _REAL_SPAWN(work)
+    assert time.monotonic() - t0 < 0.5
+    assert done.wait(5)
+    assert names == ["mic-log"]

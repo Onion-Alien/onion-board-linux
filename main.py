@@ -6,6 +6,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from soundboard.win import systools  # noqa: E402  (os and ctypes only)
+systools.no_current_folder_lookup()   # before any worker below looks a program up
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--firewall-rule"]:
     # the admin copy a remote add-on asks for (soundboard.online.firewall): adds its rule, no app
     from soundboard.online.firewall import cli
@@ -43,6 +46,12 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--discord-restore"]:
     from soundboard.mic.discordtalk import cli as discord_restore_cli
     sys.exit(discord_restore_cli(sys.argv[2:]))
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--warm-install"]:
+    # the installer's post-extract pre-read of the startup DLLs (soundboard.core.prewarm):
+    # lets antivirus scan and cache them in parallel before the first launch takes the loader lock
+    from soundboard.core.prewarm import cli as prewarm_cli
+    sys.exit(prewarm_cli(sys.argv[2:]))
+
 from soundboard.core import installmark  # noqa: E402  (os, sys and time only)
 
 # the installer is replacing these files: it opens the app once it's done. First, before
@@ -52,24 +61,30 @@ if __name__ == "__main__" and installmark.step_aside(sys.argv[1:]):
 
 from soundboard.core import bootmark  # noqa: E402  (small: no Qt, no sound library)
 
-# no breadcrumb for the one-off commands app.main() runs and exits (one would look like
-# a start that failed: see soundboard/core/bootmark.py)
-if __name__ == "__main__" and not (set(sys.argv[1:]) & set(bootmark.ONE_OFF)):
-    # a breadcrumb before the heavy import below, so a crash while it loads is counted
-    from soundboard import __version__  # noqa: E402
-    bootmark.start(__version__)
-    # Bun on screen now, not after the heavy import below: the copy that runs only
-    from soundboard.core import earlystart  # noqa: E402
-    earlystart.show(sys.argv, bootmark.app_dir())
-
 try:
+    if __name__ == "__main__" and not (set(sys.argv[1:]) & set(bootmark.ONE_OFF)):
+        # a breadcrumb before the heavy import below, so a crash while it loads is counted
+        from soundboard import __version__  # noqa: E402
+        bootmark.start(__version__)
+        # Bun on screen now, not after the heavy import below: the copy that runs only
+        from soundboard.core import earlystart  # noqa: E402
+        earlystart.show(sys.argv, bootmark.app_dir())
+        if getattr(sys, "frozen", False):
+            from soundboard.core import prewarm  # noqa: E402
+            prewarm.start_background()
+
     from soundboard.core.app import main  # noqa: E402
-except Exception:
+except Exception as exc:
     # the installer started replacing the files while this loaded (installmark)
     if __name__ == "__main__" and installmark.installing():
         bootmark.clear()   # stepped aside on purpose: not a start that failed
         sys.exit(0)
+    bootmark.failed(exc)   # the next start says what ended this one
     raise
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException as exc:
+        bootmark.failed(exc)   # one before the crash reporter is in leaves no report
+        raise

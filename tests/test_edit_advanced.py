@@ -3,7 +3,7 @@ tabs, the trim big on top, three columns or tabs, only the effects that are on (
 effect brings in more), Undo / Redo, and the switch remembered."""
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QKeySequence, QShortcut, QWheelEvent
-from PySide6.QtWidgets import QApplication, QPushButton, QScrollArea
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from soundboard.ui.sounds import editadvanced
 from soundboard.ui.sounds.dialogs import ADV_MIN_H, EditDialog
@@ -27,12 +27,14 @@ def test_switching_keeps_the_draft_and_gives_everything_back(window):  # noqa: F
     d = _dialog(window, tab="trim")
     d.show()
     eff = d.effects
+    eff.load({**FX, "eq": [0.25, 0, 1, 2, 0, 0, 0]})
     before = eff.fx()
+    assert eff._eq is None and not eff._rows
     d.switch.advanced.click()
     assert d.advanced() and d.simple.isHidden() and not d.adv.isHidden()
     trim = eff.trim
     assert eff.trim_layout is d.adv.trim_box and trim.wave.big
-    assert eff.trim_page.layout().indexOf(eff.speed_slot) >= 0     # on Advanced's page
+    assert eff.speed_col.indexOf(eff.speed_slot) >= 0     # on Advanced's page
     assert eff.fx() == before                     # nothing lost on the way
     d.adv.switch.simple.click()
     assert not d.advanced() and not d.simple.isHidden()
@@ -47,76 +49,84 @@ def test_switching_keeps_the_draft_and_gives_everything_back(window):  # noqa: F
     d.close()
 
 
-def test_wide_has_three_columns_narrow_three_tabs(window):  # noqa: F811
+def test_wide_has_section_tabs_narrow_a_picker(window):  # noqa: F811
+    """One section at a time under the pinned waveform: tabs when the
+    window is wide, a labelled picker over the same panel when it isn't. The section
+    picked stays picked across the resize."""
     d = _dialog(window, advanced=True)
     d.show()
-    d.setFixedSize(2400, 820)   # (CI's text, without its fonts, is wide boxes)
-    assert d.adv.wide and not d.adv.cols.isHidden() and d.adv.tabs.isHidden()
-    assert all(isinstance(box.itemAt(box.count() - 1).widget(), QScrollArea)
-               for box in d.adv.col_boxes)
+    d.setFixedSize(1400, 820)
+    adv = d.adv
+    assert adv.wide and not adv.nav.isHidden() and adv.pick_row.isHidden()
+    assert adv.nav.count() == len(editadvanced.SECTIONS) == 5
+    assert adv.section() == "effects" and adv.stack.currentIndex() == 2
     QApplication.processEvents()
-    # each column as wide as its page: none scrolls sideways, cut off
-    assert all(s.horizontalScrollBar().maximum() == 0 for s in d.adv._scrolls)
-    assert not d.adv.fits(editadvanced.WIDE_PX - 1)
-    m = d._lay.contentsMargins()   # (the view's own: the window can go narrower, it scrolls)
-    need = d.adv.minimumSizeHint().width() + m.left() + m.right()
-    assert d.adv.fits(max(need, editadvanced.WIDE_PX)) and not d.adv.fits(need - 40)
+    assert adv.nav.geometry().intersects(adv.fx_head_box.geometry()) is False
+    assert adv.nav.geometry().center().y() in range(adv.fx_head_box.y(),
+                                                   adv.fx_head_box.geometry().bottom())
+    assert d.effects.add_effect.isVisibleTo(d) and d.btn_reset.isVisibleTo(d)
+    assert not adv.fits(editadvanced.WIDE_PX - 1) and adv.fits(editadvanced.WIDE_PX)
+    adv.nav.setCurrentIndex(3)                           # a click on Equalizer
+    assert adv.section() == "eq" and adv.picker_box.currentIndex() == 3
+    assert d.effects.eq.isVisibleTo(d)
     d.setFixedSize(760, 820)
-    assert not d.adv.wide and not d.adv.tabs.isHidden() and d.adv.tabs.count() == 3
-    shown = [i for i, c in enumerate(d.adv.col_cards) if not c.isHidden()]
-    assert shown == [1] and d.adv.col_cards[1].heading_title.isHidden()   # Effects
+    assert not adv.wide and adv.nav.isHidden() and not adv.pick_row.isHidden()
+    assert adv.section() == "eq" and adv.picker_box.currentData() == "eq"
+    adv.picker_box.setCurrentIndex(1)
+    adv.picker_box.activated.emit(1)                   # picked: Fades
+    assert adv.section() == "fades" and adv.nav.currentIndex() == 1
+    assert adv.fade_in.isVisibleTo(d)
+    d.show_tab("effects")
+    assert adv.section() == "effects"
     d.show_tab("eq")
-    assert d.adv.tabs.currentIndex() == 2
-    assert [i for i, c in enumerate(d.adv.col_cards) if not c.isHidden()] == [2]
+    assert adv.section() == "eq"
     d.close()
 
 
 def test_a_resize_across_the_line_moves_no_page(window):  # noqa: F811
-    """Moving a page restyles every control on it: a resize from columns to tabs and
-    back froze a slow PC for seconds. They stay in their columns; only shown or hidden."""
+    """Moving a page restyles every control on it: a resize from the list to the
+    picker and back froze a slow PC for seconds. The pages stay in their sections."""
     d = _dialog(window, advanced=True)
     d.show()
-    d.setFixedSize(2400, 820)
+    d.setFixedSize(1400, 820)
     parents = [s.parentWidget() for s in d.adv._scrolls]
     d.setFixedSize(760, 820)
     assert not d.adv.wide
     assert [s.parentWidget() for s in d.adv._scrolls] == parents
-    d.setFixedSize(2400, 820)
-    assert d.adv.wide and all(not c.isHidden() for c in d.adv.col_cards)
+    d.setFixedSize(1400, 820)
+    assert d.adv.wide
     assert [s.parentWidget() for s in d.adv._scrolls] == parents
     d.close()
 
 
 def test_a_short_screen_still_fits(window):  # noqa: F811
     """The big waveform gives up room on a short screen (1280 x 720): the window's
-    least height holds everything, nothing squeezed over anything else."""
+    least height holds everything, the section still has room to show its controls."""
     d = _dialog(window, advanced=True)
     d.show()
-    d.setFixedSize(2400, 624)
+    d.setFixedSize(1400, 624)
     QApplication.processEvents()
     assert d.minimumSizeHint().height() <= ADV_MIN_H
-    assert all(s.viewport().height() >= 100 for s in d.adv._scrolls)
+    shown = d.adv._scrolls[1]   # (Effects, the section it opens on)
+    assert shown.viewport().height() >= 100
     d.close()
 
 
-def test_the_waveform_gives_up_room_before_a_column_scrolls(window):  # noqa: F811
-    """Every column whole (Effects' knobs, presets and Add effect too), the waveform
-    smaller: split by stretch alone, they scrolled for their last lines on a 1280 x 800
-    window. A taller window gives the waveform the rest. The window can still be made
-    as short as before: then the whole view scrolls, not each column."""
+def test_the_waveform_keeps_its_place_across_sections(window):  # noqa: F811
+    """Changing sections changes only the panel: the waveform keeps its size, zoom
+    and selection, and the draft is the same."""
     d = _dialog(window, advanced=True)
     d.show()
-    for h in (820, 1000):
-        d.setFixedSize(2400, h)
+    d.setFixedSize(1400, 900)
+    QApplication.processEvents()
+    wave = d.effects.trim.wave
+    wave.zoom(2.0)
+    view, size, fx = wave.view, d.adv.editor.size(), d.effects.fx()
+    for key in editadvanced.SECTIONS:
+        d.adv.show_section(key)
         QApplication.processEvents()
-        assert all(s.verticalScrollBar().maximum() == 0 for s in d.adv._scrolls
-                   if s is not d.adv._scrolls[1])
-        fx = d.adv._scrolls[1]   # (Effects: only the effect cards turned on scroll)
-        assert fx.viewport().height() >= d.adv._page_need(1)
-        # (820: a little short, the whole view scrolls; 1000: nothing does)
-        assert (d.adv_scroll.verticalScrollBar().maximum() == 0) == (h == 1000)
-    assert d.adv.editor.height() > d.adv.editor.minimumSizeHint().height()
-    assert d.minimumSizeHint().height() <= ADV_MIN_H
+        assert d.adv.editor.size() == size
+        assert wave.view == view and d.effects.fx() == fx
     d.close()
 
 
@@ -218,13 +228,14 @@ def test_a_drag_is_one_undo_step(window):  # noqa: F811
     d.close()
 
 
-def test_preset_and_voice_boxes_line_up(window):  # noqa: F811
-    d = _dialog(window, tab="effects")
+def test_preset_and_voice_share_the_toolbar(window):  # noqa: F811
+    d = _dialog(window, advanced=True)
     d.show()
+    d.resize(1320, 800)
     QApplication.processEvents()
     eff = d.effects
-    x = [w.mapTo(d, QPoint(0, 0)).x() for w in (eff.preset, eff.voice)]
-    assert x[0] == x[1]
+    p, v = (w.mapTo(d, w.rect().center()) for w in (eff.preset, eff.voice))
+    assert abs(p.y() - v.y()) <= 1 and v.x() > p.x()
     d.close()
 
 
@@ -327,7 +338,7 @@ def test_a_preset_saves_what_live_controls_saves(window):  # noqa: F811
     """Nightcore in Advanced is Nightcore in Live controls: what a pad saved from Live
     controls with it on plays (here as tape, a plain resample), and clicked again it's
     gone."""
-    from soundboard.audio import livefx, soundfx
+    from soundboard.audio import liveknobs, soundfx
     m = window.meta("s0")
     m.fx = {}
     d = EditDialog(m, window.hotkeys, lambda *a: None, window, advanced=True)
@@ -336,8 +347,8 @@ def test_a_preset_saves_what_live_controls_saves(window):  # noqa: F811
     b = eff.fx_presets["Nightcore"]
     b.click()
     assert b.isChecked() and not eff.keep.isChecked()
-    p = livefx.PRESETS["Nightcore"]
-    live, _capped = soundfx.with_live({}, *livefx.tuning(p), livefx.clean(p))
+    p = liveknobs.PRESETS["Nightcore"]
+    live, _capped = soundfx.with_live({}, *liveknobs.tuning(p), liveknobs.clean(p))
     got = eff.fx()
     assert got["live"] == live["live"] and got["speed"] == live["speed"]
 
@@ -389,23 +400,20 @@ def test_the_preset_box_counts_the_knobs(window):  # noqa: F811
     d.close()
 
 
-def test_an_effect_on_doesnt_move_the_columns(window):  # noqa: F811
-    """The "Effects: ..." line under the columns keeps its room while empty: switching
-    an effect on showed it, the columns lost its height and their scroll bars flashed."""
+def test_an_effect_on_doesnt_move_the_panel(window):  # noqa: F811
+    """The "Effects: ..." line under the sections keeps its room while empty: switching
+    an effect on showed it, the panel lost its height and its scroll bar flashed."""
     m = window.meta("s0")
     m.fx = {}
     d = EditDialog(m, window.hotkeys, lambda *a: None, window, advanced=True)
     d.show()
     d.setFixedSize(1500, 1000)
     QApplication.processEvents()
-    def bars():
-        return [(s.verticalScrollBar().isVisible(), s.horizontalScrollBar().isVisible())
-                for s in d.adv._scrolls]
-    before, high = bars(), [s.viewport().height() for s in d.adv._scrolls]
+    s = d.adv._scrolls[1]
+    high = s.viewport().height()
     d.effects.fx_presets["Nightcore"].click()
     QApplication.processEvents()
-    assert bars() == before
-    assert all(abs(s.viewport().height() - h) <= 1 for s, h in zip(d.adv._scrolls, high))
+    assert abs(s.viewport().height() - high) <= 1
     d.close()
 
 
@@ -487,4 +495,28 @@ def test_applying_the_effects_grows_the_window_for_its_bar(window):  # noqa: F81
     d.show_render(None)
     QApplication.processEvents()
     assert d.height() == h
+    d.close()
+
+
+def test_undo_and_redo_are_lit_only_with_a_step_to_take(window):  # noqa: F811
+    """Nothing changed: both grey. A change: Undo. Undone: Redo, and the Undo just
+    clicked keeps the keyboard focus (greyed, not disabled)."""
+    from soundboard.ui.kit import busy
+    d = _dialog(window)
+    d.show()
+    d.set_advanced(True)
+    QApplication.processEvents()
+    u, r = d.adv.btn_undo, d.adv.btn_redo
+    assert not u.isEnabled() and not r.isEnabled()
+    d.fade_in.setValue(d.fade_in.value() + 100)
+    assert u.isEnabled() and not busy.is_busy(u)   # (still settling: one step to undo)
+    d._flush()
+    assert u.isEnabled() and not r.isEnabled()
+    u.setFocus()
+    u.click()
+    QApplication.processEvents()
+    assert r.isEnabled()
+    assert u.hasFocus() and busy.is_busy(u)        # nothing more to undo, focus kept
+    d.redo()
+    assert not busy.is_busy(u) and u.isEnabled() and not r.isEnabled()
     d.close()

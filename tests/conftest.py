@@ -100,6 +100,21 @@ if os.environ.get("ONIONBOARD_TEST_REAL_AUDIO") != "1":
     import sounddevice
     sounddevice.OutputStream = _SilentOutputStream
 
+# Every Engine a test makes plays on the real native engine (build/engine/obengine.dll:
+# scripts/buildtools/build_engine.py; pytest_configure builds it when it's missing). Its
+# lanes never reach a real device: one opened for an output plays on miniaudio's null
+# device, and tests read what a lane mixes by pulling it (tests/enginemix.py).
+from soundboard.audio import nativeengine as _nativeengine  # noqa: E402
+
+if os.environ.get("ONIONBOARD_TEST_REAL_AUDIO") != "1":
+    _real_open = _nativeengine.NativeEngine.open
+
+    def _null_open(self, lane, name, null=False):
+        return _real_open(self, lane, name, null=True)
+
+    _null_open.__wrapped__ = _real_open   # (a test of opening a real device's refusal)
+    _nativeengine.NativeEngine.open = _null_open
+
 
 
 # Windows takes ~2 s to refuse a connection to a closed port, even on 127.0.0.1 (it
@@ -189,7 +204,38 @@ real_pc_mouse = pytest.mark.skipif(bool(os.environ.get("CI")),
                                    reason="needs a real cursor: hosted runners have none")
 
 
+def _build_the_engine():
+    """The native engine's DLL and the audio maths' (obdsp, which the app's Python stages
+    use: the engine's own maths to the bit), each built when it's missing or older than
+    its C++ (about 25 s, needs g++: CI's test jobs build them first). Never in a test
+    worker: the run that starts them does it."""
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        return
+    import subprocess
+    from soundboard.audio import nativedsp
+    for built, name, src in ((_nativeengine._path(), "build_engine.py", "engine"),
+                             (nativedsp._path(), "build_dsp.py", "dsp")):
+        sources = [f for f in (ROOT / "native" / src).rglob("*") if f.is_file()]
+        if built.is_file() and all(f.stat().st_mtime <= built.stat().st_mtime
+                                   for f in sources):
+            continue
+        try:
+            subprocess.run([sys.executable, str(ROOT / "scripts" / "buildtools" / name)],
+                           cwd=ROOT, timeout=300, check=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"\ncan't build {built.name} ({e}): tests that play sound fail")
+    # the audio maths has no Python stand-in: without it nothing filters, so don't run
+    # at all (this process imported nativedsp before the build above: load it again)
+    if nativedsp.LIB is None:
+        nativedsp.LIB, nativedsp.HOLD = nativedsp._load()
+    if nativedsp.LIB is None:
+        import pytest
+        raise pytest.UsageError(f"{nativedsp.NAME} didn't build or load: run "
+                                "scripts/buildtools/build_dsp.py (needs g++) and look at its error")
+
+
 def pytest_configure(config):
+    _build_the_engine()
     config.addinivalue_line("markers", "real_this_pc: the relay refuses radio 127.x "
                             "(net.NEVER_THIS_PC) as in the app")
     config.addinivalue_line("markers", "windows: needs Windows itself (its registry, "
@@ -203,13 +249,27 @@ def pytest_configure(config):
                             "time: side by side they miss real time)")
 
 
+def pytest_addoption(parser):
+    parser.addoption("--quick", action="store_true",
+                     help="leave out the slow tests (scripts/slow_tests.json): a pull "
+                          "request's CI run; main's run after the merge has them all")
+
+
 def pytest_collection_modifyitems(config, items):
-    """The `fonts` tests go last: a font they load stays in Qt's caches for the rest of
+    """`--quick` leaves out the tests scripts/slow_tests.json lists (scripts/pick_tests.py).
+    The `fonts` tests go last: a font they load stays in Qt's caches for the rest of
     the process (taking it out again doesn't undo it), so the tests after them
     measured other text (a tick 2 px off level, a window too tall for 800x600) and
     failed only in some orders. Off Windows the `windows` tests are skipped.
     `-m windows` / `-m "not windows"` picks either set on any system (on Windows,
     `-m "not windows"` is what runs elsewhere)."""
+    if config.getoption("quick"):
+        import json
+        slow = json.loads((ROOT / "scripts" / "slow_tests.json").read_text(encoding="utf-8"))
+        left_out = [item for item in items if item.nodeid in slow]
+        if left_out:
+            config.hook.pytest_deselected(items=left_out)
+            items[:] = [item for item in items if item.nodeid not in slow]
     items.sort(key=lambda item: item.get_closest_marker("fonts") is not None)   # stable
     if sys.platform == "win32":
         return
@@ -235,7 +295,10 @@ def pytest_xdist_auto_num_workers(config):
 def pytest_sessionfinish(session, exitstatus):
     """Empty the clipboard before Python exits: on the offscreen platform a QMimeData
     still on it (a test copied a clip) crashed the process at exit, after every test
-    had passed. The real Windows platform doesn't."""
+    had passed. The real Windows platform doesn't. A `--quick` job whose files are all
+    slow tests ran none, which isn't a failure."""
+    if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED and session.config.getoption("quick"):
+        session.exitstatus = pytest.ExitCode.OK
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance()
     if app is not None:
@@ -257,6 +320,54 @@ def qapp():
         from soundboard.core.uigc import UiCollector
         app._collector = UiCollector(parent=app, freeze=False, quiet_ms=0)   # (every 100 ms)
     return app
+
+
+_ENGINE_LIBS: list = []   # (the DLL, loaded once)
+
+
+class _GoneDLL:
+    """What a finished test's NativeEngine calls instead of the DLL: an Engine it left
+    running (a window's output streams keep calling back) must not touch the lanes the
+    next test plays on. Every call does nothing and returns 0."""
+
+    def __getattr__(self, name):
+        return lambda *a, **k: 0
+
+
+@pytest.fixture(autouse=True)
+def _a_fresh_native_engine():
+    """Each test's Engines share one native engine (as the app's do), its lanes cleared at
+    the start and closed at the end: nothing a test played is still in a lane for the next
+    one. Each output's lane starts pulled (no device: tests/enginemix.py reads it) until an
+    output opened for real moves it to the null device. Without the DLL an Engine has
+    none, as the app without it."""
+    if not _ENGINE_LIBS:
+        _ENGINE_LIBS.append(_nativeengine.load() if _nativeengine._path().is_file() else None)
+    n = _nativeengine.NativeEngine(_ENGINE_LIBS[0]) if _ENGINE_LIBS[0] else None
+    if n is not None:
+        from enginemix import fresh_lanes
+        fresh_lanes(n)
+    _nativeengine._TRIED, _nativeengine._ONE = True, n
+    from soundboard.audio.engine import Engine
+    real_init = Engine.__init__
+
+    made = []
+
+    def init(self, *a, **k):   # (the app has one Engine: a test's next one starts clear)
+        real_init(self, *a, **k)
+        if n is not None and getattr(self, "native", None) is n:
+            if made:   # (the first one has the lanes as they were cleared above)
+                from enginemix import fresh_lanes
+                fresh_lanes(n)
+            made.append(True)
+    Engine.__init__ = init
+    try:
+        yield n
+    finally:
+        Engine.__init__ = real_init
+    if n is not None:
+        n.close()
+        n.lib = n.hold = _GoneDLL()
 
 
 @pytest.fixture(autouse=True)
@@ -285,6 +396,25 @@ def _a_private_network(request, monkeypatch):
         return
     from soundboard.online import netcategory
     monkeypatch.setattr(netcategory, "category", lambda ip: netcategory.PRIVATE)
+
+
+@pytest.fixture(autouse=True)
+def _sounds_sorted_into_folders(monkeypatch):
+    """Each test starts with the Sounds folder choices at their defaults: a window test
+    that picks All in one folder (set_option) changes them for the whole process."""
+    from soundboard.sounds import files
+    monkeypatch.setattr(files, "ORGANIZE_BY_SOURCE", True)
+    monkeypatch.setattr(files, "OWN_FOLDERS", set())
+
+
+@pytest.fixture(autouse=True)
+def _no_engine_failure_left_over(monkeypatch):
+    """A native engine load tried by one test (and failed: no engine build here) stayed
+    for the rest of the run, so every window made later put up "The audio engine didn't
+    start" 1.5 s in, in front of whatever that test was checking (test_engine_card sets
+    it)."""
+    from soundboard.audio import nativeengine
+    monkeypatch.setattr(nativeengine, "_WHY", None)
 
 
 @pytest.fixture(autouse=True)
@@ -551,6 +681,9 @@ def _not_a_dev_pc(monkeypatch):
     """The developer's PCs set ONIONBOARD_NO_STATS (no usage count from them): the
     tests run as on anyone's PC, so the usage count tests see it sent."""
     monkeypatch.delenv("ONIONBOARD_NO_STATS", raising=False)
+    # nor as a debug run (debugrun.py): its log and filters stay off in every test
+    monkeypatch.delenv("ONIONBOARD_DEBUG", raising=False)
+    monkeypatch.delenv("ONIONBOARD_DEBUG_FROZEN", raising=False)
 
 
 @pytest.fixture(autouse=True)

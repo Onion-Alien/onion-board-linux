@@ -6,9 +6,11 @@ import pytest
 from test_live_effects import engine_with, live, song  # noqa: F401
 from test_mainwindow import window  # noqa: F401
 
-from soundboard.audio import livefx, soundfx
+from soundboard.audio import liveknobs, soundfx
 from soundboard.audio.engine import SR
+from soundboard.audio.sendfx import SafetyLimiter
 from soundboard.ui.window import editcontrol
+from enginemix import block
 
 
 def music(seconds=1.5):
@@ -21,7 +23,7 @@ def music(seconds=1.5):
 
 
 def played(e, sid, blocks=600):
-    return np.concatenate([e._render("mon", 480) for _ in range(blocks)])
+    return np.concatenate([block(e, "mon", 480) for _ in range(blocks)])
 
 
 @pytest.mark.parametrize("fx", [
@@ -30,14 +32,15 @@ def played(e, sid, blocks=600):
      "gain_db": 6.0},
 ])
 def test_the_live_stage_sounds_like_the_baked_sound(fx):
-    """The same LiveFx code, run on the playing sound, gives what Save bakes: within
+    """The same BusFx code, run on the playing sound, gives what Save bakes: within
     -54 dB of it, its echo / reverb tail included (the bake trims that tail)."""
     x = music()
     baked = soundfx.render(x, fx)
     e = engine_with("mon")
+    e.mon_vol = 1.0
     e.set_sound_live("a", soundfx.live_split(fx)[1])
     v = e.play("a", x, 1.0)
-    y = played(e, "a")
+    y = played(e, "a")[SafetyLimiter(SR).la:]   # (the headphones' limiter is 3 ms behind)
     assert v.finished                          # the tail rang out, then it ended
     loud = np.flatnonzero(np.abs(y).max(1) > 1e-3)
     assert abs(loud[-1] - len(baked)) < 0.15 * SR   # about as long as the baked one
@@ -49,13 +52,13 @@ def test_a_stage_reaches_the_playing_sound_and_fades_off():
     e = engine_with("mon")
     v = e.play("a", song(2.0), 1.0)
     p = e.play("a:preview", song(2.0), 1.0, preview=True)
-    e._render("mon", 480)
+    block(e, "mon", 480)
     stage = (1.0, 0.0, ({"bass": 6.0},), 1.0)
     e.set_sound_live("a", stage)
     assert v.live == stage and p.live is None    # (a preview is left alone)
-    e._render("mon", 480)
+    block(e, "mon", 480)
     e.set_sound_live("a", None)
-    assert v.live == livefx.NO_STAGE and "a" not in e.sound_live
+    assert v.live == liveknobs.NO_STAGE and "a" not in e.sound_live
     v2 = e.play("a", song(2.0), 1.0, mode="overlap")
     assert v2.live is None                       # the next press: plain again
 
@@ -77,7 +80,7 @@ def test_speed_reads_the_sound_faster():
     e.set_sound_live("a", (2.0, 0.0, (), 1.0))
     v = e.play("a", song(1.0), 1.0)
     for _ in range(25):                          # 0.25 s at 2x: half of it
-        e._render("mon", 480)
+        block(e, "mon", 480)
     assert v.progress() == pytest.approx(0.5, abs=0.02)
 
 
@@ -167,3 +170,35 @@ def test_volume_is_heard_at_once_and_cancel_puts_it_back(counted, qapp, monkeypa
     d.reject()
     qapp.processEvents()
     assert gains[-1] == ("s0", pytest.approx(win.gain_for(win.meta("s0"))))
+
+
+def test_a_volume_line_reaches_the_playing_sound_but_not_a_loop_or_preview():
+    """Engine.set_line: the copy playing follows the new line from where it is."""
+    e = engine_with("mon")
+    v = e.play("a", song(2.0), 1.0)
+    p = e.play("a:preview", song(2.0), 1.0, preview=True)
+    loop = e.play("b", song(2.0), 1.0, loop=True)
+    before = np.abs(block(e, "mon", 4800)).max()
+    quiet = [[0, 0.1, 0], [1, 0.1, 0]]
+    e.set_line("a", quiet)
+    e.set_line("b", quiet)
+    assert v.line == ((0, 0.1, 0), (1, 0.1, 0)) and p.line is None and loop.line is None
+    e.stop("a:preview")
+    e.stop("b")
+    for _ in range(5):
+        block(e, "mon", 480)
+    assert np.abs(block(e, "mon", 4800)).max() < before * 0.2   # a tenth as loud now
+    e.set_line("a", [])
+    assert v.line is None                         # the plain fades again
+
+
+def test_dragging_the_volume_line_is_heard_at_once_and_cancel_puts_it_back(
+        counted, qapp, monkeypatch):
+    win, d, *_rest = counted
+    lines = []
+    monkeypatch.setattr(win.engine, "set_line", lambda sid, line: lines.append((sid, line)))
+    d.set_volume_line([[0, 1.0, 0], [-0.5, 0.2, 0], [1, 0.0, 0]])
+    assert lines and lines[-1][0] == "s0" and lines[-1][1] == d.volume_line
+    d.reject()
+    qapp.processEvents()
+    assert lines[-1] == ("s0", win.meta("s0").volume_line)

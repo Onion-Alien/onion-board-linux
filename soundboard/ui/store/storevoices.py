@@ -166,6 +166,7 @@ class ShareVoiceDialog(QDialog):
         self.frame = ModalFrame(_("Share a voice"),
                                 _("Anyone can find it under Store → Voices and add it to "
                                   "theirs. Only its settings are shared, never your voice."),
+                                mascot="bun:share_voice",
                                 close=False)   # (the window's own ✕)
         outer.addWidget(self.frame)
         v = self.frame.body
@@ -213,7 +214,9 @@ class ShareVoiceDialog(QDialog):
         fit.watch(self)
 
     def _named(self, _text: str = ""):
-        ok = bool(sv.plain(self.name.text(), sv.MAX_NAME)) and bool(self.items)
+        shown = sv.plain(self.name.text(), sv.MAX_NAME)
+        self.setWindowTitle(_("Share a voice: {name}", name=shown) if shown else _("Share a voice"))
+        ok = bool(shown) and bool(self.items)
         self.btn_send.setEnabled(ok)
         self.btn_code.setEnabled(ok)
 

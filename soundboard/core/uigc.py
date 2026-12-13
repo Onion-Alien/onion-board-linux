@@ -10,7 +10,9 @@ access violation inside QCoreApplication::notify, under load, every few hundred 
 On the audio threads the collection is a stutter as well.
 
 So automatic collection is switched off and a UI-thread timer runs the same
-generational collections the interpreter would have, at the same thresholds.
+generational collections the interpreter would have, at the same thresholds. That
+starts as soon as the app object exists (from_start), not when the window is up:
+startup runs threads too.
 
 The same goes for what a thread lets go of when it ends. Its target is often a tab's
 bound method or a closure over the tab: switch the tab off while the thread works and
@@ -36,10 +38,13 @@ stopped for 10 s to over 2 minutes (freeze reports: `all-held`, `paging`, `mem-8
 So a deep sweep also waits until the app is the one in front and the PC has memory to
 spare (`warm`), and how long the last one took is kept (last_deep) for those reports.
 Being in front isn't enough the moment the app comes back, though: after a while in the
-tray (memtrim empties it there) or behind a game, most of it is still on disk, and the
+tray or behind a game, most of it can still be on disk, and the
 sweep, long overdue by then, ran on the first tick (2.7.1's freeze reports: `gc-sweep`,
 `paging`, no `mem-80`). So back in front after AWAY_S or more, the clock starts again:
 the next deep sweep is a full DEEP_S later, once the app is used and back in RAM.
+Even in front, with memory to spare by then, much of the app could still be on disk
+(12 s freezes in the sweep, `paging`): so `warm` also asks how much of the app's own
+memory is in RAM, and waits while it's under RESIDENT.
 
 While nothing plays (`quiet`) the timer checks every QUIET_MS instead: a pause then
 can't be heard, and the app making little, the young collections stay small. The
@@ -64,12 +69,39 @@ DEEP_S = 600          # the set-aside objects gone through again, when it's quie
 DEEP_MAX_S = 3600     # ...or after this long anyway (the radio on all day)
 COLD_MEMORY = 80      # % of the PC's memory in use from which deep sweeps wait
 AWAY_S = 30           # out of the front this long: the deep sweep's clock starts again
+RESIDENT = 0.5        # share of the app's own memory in RAM below which deep sweeps wait
 
 last_deep = (0.0, 0.0)   # the last deep sweep: (time.monotonic() it ended, seconds taken)
 
 _handed: list[tuple] = []   # (target, args, kwargs) of finished threads, until let_go
 _handed_lock = threading.Lock()
 _thread_run = threading.Thread.run
+_startup: QTimer | None = None   # from_start's timer, until a UiCollector takes over
+
+
+def from_start(app: QObject) -> None:
+    """Collections on the UI thread only from now on, while the app starts and before
+    the UiCollector exists (it needs the window). The loading screen, the stall watch,
+    the sound library and the audio start their threads during that time, and with
+    automatic collection still on, any of them could run a collection that freed a Qt
+    object: the access violation this module is for, at startup. A timer on `app`
+    collects what's due at the interpreter's own thresholds instead; it only ticks
+    while the UI thread runs its events, and a collection waits until then."""
+    global _startup
+    if _startup is not None:
+        return
+    gc.disable()
+    _startup = QTimer(app)
+    _startup.timeout.connect(lambda: collect_due())
+    _startup.start(INTERVAL_MS)
+
+
+def _end_startup() -> None:
+    global _startup
+    timer, _startup = _startup, None
+    if timer is not None:
+        timer.stop()
+        timer.deleteLater()
 
 
 def _run(self):
@@ -103,6 +135,19 @@ def let_go() -> int:
     return n
 
 
+def collect_all() -> None:
+    """Full collection on the UI thread, including frozen objects, preserving freeze state."""
+    let_go()
+    frozen = gc.get_freeze_count() > 0
+    if frozen:
+        gc.unfreeze()
+    try:
+        gc.collect()
+    finally:
+        if frozen:
+            gc.freeze()
+
+
 def collect_due(thresholds=None) -> int:
     """Collect the generations the interpreter would have by now (on this thread);
     the oldest one collected, or -1 for none."""
@@ -120,13 +165,17 @@ def collect_due(thresholds=None) -> int:
 
 def warm() -> bool:
     """A deep sweep won't read the app back from disk: the app is the one in front
-    (Windows keeps its memory in RAM; one in the background is the first it moves out,
-    and memtrim empties it in the tray) and the PC isn't short of memory."""
+    (Windows keeps its memory in RAM; one in the background is the first it moves
+    out), the PC isn't short of memory, and the app's memory is mostly in RAM, not
+    still on disk from a while away."""
     from soundboard.core import hangwatch
     if QGuiApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
         return False
     load = hangwatch.memory_load()
-    return load is None or load < COLD_MEMORY
+    if load is not None and load >= COLD_MEMORY:
+        return False
+    share = hangwatch.resident_share()
+    return share is None or share >= RESIDENT
 
 
 class UiCollector(QObject):
@@ -145,6 +194,7 @@ class UiCollector(QObject):
         self._quiet = quiet or (lambda: True)
         self._warm = warm
         self._freeze = freeze
+        _end_startup()   # from_start's timer: this one does it from now on
         gc.disable()
         if freeze:
             gc.freeze()   # what start-up made: gone through by the deep sweeps only

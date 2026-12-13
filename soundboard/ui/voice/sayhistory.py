@@ -18,8 +18,10 @@ from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit
 from shiboken6 import isValid as qt_valid
 
 from soundboard.i18n import _
+from soundboard.ui.kit import fit
 from soundboard.ui.kit import busy, icons, panel
 from soundboard.ui.kit.modalframe import SHADOW, InfoCard
+from soundboard.ui.kit.layouts import take_out, widgets_of
 from soundboard.ui.window.upnext import LIST_GAP, _Name
 
 HISTORY_KEY = "say_history"   # in the speech settings: [{"t": epoch, "text", "src"}]
@@ -132,9 +134,10 @@ class SayHistoryPopup(InfoCard):
         self._fill()
 
     def _fill(self):
+        gone = widgets_of(self.rows_v)
         while self.rows_v.count():
-            item = self.rows_v.takeAt(0)
-            w = item.widget() if item else None
+            take_out(self.rows_v)
+        for w in gone:
             if w:
                 # hidden, never setParent(None): a shown row without a parent becomes a
                 # window of its own, and any window opening closes this pop-up (it did
@@ -250,7 +253,7 @@ class SayHistoryPopup(InfoCard):
         corner = a.mapToGlobal(QPoint(0 if rtl else a.width(), a.height() + 6))
         x = corner.x() - m.left() if rtl else corner.x() - self.width() + m.right()
         y = corner.y() - m.top()
-        scr = a.screen().availableGeometry()
+        scr = fit.screen_room(a)
         if y + self.height() > scr.bottom():
             y = max(scr.top(), a.mapToGlobal(QPoint(0, 0)).y() - self.height() + m.bottom() - 6)
         win = a.window().geometry()

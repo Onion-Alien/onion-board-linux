@@ -4,7 +4,8 @@ Once a day the installed app sends one "still here" to the project's own server:
 version number and a short tag made from a random ID on this PC (the ID itself stays
 here), so the same person isn't counted twice and we can follow how people use the app over time
 (which tabs, which versions, whether they come back) to see what to improve.
-Also a one-off "first start" (with where they
+Also one `installed` from the installer's last step on a new install, then a one-off
+"first start" (with where they
 heard about the app, if they picked it on the installer's last page), and "updated" when
 *Update now* installs a new version. With the daily one: which tabs were opened since the
 last one (their names only). Soon after a start: how many problems there were since the
@@ -60,6 +61,12 @@ this PC's), the follow-up ticks under a pick (`improve/sounds/memes`: IMPROVE_MO
 and what they typed under Other or Fewer bugs as dashed
 words (`improve/other/more-anime-sounds`), with email addresses, links and long numbers
 taken out first.
+And when someone answers *Enjoying Onion Board?* (asked once ever, after real use on a few
+days: enjoy.py), a `feedback` event with their thumb (`what`: positive, negative) and what
+they typed under it (`said`, other_tag), plus `shown` and `dismissed` to see how many
+answer, and after a thumb down which button they pressed on the uninstall card
+(`uninstall-shown`, then `uninstall-yes`, `uninstall-keep` or `uninstall-dismissed`),
+with a one-off random ID like the improve picks.
 And with the daily one, only for a streamer who ticked the Twitch card's "Let the Onion
 Board developer see this channel's name" (off until then) and only while connected, that
 channel's Twitch login (`twitch-channel/<login>`).
@@ -86,7 +93,7 @@ import uuid
 from pathlib import Path
 
 from soundboard import __version__, i18n
-from soundboard.core import achievements
+from soundboard.core import achievements, enjoy
 from soundboard.core import usageevents
 from soundboard.core.usageevents import (  # noqa: F401  (usage.X keeps working)
     DAILY, event, FEATURE_ON, FEATURE_USED, merged, older, place, RUN, RUN_READY, set_context,
@@ -94,7 +101,7 @@ from soundboard.core.usageevents import (  # noqa: F401  (usage.X keeps working)
 from soundboard.core.usagetrace import exc_trace, thread_tag
 from soundboard.core.usagereports import (  # noqa: F401  (usage.X keeps working)
     ALL_HELD_MARK, BUSY, GC_SWEEP_MARK, IN_DIALOG_MARK, mark_running, mark_stopped,
-    MAX_PROBLEMS, MEM_HIGH, PAGING_PER_S, problems, RUNNING, startup_failed, VERSION_RE,
+    MAX_PROBLEMS, MEM_HIGH, NO_TRACE, PAGING_PER_S, problems, RUNNING, startup_failed, VERSION_RE,
     _ANY_FRAME, _blocked_in, _busy, _error_attrs, _ERROR_TYPE, _error_type, _frames,
     _freeze_attrs, _INNER, _lasted, _memory, _OUR_FILE, _OUR_FRAME, _ours, _report_event,
     _tb_frames, _tb_where, _where)
@@ -198,7 +205,7 @@ def hits(cfg, now: float, one: dict | None = None, extra=()) -> list[dict]:
         return out
     attrs, on = about(cfg, now)
     out.insert(0, event(DAILY, at=now, **attrs))
-    if not cfg.stats_sent:
+    if not cfg.stats_sent and not cfg.stats_first_sent:   # a quick quit may have sent it
         out.append(event("first_start", at=now, heard=heard_tag(cfg.stats_heard)))
     out += [event(TAB, at=now, tab=t) for t in cfg.stats_tabs if t in TABS]
     uses = _feature_uses(cfg)
@@ -238,6 +245,8 @@ def open_tick(cfg, now: float | None = None) -> None:
     counting = enabled() and net.allowed(FEATURE)   # off: nothing piles up for later
     if counting and _open_mark is not None and 0 < now - _open_mark <= OPEN_GAP_S:
         cfg.stats_open_s = max(0.0, float(cfg.stats_open_s or 0)) + (now - _open_mark)
+    if counting:   # things done per day, for *Enjoying Onion Board?* (not open time)
+        enjoy.add(cfg, total_plays(cfg), sum(_use_counts.values()))
     _open_mark = now
 
 
@@ -315,6 +324,28 @@ def used(key: str) -> None:
     if key in FEATURES and net.allowed(FEATURE):   # off: nothing piles up for later
         _used.add(key)
         _use_counts[key] = _use_counts.get(key, 0) + 1
+
+
+_once: set[str] = set()      # used_once(): counted already this run
+_showing: set[str] = set()   # shown(): showing now, counted when it came
+
+
+def used_once(key: str) -> None:
+    """`key` was used, counted once a run: for something that's asked many times a minute
+    by a program (the control API, a Stream Deck asking for its keys' pictures)."""
+    if key not in _once:
+        _once.add(key)
+        used(key)
+
+
+def shown(key: str, on: bool = True) -> None:
+    """Something the app shows (a warning, a ring) is showing now (`on`) or not. Called
+    on every refresh: counted once each time it comes up, never once per refresh."""
+    if not on:
+        _showing.discard(key)
+    elif key not in _showing:
+        _showing.add(key)
+        used(key)
 
 
 def voice_slug(name: str) -> str:
@@ -463,8 +494,6 @@ def features_now(cfg) -> list[str]:
     for key, view in (("sounds", cfg.pad_view), ("apps", cfg.app_view)):
         if view == "list":
             out.append(f"view-list-{key}")
-    if cfg.voice_view == "advanced":
-        out.append("view-advanced-voice")
     if not cfg.hotkeys_share:
         out.append("hotkeys-share-off")
     if cfg.voice_hotkeys:
@@ -723,7 +752,8 @@ def failed(what: str, *detail: str) -> None:
 
 def _detail_fields(parts: list[str]) -> dict:
     """failed()'s words as fields: `OSError@soundboard/x.py:12` as type, file and line,
-    `http-404` as http, `err-5` as win_error, `errno-13` as errno."""
+    `http-404` as http, `err-5` as win_error, `errno-13` as errno, `site-youtube` (a
+    download's site, DL_SITES) as site."""
     out: dict = {}
     for p in parts:
         kind, at, where = p.partition("@")
@@ -733,6 +763,8 @@ def _detail_fields(parts: list[str]) -> dict:
         elif m := re.fullmatch(r"(http|err|errno)-(\d{1,10})", p):
             key = {"http": "http", "err": "win_error", "errno": "errno"}[m.group(1)]
             out[key] = int(m.group(2))
+        elif (site := p.removeprefix("site-")) != p and site in DL_SITES:
+            out["site"] = site
     return out
 
 
@@ -811,6 +843,25 @@ def opt_out(where: str) -> bool:
         return False
     netlog.cause(FEATURE, f"Anonymous usage count (opt-out {where}, the last one)")
     return send([event("opt_out", where=where)], timeout=OPT_OUT_TIMEOUT_S)
+
+
+INSTALLED_TIMEOUT_S = 5   # the installer waits on it: never long
+
+
+def installed(cfg) -> bool:
+    """The installer's last step on a new install with Count me in ticked (`--usage-count
+    on`): one `installed` event with this PC's tag, the same one its first start sends, so
+    a download that was installed but never started can be told from one never installed.
+    Only for a copy never counted before (an update or a reinstall over an old config
+    sends nothing) and only once, sent or not; never in Tor mode. Waits for the answer.
+    Call it after the count's switch is set, and save cfg after: it makes the ID."""
+    if (cfg.stats_sent or cfg.stats_first_sent or cfg.stats_installed or not enabled()
+            or _off(cfg) or net.mode() == net.TOR):
+        return False
+    install_id(cfg)
+    cfg.stats_installed = time.time()
+    netlog.cause(FEATURE, "Anonymous usage count (installed)")
+    return send([event("installed")], timeout=INSTALLED_TIMEOUT_S, **_tagged(cfg))
 
 
 def update_event(to: str) -> dict:
@@ -993,7 +1044,8 @@ def at_quit(cfg, app_dir: Path | None = None):
     someone used the app isn't lost when they never start it again (or closed it
     within a minute of starting). Only the events the next count would carry anyway:
     the features used (not features_now, which the daily count adds), the tabs opened and
-    the one-off and problem events waiting. Never the daily count
+    the one-off and problem events waiting, and the first-start event when the app is
+    closed before its first daily count. Never the daily count
     itself or its buckets, and nothing when nothing waits.
 
     Starts the send on a thread and returns finish(), or None when nothing goes. Call
@@ -1011,7 +1063,12 @@ def at_quit(cfg, app_dir: Path | None = None):
     tabs = [t for t in TABS if t in (cfg.stats_tabs if isinstance(cfg.stats_tabs, list)
                                      else [])]
     extra, taken, newest = _waiting(cfg, now, app_dir)
-    payload = [*(event(FEATURE_USED, at=now, count=n, feature=k) for k, n in uses.items()),
+    # closed before the first daily count (60 s in): the first start still counts, marked
+    # at_quit. Only at a real quit: a virus scanner's sandbox that kills the app isn't one
+    first = ([] if cfg.stats_sent or cfg.stats_first_sent else
+             [event("first_start", at=now, heard=heard_tag(cfg.stats_heard), at_quit=True)])
+    payload = [*first,
+               *(event(FEATURE_USED, at=now, count=n, feature=k) for k, n in uses.items()),
                *(event(TAB, at=now, tab=t) for t in tabs), *extra]
     if not payload:
         return None
@@ -1031,6 +1088,7 @@ def at_quit(cfg, app_dir: Path | None = None):
         cfg.stats_tabs = [k for k in cfg.stats_tabs if k not in tabs]
         cfg.stats_events = _without(cfg.stats_events, taken)
         cfg.stats_problems_seen = max(cfg.stats_problems_seen, newest)
+        cfg.stats_first_sent = cfg.stats_first_sent or bool(first)
         return True
     return finish
 
@@ -1071,6 +1129,24 @@ def improve(cfg, picks, other: str = "", bugs: str = "") -> bool:
     netlog.cause(FEATURE, "Anonymous usage count (feedback picks)")
     threading.Thread(target=send, args=(events,), kwargs={"install": tag}, daemon=True,
                      name="usage-count").start()
+    return True
+
+
+SURVEY = ("shown", "dismissed", "positive", "negative",   # feedback events' `what`
+          "uninstall-shown", "uninstall-yes", "uninstall-keep", "uninstall-dismissed")
+
+
+def survey(sid: str, what: str, said: str = "") -> bool:
+    """*Enjoying Onion Board?* (ui/window/enjoycontrol.py): a `feedback` event, `what` one
+    of SURVEY, with what they typed under a thumb as `said` (other_tag). `sid` is a random
+    ID the card made, never this PC's stats_id. False when nothing can be sent (usage count
+    off, offline, running from source)."""
+    if what not in SURVEY or not enabled() or not net.allowed(FEATURE):
+        return False
+    tag = other_tag(said) if what in ("positive", "negative") else ""
+    netlog.cause(FEATURE, "Anonymous usage count (feedback)")
+    threading.Thread(target=send, args=([event("feedback", what=what, said=tag)],),
+                     kwargs={"install": user_tag(sid)}, daemon=True, name="usage-count").start()
     return True
 
 

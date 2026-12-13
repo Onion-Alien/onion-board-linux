@@ -43,6 +43,8 @@ class SearchControl(Controller):
         if mw.current == LINK_ID:
             mw.current = None   # a new link: refresh the name
         mw.playctl.select(LINK_ID)
+        if mw.playctl.repeats(LINK_ID, start=True):   # Repeat on, waiting for a song
+            mw.engine.swap(LINK_ID, data, loop=True)
 
     def _on_site_picked(self, key: str):
         """A site picked in the search button's menu: it shows that site, and the
@@ -91,10 +93,15 @@ class SearchControl(Controller):
 
     def _on_link_changed(self, url: str):
         """The search box's link changed: show its card once it stays (a link typed by
-        hand is a new one at every key); no link any more: its card goes."""
+        hand is a new one at every key); no link any more: its card goes. A whole
+        YouTube video link (pasted) shows at once: its card needs no look-up first."""
         mw = self.mw
         if url:
-            mw._link_wait.start()
+            mw._link_wait.stop()
+            if ytdl.quick_result(url) is not None:
+                self._show_link()
+            else:
+                mw._link_wait.start()
             return
         mw._link_wait.stop()
         if mw.ytresults.link and not mw.ytresults.isHidden():

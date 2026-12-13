@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from PySide6.QtWidgets import QPushButton
     from soundboard.ui.kit.widgets import Meter
     from soundboard.ui.radio.radiopanel import RadioOff, RadioTab
+    from soundboard.ui.window.taboff import TabLoading
     from soundboard.ui.window import sidebar
     from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
                                    QLabel, QLineEdit, QProgressBar, QStackedWidget,
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from soundboard.ui.bun.logowidget import LogoWidget
     from soundboard.ui.sounds.padbatch import PadSelection
     from soundboard.ui.kit.panel import EqPanel, Flow, ViewToggle, VolumeControl
+    from soundboard.ui.window.volpresets import VolumePresetsButton
     from soundboard.ui.kit.failreport import FailReport
     from soundboard.ui.kit.playbutton import PlayButton
     from soundboard.ui.kit.topbar import TopBar
@@ -82,11 +84,14 @@ class WindowParts(_Window):
     btn_michange: QPushButton
     btn_micoff: QPushButton
     btn_micredo: QPushButton
+    btn_mictest: QPushButton
     btn_mictips: Any
     btn_mic_rescan: Any
     btn_cableinfo: Any
     btn_micupdate: QPushButton
     btn_more: QPushButton
+    btn_resources: QPushButton
+    btn_release_ram: QPushButton
     btn_more_tabs: QPushButton
     btn_nomic: QPushButton
     btn_pp: PlayButton
@@ -201,7 +206,7 @@ class WindowParts(_Window):
     pill: QPushButton
     playing_row: QWidget
     _pp_icon: str | None
-    radio: RadioTab | RadioOff
+    radio: RadioTab | RadioOff | TabLoading   # (TabLoading: not opened yet, TabControl.LAZY)
     radio_page: QStackedWidget
     _radio_steps: list
     rail: sidebar.SideRail
@@ -235,6 +240,11 @@ class WindowParts(_Window):
     sounds_page: Any
     sounds_toolbar: QFrame
     speed_btn: SpeedPitchButton
+    btn_repeat: QPushButton
+    btn_overlap: QPushButton
+    live_dock: Any
+    _tab_cut: QWidget   # the window behind the card beside that header (livedock.TabCut)
+    _sounds_left: Any
     stop_btn: QPushButton
     tab_info: dict[str, tuple[str, str]]
     tabs: SideTabs
@@ -257,11 +267,20 @@ class WindowParts(_Window):
     _video_for: tuple[str | None, Path | None]
     _video_win: Any
     voice: Any
+    voice_chain: Any   # voicefx.VoiceChain: the window's (Clean mic, the voices)
+    clean_mic: Any     # ui.voice.cleanmicpanel.CleanMicPanel, shown in Settings → Audio
+    setup_clean_row: Any   # its switch on Setup, in Your mic (setupbuild._clean_line)
+    setup_clean: Any
+    setup_clean_cog: Any    # Mic settings: opens its settings as a pop-up
+    setup_clean_card: Any   # Mic settings' pop-up, while it's open
     voice_only: QPushButton
     store: Any   # the Store tab (StoreTab), or its stand-in while switched off
     vol_mic: VolumeControl
     vol_mon: VolumeControl
     vol_sound: VolumeControl
+    vol_presets: VolumePresetsButton
+    hp_presets: VolumePresetsButton
+    mic_presets: VolumePresetsButton
     _up_next_chip: Any
     _up_next_popup: Any
     wordmark: QLabel
@@ -269,7 +288,7 @@ class WindowParts(_Window):
 
     # ---- kept by Settings → Remote across openings (ui/settings/addons.py)
     pocket_card: Any
-    pocket_checked: float
+    pocket: Any   # the Pocket tab (ui/pocket/pockettab.py), or its stand-in when off
     pocket_offer: Any
 
     if TYPE_CHECKING:   # ---- what MainWindow itself provides (__init__ and its methods)
@@ -279,6 +298,7 @@ class WindowParts(_Window):
         from soundboard.sounds.library import Config, SoundMeta
         from soundboard.win.thumbbar import ThumbBar
         from soundboard.ui.window.aboutcontrol import AboutControl
+        from soundboard.ui.window.enjoycontrol import EnjoyControl
         from soundboard.ui.window.buncontrol import BunControl
         from soundboard.ui.window.fitcontrol import FitControl
         from soundboard.ui.window.hotkeycontrol import HotkeyControl
@@ -299,11 +319,13 @@ class WindowParts(_Window):
         title: str
         _saver: library.Saver
         _save_timer: QTimer
+        _quiet_save: QTimer
         _shut_down: bool
         _pill_long: str
         _pill_good: bool
         device_step: Signal
         aboutctl: AboutControl
+        enjoyctl: EnjoyControl
         builder: WindowBuilder
         bunctl: BunControl
         fitctl: FitControl
@@ -322,8 +344,10 @@ class WindowParts(_Window):
         def toast(self, text: str, kind: str = ..., ms: int = ..., **kw) -> Any: ...
         def say(self, text: str, kind: str = ..., ms: int = ..., **kw) -> Any: ...
         def unsay(self, key: str) -> None: ...
-        def set_option(self, attr: str, v) -> None: ...
+        def set_option(self, attr: str, v, quiet: bool = False) -> None: ...
         def light_voice_on(self) -> bool: ...
         def set_light_voice(self, on: bool) -> None: ...
         def set_sending(self, on: bool) -> None: ...
         def _save_later(self) -> None: ...
+        def _clean_mic_changed(self, s: dict) -> None: ...
+        def _speech_changed(self, s: dict) -> None: ...

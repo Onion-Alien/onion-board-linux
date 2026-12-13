@@ -7,6 +7,7 @@ import logging
 
 from PySide6.QtCore import QPoint, QSize
 
+from soundboard.ui.kit import fit
 from soundboard.ui.kit import toast as toastmod
 from soundboard.ui.kit import busy
 
@@ -73,7 +74,7 @@ class WindowToasts(WindowParts):
             self.showNormal()
         if self.isMaximized() or self.isFullScreen():
             return
-        room = self.screen().availableGeometry()
+        room = fit.screen_room(self)
         want = QSize(min(max(self.width(), TOAST_EXPAND.width()), room.width()),
                      min(max(self.height(), TOAST_EXPAND.height()), room.height()))
         if want == self.size():

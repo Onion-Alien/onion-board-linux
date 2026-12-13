@@ -17,6 +17,7 @@ from soundboard.ui.kit.plaintext import plain_tip
 from soundboard import voicefx
 
 from soundboard.ui.window import responsive
+from soundboard.ui.window.fitcontrol import MINI_SIZE
 from soundboard.ui.kit import toast
 from soundboard.core import backup
 from soundboard.win import thumbbar
@@ -192,6 +193,41 @@ def test_queue_sound_waits_for_the_one_playing(window, monkeypatch, calls):
     w.tickctl.tick()
     assert [c[0] for c in calls] == ["s1"] and calls[0][1]["mode"] == "restart"
     assert w.playctl._queue == []
+
+
+def test_queue_uses_each_pads_mix_and_ignores_private_preview(window, monkeypatch):
+    from test_engine import engine_with, tone
+    from enginemix import block
+    w = window
+    e = engine_with("main", "mon")
+    monkeypatch.setattr(w, "engine", e)
+    e.mon_vol = 0.6
+    w.cfg.level_volumes = True
+    a, b = w.meta("s0"), w.meta("s1")
+    a.volume, a.headphone_volume, a.level_gain = 0.0, 0.5, 0.8
+    b.volume, b.headphone_volume, b.level_gain = 1.2, 0.0, 0.5
+    w.audio[a.id] = w.audio[b.id] = tone(0.04)
+    assert w.playctl.queue_sound(a.id)
+    assert not w.playctl.queue_sound(b.id)
+    assert not w.playctl.queue_sound(a.id)
+    assert not block(e, "main").any()
+    assert np.max(block(e, "mon")) == pytest.approx(0.12, abs=0.001)
+    w.playctl.preview_pad(b.id)
+    assert w.playctl._queue == [b.id, a.id]
+    for lane in ("mon", "main"):
+        block(e, lane, 1440)
+    w.tickctl.tick()
+    assert w.playctl.previewing_pad(b.id)
+    assert w.playctl._queue == [a.id]
+    # The headphone limiter still has the last 3 ms of A in its look-ahead.
+    assert not block(e, "mon")[144:].any()
+    assert np.max(block(e, "main")) == pytest.approx(0.3, abs=0.001)
+    for lane in ("mon", "main"):
+        block(e, lane, 1440)
+    w.tickctl.tick()
+    assert not w.playctl._queue and e.mon_vol == 0.6
+    assert not block(e, "main").any()
+    assert np.max(block(e, "mon")) == pytest.approx(0.12, abs=0.001)
 
 
 def test_play_next_and_stop_everything_clears_the_queue(window, monkeypatch, calls):
@@ -546,13 +582,13 @@ def test_the_mini_players_full_board_button_brings_the_board_back(window):
     no way back on it but dragging: its Full board button grows it back."""
     w = window
     w.show()
-    w.resize(440, 600)
+    w.resize(MINI_SIZE.width() - 10, 600)   # at 440 the board itself can fit
     QApplication.processEvents()
     assert w.fitctl.is_mini() and w.mini_full.isVisibleTo(w)
     assert "mini player" in w.mini_full.toolTip()
     w.mini_full.click()
     QApplication.processEvents()
-    assert not w.fitctl.is_mini() and w.width() > 440
+    assert not w.fitctl.is_mini() and w.width() >= MINI_SIZE.width()
 
 
 def test_the_strip_says_when_the_mic_is_muted(window):
@@ -587,7 +623,8 @@ def test_ticking_others_hear_it_moves_nothing_in_the_rail(window, qapp):
         qapp.processEvents()
         kids = [w.rail, *w.rail.findChildren(QWidget)]
         return ([(c.mapTo(w, QPoint(0, 0)), c.size()) for c in kids if c.isVisibleTo(w)],
-                w.mic_lbl.width(), w.chk_mic.mapTo(w, QPoint(0, 0)))
+                # (the title's box: its words and the volume ▾ after them, one width)
+                w.mic_lbl.parentWidget().width(), w.chk_mic.mapTo(w, QPoint(0, 0)))
 
     assert w.chk_mic.isChecked() and w.rail._compact
     before = geometry()
@@ -890,7 +927,7 @@ def test_pad_menu_is_short_grouped_and_shows_the_hotkey(window, monkeypatch):
     monkeypatch.setattr(HotkeyDialog, "exec",
                         lambda self: setattr(self, "result_combo", "ctrl+alt+7") or True)
     w.padctl.pad_menu("s0", None)
-    assert shown == ["Play next", "Volume", "---", "Edit", "Rename",
+    assert shown == ["Play next", "Audio", "---", "Edit", "Rename",
                      "Set hotkey", "Categories", "---", "Duplicate",
                      "Export", "Open file location", "Remove"]
     assert w.meta("s0").hotkey == "ctrl+alt+7"
@@ -898,6 +935,101 @@ def test_pad_menu_is_short_grouped_and_shows_the_hotkey(window, monkeypatch):
     w.padctl.pad_menu("s0", None)
     assert "Hotkey: Ctrl+Alt+7" in shown and "Set hotkey" not in shown
     assert w.meta("s0").hotkey == ""
+
+
+def test_pad_menu_preview_is_private_and_stops_separately(window, monkeypatch):
+    from test_engine import engine_with, tone
+    from enginemix import block
+    w = window
+    e = engine_with("main", "mon", "obs")
+    monkeypatch.setattr(w, "engine", e)
+    m = w.meta("s0")
+    m.volume, m.headphone_volume, m.only_them = 0.0, 0.6, True
+    w.audio[m.id] = tone()
+    from PySide6.QtWidgets import QMenu, QSlider
+    menu = QMenu(w)
+    w.padctl._audio_menu(menu, m)
+    audio = menu.actions()[0].menu()
+    button = audio.actions()[0].defaultWidget().findChild(QPushButton)
+    assert button.text() == "Preview privately"
+    button.click()
+    assert button.text() == "Stop listening"
+    audio.actions()[2].defaultWidget().findChild(QSlider).setValue(40)
+    assert e.voices[-1].gain == pytest.approx(w.gain_for(m, 0.4))
+    assert block(e, "mon").any()
+    assert not block(e, "main").any() and not block(e, "obs").any()
+    assert m.plays == 0 and not w.playctl._queue
+    e.play(m.id, tone(), 1.0)
+    button.click()
+    assert button.text() == "Preview privately"
+    assert not w.playctl.previewing_pad(m.id)
+    assert e.state(m.id) is not None
+
+
+def test_preview_outlives_menu_and_has_separate_player_controls(window, monkeypatch):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMenu, QSlider
+    from test_engine import engine_with, tone
+    w = window
+    e = engine_with("main", "mon")
+    monkeypatch.setattr(w, "engine", e)
+    w.audio["s0"] = tone()
+    w.playctl.play("s0")
+    w.show()
+    w.padctl.open_audio("s0", w.btn_pp)
+    menu = QApplication.activePopupWidget()
+    assert isinstance(menu, QMenu)
+    button = menu.actions()[0].defaultWidget().findChild(QPushButton)
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert menu.isVisible()
+    QTest.keyClick(menu, Qt.Key.Key_Escape)
+    assert not menu.isVisible() and w.playctl.previewing_pad("s0")
+    w.playctl._update_chips(e.playing())
+    assert not w.playing_row.isHidden()
+    assert set(w._chips) == {"s0"}
+    chip = w._chips_hl.itemAt(w._chips_hl.count() - 1).widget()
+    chip.findChild(QPushButton, "chipname").click()
+    menu = QApplication.activePopupWidget()
+    assert isinstance(menu, QMenu)
+    menu.actions()[2].defaultWidget().findChild(QSlider).setValue(25)
+    menu.close()
+    assert w.meta("s0").headphone_volume == 0.25
+    chip.findChild(QPushButton, "chipstop").click()
+    assert not w.playctl.previewing_pad("s0") and e.state("s0")
+    w.playctl._update_chips(e.playing())
+    assert w._chips_hl.count() == 2
+
+
+def test_pad_preview_waits_only_for_private_playback(window, monkeypatch, calls):
+    w = window
+    monkeypatch.setattr(w.cachectl, "wake", lambda sid: True)
+    data = w.audio.pop("s0")
+    w.playctl.preview_pad("s0")
+    w.audio["s0"] = data
+    w.playctl.loaded("s0")
+    assert len(calls) == 1 and calls[0][1]["preview"]
+    w.audio.pop("s0")
+    w.playctl.preview_pad("s0")
+    w.playctl.stop_all()
+    w.audio["s0"] = data
+    w.playctl.loaded("s0")
+    assert len(calls) == 1
+
+
+def test_pad_headphones_persist_and_old_boards_keep_their_mix(window, calls):
+    from PySide6.QtWidgets import QMenu, QSlider
+    w = window
+    m = w.meta("s0")
+    act = w.padctl._volume_action(QMenu(w), m, headphones=True)
+    act.defaultWidget().findChild(QSlider).setValue(35)
+    w.padctl.nudge_volume(m.id, 1)
+    w.playctl.play(m.id)
+    assert calls[0][1]["mon_gain"] == pytest.approx(w.gain_for(m, 0.35))
+    w.cfg.save()
+    saved = Config.load().sounds[0]
+    assert saved.volume == 1.05 and saved.headphone_volume == 0.35
+    old = dict(id="a", name="A", file="a.wav", volume=0.4)
+    assert Config.from_raw({"sounds": [old]}).sounds[0].headphone_volume == 0.4
 
 
 def test_pad_menu_nests_subcategories_under_their_category(window, monkeypatch):
@@ -1010,8 +1142,8 @@ def test_pad_keys_rename_edit_delete_and_find(window, monkeypatch, qapp, modal_a
     qapp.processEvents()
     assert pad.hasFocus()   # the keys carry on where they were
     edited = []
-    pad.edit.disconnect()   # (wired to the real Edit sound when the pad was made)
-    pad.edit.connect(edited.append)
+    w._pad_signals.edit.disconnect()   # (the board's pads all send through it)
+    w._pad_signals.edit.connect(edited.append)
     QTest.keyClick(pad, Qt.Key_Return, Qt.AltModifier)
     assert edited == ["s0"]
     asked = []
@@ -1039,7 +1171,8 @@ def test_duplicate_and_show_file(window, monkeypatch):
     from soundboard.ui.window import mainwindow as mwmod
     monkeypatch.setattr(mwmod.sys, "platform", "win32")
     w.editctl.show_sound_file("s0")
-    assert runs and runs[-1][0] == "explorer" and runs[-1][-1] == w.meta("s0").file
+    assert runs and runs[-1][0].lower().endswith("explorer.exe")   # by its full path
+    assert runs[-1][-1] == w.meta("s0").file
     toasts = []
     from soundboard.ui.kit import busy
     monkeypatch.setattr(busy, "toast", lambda win, text, kind="", ms=0: toasts.append(kind))
@@ -1249,3 +1382,44 @@ def test_a_wide_window_shows_the_playing_sounds_whole_name(window):
     w.playctl._fit_chip_name()
     assert name.text() != long and name.text().endswith("…")
     assert name.minimumWidth() < name.fontMetrics().horizontalAdvance(long)
+
+
+def test_overlap_button_lets_solo_sounds_play_over_each_other(window, calls):
+    """The player's Overlap: a Solo pad plays without stopping the others (it only
+    restarts itself), saved in the config; a Toggle pad keeps its own way."""
+    w = window
+    assert not w.btn_overlap.isChecked() and not w.cfg.overlap_sounds
+    w.playctl.play("s0")
+    assert calls[-1][1]["mode"] == "solo"
+    w.btn_overlap.click()
+    assert w.cfg.overlap_sounds and w.btn_overlap.isChecked()
+    w.playctl.play("s0")
+    assert calls[-1][1]["mode"] == "restart"
+    w.meta("s1").mode = "toggle"
+    w.playctl.play("s1")
+    assert calls[-1][1]["mode"] == "toggle"
+    w.btn_overlap.click()
+    w.playctl.play("s0")
+    assert not w.cfg.overlap_sounds and calls[-1][1]["mode"] == "solo"
+
+
+def test_a_queue_sound_does_not_wait_for_a_looping_background(window, monkeypatch, calls):
+    """A loop never ends: a Queue sound pressed over one plays now, and the queue's
+    next sound starts once the one-shots are done, the loop still going."""
+    w = window
+    w.meta("s0").loop = True
+    w.meta("s1").mode = "queue"
+    playing(monkeypatch, w, ["s0"])
+    w.playctl.play("s1")
+    assert [c[0] for c in calls] == ["s1"] and w.playctl._queue == []
+
+
+def test_play_next_leaves_a_looping_background_playing(window, monkeypatch, calls):
+    w = window
+    stopped = []
+    monkeypatch.setattr(w.engine, "stop", stopped.append)
+    w.meta("s0").loop = True
+    playing(monkeypatch, w, ["s0"])
+    w.playctl._queue = ["s1"]
+    w.btn_skip.click()
+    assert stopped == [] and [c[0] for c in calls] == ["s1"]

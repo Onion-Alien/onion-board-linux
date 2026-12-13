@@ -7,6 +7,7 @@ the UI thread."""
 from __future__ import annotations
 
 import html
+import logging
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +16,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton
 from shiboken6 import isValid as qt_valid
 
-from soundboard.sounds import library
+from soundboard.sounds import library, stream
 from soundboard.audio import soundfx
 from soundboard.ui.kit import theme
 from soundboard.core import achievements, usage
@@ -27,17 +28,24 @@ from soundboard.ui.kit import icons, worker
 from soundboard.ui.window import sidebar
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
+from soundboard.ui.sounds.livedock import PILL_PAD, TEXT_PAD
 from soundboard.ui.window.upnext import UpNextChip, UpNextPopup, Waiting
 from soundboard.ui.kit.widgets import fmt_pos
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
 
+log = logging.getLogger(__name__)
+
 # an effects preview of a sound longer than this renders only its first PREVIEW_S
 # (soundfx.preview_part): a 2-hour song's pitch shift took minutes to start playing
 PREVIEW_WHOLE_S = 5 * 60
 PREVIEW_S = 30
-CHIPS_GAP = 6         # between the now-playing row's chips
+# an effects preview of a sound up to this long renders in memory, nothing written:
+# each one wrote its whole render to the disk, though most previews are never saved
+# (and one this short is quick to render again when it is)
+PREVIEW_MEM_S = 60
+CHIPS_GAP = 8         # between the now-playing row's chips (DESIGN.md: in_row)
 CHIP_NAME_W = 150     # a chip's name is cut to this, unless the row has room (_fit_chip_name)
 CHIPS_ROW_H = 30      # the now-playing row: a chip's 24 px ■ button, its margins and border
 WANTED_S = 10.0       # a sound pressed while it loads still plays once loaded within this
@@ -58,11 +66,18 @@ class PlaybackControl(Controller):
         self._count_save.timeout.connect(mw._save_now)
         self.shuffle = ShuffleBag()       # the random-sound hotkeys
         self._last_sid: str | None = None   # the last sound played (its replay hotkey)
+        self.repeat = False   # the player's Repeat: one song loops until it's stopped
+        self._repeat_sid: str | None = None   # ...which one (None: the next one started)
+        self._repeat_seen = False   # ...and it has played since (stopped then: Repeat off)
         self._queue: list[str] = []       # sounds waiting for the ones playing to finish
         self._stopped_at = (0.0, "")       # (when, which) a ■ for one sound last stopped
         self._cool: dict[str, float] = {}   # sid -> time.monotonic() its cooldown ends
         self._waiting: dict[str, list[QTimer]] = {}   # sid -> its delayed starts
         self._wanted: dict[str, float] = {}   # sid -> when it was pressed while still loading
+        self._wanted_now: dict[str, bool] = {}   # ... and whether that was play(now=True)
+        self._wanted_seek: set[str] = set()   # ... by ▶ after a drag on the seek bar
+        self._pad_preview: str | None = None
+        self._preview_wait = 0.0
         self._preview_gen = 0            # newest effects preview (older renders are dropped)
         self._preview_done = None         # its done(ok) callback while it renders
         # what each sound's preview plays: (its effects, the share of the whole it starts
@@ -75,6 +90,29 @@ class PlaybackControl(Controller):
         self._zero_vol_said = False   # the "Sounds volume is at 0%" toast, once per time
         self._muted_said = False      # the "you're muted" one, once per mute
 
+    def press_mode(self, m) -> str:
+        """How a press of pad `m` plays (engine.play's mode): its own On press, with
+        the player's Overlap on a Solo sound only restarts itself, the others play on."""
+        mode: str = PRESS_MODE.get(m.mode) or m.mode
+        if mode == "solo" and self.mw.cfg.overlap_sounds:
+            return "restart"
+        return mode
+
+    def in_the_way(self, sid: str) -> bool:
+        """Does a playing `sid` hold up the queue (and make way for Play all / ⏭)? A
+        board sound does; a looping one is a background and never ends, so it doesn't."""
+        m = self.mw._meta.get(sid)
+        return m is not None and not m.loop
+
+    def set_overlap(self, on: bool):
+        """The player's Overlap button: every Solo sound plays over the others."""
+        mw = self.mw
+        if on != mw.cfg.overlap_sounds:
+            mw.set_option("overlap_sounds", on)
+        b = getattr(mw, "btn_overlap", None)
+        if b is not None and b.isChecked() != on:
+            b.setChecked(on)
+
     def play(self, sid, now: bool = False):
         """Play a pad's sound as its settings say (by default one at a time: a new
         sound stops the others, PRESS_MODE): its cooldown, a Queue sound waiting
@@ -83,6 +121,8 @@ class PlaybackControl(Controller):
         mw = self.mw
         m = mw.meta(sid)
         data = mw.audio.get(sid)
+        log.debug("play pressed: %s now=%s known=%s loaded=%s", sid, now, m is not None,
+                  data is not None)
         if m is None:
             return
         if not now and data is not None:
@@ -91,7 +131,7 @@ class PlaybackControl(Controller):
                 return   # in its cooldown: a spammed key does nothing
             if m.cooldown:
                 self._cool[sid] = t + m.delay + m.cooldown
-            if m.mode == "queue" and (self._pads_playing() or self._queue):
+            if m.mode == "queue" and (self._pads_playing() or self.starting() or self._queue):
                 self.queue_sound(sid)
                 return
             if m.delay > 0:
@@ -104,6 +144,10 @@ class PlaybackControl(Controller):
                 return
         if data is None:   # say why nothing happens instead of silently ignoring the press
             p = mw.pads.get(sid)
+            if (PRESS_MODE.get(m.mode, m.mode) == "toggle" and sid in self._wanted
+                    and time.monotonic() - self._wanted[sid] < WANTED_S):
+                self._drop_wanted(sid)   # a toggle pad's second press: it stays off
+                return
             if p is not None and p.state == "error":
                 why = f": {html.escape(p.error)}" if p.error else ""
                 name = html.escape(m.name)
@@ -115,12 +159,16 @@ class PlaybackControl(Controller):
                 mw.toast(_("“{name}” can't play until its effects are applied ({how})",
                            name=html.escape(m.name), how=mw.editctl.render_words(sid)),
                          "warn", key="render-wait")
+            elif mw.cachectl.wake(sid):   # a long one asleep: read in, then it plays
+                self._wanted[sid] = time.monotonic()
+                self._wanted_now[sid] = now
             else:   # it plays once it's loaded (loaded()), as a press a moment later would
                 self._wanted[sid] = time.monotonic()
+                self._wanted_now[sid] = now
                 mw.toast(_("“{name}” is still loading…", name=html.escape(m.name)), "warn")
             return
         if sid != LINK_ID and LINK_ID in mw.engine.playing() and (
-                (PRESS_MODE.get(m.mode, m.mode) == "solo" and not m.loop)
+                (self.press_mode(m) == "solo" and not m.loop)
                 or mw.searchctl._pad_for_link(mw.searchctl._link_url) == sid):
             # a sound that stops the others stops the web search's song too (the
             # engine leaves that voice alone): it played over it, two songs at once.
@@ -135,17 +183,19 @@ class PlaybackControl(Controller):
                 return   # being made in the AI voice first: it plays when it's ready
         self.select(sid)
         self._last_sid = sid
-        if sid != LINK_ID:
-            m.plays += 1   # Most played
-            achievements.played(sid=sid, plays=m.plays, gain=m.volume * mw.cfg.sound_vol)
-            if not self._count_save.isActive():
-                self._count_save.start()
-        v = mw.engine.play(sid, data, mw.gain_for(m), loop=m.loop,
-                             mode=PRESS_MODE.get(m.mode, m.mode),
+        mw.cachectl.used(sid)
+        v = mw.engine.play(sid, data, mw.gain_for(m), mon_gain=mw.gain_for(m, m.headphone_volume),
+                             loop=m.loop or self.repeats(sid, start=True),
+                             mode=self.press_mode(m),
                              fade_in=0.0 if lined(m) else m.fade_in, fade_out=m.fade_out,
                              line=m.volume_line or None,
                              only=("main", "obs") if m.only_them else None)
         mw.tickctl._wake()
+        if v is not None and sid != LINK_ID:   # (a toggle pad's stop isn't a play)
+            m.plays += 1   # Most played
+            achievements.played(sid=sid, plays=m.plays, gain=m.volume * mw.cfg.sound_vol)
+            if not self._count_save.isActive():
+                self._count_save.start()
         if v is not None:   # an open Edit sound window shows what plays now
             mw.editctl.follow(sid)
         if v is not None and sid != LINK_ID:   # Wall of Noise
@@ -222,8 +272,66 @@ class PlaybackControl(Controller):
     def _pads_playing(self) -> bool:
         """Is one of the board's sounds playing (not a preview, cue or the radio)?"""
         mw = self.mw
-        return any(sid in mw._meta and not paused
+        return any(self.in_the_way(sid) and not paused
                    for sid, (_p, paused) in mw.engine.playing().items())
+
+    def starting(self) -> bool:
+        """Is a board sound about to start: pressed (or next in the queue) while it's
+        still being read in, e.g. a long one asleep (~0.5-2 s)? The queue waits for it
+        as it waits for a sound playing, or the next one starts too and cuts it off."""
+        mw = self.mw
+        loading = mw.soundctl._loading
+        t = time.monotonic()
+        return any(sid in loading and sid in mw._meta and t - w < WANTED_S
+                   for sid, w in self._wanted.items())
+
+    def set_repeat(self, on: bool):
+        """The player's Repeat (the loop button by the speed): the player's song, if it's
+        playing (or else the next one started), goes on looping until it's stopped, with
+        no restart. Another sound started over it plays once as ever; the song stopped
+        or replaced by another, Repeat goes off (_repeat_tick). Off: it ends at its end.
+        A web search's song loops too. A pad set to loop keeps looping either way."""
+        mw = self.mw
+        if on == self.repeat:
+            return self._show_repeat()
+        was, self.repeat = self._repeat_sid, on
+        playing = mw.engine.playing()
+        target = mw.current if on and mw.current in playing else None
+        self._repeat_sid, self._repeat_seen = target, False
+        sid = target if on else was   # the song it starts or stops looping now
+        if sid is not None and sid in playing:
+            m, data = mw.meta(sid), mw.audio.get(sid)
+            if m is not None and data is not None and not m.loop:
+                mw.engine.swap(sid, data, loop=on)
+        if on:
+            usage.used("live-repeat")
+        self._show_repeat()
+
+    def repeats(self, sid: str, start: bool = False) -> bool:
+        """Does Repeat loop `sid`? `start`: it's starting now, so with Repeat on and no
+        song picked yet, it's the one."""
+        if not self.repeat:
+            return False
+        if start and self._repeat_sid is None:
+            self._repeat_sid = sid
+        return sid == self._repeat_sid
+
+    def _repeat_tick(self, playing):
+        """Repeat's song stopped, or another took its place: Repeat goes off."""
+        sid = self._repeat_sid
+        if not self.repeat or sid is None:
+            return
+        if sid in playing:
+            self._repeat_seen = True
+        elif self._repeat_seen:
+            self.set_repeat(False)
+
+    def _show_repeat(self):
+        b = getattr(self.mw, "btn_repeat", None)
+        if b is not None and b.isChecked() != self.repeat:
+            b.blockSignals(True)
+            b.setChecked(self.repeat)
+            b.blockSignals(False)
 
     def _board_song_playing(self, playing=None) -> bool:
         """Is one of the board's sounds playing or paused? A web search's Play waits
@@ -243,7 +351,7 @@ class PlaybackControl(Controller):
         True then)."""
         mw = self.mw
         achievements.at_least("queued", 1)   # (Wait Your Turn)
-        if (not self._pads_playing() and not self._queue
+        if (not self._pads_playing() and not self.starting() and not self._queue
                 and not mw.linkbar.up_next() and LINK_ID not in mw.engine.playing()):
             self.play(sid, now=True)
             return True
@@ -254,7 +362,7 @@ class PlaybackControl(Controller):
     def queue_category(self, name: str, shuffled: bool):
         """Play every sound in category `name`, one after another."""
         mw = self.mw
-        sids = [m.id for m in mw.cfg.sounds if name in m.tags and m.id in mw.audio]
+        sids = [m.id for m in mw.cfg.sounds if name in m.tags and mw.cachectl.playable(m.id)]
         if not sids:
             self.cue("fail")
             mw.toast(_("No sounds in “{name}” to play yet", name=html.escape(name)), "warn")
@@ -262,8 +370,8 @@ class PlaybackControl(Controller):
         if shuffled:
             self.shuffle.rng.shuffle(sids)
         self._queue = sids
-        for sid in mw.engine.playing():   # the board's sounds make way (not the radio)
-            if sid in mw._meta:
+        for sid in mw.engine.playing():   # the board's sounds make way (not the radio
+            if self.in_the_way(sid):        # or a looping background)
                 mw.engine.stop(sid)
         self._next_in_queue()
 
@@ -271,7 +379,7 @@ class PlaybackControl(Controller):
         mw = self.mw
         while self._queue:
             sid = self._queue.pop(0)
-            if mw.meta(sid) is not None and sid in mw.audio:
+            if mw.meta(sid) is not None and mw.cachectl.playable(sid):
                 self.play(sid, now=True)
                 self._say_queue()
                 return
@@ -325,14 +433,30 @@ class PlaybackControl(Controller):
             mw.engine.set_paused(sid, not st[1])
             mw.tickctl._wake()
             return
+        pad = mw.searchctl._pad_for_link(mw.searchctl._link_url) if sid == LINK_ID else None
+        if pad is not None:
+            # a web search's song that ended, and Add put it on the board too: ▶ plays
+            # the sound (its loop, trim, volume), not the download that has none of them
+            frac = mw.start_frac
+            mw.searchctl._drop_link()
+            self.select(pad)
+            mw.start_frac, sid = frac, pad
+            if self._repeat_sid == LINK_ID:
+                self._repeat_sid = pad
         m, data = mw.meta(sid), mw.audio.get(sid)
         if m and data is not None:
             frac = 0.0 if mw.start_frac >= 0.995 else mw.start_frac
-            mw.engine.play(sid, data, mw.gain_for(m), loop=m.loop, mode="restart", start=frac,
-                             fade_in=m.fade_in if frac == 0 and not lined(m) else 0.0,
-                             fade_out=m.fade_out,
-                             line=m.volume_line or None)
+            mw.engine.play(sid, data, mw.gain_for(m), mon_gain=mw.gain_for(m, m.headphone_volume),
+                           loop=m.loop or self.repeats(sid, start=True),
+                           mode="restart", start=frac,
+                           fade_in=m.fade_in if frac == 0 and not lined(m) else 0.0,
+                           fade_out=m.fade_out, line=m.volume_line or None,
+                           only=("main", "obs") if m.only_them else None)
             mw.tickctl._wake()
+        elif m and sid in mw.cachectl.sleeping:   # a long one asleep: read in, then it plays
+            self.play(sid)
+            if sid in self._wanted:   # from where the seek bar is, once it's in (loaded())
+                self._wanted_seek.add(sid)
 
     def _space_action(self):
         """What Space does on the tab showing (ui/window/spacekey.py): play / pause the
@@ -379,7 +503,7 @@ class PlaybackControl(Controller):
         mw = self.mw
         if self._queue:
             for sid in mw.engine.playing():   # (it waits for a web search's song too)
-                if sid in mw._meta or sid == LINK_ID:
+                if self.in_the_way(sid) or sid == LINK_ID:   # (a loop plays on)
                     mw.engine.stop(sid)
             mw.searchctl._drop_link()
             self._next_in_queue()
@@ -412,6 +536,7 @@ class PlaybackControl(Controller):
         used to leave a web search's sound playing with no way back to it)."""
         mw = self.mw
         mw.engine.stop(sid)
+        self._drop_wanted(sid)   # still being read in: it doesn't start once it's in
         if sid == LINK_ID:   # a web song isn't on the board: stopped, it leaves the player
             mw.searchctl._drop_link()
         if sid != mw.current and mw.current:
@@ -440,10 +565,47 @@ class PlaybackControl(Controller):
         mw = self.mw
         self._seeking = False
         if not mw.current:
+            log.debug("seek bar let go: no sound picked")
             return
         frac = (slider or mw.seek).value() / 1000
-        if not mw.engine.seek(mw.current, frac):
+        found = mw.engine.seek(mw.current, frac)
+        log.debug("seek bar let go: %s to %.3f, %s", mw.current, frac,
+                  "sent to its voice" if found else "not playing: ▶ starts there")
+        if not found:
             mw.start_frac = frac   # not playing: ▶ will start from here
+
+    def previewing_pad(self, sid: str) -> bool:
+        return self._pad_preview == sid and (
+            time.monotonic() < self._preview_wait or
+            self.mw.engine.state(sid + ":pad:preview") is not None)
+
+    def preview_pad(self, sid: str, *, stop=False):
+        """Listen to one saved pad without changing normal playback or its queue."""
+        mw = self.mw
+        if stop and self._pad_preview != sid:
+            return   # an old chip mustn't stop a newer preview
+        if self._pad_preview is not None:
+            mw.engine.stop(self._pad_preview + ":pad:preview")
+        self._pad_preview = None
+        self._preview_wait = 0.0
+        m = mw.meta(sid)
+        if stop or m is None:
+            return
+        data = mw.audio.get(sid)
+        if data is None:
+            self._pad_preview = sid
+            self._preview_wait = time.monotonic() + WANTED_S
+            mw.cachectl.wake(sid)
+            mw.toast(_("“{name}” is still loading…", name=html.escape(m.name)), "warn")
+            return
+        v = mw.engine.play(sid + ":pad:preview", data, mw.gain_for(m, m.headphone_volume),
+                           preview=True, fade_in=0.0 if lined(m) else m.fade_in,
+                           fade_out=m.fade_out, line=m.volume_line or None)
+        if v is None:
+            mw.toast(_("No headphones to play it in: pick them on the Setup tab."), "warn")
+            return
+        self._pad_preview = sid
+        mw.tickctl._wake()
 
     def preview(self, sid, volume=None, fx=None, fades=None, done=None, at: float = 0.0,
                 quiet: bool = False) -> str:
@@ -458,6 +620,8 @@ class PlaybackControl(Controller):
         m = mw.meta(sid)
         data = mw.audio.get(sid)
         if not m or data is None:
+            if m:
+                mw.cachectl.wake(sid)   # asleep (Release RAM): in by the next try
             return "missing"
         gain = mw.gain_for(m, volume)
         fade_in, fade_out, line = ((*fades, [])[:3] if fades is not None
@@ -481,6 +645,11 @@ class PlaybackControl(Controller):
 
         def run():
             try:
+                if stream.long_enough(m):   # played from its file, if a stream can make these
+                    out = stream.open_stream(m, fx=fx)
+                    if out is not None:
+                        self._preview_info = (gen, (fx, 0.0, 1.0), at)
+                        return answer(out)
                 src = load_original(m)
                 if len(src) > PREVIEW_WHOLE_S * SR:   # long: only what plays first
                     part, pfx = soundfx.preview_part(src, fx, PREVIEW_S, at)
@@ -488,6 +657,12 @@ class PlaybackControl(Controller):
                     kept = len(soundfx.trim(src, fx)) or 1
                     # (one assignment: read on the UI thread with its answer)
                     self._preview_info = (gen, (fx, at, min(1.0, len(part) / kept)), 0.0)
+                elif len(src) <= PREVIEW_MEM_S * SR:
+                    # short: in memory (or the file a save of these effects made)
+                    out = library.load_cached(m.id, soundfx.key(fx))
+                    if out is None:
+                        out = library.to_int16(soundfx.render(src, fx))
+                    self._preview_info = (gen, (fx, 0.0, 1.0), at)
                 else:
                     # into the cache file for these effects: saving them afterwards
                     # finds it rendered
@@ -545,7 +720,7 @@ class PlaybackControl(Controller):
             return None
         pool = [m.id for m in mw.cfg.sounds   # All: not the categories hidden from it
                 if library.in_view(m.tags, cat, hidden=mw.cfg.hidden_from_all)
-                and m.id in mw.audio]
+                and mw.cachectl.playable(m.id)]
         sid = self.shuffle.next(cat, pool)
         if sid is None:
             self.cue("fail")
@@ -616,13 +791,32 @@ class PlaybackControl(Controller):
     def loaded(self, sid: str):
         """A sound finished loading: play it if it was pressed while it loaded, and
         not too long ago (a press from long before would come as a surprise)."""
+        if self._pad_preview == sid and time.monotonic() < self._preview_wait:
+            self.preview_pad(sid)
         t = self._wanted.pop(sid, None)
+        now = self._wanted_now.pop(sid, False)   # (a queue's next one: no queueing again)
+        seek = sid in self._wanted_seek
+        self._wanted_seek.discard(sid)
         if t is not None and time.monotonic() - t < WANTED_S:
-            self.play(sid)
+            if seek and sid == self.mw.current and not self.mw.engine.state(sid):
+                self.toggle_play_pause()   # ▶ from where the seek bar was dragged to
+            else:
+                self.play(sid, now=now)
+
+    def _drop_wanted(self, sid: str):
+        """`sid` was pressed while it was read in, and stopped since: it doesn't start
+        once it's in (a hold-to-play key let go, ■, a toggle pad's second press)."""
+        self._wanted.pop(sid, None)
+        self._wanted_now.pop(sid, None)
+        self._wanted_seek.discard(sid)
 
     def stop_all(self):
         mw = self.mw
+        self._pad_preview = None
+        self._preview_wait = 0.0
         self._wanted.clear()
+        self._wanted_now.clear()
+        self._wanted_seek.clear()
         mw._radio_paused = None
         self._queue.clear()
         self._say_queue()
@@ -647,7 +841,10 @@ class PlaybackControl(Controller):
         mw = self.mw
         if force:
             mw._chip_ids = ("remake",)   # never equal to a real (ids, queue, ..., link)
-        ids = tuple(s for s in mw.pads if s in playing)
+        if len(playing) <= 1:   # quiet or one sound: no need to visit every pad each tick
+            ids = tuple(s for s in playing if s in mw.pads)
+        else:   # overlapping sounds: keep their chips in board order
+            ids = tuple(s for s in mw.pads if s in playing)
         if LINK_ID in playing:
             ids += (LINK_ID,)
         # a paused one is under Paused, not Now playing: a song paused before a
@@ -658,13 +855,18 @@ class PlaybackControl(Controller):
         # the link's chip says its name: another link (or Community sound) played over
         # it is the same voice, so its name is part of what's compared
         link = m.name if LINK_ID in ids and (m := mw.meta(LINK_ID)) is not None else ""
-        if (ids, queue, links, paused, link) != mw._chip_ids:
-            mw._chip_ids = (ids, queue, links, paused, link)
+        preview = self._pad_preview
+        if preview is not None and preview + ":pad:preview" not in playing:
+            preview = None
+        key = (ids, queue, links, paused, link, preview)
+        if key != mw._chip_ids:
+            mw._chip_ids = key
             while mw._chips_hl.count():
                 item = mw._chips_hl.takeAt(0)
                 w = item.widget() if item else None
                 if w:
-                    w.deleteLater()
+                    w.hide()   # gone now: made while the row was hidden, it was never
+                    w.deleteLater()   # laid out and drew at Qt's 640x480 until deleted
             mw._chips = {}
             self._wide_chip = None
             # Now playing first, then Up next: one line, read the way the app reads
@@ -683,6 +885,11 @@ class PlaybackControl(Controller):
                     mw._chips[sid] = chip
                     if self._wide_chip is None:
                         self._wide_chip = chip
+            if preview is not None:
+                lbl = QLabel(_("Private preview"))
+                lbl.setObjectName("muted")
+                mw._chips_hl.addWidget(lbl)
+                mw._chips_hl.addWidget(self._chip(preview, private=True))
             self._chip_groups = groups
             for p in mw.editctl.players():   # Edit sound's players have them too
                 p.set_chips(groups, self._chip)
@@ -706,8 +913,15 @@ class PlaybackControl(Controller):
             # at least a line high, taller when the chips wrap (the Flow's height for
             # its width); a row that shrank and grew back with every overlapping
             # sound resized and repainted the whole board under it
-            mw.playing_row.setMinimumHeight(CHIPS_ROW_H)
-            mw.playing_row.setVisible(bool(ids) or bool(queue) or bool(links))
+            mw.playing_row.setMinimumHeight(CHIPS_ROW_H + 2 * PILL_PAD)   # (+ its pill's room)
+            # its pill's left end: words ("Now playing") get a text's room, a chip
+            # (only Up next waiting) the same PILL_PAD as at the other end
+            first = mw._chips_hl.itemAt(0)
+            words = first is not None and isinstance(first.widget(), QLabel)
+            lead = TEXT_PAD if words else PILL_PAD
+            mw.playing_row.setContentsMargins(lead, PILL_PAD, PILL_PAD, PILL_PAD)
+            mw.playing_row.setVisible(bool(ids or queue or links or preview))
+            mw.transctl._show_transport()   # the card round it, on every tab
         for p in mw.editctl.players():
             p.mark_chip(mw.current)
         for sid, chip in mw._chips.items():
@@ -717,7 +931,7 @@ class PlaybackControl(Controller):
                 chip.style().unpolish(chip)
                 chip.style().polish(chip)
 
-    def _chip(self, sid: str) -> QFrame:
+    def _chip(self, sid: str, *, private=False) -> QFrame:
         """One sound's chip: its name (into the player) and its own ■."""
         m = self.mw.meta(sid)
         chip = QFrame()
@@ -732,14 +946,21 @@ class PlaybackControl(Controller):
         name.setProperty("stopnext", True)
         chip.setProperty("full_name", full)
         chip.setProperty("shown_name", name.text().replace("&&", "&"))
-        name.setToolTip(_("Show this sound in the player (keeps playing)"))
-        name.clicked.connect(lambda __=False, s=sid: self.select(s))
         stop = QPushButton()
         stop.setObjectName("chipstop")
-        stop.setAccessibleName(_("Stop this sound"))
+        if private:
+            icons.set_icon(name, "headphones", "accent", size=16)
+            name.setToolTip(_("Preview (only you hear it)"))
+            name.clicked.connect(lambda: self.mw.padctl.open_audio(sid, name))
+            stop.setAccessibleName(_("Stop listening"))
+            stop.clicked.connect(lambda: self.preview_pad(sid, stop=True))
+        else:
+            name.setToolTip(_("Show this sound in the player (keeps playing)"))
+            name.clicked.connect(lambda: self.select(sid))
+            stop.setAccessibleName(_("Stop this sound"))
+            stop.clicked.connect(lambda: self._stop_one(sid))
         icons.set_icon(stop, "stop", "danger_text", size=12)
         stop.setFixedSize(24, 24)
-        stop.clicked.connect(lambda __=False, s=sid: self._stop_one(s))
         ch.addWidget(name)
         ch.addWidget(stop)
         return chip
@@ -785,7 +1006,7 @@ class PlaybackControl(Controller):
         sid = self._queue.pop(i)
         self._make_way()
         mw.searchctl._drop_link()
-        if mw.meta(sid) is not None and sid in mw.audio:
+        if mw.meta(sid) is not None and mw.cachectl.playable(sid):
             self.play(sid, now=True)
         self._say_queue()
         self._update_chips(mw.engine.playing())
@@ -898,8 +1119,10 @@ class PlaybackControl(Controller):
 
     def drop_pending(self, sid: str):
         """`sid` won't start later after all: off the queue, and not when its wait
-        before playing is over (what pressed it is gone, e.g. a deleted trigger)."""
+        before playing is over (what pressed it is gone, e.g. a deleted trigger), and
+        not once it's read in (pressed while it was still loading)."""
         self._cancel_waiting(sid)
+        self._drop_wanted(sid)
         if sid in self._queue:
             self._queue = [s for s in self._queue if s != sid]
             self._say_queue()

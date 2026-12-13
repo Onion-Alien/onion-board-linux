@@ -24,10 +24,12 @@ from PySide6.QtWidgets import (
 )
 
 from soundboard.core import usage
+from soundboard.mic import directmic
 from soundboard.online import net
 from soundboard.control import remote
 from soundboard.i18n import _
 from soundboard.ui.kit import icons
+from soundboard.ui.kit.focuschain import previous_in_focus
 from soundboard.ui.window import sidebar, taboff
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.window.downloadbar import DownloadBar
@@ -261,12 +263,15 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
         mw.tabs.addTab(mw.apps, "")
         mw.triggers = mw._make_tab("triggers")
         mw.tabs.addTab(mw.triggers, "")
+        self._build_clean_mic()
         mw.voice = mw._make_tab("voice")
         mw.tabs.addTab(mw.voice, "")
         mw.setup_page = self._build_setup_page()
         mw.tabs.addTab(mw.setup_page, "")
         mw.store = mw._make_tab("store")
         mw.tabs.addTab(mw.store, "")
+        mw.pocket = mw._make_tab("pocket")   # Onion Pocket (ui/pocket/pockettab.py)
+        mw.tabs.addTab(mw.pocket, "")
         for i, (text, _tip) in enumerate(TABS):   # no hover tip: the name says it
             mw.tabs.setTabText(i, text)
             icons.set_tab_icon(mw.tabs, i, TAB_KEYS[i])
@@ -297,7 +302,7 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
             # them and only show when needed (at the rail's foot, as icons)
             [mw.btn_air, mw.stop_btn],
             order=[TAB_INDEX[k] for k in rail_order(mw.cfg.sidebar_order)],
-            alerts=[mw.pill], update=mw.btn_update, minor=[mw.btn_about])
+            alerts=[mw.pill], update=mw.btn_update)
         # Proxy, Tor or Offline mode, a phone remote listening: lines in the On Air card
         # (_net_follow), each one click to its Settings page
         if mw.rail.output is not None:
@@ -324,7 +329,7 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
         mw._full_row.insertWidget(0, mw.rail)
         # Tab goes header, rail, page (as it did with the top tabs), not page, rail; the
         # page's box holds the download bar too, so the bar's buttons come just before it
-        prev = mw._tabs_box.previousInFocusChain()
+        prev = previous_in_focus(mw._tabs_box)
         assert prev is not None   # (the chain is a ring)
         status_focus: list[QWidget] = []
         for button in mw.rail.status:
@@ -366,7 +371,7 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
             _("Voice"),
             _("Change your voice live for whoever you send sounds to (pick a voice to "
               "turn it on), turn it into someone else's with AI voices, or type a line "
-              "and a computer voice says it. Hear what they hear at the bottom tries it.")))
+              "and a computer voice says it. Use Hear mic output at the bottom to try it.")))
         mw.tab_info.setdefault("setup_page", (
             _("Setup"),
             _("Where your sounds go (straight into your mic, the virtual cable, another "
@@ -377,10 +382,21 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
             _("Sounds and voices players share. Hear one first, add the ones you like, and "
               "vote so the best rise to the top. Share a sound puts one of yours up for "
               "everyone once it's been checked.")))
+        mw.tab_info.setdefault("pocket", (
+            _("Pocket"),
+            _("Your pads on your phone: scan a code and tap a pad on the phone to play it "
+              "here. Nothing to install on the phone.")))
         tab =mw.cfg.tab if 0 <= mw.cfg.tab < mw.tabs.count() else 0
         mw.tabs.setCurrentIndex(tab if mw.tabs.isTabVisible(tab) else 0)
+        # the tab it opens on is made now, behind the loading screen; the others made
+        # only when first opened (TabControl.LAZY)
+        if TAB_KEYS[mw.tabs.currentIndex()] in mw.tabctl.LAZY:
+            mw.tabctl.load_tab(TAB_KEYS[mw.tabs.currentIndex()])
+        mw.tabs.currentChanged.connect(mw.tabctl._open_lazy)
+        mw.tabctl.note_tab(mw.tabs.currentIndex())
+        mw.tabs.currentChanged.connect(mw.tabctl.note_tab)
         mw.tabctl._focus_open_tab()
-        mw.tabs.currentChanged.connect(lambda i: mw.set_option("tab", i))
+        mw.tabs.currentChanged.connect(lambda i: mw.set_option("tab", i, quiet=True))
         mw.tabs.currentChanged.connect(mw.tabctl._count_tab)   # names only (usage.py)
         mw.tabctl._count_tab(mw.tabs.currentIndex())
         # Setup's hints and flow, fresh as it's opened (only there: on every tab it was
@@ -404,10 +420,9 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
         mw.netctl._search_follow_switch()
         net.on_change(mw.netctl._follow_switches)
 
-        # Now playing and Up next, over the player: on every tab, so a sound played from
-        # Community (or anywhere) that waits its turn is seen waiting, not lost
-        rv.addWidget(mw.playing_row)
-        # the Sounds tab's player; right under the page, where it sat inside it
+        # the Sounds tab's player, with Live controls' header and Now playing / Up next
+        # in its card: on every tab while a sound plays, so one played from Community
+        # (or anywhere) that waits its turn is seen waiting, not lost
         rv.addWidget(mw.transport)
         mw.tabs.currentChanged.connect(lambda _i: mw.transctl._show_transport())
         mw.transctl._show_transport()
@@ -416,6 +431,17 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
 
         # ---- mixer strip: the things that apply whatever tab you're on
         rv.addWidget(self._build_mixer())
+        # quick speaker / mic pickers inside the volume pop-ups (mirroring Setup's boxes)
+        def _pick_popup_dev(src, attr, index):
+            src.setCurrentIndex(index)
+            mw.routectl.on_device(src, attr)
+        mw.hp_presets.attach_device(
+            _("Speaker output"), mw.cb_mon,
+            lambda i: _pick_popup_dev(mw.cb_mon, "mon_device", i))
+        mw.mic_presets.attach_device(
+            _("Microphone"), mw.cb_mic,
+            lambda i: _pick_popup_dev(mw.cb_mic, "mic_device", i),
+            driver_status=lambda name: directmic.works(directmic.status(name)))
         # the download card stands on what shows at the page's foot
         mw.download_bar.float_in(body, mw._tabs_box, (mw.playing_row, mw.transport, mw.mixer))
 
@@ -455,3 +481,13 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
         mw.ytresults.thumb_ready.connect(mw.mini_download_bar.set_thumb)
 
 
+
+    def _build_clean_mic(self):
+        """Clean mic, on the window's voice chain: it cleans whatever tab shows, with or
+        without the Voice tab. Its card goes in Setup's Your mic, under Mic settings
+        (setupbuild._clean_line), and Settings → Audio borrows that card."""
+        mw = self.mw
+        from soundboard.ui.voice.cleanmicpanel import CleanMicPanel
+        speech = mw.cfg.speech if isinstance(mw.cfg.speech, dict) else {}
+        mw.clean_mic = CleanMicPanel(mw.voice_chain, mw.engine, speech.get("clean"))
+        mw.clean_mic.changed.connect(mw._clean_mic_changed)

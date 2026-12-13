@@ -1,7 +1,8 @@
 """The first opens got ready right after the loading screen (SettingsControl.warm_first_opens):
-Edit voice, Radio, Voice, the Store, Edit sound, Live controls and the small ones laid out
-and drawn while hidden. Nothing shows, nothing a first show starts runs (Radio's stations,
-the Store's list), nothing is counted, and each still opens as before."""
+Edit voice, Voice, Edit sound, the Sounds tab's Live controls and the small ones laid out
+and drawn while hidden. Nothing shows, nothing is counted, and each still opens as before.
+Radio, Apps and the Store aren't made yet (TabControl.LAZY): warming leaves them unmade, so
+nothing a first show starts runs (Radio's stations, the Store's list)."""
 import numpy as np
 import pytest
 import soundfile as sf
@@ -15,7 +16,7 @@ from soundboard.core import usage
 from soundboard.sounds.library import SR, Config, SoundMeta
 from soundboard.ui.radio.radiopanel import RadioTab
 from soundboard.ui.store.storetab import StoreTab
-from soundboard.ui.window import fitcontrol, settingscontrol
+from soundboard.ui.window import fitcontrol, settingscontrol, taboff
 from soundboard.ui.window import mainwindow as main
 
 
@@ -71,10 +72,8 @@ def _spy(monkeypatch):
 
 def _targets(w):
     fx = w.voice.fx
-    return {"Edit voice": fx.dlg, "Radio": w.radio_page, "Voice": w.voice, "Store": w.store,
-            "Edit sound": w.setctl._spare_editor, "Live controls": w.speed_btn.pop,
-            "Radio's Live controls": w.radio.fx_btn.pop,
-            "Apps' Live controls": w.apps.fx_btn.pop, "About": w.about_menu}
+    return {"Edit voice": fx.dlg, "Voice": w.voice, "Edit sound": w.setctl._spare_editor,
+            "About": w.about_menu}
 
 
 def test_first_opens_got_ready_hidden(win, qapp, monkeypatch):
@@ -90,8 +89,8 @@ def test_first_opens_got_ready_hidden(win, qapp, monkeypatch):
         early = 0
         while win.setctl.warm_first_opens(early=True):   # (the window isn't up yet)
             early += 1
-        assert early >= 6 and not win.isVisible()
-        assert win.voice.fx.dlg in done and win.speed_btn.pop in done
+        assert early >= 5 and not win.isVisible()   # (Radio and Apps: not made yet)
+        assert win.voice.fx.dlg in done
         assert win.radio_page not in done   # (the tabs' size isn't known yet)
         win.setctl.preload_dialogs()
         win.resize(1280, 760)
@@ -106,7 +105,8 @@ def test_first_opens_got_ready_hidden(win, qapp, monkeypatch):
     finally:
         qapp.removeEventFilter(shows)
     assert not win.setctl._warms and not win.setctl.warm_first_opens()   # all done, once
-    assert isinstance(win.radio, RadioTab) and isinstance(win.store, StoreTab)
+    for key in ("radio", "apps", "store", "pocket"):   # still not made
+        assert isinstance(getattr(win, key), taboff.TabLoading), key
     targets = _targets(win)
     for name, t in targets.items():   # done: styled, laid out, still hidden
         assert t is not None and t in done and not t.isVisible(), name
@@ -126,6 +126,7 @@ def test_first_opens_got_ready_hidden(win, qapp, monkeypatch):
     assert fx.dlg.isVisible()
     fx.dlg.reject()
     win.tabs.setCurrentWidget(win.radio_page)
+    win.tabctl.load_tab("radio")   # (made on its first open)
     qapp.processEvents()
     assert starts   # the first show loads the stations, as before
     d = win.editctl.edit(win.cfg.sounds[0].id)
@@ -150,5 +151,117 @@ def test_a_warm_that_fails_leaves_the_others(win, qapp, monkeypatch):
     qapp.processEvents()
     done = _spy(monkeypatch)
     assert win.setctl.warm_first_opens()
-    assert win.radio_page in done and win.voice.fx.dlg not in done
+    assert win.voice in done and win.voice.fx.dlg not in done
     assert QApplication.activePopupWidget() is None
+
+
+@pytest.mark.parametrize("during_startup", [True, False])
+def test_other_settings_pages_wait_until_startup_finishes(win, qapp, monkeypatch,
+                                                        during_startup):
+    """Event pumps behind a slow loading screen must not start the optional page
+    builds. Tray and runtime preloads keep their existing timer."""
+    sc = win.setctl
+    queued = []
+    single_shot = settingscontrol.QTimer.singleShot
+
+    def schedule(ms, *args):
+        if args[-1] == sc._preload_next_page:
+            queued.append((ms, args[-1]))
+        else:
+            single_shot(ms, *args)
+
+    monkeypatch.setattr(settingscontrol.QTimer, "singleShot", schedule)
+    sc.preload_dialogs(warm_pages=not during_startup)
+    assert sc._settings_kept is not None and sc._spare_editor is not None
+    pages = list(sc._preload_pages)
+    assert pages
+    if during_startup:
+        # The same event pumps as startup, after the window is shown but while the
+        # loading screen still covers the explicit first-use warm-ups.
+        win.show()
+        qapp.processEvents()
+        sc.warm_settings()
+        qapp.processEvents()
+        assert not queued and sc._preload_pages == pages
+        sc.start_page_preload()
+    assert len(queued) == 1 and queued[0][0] == 1500
+    queued.pop(0)[1]()
+    assert sc._preload_pages == pages[1:]
+    assert queued and queued[0][0] == 150
+
+
+def test_preload_next_page_polishes_only_the_new_page(win, qapp, monkeypatch):
+    sc = win.setctl
+    polished = []
+    real_polish = settingscontrol._polish
+
+    def spy_polish(w, size=None):
+        polished.append((w, size))
+        return real_polish(w, size)
+
+    monkeypatch.setattr(settingscontrol, "_polish", spy_polish)
+    monkeypatch.setattr(settingscontrol.QTimer, "singleShot", lambda *a, **kw: None)
+    sc.preload_dialogs(warm_pages=False)
+    dlg = sc._settings_kept
+    assert dlg is not None and sc._preload_pages
+    first_idx = sc._preload_pages[0]
+    polished.clear()
+
+    win.fitctl.live(True)
+    sc._preload_next_page()
+    assert not polished and sc._preload_pages[0] == first_idx
+    win.fitctl.live(False)
+    sc._preload_next_page()
+    assert polished == [(dlg._tab_area(first_idx), None)]
+
+    # Quitting stops any queued preload step immediately.
+    remaining = list(sc._preload_pages)
+    win._quitting = True
+    polished.clear()
+    sc._preload_next_page()
+    assert not polished and sc._preload_pages == remaining
+
+
+def test_lite_mode_builds_nothing_ahead(win, qapp, monkeypatch):
+    """Lite mode: no Settings or Edit sound waiting closed in RAM, and the warm-ups
+    leave the Live controls pop-ups, the About menu and a toast to their first open.
+    Each still opens."""
+    from soundboard.ui.settings import lite
+    monkeypatch.setattr(lite, "_on", True)
+    sc = win.setctl
+    done = _spy(monkeypatch)
+    while sc.warm_first_opens(early=True):
+        pass
+    sc.preload_dialogs(warm_pages=False)
+    assert sc._settings_kept is None and sc._spare_editor is None
+    win.show()
+    qapp.processEvents()
+    sc.warm_settings()
+    sc.warm_first_opens()
+    assert win.voice.fx.dlg in done   # (it exists anyway)
+    assert win.about_menu not in done
+    assert win.speed_btn.pop not in done
+    dlg = sc.open_settings()
+    assert dlg is not None and sc.settings_open()
+    sc.close_settings()
+    qapp.processEvents()
+    d = win.editctl.edit(win.cfg.sounds[0].id)
+    assert d is not None and d.isVisible()
+    d.reject()
+    qapp.processEvents()
+
+
+def test_settings_built_again_after_a_search_builds_one_page(win, qapp, monkeypatch):
+    """A Settings closed with text in its search box can't be kept: the one made ahead
+    in its place builds its first page only, as at start (not every page)."""
+    monkeypatch.setattr(settingscontrol, "REBUILD_MS", 0)
+    sc = win.setctl
+    calls = []
+    monkeypatch.setattr(sc, "_prebuild_settings", lambda **k: calls.append(k))
+    win.show()
+    dlg = sc.open_settings()
+    dlg.search_box.setText("mic")
+    sc.close_settings()
+    for _ in range(5):
+        qapp.processEvents()
+    assert calls == [{"warm_pages": False}]

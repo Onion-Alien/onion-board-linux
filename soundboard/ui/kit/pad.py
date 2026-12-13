@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import math
 import time
+from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QMimeData, QPoint, QPointF, QRectF, Qt,
-                            QVariantAnimation, Signal)
+from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QMimeData, QObject,
+                            QPoint, QPointF, QRectF, Qt, QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import QAbstractButton, QApplication, QToolTip, QWidget
+from shiboken6 import isValid as qt_valid
 
 from soundboard.sounds import library, thumbs
 from soundboard.ui.kit import theme
@@ -20,7 +22,19 @@ from soundboard.ui.kit import icons
 from soundboard.ui.settings import lite
 from soundboard.i18n import _
 from soundboard.ui.kit.pixels import snap_to_pixels
+from soundboard.ui.kit.seek import fmt_len
 from soundboard.ui.kit.plaintext import plain_tip
+
+
+@lru_cache(maxsize=32)
+def _pad_fonts(base: QFont):
+    name = QFont(base)
+    name.setBold(True)
+    name.setPointSizeF(10.5)
+    foot = QFont(name)
+    foot.setBold(False)
+    foot.setPointSizeF(8.5)
+    return name, QFontMetrics(name), foot, QFontMetrics(foot)
 
 
 PAD_MIME = "application/x-soundboard-pad"
@@ -156,6 +170,7 @@ class Pad(QAbstractButton):
     nudge = Signal(str, int)    # Ctrl+wheel: its volume this many steps up (+) or down (-)
     stop_render = Signal(str)   # the ✕ on its effects render: stop it, keep the old effects
     seen = Signal(str)          # a new sound's card had the mouse over it (newsounds.py)
+    relay: PadSignals | None = None   # the board's one copy of these signals (see _send)
     single_click = True         # Settings: a click plays it (activated) instead of selecting
     drag_to_reorder = True      # only in "My order": a sorted board's pads don't drag
 
@@ -179,10 +194,6 @@ class Pad(QAbstractButton):
         self._stop_rect: QRectF | None = None   # where the ✕ was painted
         self.hover = False
         self._hover_k = 0.0      # 0..1, eased in and out (the card lights up smoothly)
-        self._hover_anim = QVariantAnimation(self)
-        self._hover_anim.setDuration(HOVER_MS)
-        self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)   # quick up, soft landing
-        self._hover_anim.valueChanged.connect(self._on_hover_k)
         self._down = False       # pressed: the card sinks a little
         self.name_cut = False    # the name is cut short with "…" (_fit_name)
         self._press = None
@@ -202,8 +213,16 @@ class Pad(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.clicked.connect(lambda: self.activated.emit(self.meta.id))   # keyboard / a11y
+        self.clicked.connect(lambda: self._send("activated", self.meta.id))   # keyboard / a11y
         self.describe()
+
+    def _send(self, name: str, *args):
+        """Emit one of the signals above, on this pad and on its `relay`. The window
+        listens to the relay, once for the whole board, instead of to each of the
+        hundreds of pads it keeps all session."""
+        getattr(self, name).emit(*args)
+        if self.relay is not None:
+            getattr(self.relay, name).emit(*args)
 
     def set_fresh(self, on: bool):
         if on != self.fresh:
@@ -315,22 +334,22 @@ class Pad(QAbstractButton):
         arrows = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1),
                   Qt.Key.Key_Down: (0, 1)}
         if k == Qt.Key.Key_Space and mods & Qt.KeyboardModifier.ControlModifier:
-            self.pick.emit(self.meta.id, False)
+            self._send("pick", self.meta.id, False)
         elif k == Qt.Key.Key_Space and not mods:
             if not e.isAutoRepeat():
-                self.space.emit(self.meta.id)
+                self._send("space", self.meta.id)
         elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and mods & Qt.KeyboardModifier.AltModifier:
-            self.edit.emit(self.meta.id)
+            self._send("edit", self.meta.id)
         elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.activated.emit(self.meta.id)
+            self._send("activated", self.meta.id)
         elif k == Qt.Key.Key_F2 and not mods:
-            self.rename.emit(self.meta.id)
+            self._send("rename", self.meta.id)
         elif k == Qt.Key.Key_Menu or (k == Qt.Key.Key_F10
                                       and mods & Qt.KeyboardModifier.ShiftModifier):
-            self.menu.emit(self.meta.id, self.mapToGlobal(self.rect().center()))
+            self._send("menu", self.meta.id, self.mapToGlobal(self.rect().center()))
         elif k in arrows and not mods & (Qt.KeyboardModifier.ControlModifier
                                          | Qt.KeyboardModifier.AltModifier):
-            self.step.emit(self, *arrows[k])
+            self._send("step", self, *arrows[k])
         else:
             super().keyPressEvent(e)
 
@@ -347,11 +366,8 @@ class Pad(QAbstractButton):
         key = (self.meta.name, room.width(), self._font_key)
         if self._name_fit is None or self._name_fit[0] != key:
             name = self.meta.name
-            f = QFont(self.font())
-            f.setBold(True)
-            f.setPointSizeF(10.5)
-            text = QFontMetrics(f).elidedText(name, Qt.TextElideMode.ElideRight,
-                                              room.toRect().width())
+            f, fm = _pad_fonts(self.font())[:2]
+            text = fm.elidedText(name, Qt.TextElideMode.ElideRight, room.toRect().width())
             self._name_fit = (key, (f, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
                                     text))
             self.name_cut = text != name
@@ -366,22 +382,19 @@ class Pad(QAbstractButton):
         """(font, the right-hand text, the hotkey badge's (text, width) or None): only
         worked out again when something it shows changes."""
         m = self.meta
-        key = (m.fx, m.loop, m.mode, m.hold, m.duration, m.hotkey, self.paused,
+        key = (bool(m.fx), m.loop, m.mode, m.hold, m.duration, m.hotkey, self.paused,
                foot.width(), self._font_key)
         if self._foot[0] != key:
-            f = QFont(name_font)
-            f.setBold(False)
-            f.setPointSizeF(8.5)
+            f, fm = _pad_fonts(self.font())[2:]
             flags = ("FX " if m.fx else "") + ("⟳ " if m.loop else "") + \
                 {"overlap": "⧉ ", "toggle": "⏯ "}.get(m.mode, "") + \
                 (_("hold") + " " if m.hold else "")
-            right = _("paused") if self.paused else f"{flags}{m.duration:.1f}s"
+            right = _("paused") if self.paused else flags + fmt_len(m.duration)
             hk = _badge_text(m.hotkey)
             badge = None
-            fm = QFontMetrics(f)
             # a cut-off key ("Ctrl+Al…") says nothing: no badge on a pad too narrow
-            if hk and fm.horizontalAdvance(hk) + 12 <= foot.width() * 0.68:
-                badge = (hk, fm.horizontalAdvance(hk) + 12)
+            if hk and (width := fm.horizontalAdvance(hk) + 12) <= foot.width() * 0.68:
+                badge = (hk, width)
             self._foot = (key, (f, right, badge))
         out = self._foot[1]
         assert out is not None   # made above
@@ -435,9 +448,14 @@ class Pad(QAbstractButton):
         w, h = start.width(), start.height()
         x = round((2 + (self.width() - 4) * (self.progress or 0.0)) * dpr)
         p = QPainter(self)
-        p.drawPixmap(QRectF(0, 0, x / dpr, h / dpr), end, QRectF(0, 0, x, h))
-        p.drawPixmap(QRectF(x / dpr, 0, (w - x) / dpr, h / dpr), start,
-                     QRectF(x, 0, w - x, h))
+        if not p.isActive():
+            return
+        try:
+            p.drawPixmap(QRectF(0, 0, x / dpr, h / dpr), end, QRectF(0, 0, x, h))
+            p.drawPixmap(QRectF(x / dpr, 0, (w - x) / dpr, h / dpr), start,
+                         QRectF(x, 0, w - x, h))
+        finally:
+            p.end()
 
     def _on_hover_k(self, v):
         self._hover_k = float(v)
@@ -445,19 +463,18 @@ class Pad(QAbstractButton):
 
     def _fade_hover(self, on: bool):
         self.hover = on
-        self._hover_anim.stop()
+        fades = HoverFades.get()
         if lite.on():   # (Lite mode: lit or not, no fade)
+            fades.stop(self)
             self._on_hover_k(1.0 if on else 0.0)
             return
-        self._hover_anim.setStartValue(self._hover_k)
-        self._hover_anim.setEndValue(1.0 if on else 0.0)
-        self._hover_anim.start()
+        fades.fade(self, 1.0 if on else 0.0)
 
     def enterEvent(self, e):
         self._fade_hover(True)
         if self.fresh:   # looked at: not new any more
             self.set_fresh(False)
-            self.seen.emit(self.meta.id)
+            self._send("seen", self.meta.id)
 
     def leaveEvent(self, e):
         self._down = False
@@ -479,13 +496,13 @@ class Pad(QAbstractButton):
             self._press = None        # no drag, no select on release
             self._down = True
             self.update()
-            self.activated.emit(self.meta.id)
+            self._send("activated", self.meta.id)
         elif e.button() == Qt.MouseButton.LeftButton:
             self._press = e.position().toPoint()
             self._down = True
             self.update()
         elif e.button() == Qt.MouseButton.RightButton:
-            self.menu.emit(self.meta.id, e.globalPosition().toPoint())
+            self._send("menu", self.meta.id, e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e):
         moved = self._press is not None and \
@@ -519,23 +536,23 @@ class Pad(QAbstractButton):
             self._press = None
             mods = e.modifiers()
             if self._stop_hit(e.position()) is not None:
-                self.stop_render.emit(self.meta.id)
+                self._send("stop_render", self.meta.id)
                 return
             if self.state == "rendering" and not mods & (Qt.KeyboardModifier.ShiftModifier
                                                          | Qt.KeyboardModifier.ControlModifier):
-                self.activated.emit(self.meta.id)   # it says why it can't play yet
+                self._send("activated", self.meta.id)   # it says why it can't play yet
                 return
             if not mods & (Qt.KeyboardModifier.ShiftModifier
                            | Qt.KeyboardModifier.ControlModifier):
                 self._last_click = time.monotonic() * 1000
             if mods & Qt.KeyboardModifier.ShiftModifier:
-                self.pick.emit(self.meta.id, True)
+                self._send("pick", self.meta.id, True)
             elif mods & Qt.KeyboardModifier.ControlModifier:
-                self.pick.emit(self.meta.id, False)
+                self._send("pick", self.meta.id, False)
             elif Pad.single_click:
-                self.activated.emit(self.meta.id)
+                self._send("activated", self.meta.id)
             else:
-                self.chosen.emit(self.meta.id)
+                self._send("chosen", self.meta.id)
 
     def wheelEvent(self, e):
         """Ctrl+wheel: the sound's volume. A plain wheel still scrolls the pads."""
@@ -546,7 +563,7 @@ class Pad(QAbstractButton):
         steps = int(self._wheel / 120)
         if steps:
             self._wheel -= steps * 120
-            self.nudge.emit(self.meta.id, steps)
+            self._send("nudge", self.meta.id, steps)
         e.accept()
 
     def mouseDoubleClickEvent(self, e):
@@ -567,6 +584,14 @@ class Pad(QAbstractButton):
             self._paint_slim()
             return
         p = QPainter(self)
+        if not p.isActive():
+            return
+        try:
+            self._paint_card(p)
+        finally:
+            p.end()
+
+    def _paint_card(self, p: QPainter):
         snap_to_pixels(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
@@ -731,6 +756,14 @@ class Pad(QAbstractButton):
     def _paint_slim(self):
         """A one-line row: accent dot, name, duration; progress along the bottom."""
         p = QPainter(self)
+        if not p.isActive():
+            return
+        try:
+            self._paint_slim_body(p)
+        finally:
+            p.end()
+
+    def _paint_slim_body(self, p: QPainter):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         C = pad_colours()
@@ -790,7 +823,7 @@ class Pad(QAbstractButton):
             m = self.meta
             flags = ("⟳ " if m.loop else "") + \
                 {"overlap": "⧉ ", "toggle": "⏯ "}.get(m.mode, "")
-            right = "" if self.paused else f"{flags}{m.duration:.1f}s"
+            right = "" if self.paused else flags + fmt_len(m.duration)
             rc = C["muted"]
         rw = (PAUSE_W if right == "" else fm.horizontalAdvance(right)) + 4
         self._link_rect = None
@@ -888,3 +921,97 @@ class Pad(QAbstractButton):
                                      max(bar.height(), bar.width() * frac), bar.height()),
                               rad, rad)
 
+
+class _Fade(QVariantAnimation):
+    """One of HoverFades' animations, and the pad it's lent to."""
+    pad: Pad | None = None
+
+
+class HoverFades(QObject):
+    """The hover fades of every pad, shared. A board keeps one Pad per sound all session,
+    and only the one under the mouse (plus the one it just left, still fading out) has
+    anything to animate, so a pad doesn't own an animation: it borrows one from here
+    while it fades. Made on the first hover; a fade that has finished hands its
+    animation back for the next one (a quick sweep across the board runs a handful)."""
+    _the: HoverFades | None = None
+    SPARE = 4   # idle animations kept for the next fades
+
+    @classmethod
+    def get(cls) -> HoverFades:
+        f = cls._the
+        if f is None or not qt_valid(f):
+            f = cls._the = HoverFades(QApplication.instance())
+        return f
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._busy: dict[Pad, _Fade] = {}   # pad -> its running fade
+        self._free: list[_Fade] = []
+
+    def running(self, pad: Pad) -> bool:
+        a = self._busy.get(pad)
+        return a is not None and a.state() == QAbstractAnimation.State.Running
+
+    def fade(self, pad: Pad, to: float):
+        """Fade `pad`'s hover glow from where it is now to `to`, as one pad's own
+        animation did (HOVER_MS, OutCubic, a fade going the other way picks up from
+        wherever it had got to)."""
+        if pad._hover_k == to:   # already there (a Leave on a pad that never lit up)
+            self.stop(pad)
+            return
+        a = self._busy.get(pad)
+        if a is None:
+            a = self._free.pop() if self._free else self._make()
+            self._busy[pad] = a
+        a.stop()
+        a.pad = pad
+        a.setStartValue(pad._hover_k)
+        a.setEndValue(to)
+        a.start()
+
+    def stop(self, pad: Pad):
+        a = self._busy.pop(pad, None)
+        if a is not None:
+            a.stop()
+            a.pad = None
+            if len(self._free) < self.SPARE:
+                self._free.append(a)
+            else:   # (a burst of fades is over: don't keep them all)
+                a.deleteLater()
+
+    def _make(self) -> _Fade:
+        a = _Fade(self)
+        a.setDuration(HOVER_MS)
+        a.setEasingCurve(QEasingCurve.Type.OutCubic)   # quick up, soft landing
+        a.valueChanged.connect(lambda v, a=a: self._tick(a, v))
+        a.finished.connect(lambda a=a: self._done(a))
+        return a
+
+    def _tick(self, a: _Fade, v):
+        pad = a.pad
+        if pad is None:
+            return
+        if not qt_valid(pad):   # (the pad was deleted mid-fade: its sound went)
+            self.stop(pad)
+            return
+        pad._on_hover_k(v)
+
+    def _done(self, a: _Fade):
+        if a.pad is not None:
+            self.stop(a.pad)
+
+
+class PadSignals(QObject):
+    """A pad's signals, once for a whole board: every pad with this as its `relay`
+    sends on it too (Pad._send), so the window connects 11 signals once, not per pad."""
+    activated = Signal(str)
+    rename = Signal(str)
+    edit = Signal(str)
+    chosen = Signal(str)
+    pick = Signal(str, bool)
+    space = Signal(str)
+    menu = Signal(str, QPoint)
+    step = Signal(object, int, int)
+    nudge = Signal(str, int)
+    stop_render = Signal(str)
+    seen = Signal(str)

@@ -442,11 +442,11 @@ class ResultRow(HoverCard):
         self._style()
 
     def set_done(self, kind: str, ok: bool):
-        self.stage = ""
-        self.thumb.set_progress("", 0.0)
         release = self._release.pop(kind, None)
         if not self._release:
+            self.stage = ""
             self.fill = -1.0
+            self.thumb.set_progress("", 0.0)
         if release is None:
             self._style()
             return
@@ -480,3 +480,13 @@ class ResultRow(HoverCard):
 
     def set_thumb(self, pm: QPixmap):
         self.thumb.set_pixmap(pm)
+
+    def set_result(self, r: ytdl.Result):
+        """A pasted link's card, shown before its look-up was back: its name, channel,
+        length and counts now (same link, so a Play / Add already going keeps going)."""
+        self.result = r
+        self.setAccessibleName(r.title)
+        self.title.set_full(r.title)
+        self.sub.set_full(" · ".join(x for x in (r.channel, fmt_time(r.seconds)
+                                                 if r.seconds else "") if x))
+        self.stats.set_stats(r)

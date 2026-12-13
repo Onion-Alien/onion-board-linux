@@ -1,6 +1,8 @@
 """Long sounds stay on disk (soundboard.audio.mapped): mapped cache files, warmed before
 they play, and deletes that cope with Windows refusing to remove a mapped file."""
 import gc
+import sys
+import threading
 import time
 
 import numpy as np
@@ -14,6 +16,7 @@ from soundboard.audio import mapped
 from soundboard.core import trash
 from soundboard.sounds.library import (SR, SoundMeta, cache_path, load_cached, prune_cache,
                                        store_cached)
+from enginemix import block, mix
 
 
 @pytest.fixture
@@ -30,6 +33,7 @@ def song(seconds=2.0):
 
 def test_long_sounds_are_mapped_short_ones_read_in(app_dir, monkeypatch):
     monkeypatch.setattr(mapped, "MAP_MIN_BYTES", SR * 4)   # over a second is "long"
+    monkeypatch.setattr(mapped, "RAM_BUDGET", 64 << 20)    # with room for short ones
     short = store_cached("short", song(0.5))
     long_ = store_cached("long", song(2.0))
     a, b = load_cached("short"), load_cached("long")
@@ -39,10 +43,39 @@ def test_long_sounds_are_mapped_short_ones_read_in(app_dir, monkeypatch):
     assert not b.flags.writeable            # nothing can scribble on the cache file
 
 
-def test_past_the_ram_budget_everything_is_mapped(app_dir, monkeypatch):
-    monkeypatch.setattr(mapped, "RAM_BUDGET", 0)
-    store_cached("a", song(0.2))
-    assert mapped.is_mapped(load_cached("a"))
+def test_short_sounds_stay_on_disk_until_pressed(app_dir, monkeypatch):
+    """No RAM budget by default: a board's short sounds aren't all read in at start."""
+    monkeypatch.setattr(mapped, "_held", 0)
+    monkeypatch.setattr(mapped, "_counted", set())
+    a = store_cached("a", song(0.2))
+    b = load_cached("a")
+    assert mapped.is_mapped(a) and mapped.is_mapped(b)
+    assert mapped.held() == 0
+
+
+def test_a_freed_sound_gives_back_its_ram_budget_however_it_went(app_dir, monkeypatch):
+    """Any way a sound leaves RAM (removed, its effects applied again, Release RAM)
+    gives its bytes back: only Release RAM and Lite did, so a few edits spent the budget
+    for good and every later short sound was read from disk."""
+    monkeypatch.setattr(mapped, "_held", 0)
+    monkeypatch.setattr(mapped, "_counted", set())
+    monkeypatch.setattr(mapped, "RAM_BUDGET", 200_000)
+    monkeypatch.setattr(mapped, "MAP_MIN_BYTES", 500_000)
+    a = store_cached("b1", song(0.5))   # ~96 KB in RAM
+    assert not mapped.is_mapped(a)
+    assert mapped.held() == a.nbytes
+    assert mapped.adopt(a, cache_path("b1")) is a and mapped.held() == a.nbytes   # once
+    del a
+    gc.collect()
+    assert mapped.held() == 0
+    for _ in range(5):   # replaced over and over, as Edit sound does: never spent
+        b = store_cached("b1", song(0.5))
+        assert not mapped.is_mapped(b)
+        c = load_cached("b1")
+        assert not mapped.is_mapped(c)
+        del b, c
+    gc.collect()
+    assert mapped.held() == 0
 
 
 def test_warm_reads_a_mapped_sound_and_ignores_ram(app_dir, map_all):
@@ -63,8 +96,8 @@ def test_a_mapped_sound_plays_the_same_as_one_in_ram(app_dir, map_all):
         e.play("p", data, 1.0, start=0.25)
         assert e.seek("p", 0.5)
         out = np.zeros((480, 2), np.float32)
-        e._main(out, 480)
-        e._main(out, 480)
+        mix(e, "main", out, 480)
+        mix(e, "main", out, 480)
         outs.append(out.copy())
     assert np.abs(outs[0]).max() > 0.1 and np.array_equal(outs[0], outs[1])
 
@@ -131,6 +164,42 @@ def test_a_sound_cached_just_now_is_mapped_too(app_dir, map_all):
     assert mapped.is_mapped(out) and np.array_equal(out, library.to_int16(x))
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="mmap.mmap holds the lock on Windows")
+def test_a_long_sound_is_mapped_without_holding_pythons_lock(app_dir, map_all, monkeypatch):
+    """On Windows mmap.mmap maps a file holding Python's lock, and mapping a song just
+    added took up to half a second: the window froze. The cache is mapped through
+    ctypes instead (no mmap.mmap), and is the same read-only array, deletes refused
+    while it's held, as numpy's mapping."""
+    import mmap
+
+    class NoMmap(mmap.mmap):
+        def __new__(cls, *a, **k):
+            raise AssertionError("mapped with mmap.mmap")
+    data = store_cached("s1", song())
+    monkeypatch.setattr(mmap, "mmap", NoMmap)
+    a = load_cached("s1")
+    assert mapped.is_mapped(a) and mapped.is_mapped(a[5:9, 0])
+    assert not a.flags.writeable
+    assert np.array_equal(a, data)
+    part = a[100:200]
+    del a, data
+    gc.collect()
+    with pytest.raises(OSError):   # still held by `part`
+        cache_path("s1").unlink()
+    assert np.array_equal(part, library.to_int16(song())[100:200])
+    del part
+    gc.collect()
+    cache_path("s1").unlink()   # let go of: deleted
+
+
+def test_a_file_ctypes_cant_map_falls_back_to_numpy(app_dir, map_all, monkeypatch):
+    monkeypatch.setattr(mapped._View, "array", classmethod(
+        lambda cls, p: (_ for _ in ()).throw(OSError("no"))))
+    data = store_cached("s2", song())
+    a = load_cached("s2")
+    assert mapped.is_mapped(a) and np.array_equal(a, data)
+
+
 def test_warm_and_prefetch_ask_for_minutes_not_the_whole_file(app_dir, map_all, monkeypatch):
     """A 2-hour song's whole file took 70 ms just to ask for, at every press and seek."""
     store_cached("long", song(3.0))
@@ -166,10 +235,10 @@ def test_a_long_sound_playing_keeps_its_next_minutes_asked_for(app_dir, map_all,
         time.sleep(0.01)
     assert 2 * SR in asked
     e.stop_all()
-    v.done.add("main")                         # finished: the thread lets go and ends
-    while e._ahead_on and time.monotonic() < deadline:
+    v.done.add("main")                         # finished: the thread lets go and parks
+    while not e._ahead_idle and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert not e._ahead_on
+    assert e._ahead_idle and e._ahead_on       # parked, kept for the next press
 
 
 def test_the_read_ahead_goes_on_when_its_sleep_fails(app_dir, map_all, monkeypatch):
@@ -204,13 +273,14 @@ def test_the_read_ahead_goes_on_when_its_sleep_fails(app_dir, map_all, monkeypat
     assert 2 * SR in asked
     e.stop_all()
     v.done.add("main")
-    while e._ahead_on and time.monotonic() < deadline:
+    while not e._ahead_idle and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert not e._ahead_on
+    assert e._ahead_idle and e._ahead_on       # parked, kept for the next press
 
 
 def test_a_very_long_sound_is_never_copied_at_another_rate(app_dir, map_all, monkeypatch):
-    """It plays read at the device's rate: a 2-hour song's copy took 17 s and 1.2 GB."""
+    """It plays from the source (a 2-hour song's copy took 17 s and 1.2 GB), and now any
+    sound does: the lane plays at 48 kHz and the device converts."""
     from soundboard.audio import engine as E
     store_cached("long", song(3.0))
     d = load_cached("long")
@@ -221,9 +291,9 @@ def test_a_very_long_sound_is_never_copied_at_another_rate(app_dir, map_all, mon
     monkeypatch.setattr(e, "_resample_soon", lambda *a: copies.append(a))
     v = e.play("long", d, 1.0)
     assert not copies and v.step["main"] == SR / 44100
-    monkeypatch.setattr(E, "NO_COPY_S", 5.0)   # shorter than that: copied as before
+    monkeypatch.setattr(E, "NO_COPY_S", 5.0)   # shorter than that: still no copy
     e.play("long", d, 1.0)
-    assert len(copies) == 1
+    assert not copies
 
 
 def test_touch_reads_the_next_seconds_and_wraps_a_loop(app_dir, map_all, monkeypatch):
@@ -266,5 +336,80 @@ def test_the_read_ahead_reads_the_next_seconds_every_round(app_dir, map_all, mon
     while SR not in touched and time.monotonic() < deadline:
         time.sleep(0.01)
     assert SR in touched
+    e.stop_all()
+    v.done.add("main")
+
+
+def test_a_slow_disk_never_holds_up_the_press(app_dir, map_all, monkeypatch):
+    """Reading a mapped sound's first second in ran on the pressing (UI) thread: a slow
+    or sleeping disk froze the window for up to two minutes. Now the press waits only a
+    moment, and the sound stays silent until its first second is in."""
+    store_cached("slow", song(2.0))
+    d = load_cached("slow")
+    gate = threading.Event()
+    real = mapped.warm
+
+    def slow_warm(a, frame=0):
+        gate.wait(10)                          # the disk taking its time
+        real(a, frame)
+
+    monkeypatch.setattr(mapped, "warm", slow_warm)
+    e = engine_with("main")
+    t0 = time.monotonic()
+    v = e.play("slow", d, 1.0)
+    assert time.monotonic() - t0 < 2           # not the disk's ten seconds
+    assert v is not None and v.warm is not None and not v.warm.done
+    out = block(e, "main", 256)
+    assert not out.any() and v.pos["main"] == 0   # held silent where it is
+    assert e.seek("slow", 0.5)                 # a seek while it's still reading: no wait
+    assert time.monotonic() - t0 < 4
+    gate.set()
+    assert v.warm.wait(5)
+    block(e, "main", 256)                     # in now: it plays from the seek
+    assert block(e, "main", 256).any() and v.pos["main"] > SR // 2
+    e.stop_all()
+
+
+def test_a_quick_disk_plays_at_once(app_dir, map_all):
+    store_cached("quick", song(2.0))
+    e = engine_with("main")
+    v = e.play("quick", load_cached("quick"), 1.0)
+    assert v.warm is None                      # read in within the wait: nothing held
+    assert block(e, "main", 256).any()
+    e.stop_all()
+
+
+def test_presses_start_no_new_threads(app_dir, map_all, monkeypatch):
+    """A press runs on the UI or hotkey thread, where starting a thread waits until it
+    runs (10 s to 2 min on a PC short of memory). Warming, the read-ahead and a copy at
+    the device's rate go to threads kept from the first press on."""
+    import _thread
+    from soundboard.audio import engine as E
+    store_cached("long", song(3.0))
+    d = load_cached("long")
+    monkeypatch.setattr(E, "READ_AHEAD_EVERY_S", 0.01)
+    e = engine_with("main")
+    e.stop_all()
+    v = e.play("long", d, 1.0)                 # the first press may start them
+    v.done.add("main")
+    deadline = time.monotonic() + 5
+    while not e._ahead_idle and time.monotonic() < deadline:
+        time.sleep(0.01)
+    started = []
+    real_start = _thread.start_new_thread
+    monkeypatch.setattr(_thread, "start_new_thread",
+                        lambda *a, **k: started.append(a) or real_start(*a, **k))
+    monkeypatch.setattr(threading.Thread, "start", lambda self: started.append(self))
+    for _ in range(5):
+        v = e.play("long", d, 1.0)
+        assert v is not None
+        e.seek("long", 0.5)
+        v.done.add("main")
+    assert started == []
+    v = e.play("long", d, 1.0)                 # and the parked read-ahead wakes for it
+    v.pos["main"] = 2 * SR
+    while e._ahead_idle and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not e._ahead_idle
     e.stop_all()
     v.done.add("main")

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QBoxLayout, QFrame, QHBoxLayout, QLabel, QLayout,
 from soundboard.ui.kit import theme
 from soundboard.i18n import _
 from soundboard.ui.kit import icons, restyled
+from soundboard.ui.kit.focuschain import next_in_focus, previous_in_focus
 from soundboard.ui.kit.pixels import draw_ring, on_pixels, snap_to_pixels
 from soundboard.ui.window.onaircard import OutputBlock
 from soundboard.ui.window.railsizes import (BUTTON_W, COMPACT_H, FULL_W, ICON, ICON_PAD, LIVE_BAR_W,
@@ -381,8 +382,8 @@ class SideRail(QFrame):
         by_index = {b.index: b for b in self.buttons}
         indexes = list(dict.fromkeys(i for i in order if i in by_index))
         indexes.extend(i for i in by_index if i not in indexes)
-        before = self.buttons[0].previousInFocusChain() if self.buttons else None
-        after = self.buttons[-1].nextInFocusChain() if self.buttons else None
+        before = previous_in_focus(self.buttons[0]) if self.buttons else None
+        after = next_in_focus(self.buttons[-1]) if self.buttons else None
         for b in self.buttons:
             self._lay.removeWidget(b)
         self.buttons = [by_index[i] for i in indexes]
@@ -869,14 +870,24 @@ class SideRail(QFrame):
         if short:
             h = COMPACT_H
         self._button_h = h   # (the update's height, shut: _size_update)
-        self._lay.setSpacing(1 if short else 4)
+        self._lay.setSpacing(4)
         for w in everything:
             w.setFixedHeight(h)
-        self._relayout()   # (they kept the sizes measured above)
-        self.updateGeometry()
         if short != getattr(self, "_short", False):
             self._short = short
             self._size_update()
+        if short or (not self.is_open() and self.small):
+            self._relayout()
+            # Smaller targets don't also need to be packed together when the
+            # window has room. Only use the smallest gap as a last resort.
+            for gap in (8, 6, 4, 3, 2, 1):
+                self._lay.setSpacing(gap)
+                self._relayout()
+                # Status controls can gain a few pixels as compact styling settles.
+                if self.minimumSizeHint().height() <= self.window().contentsRect().height() - 8:
+                    break
+        self._relayout()   # (they kept the sizes measured above)
+        self.updateGeometry()
 
     def _relayout(self):
         """Measure the rail's layouts again, the boxes in it too (each keeps its own)."""

@@ -213,6 +213,26 @@ def test_the_window_offers_the_mic_and_gives_the_users_mic_back(window, pa):  # 
     assert pa.default == USER_MIC and not pa.modules
 
 
+def test_a_working_mic_route_never_says_windows_isnt_running_it(window, pa, monkeypatch):  # noqa: F811
+    """Upstream's check: the board's mic open past a grace time with no sign of the
+    Windows effect = "Not running", Repair, Voice only, and a "not-running" mic report.
+    There's no effect here (the engine plays into Onion Board Mic like any output): the
+    ARM64 AppImage showed all of it while the sounds reached Onion Board Mic."""
+    from soundboard.online import micreport
+    w, _ = window
+    sent = []
+    monkeypatch.setattr(micreport, "send", lambda *a, **k: sent.append(a) or True)
+    directmic.install(None)
+    w.cfg.route = "mic"
+    w.cfg.mic_device = "Headset Mic"
+    monkeypatch.setattr(w, "DIRECT_GRACE_S", 0.0)
+    monkeypatch.setattr(w.engine, "mic_stream", object())
+    for _ in range(3):
+        assert not w.micctl._direct_not_running()
+        time.sleep(0.01)
+    assert not sent
+
+
 def test_the_guides_last_page_says_default_not_your_old_mic(window, pa):  # noqa: F811
     """Windows apps keep the user's mic (the effect is on it); on Linux an app pinned
     to that mic by name doesn't hear the sounds: the guide's last page says Default,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -43,6 +43,7 @@ from soundboard.ui.setup.setupshow import SetupShow
 from soundboard.ui.window.sidebar import SHUT_W
 from soundboard.ui.setup import cableconfirm
 from soundboard.ui.kit.failreport import FailReport
+from soundboard.ui.kit.cutcombo import CutCombo
 from soundboard.ui.kit.glow import Glow
 from soundboard.ui.kit.widgets import Meter
 from soundboard.ui.kit.wheelguard import AppStyle, no_wheel
@@ -83,6 +84,34 @@ class WidthScroll(QScrollArea):
         # the content's width in its narrowest arrangement (Setup: one column). What it
         # needs, not what it has now: two columns side by side mustn't shut the rail
         self._narrowest = narrowest
+        self.verticalScrollBar().installEventFilter(self)
+        self._sync_gutter()
+
+    def _sync_gutter(self, visible: bool | None = None):
+        """Reserve the vertical scrollbar's width while it's hidden so unfolding a card
+        (such as toggling EQ on) never shifts the page horizontally when the bar appears."""
+        sb = self.verticalScrollBar()
+        shown = sb.isVisible() if visible is None else visible
+        right = 0 if shown else sb.sizeHint().width()
+        if self.viewportMargins().right() != right:
+            self.setViewportMargins(0, 0, right, 0)
+
+    def eventFilter(self, obj, ev):
+        if obj is self.verticalScrollBar():
+            if ev.type() == QEvent.Type.Show:
+                self._sync_gutter(True)
+            elif ev.type() == QEvent.Type.Hide:
+                self._sync_gutter(False)
+        return super().eventFilter(obj, ev)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_gutter()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange:
+            self._sync_gutter()
 
     def minimumSizeHint(self) -> QSize:
         m = super().minimumSizeHint()
@@ -153,7 +182,7 @@ class SetupPageBuild:
         # the mic, the only place it's picked on this tab, and its live level
         pick = QHBoxLayout()
         pick.setSpacing(10)
-        mw.cb_mic = QComboBox()
+        mw.cb_mic = CutCombo(whole_names=True)
         mw.cb_mic.setAccessibleName(_("Your mic"))
         self._device_box(mw.cb_mic)
         pick.addWidget(mw.cb_mic)
@@ -222,7 +251,7 @@ class SetupPageBuild:
         rp = QHBoxLayout(mw.route_pick)
         rp.setContentsMargins(0, 0, 0, 0)
         rp.setSpacing(10)
-        mw.cb_route = QComboBox()
+        mw.cb_route = CutCombo(whole_names=True)
         self._device_box(mw.cb_route)
         rp_label = QLabel(_("Send to"))
         rp_label.setBuddy(mw.cb_route)   # a screen reader reads the label as the box's name
@@ -243,6 +272,13 @@ class SetupPageBuild:
         mw.btn_michange = QPushButton(_("Pick my mic"))   # no mic picked: the one thing to do
         mw.btn_michange.setObjectName("primary")
         mw.btn_michange.clicked.connect(mw.micctl._pick_mic)
+        mw.btn_mictest = QPushButton(_("Test"))
+        icons.set_icon(mw.btn_mictest, "volume")
+        mw.btn_mictest.setProperty("quiet", True)
+        mw.btn_mictest.setAccessibleName(_("Test mic"))
+        mw.btn_mictest.setToolTip(_("Plays a short test sound into your mic so you can check if "
+                                    "others hear it."))
+        mw.btn_mictest.clicked.connect(mw.micctl.test_mic)
         mw.btn_micredo = QPushButton(_("Reinstall"))
         mw.btn_micredo.setProperty("quiet", True)
         mw.btn_micredo.setToolTip(explanation("reinstall"))
@@ -273,7 +309,7 @@ class SetupPageBuild:
         fh = QHBoxLayout(fix)
         fh.setContentsMargins(0, 0, 0, 0)
         fh.setSpacing(8)
-        for b in (mw.btn_micredo, mw.btn_micoff):
+        for b in (mw.btn_mictest, mw.btn_micredo, mw.btn_micoff):
             fh.addWidget(b)
         # on the cable: its Remove, like the driver's
         mw.btn_rmcable_on = QPushButton(_("Remove"))
@@ -405,6 +441,7 @@ class SetupPageBuild:
             else _("Couldn't, see below")))
         mw.btn_cablefix.hide()
         cv.addWidget(mw.btn_cablefix, 0, Qt.AlignmentFlag.AlignLeft)
+        self._clean_line(cv)   # your mic, cleaned: its switch (all of it in Settings → Audio)
         helpcard, hv = card(_("Set up your voice apps"), roomy=True, icon="speech")
         mw.chat_hint = hint_label(_("Choose your app for the recommended microphone settings."))
         hv.addWidget(mw.chat_hint)
@@ -440,7 +477,7 @@ class SetupPageBuild:
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(12)
         # cb_main isn't shown: it keeps the device list the picked device is checked against
-        mw.cb_main, mw.cb_mon = QComboBox(), QComboBox()
+        mw.cb_main, mw.cb_mon = QComboBox(), CutCombo(whole_names=True)
         row = (icon_label("headphones"), QLabel(_("Play on")), mw.cb_mon)
         row[1].setBuddy(mw.cb_mon)   # a screen reader reads the label as the box's name
         for col, w in enumerate(row):
@@ -507,6 +544,69 @@ class SetupPageBuild:
         from soundboard.ui.setup.destpanel import apply_send
         apply_send(mw.cfg, mw.engine)          # ...and mono / ducking
         return page
+
+    def _clean_line(self, v):
+        """Clean mic in Your mic: its switch, as Discord's card has it (switched off, it
+        asks first: CleanMicPanel.ask_off), and Mic settings under its words, opening its
+        settings as a pop-up card (CleanMicPanel.settings_card). Settings → Audio borrows
+        Your mic with all of it. Hidden without the cleaner (chatguide.clean_mic)."""
+        from soundboard.ui.setup import chatguide
+        from soundboard.ui.setup.discordcard import DiscordCard
+        mw = self.mw
+        clean = mw.clean_mic
+        row, why, switch = DiscordCard._line(v, "mic", _("Clean mic"))
+        cog = QPushButton(_("Mic settings"))
+        cog.setCursor(Qt.CursorShape.PointingHandCursor)
+        icons.set_icon(cog, "settings", size=16)
+        cog.setToolTip(_("Input volume, sensitivity, noise suppression and gain control"))
+        line = row.layout()
+        item = line.itemAt(1) if line is not None else None
+        words = item.layout() if item is not None else None
+        assert isinstance(words, QVBoxLayout)   # (DiscordCard._line: icon, words, switch)
+        words.addSpacing(6)
+        words.addWidget(cog, 0, Qt.AlignmentFlag.AlignLeft)
+        keep = QWidget()   # the card itself stays in the window, never shown: the pop-up
+        keep.hide()        # borrows its settings, and it keeps cleaning
+        QVBoxLayout(keep).addWidget(clean)
+        v.addWidget(keep)
+        mw.setup_clean_row, mw.setup_clean, mw.setup_clean_cog = row, switch, cog
+        mw.setup_clean_card = None
+
+        def show():
+            on = clean.is_on()
+            there = chatguide.clean_mic(mw) is not None
+            row.setVisible(there)
+            switch.blockSignals(True)
+            switch.setChecked(on)
+            switch.blockSignals(False)
+            why.setText(_("Takes background noise out of your voice, never your sounds.")
+                        if on else _("Off: others hear your mic as it is, noise and all."))
+
+        def opened():
+            """Mic settings: a pop-up card, centred on the window (never the Your mic card
+            grown 900 px tall)."""
+            card = clean.settings_card(mw)
+            card.fit_height()
+            mid = mw.mapToGlobal(mw.rect().center())
+            card.place_at(mid.x() - card.width() // 2, mid.y() - card.height() // 2)
+            mw.setup_clean_card = card   # (tests: the open one)
+            card.exec()
+            clean.settings_back()
+            mw.setup_clean_card = None
+            card.deleteLater()
+
+        def clicked(on: bool):
+            if not on:
+                switch.blockSignals(True)
+                switch.setChecked(True)   # still on while it asks
+                switch.blockSignals(False)
+            if on or clean.ask_off(mw):   # (asked: kept on)
+                clean.set_on(on)
+            show()
+        switch.clicked.connect(clicked)
+        cog.clicked.connect(opened)
+        clean.live_changed.connect(lambda _on: show())
+        show()
 
     @staticmethod
     def _device_box(cb: QComboBox):

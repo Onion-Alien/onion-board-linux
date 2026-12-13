@@ -225,6 +225,45 @@ def test_play_goes_before_waiting_adds(net):
     assert net.added == ["Shrek", "Random"]
 
 
+def test_community_play_joins_after_earlier_plays_and_before_waiting_add(net, monkeypatch):
+    monkeypatch.setattr(linkbar_mod, "MAX_QUEUED", 1)
+    net.click(A, play=False)
+    net.click(B, play=False)
+    net.click(C, play=True)
+    net.w._store_link(D, NAMES[D], "now")
+    net.settle()
+    assert net.bar().url == A and net.bar().waiting == [C, D, B]
+
+    for url in (A, C, D, B):
+        assert net.bar().url == url
+        net.land(url)
+    assert [url for url, _options in net.asked] == [A, C, D, B]
+    assert net.played() == [1440, 1920]
+    assert net.added == ["Shrek", "Random"]
+
+
+def test_a_later_play_leaves_an_add_moved_to_the_front_there(net):
+    net.click(A, play=False)
+    net.click(B, play=True)
+    net.click(C, play=False)
+    net.w.download_bar.front_requested.emit(C)
+    assert net.bar().waiting == [C, B]
+
+    net.click(D, play=True)
+    assert net.bar().waiting == [C, B, D]
+    net.land(A)
+    assert net.bar().url == C
+
+
+def test_a_play_goes_after_a_moved_add_but_before_the_others(net):
+    net.click(A, play=False)
+    net.click(B, play=False)
+    net.click(C, play=False)
+    net.w.download_bar.front_requested.emit(C)
+    net.click(D, play=True)
+    assert net.bar().waiting == [C, D, B]
+
+
 def test_a_full_queue_refuses_more_and_cancel_starts_the_next(net, monkeypatch):
     monkeypatch.setattr(linkbar_mod, "MAX_QUEUED", 3)
     net.click(A, play=False)
@@ -423,3 +462,123 @@ def test_up_next_name_click_makes_way_for_it(net, monkeypatch):
     item = net.w.playctl._up_next_items()[0]
     item.on_click()
     assert PLAY_ID in net.now and sid not in net.now
+
+
+def test_play_then_add_on_running_card_does_one_download_and_plays_from_it(net):
+    """Play clicked then Add clicked on the same card while it downloads: promoted to
+    one Add job that adds the sound and plays from it (no second download or worker)."""
+    net.click(A, play=True)
+    net.click(A, play=False)
+    assert len(net.jobs) == 1
+    net.land(A)
+    assert len(net.asked) == 1
+    assert net.added == ["Shrek"] and net.played() == [480] and not net.jobs
+    assert "Added" in net.bar().head
+    assert sorted(net.done) == [(A, "add", True), (A, "play", True)]
+
+
+def test_play_then_add_on_running_card_then_another_card_still_downloads_once(net):
+    net.click(A, play=True)
+    net.click(A, play=False)
+    net.click(B, play=False)
+    assert net.bar().waiting == [B] and len(net.jobs) == 1
+    net.land(A)
+    assert [u for u, _kw in net.asked] == [A]
+    assert net.added == ["Shrek"] and net.played() == [480]
+    assert net.bar().url == B and len(net.jobs) == 1
+    net.land(B)
+    assert net.added == ["Shrek", "Random"]
+    assert not net.w.ytresults._fetching
+
+
+@pytest.mark.parametrize("first_play", [False, True])
+def test_add_and_play_on_a_queued_card_merge_into_one_download(net, first_play):
+    """Add + Play on a card waiting in the queue (in either order): one queue row,
+    one download, adds first and plays from that."""
+    net.click(A, play=False)
+    net.click(B, play=False)
+    net.click(C, play=first_play)
+    net.click(C, play=not first_play)
+    assert net.bar().waiting == [C, B]   # merged into one entry, promoted ahead of pure Adds
+    net.land(A)
+    assert net.bar().url == C
+    net.land(C)
+    assert [u for u, _kw in net.asked] == [A, C]
+    assert net.added == ["Shrek", "Third"] and net.played() == [480]
+    assert sorted(d for d in net.done if d[0] == C) == [(C, "add", True), (C, "play", True)]
+    assert net.bar().url == B
+    net.land(B)
+    assert net.added == ["Shrek", "Third", "Random"]
+
+
+def test_cancelling_merged_queued_card_clears_both_add_and_play(net):
+    net.click(A, play=False)
+    net.click(B, play=False)
+    net.click(B, play=True)
+    assert net.bar().waiting == [B]
+    net.w.download_bar.cancel_requested.emit(B)
+    assert net.bar().waiting == []
+    assert sorted(net.done) == [(B, "add", False), (B, "play", False)]
+
+
+def test_cancel_stops_the_download_itself(net, monkeypatch):
+    """Cancel used to let yt-dlp download to the end in the background: its next
+    progress now stops it (ytdl.Cancelled), and nothing is played or said."""
+    stopped = []
+
+    def download(url, progress=None, **kw):
+        try:
+            progress(0.5)
+        except linkbar_mod.ytdl.Cancelled:
+            stopped.append(url)
+            raise
+        return f"C:/nowhere/{url[-3:]}.m4a", NAMES[url]
+    monkeypatch.setattr(linkbar_mod.ytdl, "download_audio", download)
+    net.click(A, play=True)
+    net.w.download_bar.cancel_requested.emit(A)
+    net.land(A)
+    assert stopped == [A] and net.played() == [] and not net.bar().failed
+
+
+def _have(net, url):
+    """`url`'s sound is in the library already (its fingerprint is known)."""
+    net.w.linkbar._known_for = lambda: {f"C:/nowhere/{url[-3:]}.m4a": "Mine"}
+
+
+@pytest.mark.parametrize("first_play", [True, False])
+def test_add_and_play_on_a_sound_already_there_still_plays(net, first_play):
+    """Add and Play on one card whose sound is in the library already: the Add is
+    refused, but the Play still plays (it used to fail with the Add's error), and the
+    download bar says it plays, not that it couldn't download."""
+    _have(net, A)
+    net.click(A, play=first_play)
+    net.click(A, play=not first_play)
+    net.land(A)
+    assert net.played() == [480] and net.added == [] and not net.jobs
+    assert sorted(net.done) == [(A, "add", False), (A, "play", True)]
+    assert "already in your Sounds" in net.w.linkbar.info.text()
+    assert not net.bar().failed
+
+
+def test_merged_queued_add_and_play_on_a_sound_already_there_still_plays(net):
+    _have(net, C)
+    net.click(A, play=False)
+    net.click(C, play=False)
+    net.click(C, play=True)
+    net.land(A)
+    net.land(C)
+    assert net.played() == [1440] and net.added == ["Shrek"] and not net.jobs
+
+
+def test_a_download_failing_for_an_unknown_reason_reports_its_site(net, monkeypatch):
+    """dl-other only said the error's type and line: which site broke couldn't be told
+    apart. It says the site's name too (never the link or the message)."""
+    sent = []
+    monkeypatch.setattr(linkbar_mod.usage, "failed", lambda what, *d: sent.append((what, d)))
+    net.fail.add(A)
+    net.click(A, play=True)
+    net.land(A)
+    assert [w for w, _d in sent] == ["dl-other"]
+    detail = sent[0][1]
+    assert detail[-1] == "site-youtube" and detail[0].startswith("RuntimeError")
+    assert not any("said no" in d or "watch?v" in d for d in detail)

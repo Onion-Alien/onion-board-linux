@@ -56,10 +56,15 @@ class VoicePicker(QDialog):
     it couldn't). After exec(), `voice` is the pick."""
     KEEP_OPEN = True   # a click outside doesn't close it: it would lose work
 
-    def __init__(self, cat: Catalog, current: dict, save_setup=None, parent=None):
+    def __init__(self, cat: Catalog, current: dict, save_setup=None, parent=None,
+                 sound_name: str = ""):
         super().__init__(parent)
         fit.watch(self)
-        self.setWindowTitle(_("Voice for this sound"))
+        sound_name = sound_name.strip()
+        self.setWindowTitle(
+            _("Voice for this sound: {name}", name=sound_name)
+            if sound_name else _("Voice for this sound")
+        )
         self.cat = cat
         self.save_setup = save_setup
         cur = soundfx.clean_voice(current)
@@ -71,7 +76,7 @@ class VoicePicker(QDialog):
 
         self.frame = ModalFrame(_("Voice for this sound"), _(
             "Click a card to put it on the sound, click it again to take it off. A voice "
-            "changer voice and an AI voice can go on together."), mascot="bun", close=False)
+            "changer voice and an AI voice can go on together."), mascot="bun:voices", close=False)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(self.frame)
@@ -138,8 +143,8 @@ class VoicePicker(QDialog):
                                       "keep it here."))
             cv.addWidget(self.no_ai)
             cv.addWidget(hint_label(_("Said once in the AI voice when you save, then kept: it "
-                                      "takes a few seconds, on your PC. Long songs aren't "
-                                      "changed.")))
+                                      "takes a few seconds on your PC, a minute or more for a "
+                                      "voice from a clip. Long songs aren't changed.")))
         else:
             self.ai_chips = {}
             cv.addWidget(hint_label(_("Get AI voices on the Voice tab (AI voices) first: then "

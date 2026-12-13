@@ -10,6 +10,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
 
 from soundboard.core.hangwatch import HangWatch
+from conftest import real_pc_timing
 
 # Long enough that a busy machine (the full suite on every core) or another test's
 # leftover events can't pass for a freeze; the freeze below is twice as long.
@@ -62,9 +63,36 @@ def test_a_frozen_window_logs_what_it_was_doing_once(qapp, caplog, tmp_path, mon
         hw.stop()
 
 
+@pytest.fixture
+def app_switch():
+    """Python's lock handed over as often as in the app (app.SWITCH_S, on its 1 ms
+    timer): there, a thread running Python can't keep it from the watch for long, so a
+    watch kept waiting means a native call held it."""
+    from soundboard.core import app
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(app.SWITCH_S)
+    on = app.fine_timer()
+    yield
+    sys.setswitchinterval(old)
+    if on:
+        import ctypes
+        ctypes.windll.winmm.timeEndPeriod(1)
+
+
+@pytest.fixture
+def spinning_switch(app_switch):
+    """Python's lock handed over every 0.5 ms, as while the splash is up (splash.
+    SWITCH_S): under Windows' 1 ms wait, a thread waiting for the lock spins a core."""
+    from soundboard.ui.bun import splash
+    sys.setswitchinterval(splash.SWITCH_S)
+    yield
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="thread CPU times are read on Windows")
-def test_a_freeze_report_says_how_busy_each_thread_was(qapp, tmp_path, monkeypatch):
-    """A window asleep (waiting) uses no CPU; a thread spinning uses a whole core."""
+def test_a_freeze_report_says_how_busy_each_thread_was(qapp, tmp_path, monkeypatch,
+                                                       app_switch):
+    """A window asleep (waiting) uses no CPU; a thread spinning uses a whole core, and
+    as it runs its own Python, it isn't taken for one waiting for Python's lock."""
     from soundboard.core import applog
     monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
     go = threading.Event()
@@ -82,10 +110,54 @@ def test_a_freeze_report_says_how_busy_each_thread_was(qapp, tmp_path, monkeypat
         assert int(re.search(r"^Window CPU: (\d+)%", text, re.M).group(1)) < 30
         assert int(re.search(r'^Thread "spinner" \(\d+\), (\d+)% CPU:', text,
                              re.M).group(1)) >= 30
+        assert "Python's lock" not in text   # running its own Python: not waiting
     finally:
         hw.stop()
         go.set()
         worker.join()
+
+
+@real_pc_timing
+@pytest.mark.skipif(sys.platform != "win32", reason="thread CPU times are read on Windows")
+def test_a_thread_spinning_for_pythons_lock_is_not_blamed(qapp, tmp_path, monkeypatch,
+                                                          spinning_switch):
+    """One thread keeps Python's lock in native calls (as the window does stuck in Qt or
+    a page fault); another, a mic-feed-like loop, only waits for it and spins a core
+    doing so. The report marks it as waiting and the count doesn't blame its line."""
+    import ctypes
+
+    from soundboard.core import applog, usagereports
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    go = threading.Event()
+    keeps_lock = ctypes.PyDLL("kernel32").Sleep   # PyDLL: the call keeps the GIL
+
+    def holder():
+        while not go.is_set():
+            keeps_lock(40)
+            time.sleep(0.002)
+
+    def feed():
+        while not go.is_set():
+            time.sleep(0.0005)
+    workers = [threading.Thread(target=holder, name="holder", daemon=True),
+               threading.Thread(target=feed, name="feed", daemon=True)]
+    settle(qapp)
+    hw = HangWatch(hang_s=HANG_S)
+    for w in workers:
+        w.start()
+    try:
+        frozen_in_a_long_wait(hw, HANG_S * 2)
+        text = hw.saved.read_text(encoding="utf-8")
+        assert re.search(r"^Watch waited for Python's lock: \d+ ms a time$", text, re.M)
+        head = re.search(r'^Thread "feed" .*$', text, re.M).group(0)
+        assert head.endswith("likely waiting for Python's lock:"), head
+        window, _, others = text.partition("\nOther threads\n")
+        assert usagereports._busy(window, others) == "busy-waiting"
+    finally:
+        hw.stop()
+        go.set()
+        for w in workers:
+            w.join()
 
 
 def waiting_in_a_worker(go):
@@ -389,3 +461,97 @@ def test_a_freeze_with_a_thread_on_the_cpu_doesnt_say_no_cpu(qapp, tmp_path, mon
         assert hangwatch.ALL_HELD_NOTE in text and hangwatch.NO_CPU_NOTE not in text
     finally:
         hw.stop()
+
+
+def test_shutdown_stops_hangwatch_before_exitwatch_quitting(qapp, monkeypatch):
+    """A slow disk write in exitwatch.quitting() during shutdown must not be sampled by
+    hangwatch and left behind as a never-ended freeze after hangwatch.stop() runs."""
+    from types import SimpleNamespace
+
+    from soundboard.core import exitwatch
+    from soundboard.ui.window.mainwindow import MainWindow
+
+    order = []
+
+    class _StopHere(Exception):
+        pass
+
+    class FakeWatch:
+        def stop(self):
+            order.append("hangwatch.stop")
+
+    def fake_hide():
+        order.append("hide")
+        raise _StopHere
+
+    monkeypatch.setattr(qapp, "hangwatch", FakeWatch(), raising=False)
+    monkeypatch.setattr(exitwatch, "quitting", lambda: order.append("exitwatch.quitting"))
+    stub = SimpleNamespace(_shut_down=False, hide=fake_hide)
+    with pytest.raises(_StopHere):
+        MainWindow.shutdown(stub)
+    assert order == ["hangwatch.stop", "exitwatch.quitting", "hide"]
+
+
+def test_stop_during_cpu_sample_does_not_save_never_ended_report(qapp, tmp_path, monkeypatch):
+    """If shutdown stops hangwatch while it is sampling CPU for a stall, don't write a
+    freeze report that can never see the window recover (never-ended)."""
+    from soundboard.core import applog
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    settle(qapp)
+    done = threading.Event()
+    hw = HangWatch(hang_s=0.1)
+
+    def stop_mid_sample():
+        hw.stop()
+        done.set()
+        return {}
+
+    monkeypatch.setattr(hw, "_cpu_use", stop_mid_sample)
+    try:
+        time.sleep(0.35)
+        assert done.wait(5.0)
+        # Give the watcher thread a moment to finish its iteration after _cpu_use returns
+        time.sleep(0.1)
+        assert hw.reports == 0 and hw.saved is None
+    finally:
+        hw.stop()
+
+
+def test_hangwatch_notifies_exitwatch_of_stuck_and_unstuck(qapp, tmp_path, monkeypatch):
+    """HangWatch tells exitwatch where the UI froze and clears it once the window
+    responds again."""
+    from types import SimpleNamespace
+    from soundboard.core import applog, exitwatch, hangwatch
+
+    assert hangwatch._own_where([
+        SimpleNamespace(filename=r"C:\app\soundboard\core\app.py", lineno=899),
+        SimpleNamespace(filename=r"C:\app\soundboard\ui\window\mainwindow.py", lineno=606),
+        SimpleNamespace(filename=r"C:\Python313\Lib\threading.py", lineno=359),
+    ]) == "soundboard/ui/window/mainwindow.py:606"
+
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    notes = []
+    monkeypatch.setattr(exitwatch, "note_stuck", lambda w, s: notes.append(("stuck", w, s)))
+    monkeypatch.setattr(exitwatch, "note_unstuck", lambda: notes.append(("unstuck",)))
+    settle(qapp)
+    hw = HangWatch(hang_s=HANG_S)
+    try:
+        frozen_in_a_long_wait(hw, HANG_S * 2)
+        assert any(n[0] == "stuck" for n in notes)
+        beat_for(qapp, HANG_S)
+        deadline = time.monotonic() + 3.0
+        while not any(n[0] == "unstuck" for n in notes) and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.02)
+        assert any(n[0] == "unstuck" for n in notes)
+    finally:
+        hw.stop()
+
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="timed on Windows' precise timer")
+def test_a_wait_that_keeps_pythons_lock_is_timed():
+    """The PC's own lateness, taken off the watch's: a precise 1 ms wait that keeps the lock."""
+    from soundboard.core import hangwatch
+    late = [hangwatch.held_wait_late() for _ in range(5)]
+    assert all(x is not None and 0.0 <= x < 0.5 for x in late), late

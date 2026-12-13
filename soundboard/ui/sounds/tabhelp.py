@@ -51,7 +51,7 @@ def tab_card(key: str) -> tuple[str, list[tuple[str, str, str]]] | None:
             ("robot", _("AI voices"), _("Turn your voice into someone else's.")),
             ("speech", _("Type to talk"), _("Type a line and a computer voice says it.")),
             ("ear", _("Try it first"),
-             _("Press Hear what they hear at the bottom to check it.")),
+             _("Press Hear mic output at the bottom to check it.")),
         ]),
         "setup": (_("Where your sounds go, and how they sound."), [
             ("cable", _("Where sounds go"),
@@ -66,7 +66,13 @@ def tab_card(key: str) -> tuple[str, list[tuple[str, str, str]]] | None:
             ("plus", _("Add in a click"), _("Add the ones you like to your board.")),
             ("like", _("Vote"), _("The best ones rise to the top.")),
             ("upload", _("Share yours"),
-             _("Share a sound puts one of yours up for everyone once it's been checked.")),
+              _("Share a sound puts one of yours up for everyone once it's been checked.")),
+        ]),
+        "pocket": (_("Your pads on your phone, with the Onion Pocket add-on."), [
+            ("phone", _("Pair your phone"), _("Scan a code with the phone's camera.")),
+            ("sounds", _("Tap to play"), _("Tap a pad on the phone and it plays here.")),
+            ("shield", _("Only your phones"),
+             _("Off until you turn it on, for phones on your own Wi-Fi.")),
         ]),
     }
     return cards.get(key)
@@ -84,5 +90,6 @@ class TabHelpPopup(InfoCard):
                  parent=None):
         card = tab_card(key) if key else None
         subtitle, points = card if card is not None else ("", [])
-        super().__init__(title, subtitle, mascot="owl" if owl else "bun", points=points,
+        mascot = "owl" if owl else "bun:radio" if key == "radio" else "bun"
+        super().__init__(title, subtitle, mascot=mascot, points=points,
                          text="" if card is not None else text, parent=parent)

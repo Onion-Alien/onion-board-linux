@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import html
 import logging
-import threading
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,6 +32,7 @@ from soundboard.sounds.library import (
 from soundboard.ui.kit import modalframe, worker
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.kit.crashdialog import free_dialog
+from soundboard.ui.kit.seek import SHORT_S, fmt_time
 from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
 
 if TYPE_CHECKING:
@@ -39,14 +41,27 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def load_workers(count: int) -> int:
+    """Threads that load a board's sounds side by side. Most of a sound's load (reading
+    its file, the cut shares' FFT, a copy at a 44.1 kHz device's rate) lets go of
+    Python's lock, so two or three load a big board about twice as fast as one. A PC
+    with few cores keeps one: each thread waiting for Python's lock there spins a core
+    that the game, the audio and the window need."""
+    return max(1, min(3, (os.cpu_count() or 1) // 4, count))
+
+
 class SoundsControl(Controller):
     """Loading and adding the sounds of one MainWindow (``mw``)."""
 
     def __init__(self, mw: MainWindow):
         super().__init__(mw)
-        self._load_thread: threading.Thread | None = None
+        self._load_thread: worker.Job | None = None
         self._loading: set[str] = set()   # sids a load thread is decoding right now
         self._tidied = False   # the first load took out unfinished adds' files
+        # sid -> fingerprint a load thread worked out for a sound imported before
+        # fingerprints existed: on_loaded stores it (the file is read there, never on
+        # the UI thread: 100 such sounds were ~100 file reads while the window came up)
+        self._fingerprints: dict[str, str] = {}
 
     def _load_all(self):
         # one still being loaded by an earlier call (a pack import or Undo during a slow
@@ -60,18 +75,32 @@ class SoundsControl(Controller):
         self._tidied = True
         prev = self._load_thread
 
+        def one(m):
+            try:
+                if mw.cachectl.sleeps(m):   # a long one: read in when it's pressed
+                    mw.bridge.slept.emit(m.id)
+                    return
+                data = load_sound(m)   # from the cache after the first run
+                if not m.fingerprint:
+                    self._fingerprints[m.id] = fingerprint(m.file)
+                mw.engine.prepare(m.id, data)
+                mw.bridge.loaded.emit(m.id, data, "")
+            except Exception as e:  # noqa: BLE001
+                log.warning("can't load %s: %s", m.file, e)
+                mw.bridge.loaded.emit(m.id, None, errors.plain(e))
+            finally:
+                self._loading.discard(m.id)
+
         def run():
             t0 = time.monotonic()
-            for m in todo:
-                try:
-                    data = load_sound(m)   # from the cache after the first run
-                    mw.engine.prepare(m.id, data)
-                    mw.bridge.loaded.emit(m.id, data, "")
-                except Exception as e:  # noqa: BLE001
-                    log.warning("can't load %s: %s", m.file, e)
-                    mw.bridge.loaded.emit(m.id, None, errors.plain(e))
-                finally:
-                    self._loading.discard(m.id)
+            n = load_workers(len(todo))
+            if n <= 1:
+                for m in todo:
+                    one(m)
+            else:   # (the pool's threads start here, on the load thread: never the UI's)
+                with ThreadPoolExecutor(n, thread_name_prefix="load") as pool:
+                    for _ in pool.map(one, todo):
+                        pass
             if prev is not None:   # done only once the sounds it skipped are, too
                 prev.join()
             live = self._live_metas()   # as of now, not of the start
@@ -101,8 +130,10 @@ class SoundsControl(Controller):
             if m and abs(m.duration - len(data) / SR) > 0.005:   # effects change the length
                 m.duration = len(data) / SR
                 mw._save_later()
+            fp = self._fingerprints.pop(sid, None)
             if m and not m.fingerprint:   # sounds imported before fingerprints existed
-                m.fingerprint = fingerprint(m.file)
+                # (worked out by the load thread; another loader's: read here)
+                m.fingerprint = fp if fp is not None else fingerprint(m.file)
                 mw._save_later()
         if p:
             p.state = "ready" if data is not None else "error"
@@ -148,9 +179,9 @@ class SoundsControl(Controller):
         usage.step(mw.cfg, "added-sound")
         worker.run(lambda: mw.engine.prepare(meta.id, data), name="prepare")
         self.add_to_board(meta)
-        mw.toast(_("Added “{name}” ({duration:.1f}s) to Sounds: right-click it there "
-                     "to rename or set a hotkey.",
-                     name=html.escape(meta.name), duration=meta.duration), "ok")
+        self._added_toast(meta)
+        from soundboard.ui.sounds import libraryfull
+        libraryfull.after_add(mw, [meta])
         return meta
 
     def record_dialog(self, quick: bool = False):
@@ -259,9 +290,20 @@ class SoundsControl(Controller):
         usage.used("youtube")
         usage.step(mw.cfg, "added-sound")
         self.add_to_board(meta)
-        mw.toast(_("Added “{name}” ({duration:.1f}s) to Sounds: right-click it there "
-                     "to rename or set a hotkey.",
-                     name=html.escape(meta.name), duration=meta.duration), "ok")
+        self._added_toast(meta)
+        from soundboard.ui.sounds import libraryfull
+        libraryfull.after_add(mw, [meta])
+
+    def _added_toast(self, meta: SoundMeta):
+        """"Added …" with its length as the pad shows it (seek.fmt_len)."""
+        name = html.escape(meta.name)
+        if round(meta.duration, 1) < SHORT_S:
+            text = _("Added “{name}” ({duration:.1f}s) to Sounds: right-click it there "
+                     "to rename or set a hotkey.", name=name, duration=meta.duration)
+        else:
+            text = _("Added “{name}” ({time}) to Sounds: right-click it there "
+                     "to rename or set a hotkey.", name=name, time=fmt_time(round(meta.duration)))
+        self.mw.toast(text, "ok")
 
     def on_reorder(self, sid, target):
         mw = self.mw

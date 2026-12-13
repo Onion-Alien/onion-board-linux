@@ -83,10 +83,13 @@ class LinkBar(QFrame):
         self._busy_url = ""
         self._busy_title = ""         # the running pick's title (another card may show now)
         self._queue_list: list[dict] = []   # other links' picks, run one after another
-        # each download is a numbered job: a cancelled one's worker still runs to its end
-        # (yt-dlp can't be stopped halfway), and everything it sends after is dropped
+        # each download is a numbered job: a cancelled one stops at its next progress
+        # (ytdl.Cancelled), or after the look-up or import it's in, and everything it
+        # sends after is dropped
         self._job = 0
         self._stop: threading.Event | None = None   # the running job's cancel flag
+        self._add_too: threading.Event | None = None   # Play promoted to Add+Play mid-download
+        self._play_too: threading.Event | None = None   # Add with a Play waiting on it
         self._dropped: set[int] = set()
         self._got = None              # (url, file, int16 audio, gain) of the last download
         # (url, int16 audio, gain) of the last add: Play after it is instant. Dropped with
@@ -201,7 +204,7 @@ class LinkBar(QFrame):
             self.url = url
             self._blocked = ""
             self._fixable = ""
-            self._drop_download()
+            self._drop_download(keep_url=url)
         self.title = title
         self._secs = secs
         dur = f" · {fmt_time(secs)}" if secs else ""
@@ -225,11 +228,12 @@ class LinkBar(QFrame):
         self.setVisible(bool(self.url) and (self._shown or not self.btn_direct.isHidden()
                                             or not self.btn_update.isHidden()))
 
-    def _drop_download(self):
-        if self._got is not None:
+    def _drop_download(self, keep_url: str = ""):
+        if self._got is not None and self._got[0] != keep_url:
             _drop_temp(self._got[1])
             self._got = None
-        self._kept = None
+        if self._kept is not None and self._kept[0] != keep_url:
+            self._kept = None
 
     def downloading(self) -> bool:
         """A link is being downloaded right now (closing would drop it)."""
@@ -252,6 +256,8 @@ class LinkBar(QFrame):
             if self.url == self._busy_url:
                 if self._busy == "add" or self._queued == "add":
                     return True
+                if self._add_too is not None:
+                    self._add_too.set()
                 self._queue_same("add")
                 return True
             return self._queue("add")
@@ -286,15 +292,13 @@ class LinkBar(QFrame):
 
     def play_now(self, solo: bool = False) -> bool:
         """Play it now: over a link that's playing, not after it (Play once queues). A
-        download already running for another link finishes first, then this one's goes.
+        link that needs downloading takes the usual place in the Play download queue.
         `solo`: it plays as a pad's press does (the Community tab), stopping the sounds
         playing, as a pad's press stops a link."""
         if not self.url:
             return False
         self._now, self._now_solo = self.url, solo
-        ok = self.play_once()
-        self.move_to_front(self.url)
-        return ok
+        return self.play_once()
 
     def play_audio(self, data, gain: float, title: str, url: str, now: bool) -> bool:
         """Audio got elsewhere (a Community upload, `url` its key), played the way a
@@ -306,34 +310,52 @@ class LinkBar(QFrame):
     def _queue_same(self, kind: str):
         """Add and Play on the link that's downloading: the other one runs after it."""
         self._queued = kind
+        if kind == "play" and self._play_too is not None:
+            self._play_too.set()   # an Add refused as already there still plays (_work)
         self._queued_pick = (self.url, self.title or self._busy_title, self._secs)
 
     def _queue(self, kind: str) -> bool:
         """Another sound's download is running: an Add waits at the back of the queue,
-        a Play goes next."""
+        a Play goes after the Plays already waiting and before the Adds (a pick moved
+        to the front in the download bar stays ahead of it). Clicking both Add and Play
+        on a waiting link merges them into one download."""
         if self.url == self._busy_url and kind == self._busy:
             return True   # already running: don't import the same sound twice
-        if any(q["url"] == self.url and q["kind"] == kind for q in self._queue_list):
-            return True
-        pick = {"url": self.url, "title": self.title, "kind": kind, "seconds": self._secs}
-        if kind == "play":
-            # a Play goes before the Adds waiting (the running download keeps going)
-            # and after the Plays already waiting, so they play in the order clicked
-            at = max((i + 1 for i, q in enumerate(self._queue_list) if q["kind"] == "play"),
-                     default=0)
-            self._queue_list.insert(at, pick)
-        elif len(self._queue_list) >= MAX_QUEUED:
+        existing = next((i for i, q in enumerate(self._queue_list) if q["url"] == self.url),
+                        None)
+        if existing is not None:
+            q = self._queue_list[existing]
+            if q["kind"] == kind or (kind == "play" and q.get("also_play")):
+                return True
+            # The other action is already queued for this link: merge into one Add + Play.
+            q["kind"], q["also_play"] = "add", True
+            if kind == "play" and not q.get("front"):
+                # it takes a Play's place, by when Play was clicked
+                self._queue_list.pop(existing)
+                self._queue_list.insert(self._play_spot(), q)
+        elif kind == "add" and len(self._queue_list) >= MAX_QUEUED:
             busy.toast(self.window(), _("Queue is full"), "warn")
             return False
         else:
-            self._queue_list.append(pick)
+            pick = {"url": self.url, "title": self.title, "kind": kind, "seconds": self._secs}
+            at = self._play_spot() if kind == "play" else len(self._queue_list)
+            self._queue_list.insert(at, pick)
         self.queue_updated.emit(list(self._queue_list))
         self.queued.emit(self.url, kind)
+        if existing is not None:
+            return True
         usage.used("dl-queue")
         name = html.escape(self.title or self._host())
         self._say(_("<b>{name}</b> is next: waiting for the download before it to finish…",
                     name=name))
         return True
+
+    def _play_spot(self) -> int:
+        """Where a new Play waits: after the Plays already waiting and the picks moved
+        to the front, before the other Adds."""
+        return max((i + 1 for i, q in enumerate(self._queue_list)
+                    if q["kind"] == "play" or q.get("also_play") or q.get("front")),
+                   default=0)
 
     def cancel(self, url: str = ""):
         """The download bar's Cancel: the running download (`url` "" or its link), or
@@ -350,13 +372,18 @@ class LinkBar(QFrame):
             self.queue_updated.emit(list(left))
             for q in gone:
                 self.done.emit(url, q["kind"], False)
+                if q.get("also_play"):
+                    self.done.emit(url, "play", False)
 
     def move_to_front(self, url: str):
-        """A waiting pick clicked in the download bar's list: it goes next."""
+        """A waiting pick clicked in the download bar's list: it goes next, and a Play
+        clicked later doesn't push it back (_play_spot)."""
         i = next((i for i, q in enumerate(self._queue_list) if q["url"] == url), None)
-        if not i:   # not waiting, or next already
+        if i is None:
             return
-        self._queue_list.insert(0, self._queue_list.pop(i))
+        q = self._queue_list.pop(i)
+        q["front"] = True
+        self._queue_list.insert(0, q)
         self.queue_updated.emit(list(self._queue_list))
 
     def cancel_all(self):
@@ -366,6 +393,8 @@ class LinkBar(QFrame):
             self.queue_updated.emit([])
             for q in gone:
                 self.done.emit(q["url"], q["kind"], False)
+                if q.get("also_play"):
+                    self.done.emit(q["url"], "play", False)
         if self._busy:
             self._drop_running()
 
@@ -438,6 +467,8 @@ class LinkBar(QFrame):
         self._buttons()
         self._job += 1
         self._stop = threading.Event()
+        self._add_too = threading.Event()
+        self._play_too = threading.Event()
         self.download_started.emit(self.url, self.title, kind, self._secs)
         self._began[self.url] = time.monotonic()
         got, self._got = self._got, None   # the worker owns (and deletes) it now
@@ -446,9 +477,11 @@ class LinkBar(QFrame):
         if got is not None and (got[0] != self.url or video):
             _drop_temp(got[1])
             got = None
+        picture = self.picture_for(self.url)
         args = (kind, self.url, got, self._color_for(), self._known_for(),
                 bool(self.cfg.ytdlp_auto_optin), direct, video, self.title, self._job,
-                self._stop)
+                self._stop, self._add_too, self._play_too,
+                picture.toImage() if picture is not None else None)
         what = netlog.quoted(self.title) if self.title else "a link"
         netlog.cause(ytdl.FEATURE, (f"You clicked Play on {what}" if kind == "play" else
                                     f"You added {what} as a sound")
@@ -547,15 +580,22 @@ class LinkBar(QFrame):
 
     # ------------------------------------------------------------------ workers
     def _work(self, kind, url, got, color, known, auto_update, direct=False, video=False,
-              shown="", job=None, stop=None):
+              shown="", job=None, stop=None, add_too=None, play_too=None,
+              picture=None):
         """Download (unless `got` already holds it), then import or decode. `shown`:
         the link's title as the bar has it (the file's name when `got` is used)."""
         def emit(kind, url, payload):
             busy.emit(self._msg, kind, url, payload, job)
+
+        def progress(f):
+            if stop is not None and stop.is_set():
+                raise ytdl.Cancelled   # Cancel: the download itself stops, not only its import
+            emit("progress", url, f)
         path = got[1] if got else None
         title = ""
         keep = False
         dup = False
+        promoted = False   # a Play that became Add + Play (add_too)
         try:
             if path is None:
                 emit("progress", url, "parsing")
@@ -567,13 +607,17 @@ class LinkBar(QFrame):
                 if kind == "play":   # no pad to put the picture on: it only slows it down
                     more["thumbnail"] = False
                 path, title = ytdl.download_audio(
-                    url, progress=lambda f: emit("progress", url, f),
+                    url, progress=progress,
                     auto_update=auto_update, **more)
                 emit("title", url, title)
             if stop is not None and stop.is_set():
                 emit("cancelled", url, None)   # while it downloaded: no import, no decode
                 return
             emit("progress", url, "processing")
+            if (kind == "play" and add_too is not None and add_too.is_set()
+                    and not quality.current.save_video):
+                # Add was clicked while Play downloaded: import once and play from that.
+                kind, promoted = "add", True
             if kind == "play":
                 audio, gain = decode_int16(str(path))   # a long one stays on disk
                 emit("play", url, (path, audio, gain))
@@ -584,14 +628,27 @@ class LinkBar(QFrame):
             if fp and fp in known:
                 emit("dup", url, fp)   # counted apart from a failed download
                 dup = True
-                raise ytdl.DownloadError(_("It's already in your Sounds as “{name}”.",
-                                           name=known[fp]))
+                e = ytdl.DownloadError(_("It's already in your Sounds as “{name}”.",
+                                         name=known[fp]))
+                if promoted or (play_too is not None and play_too.is_set()):
+                    # the Add is refused, but Play was clicked too: it still plays
+                    audio, gain = decode_int16(str(path))
+                    emit("have", url, (path, audio, gain, errors.html(
+                        e, _("Couldn't add it: "), where="Couldn't add a link")))
+                    del audio
+                    keep = True
+                    return
+                raise e
             # named after the video, in a folder for the site: YouTube/<title>.flac
             meta, data = import_file(str(path), color, name=title or shown,
                                      folder=site_folder(url))
             try:
                 if (pic := thumbs.find_in(Path(path).parent)) is not None:
                     meta.image = thumbs.store(pic, meta.id)   # the video's thumbnail
+                if not meta.image and picture is not None:
+                    meta.image = thumbs.store(picture, meta.id)
+                if not meta.image:
+                    meta.image = thumbs.youtube_cover(url, meta.id)
             except OSError as e:
                 log.warning("couldn't keep the thumbnail of %s: %s", url, e)
             # the video's link, channel and views: the pad menu's Open on YouTube
@@ -609,12 +666,15 @@ class LinkBar(QFrame):
                              _("No video was saved: this site only gave the sound.")
                              if library._ffmpeg() else
                              _("No video was saved: saving videos needs FFmpeg "
-                               "(Settings > Data & quality)."))
+                               "(Settings > Updates)."))
                 except OSError as e:
                     log.warning("couldn't keep the video of %s: %s", url, e)
                     saved = _("The video couldn't be saved ({error}).",
                               error=errors.plain(e))
             emit("added", url, (meta, data, title, saved))
+        except ytdl.Cancelled:   # stopped mid-download (the temp folder is gone already)
+            log.info("link %s cancelled for %s", kind, url)
+            emit("cancelled", url, None)
         except ytdl.TorBlocked as e:   # the bar offers to try it without Tor
             log.warning("link %s turned away over Tor for %s", kind, url)
             emit("why", url, "proxy")
@@ -622,11 +682,15 @@ class LinkBar(QFrame):
                 _("Couldn't add it: {error}", error=e) if kind == "add" else
                 _("Couldn't play it: {error}", error=e))))
         except Exception as e:  # noqa: BLE001 - shown in the bar, logged
-            log.warning("link %s failed for %s: %s", kind, url, e)
             why = errors.download_reason(e)
+            log.log(logging.INFO if dup else logging.WARNING,
+                    "link %s failed (%s, %s) for %s: %s", kind, why,
+                    getattr(e, "kind", "") or type(e).__name__, url, e)
             emit("why", url, why)   # for the usage count only
             if why == "other" and not dup:   # what's known of it, never its words
-                usage.failed("dl-other", *usage.error_detail(e))
+                # ...and the site's name (DL_SITES), so one site's breakage shows apart
+                usage.failed("dl-other", *usage.error_detail(e)[:2],
+                             f"site-{usage.download_site(url)}")
             # a bot check or rate limit is about the user's address, not yt-dlp; with
             # auto-update on, download_audio() already tried a newer one
             fixable = (isinstance(e, ytdl.FetchError) and not auto_update
@@ -651,11 +715,11 @@ class LinkBar(QFrame):
             if kind in ("progress", "title", "dup", "why"):
                 return
             self._dropped.discard(job)
-            if kind == "play":
+            if kind in ("play", "have"):
                 _drop_temp(payload[0])
             elif kind == "added":   # cancelled too late: it's in the library already
                 meta, data, title, _saved = payload
-                meta.name = (title or meta.name)[:40].strip()
+                meta.name = (title or meta.name)[:library.SOUND_NAME_MAX].strip()
                 self._count(url, "add", True)
                 self.sound_ready.emit(meta, data)
                 busy.toast(self.window(), _("✓ Added <b>{name}</b> to your Sounds.",
@@ -691,6 +755,12 @@ class LinkBar(QFrame):
             kind = "error"
             if current:
                 self._blocked = blocked_kind
+        refused = ""
+        if kind == "have":   # the Add refused (in the library already), its Play plays
+            refused = str(payload[3])   # (path, audio, gain, why), played as a "play"
+            if self._queued and url == self._queued_pick[0]:   # both clicks answered
+                self._queued = ""
+            kind = "play"
         elif kind == "fixable":   # the bar offers to update yt-dlp and try again
             fixable_kind, payload = payload
             kind = "error"
@@ -711,7 +781,8 @@ class LinkBar(QFrame):
                 meta.image = thumbs.store(pm.toImage(), meta.id)
             if current:   # one for a link no longer showing would never be played
                 self._kept = (url, data, meta.level_gain)
-            meta.name = (title or (current and self.title) or meta.name)[:40].strip()
+            name = title or (current and self.title) or meta.name
+            meta.name = name[:library.SOUND_NAME_MAX].strip()
             self.sound_ready.emit(meta, data)
             if current:
                 self._say(_("✓ Added <b>{name}</b> to your Sounds.",
@@ -721,22 +792,33 @@ class LinkBar(QFrame):
                 busy.toast(self.window(), _("✓ Added <b>{name}</b> to your Sounds.",
                                             name=html.escape(meta.name)), "ok")
             self.done.emit(url, "add", True)
-            if not current and self._queued == "play" and url == self._queued_pick[0]:
-                # its Play was clicked too, then another card: it plays now, with no
-                # second download
+            play_too = (was == "play"
+                        or (self._queued == "play" and url == self._queued_pick[0]))
+            if self._queued and url == self._queued_pick[0]:
                 self._queued = ""
-                self.done.emit(url, "play", self._play(data, meta.level_gain, busy_title, url))
+            if play_too:
+                # Play was clicked too: play straight from the added audio, no second download
+                ok = self._play(data, meta.level_gain,
+                                (self.title if current else busy_title) or meta.name, url)
+                self.done.emit(url, "play", ok)
         elif kind == "play":
-            path, data, gain = payload
-            if current:
+            path, data, gain = payload[:3]
+            keep_for_add = self._queued == "add" and url == self._queued_pick[0]
+            if current or keep_for_add:
                 self._got = (url, Path(path), data, gain)
-                ok = self._play(data, gain)
             else:
                 # another card was clicked while it loaded (to queue an Add, say): the
                 # Play still stands, only a newer Play or Cancel stops it (_drop_running)
                 _drop_temp(path)
-                ok = self._play(data, gain, busy_title, url)
+            ok = (self._play(data, gain) if current
+                  else self._play(data, gain, busy_title, url))
             self.done.emit(url, "play", ok)
+            if refused:   # after the Play's end: the download bar shows that it plays
+                if current:
+                    self._say(refused, theme.status("warn"))
+                else:
+                    busy.toast(self.window(), refused, "warn", 8000)
+                self.done.emit(url, "add", False)
         elif kind == "error":
             if current:
                 self._say(payload, theme.status("error"))   # already rich text
@@ -777,4 +859,13 @@ class LinkBar(QFrame):
             q = self._queue_list.pop(0)
             self.queue_updated.emit(list(self._queue_list))
             self.open(q["url"], q["title"], q["seconds"])
-            self.add() if q["kind"] == "add" else self.play_once()
+            if q.get("also_play"):
+                if self.add():
+                    if self._busy == "add" and self._busy_url == q["url"]:
+                        self._queue_same("play")
+                    else:   # already in the library (add() was instant): still play it
+                        self.play_once()
+                else:
+                    self.done.emit(q["url"], "play", False)
+            else:
+                self.add() if q["kind"] == "add" else self.play_once()

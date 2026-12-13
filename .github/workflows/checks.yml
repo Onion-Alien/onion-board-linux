@@ -5,6 +5,7 @@ on:
   # push to main failed and mailed a "run failed" notification. Checks now run on
   # pull requests and by hand (Actions tab -> Run workflow), not on every push.
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   # Every night, the whole suite on main: a test that only passes on a rerun shows up
   # as a trend, and the flaky-trend job fails the night a new one appears.
   schedule:
@@ -30,10 +31,10 @@ jobs:
     if: github.repository == 'Onion-Alien/onion-board' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
           fetch-depth: 0   # scan the whole history, not just the tip
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
       # What's new only: a PR, its commits not on main yet; main, what the push added
@@ -70,7 +71,10 @@ jobs:
           AFTER: ${{ github.event.after }}
         run: |
           if [ "$EVENT" = pull_request ]; then
-            sh scripts/checks/check_utc.sh "$PR_HEAD" --not origin/main
+            # the Linux port: upstream's commits come in by merge and are public already
+            # (some predate its UTC rule), so only the port's own are checked
+            git fetch -q https://github.com/Onion-Alien/onion-board.git main:refs/remotes/upstream/main || true
+            sh scripts/checks/check_utc.sh "$PR_HEAD" --not origin/main --remotes=upstream
           elif ! sh scripts/checks/check_utc.sh "$BEFORE..$AFTER"; then
             echo "::warning::A merge on main isn't in UTC: merge with scripts/merge_pr.sh, not gh pr merge or the button"
           fi
@@ -102,8 +106,10 @@ jobs:
           ./gitleaks git --redact --verbose --exit-code 1 --log-opts="$RANGE" .
 
   # ruff, and which test files this change needs (scripts/pick_tests.py): a PR runs
-  # only the tests of what it changed, so a docs-only PR doesn't start Windows at all.
-  # main (after each merge) and a manual run take the whole suite.
+  # only the tests of what it changed, so a docs-only PR doesn't start Windows at all,
+  # and leaves out the slow ones (scripts/slow_tests.json: ~93% of the suite's time), so
+  # it's done in a few minutes. main (after each merge, which release.py waits for), the
+  # nightly, a manual run and a PR labelled `full-tests` take every test.
   pick:
     if: github.repository == 'Onion-Alien/onion-board' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -112,13 +118,14 @@ jobs:
       matrix: ${{ steps.pick.outputs.matrix }}
       shards: ${{ steps.pick.outputs.shards }}
       shard_tests: ${{ steps.pick.outputs.shard_tests }}
+      quick: ${{ steps.pick.outputs.quick }}
       mic: ${{ steps.pick.outputs.mic }}
       py: ${{ steps.pick.outputs.py }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
           fetch-depth: 0   # the PR's changes are a diff against main
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
       - id: pick
@@ -127,7 +134,10 @@ jobs:
           BASE: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
+          FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-tests') }}
         run: |
+          quick=
+          if [ "$EVENT" = pull_request ] && [ "$FULL" != true ]; then quick=--quick; fi
           if [ "$EVENT" = pull_request ]; then
             base="origin/$BASE"
             changed=$(git diff --name-only "$base"...HEAD)
@@ -145,9 +155,10 @@ jobs:
           # holds is a Windows machine the PRs' runs queue for (20 jobs at once in all)
           shards=
           if [ "$EVENT" = push ]; then shards=--shards=3; fi
-          matrix=$(python scripts/pick_tests.py "$base" --matrix $shards)
+          matrix=$(python scripts/pick_tests.py "$base" --matrix $shards $quick)
           echo "tests=$tests" >> "$GITHUB_OUTPUT"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "quick=$quick" >> "$GITHUB_OUTPUT"
           # the test jobs' matrix is just the shard names ("1/4"), each job's files
           # looked up by name: a job skipped before it starts never gets its matrix, and
           # a name built from matrix.shard showed up on it as raw expression text
@@ -157,7 +168,7 @@ jobs:
           # main after a merge); the nightly and a manual run always
           mic=true
           if [ "$changed" != ALL ] && ! grep -qE \
-              '^(native/|scripts/directmic/(build|check|fuzz)_directmic\.py|scripts/buildtools/(build|fuzz)_dsp\.py|tests/test_directmic\.py|tests/test_nativedsp\.py|soundboard/audio/nativedsp\.py|soundboard/mic/(directmic|micbase|micring|micstate|micadmin)\.py|\.github/workflows/checks\.yml)' <<< "$changed"; then
+              '^(native/|scripts/directmic/(build|check|fuzz)_directmic\.py|scripts/buildtools/(build|fuzz)_(dsp|engine)\.py|tests/test_directmic\.py|tests/test_native(dsp|engine|voice)\.py|tests/test_micpump\.py|soundboard/audio/native(dsp|engine|fx)\.py|tests/test_mixnative\.py|soundboard/voicefx/native\.py|soundboard/audio/enginenative\.py|soundboard/mic/(directmic|micbase|micring|micstate|micadmin)\.py|\.github/workflows/checks\.yml)' <<< "$changed"; then
             mic=false
           fi
           echo "mic=$mic" >> "$GITHUB_OUTPUT"
@@ -168,12 +179,14 @@ jobs:
             py=false
           fi
           echo "py=$py" >> "$GITHUB_OUTPUT"
-          echo "Tests to run: ${tests:-none}"
+          echo "Tests to run: ${tests:-none} ${quick:+(without the slow ones: label the PR full-tests for them)}"
           echo "Mic effect job: $mic"
           echo "Type check: $py"
           echo "Windows jobs: $matrix"
       - run: |
-          python -m pip install -q "$(grep '^ruff==' requirements-dev.txt)"
+          # ruff alone, with its hashes from the dev lock
+          sed -n '/^ruff==/,/^ *#/p' requirements-dev.txt | grep -E '^ruff==|^ +--hash' > "$RUNNER_TEMP/ruff.txt"
+          python -m pip install -q --no-deps --require-hashes -r "$RUNNER_TEMP/ruff.txt"
           ruff check .
       # every text the app shows is in every catalog, none left over (CLAUDE.md)
       - name: Translations complete
@@ -181,7 +194,7 @@ jobs:
       - name: CODE.md lists every module
         run: python scripts/checks/check_code_doc.py
       # the Stream Deck plugin (streamdeck/): Node's own test runner, Node 24 like Stream Deck's own
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "24"
       - name: Stream Deck plugin tests
@@ -197,12 +210,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         id: py
         with:
           python-version: "3.13"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         id: venv
         with:
           path: .venv
@@ -210,7 +223,7 @@ jobs:
       - if: steps.venv.outputs.cache-hit != 'true'
         run: |
           python -m venv .venv
-          .venv\Scripts\python -m pip install -r requirements.txt -r requirements-dev.txt
+          .venv\Scripts\python -m pip install --require-hashes -r requirements.txt -r requirements-dev.txt
       - run: .venv\Scripts\python scripts/checks/check_types.py --all
 
   # The Windows tests, as the pick job split them: a long run (main, or a PR that needs
@@ -226,14 +239,14 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20   # a hung test fails the run instead of holding it for hours
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         id: py
         with:
           python-version: "3.13"
       # The installed packages are kept between runs (installing them took ~90 s);
       # a change to either requirements file, or a new Python, starts a fresh venv.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         id: venv
         with:
           path: .venv
@@ -241,7 +254,28 @@ jobs:
       - if: steps.venv.outputs.cache-hit != 'true'
         run: |
           python -m venv .venv
-          .venv\Scripts\python -m pip install -r requirements.txt -r requirements-dev.txt
+          .venv\Scripts\python -m pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      # The native playback engine every Engine in the tests plays on (tests/conftest.py),
+      # and the audio maths in C++ the app's Python stages use (obdsp: the engine's own maths
+      # to the bit), built with the image's MinGW-w64 g++ (~25 s), kept until they change
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        id: engine
+        with:
+          path: |
+            build/engine/obengine.dll
+            build/dsp/obdsp.dll
+          key: obengine-obdsp-${{ runner.os }}-${{ hashFiles('native/engine/**', 'native/dsp/**', 'scripts/buildtools/build_engine.py', 'scripts/buildtools/build_dsp.py', 'scripts/directmic/build_directmic.py', 'soundboard/__init__.py') }}
+      - name: Build the playback engine and the audio maths
+        if: steps.engine.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $gxx = 'C:\mingw64\bin\g++.exe'
+          if (-not (Test-Path $gxx)) { $gxx = (Get-Command g++ -ErrorAction Stop).Source }
+          $env:MINGW_GXX = $gxx
+          .venv\Scripts\python scripts/buildtools/build_engine.py
+          if ($LASTEXITCODE) { exit 1 }
+          .venv\Scripts\python scripts/buildtools/build_dsp.py
+          if ($LASTEXITCODE) { exit 1 }
       # A test worker that dies outright ("worker 'gw0' crashed", no traceback: a heap
       # corruption fast-fail is past faulthandler) leaves a Windows crash dump here,
       # uploaded below, so the native stack of the crash can be read.
@@ -263,10 +297,11 @@ jobs:
       - shell: bash
         run: |
           set -o pipefail
-          .venv/Scripts/python -m pytest --durations=20 --reruns 2 -rfER --junitxml=junit.xml $TESTS | tee pytest.log
+          .venv/Scripts/python -m pytest --durations=20 --reruns 2 -rfER --junitxml=junit.xml $QUICK $TESTS | tee pytest.log
         env:
           QT_QPA_PLATFORM: offscreen
           TESTS: ${{ fromJSON(needs.pick.outputs.shard_tests)[matrix.shard] }}
+          QUICK: ${{ needs.pick.outputs.quick }}
       - name: Flaky tests (passed on a rerun)
         if: always()
         shell: bash
@@ -280,21 +315,21 @@ jobs:
           # the test ids alone, for the nightly's flaky-trend job
           echo "$flaky" | awk 'NF { print $2 }' > flaky.txt
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: times-${{ strategy.job-index }}
           path: junit.xml
           if-no-files-found: ignore
           retention-days: 14
       - if: always() && github.event_name == 'schedule'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: flaky-${{ strategy.job-index }}
           path: flaky.txt
           if-no-files-found: ignore
           retention-days: 2
       - if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: crashdumps-${{ strategy.job-index }}
           path: ${{ runner.temp }}/crashdumps
@@ -319,12 +354,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         id: py
         with:
           python-version: "3.13"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         id: venv
         with:
           path: .venv
@@ -332,7 +367,7 @@ jobs:
       - if: steps.venv.outputs.cache-hit != 'true'
         run: |
           python -m venv .venv
-          .venv\Scripts\python -m pip install -r requirements.txt -r requirements-dev.txt
+          .venv\Scripts\python -m pip install --require-hashes -r requirements.txt -r requirements-dev.txt
       # the image's MinGW-w64 (C:\mingw64), not another g++ that may be on PATH first
       - name: Compiler
         shell: pwsh
@@ -362,24 +397,56 @@ jobs:
         run: .venv\Scripts\python scripts/directmic/build_directmic.py ${{ matrix.part == 'tests' && '--testhost --fuzz' || '--fuzz' }}
       - name: Build the audio maths
         run: .venv\Scripts\python scripts/buildtools/build_dsp.py --fuzz
+      - name: Build the playback engine
+        run: .venv\Scripts\python scripts/buildtools/build_engine.py --fuzz
       # one at a time (-n 0): side by side, the effect in its host misses real time
       - name: Tests (the real effect in the test host)
         if: matrix.part == 'tests'
         env:
           QT_QPA_PLATFORM: offscreen
         run: .venv\Scripts\python -m pytest -n 0 -m host --durations=10 --reruns 2 -rfER tests/test_directmic.py
-      # the audio maths in C++ against the Python versions, with the DLL built
+      # the audio maths in C++ against the Python versions, with the DLL built: side by
+      # side (no real time here: one at a time took ~5 min)
       - name: Tests (the audio maths in C++)
         if: matrix.part == 'tests'
         env:
           QT_QPA_PLATFORM: offscreen
-        run: .venv\Scripts\python -m pytest -n 0 --durations=10 -rfER tests/test_nativedsp.py tests/test_sendfx.py tests/test_livefx.py tests/test_dsp.py
+        run: .venv\Scripts\python -m pytest --durations=10 --reruns 2 -rfER tests/test_nativedsp.py tests/test_sendfx.py tests/test_liveknobs.py tests/test_dsp.py tests/test_nativeengine.py tests/test_micpump.py tests/test_nativevoice.py tests/test_mixnative.py
       - name: Fuzz (60 s)
         if: matrix.part == 'checks'
         run: .venv\Scripts\python scripts/directmic/fuzz_directmic.py 60 2
       - name: Fuzz the audio maths (30 s)
         if: matrix.part == 'checks'
         run: .venv\Scripts\python scripts/buildtools/fuzz_dsp.py 30 2
+      - name: Stress the playback engine (30 s)
+        if: matrix.part == 'checks'
+        run: .venv\Scripts\python scripts/buildtools/fuzz_engine.py 30 2
+
+  # The playback engine's lock-free parts (the command queue, kill slots, the settings'
+  # triple buffer, page retirement, the rings) under ThreadSanitizer: the fuzz build above
+  # catches undefined behaviour but not data races or a too-weak memory order. MinGW has no
+  # TSan, so this builds the engine and its stress host on Linux (null backend and pulled
+  # lanes, no sound card) and stresses it; the first race report fails the job. Only when
+  # the pick job says the change touches the native code.
+  engine-tsan:
+    needs: pick
+    if: ${{ needs.pick.result == 'success' && needs.pick.outputs.mic == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      # the runner's kernel randomises mmap with more bits than TSan's shadow memory allows
+      - name: Let ThreadSanitizer map its memory
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Build the playback engine under ThreadSanitizer
+        run: python scripts/buildtools/build_engine.py --tsan
+      - name: Stress it (30 s)
+        env:
+          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
+        run: python scripts/buildtools/fuzz_engine.py 30 2 --lib tsan
 
   # The nightly's flaky tests (passed on a rerun) against the last nightly's: a new one
   # fails this job, so a flake shows up the night it starts instead of hiding behind
@@ -391,7 +458,7 @@ jobs:
     permissions:
       actions: read   # the last nightly's list
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: flaky-*
           path: shards
@@ -425,7 +492,7 @@ jobs:
             exit 1
           fi
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: flaky-all
           path: flaky.txt
@@ -433,9 +500,9 @@ jobs:
 
   # One check named `test` whatever the split: passed when every Windows job did, or
   # when the change needs no tests; failed when ruff, the pick or the type check did,
-  # so it can't pass over a lint or type error.
+  # so it can't pass over a lint or type error (or a race the engine-tsan job found).
   test:
-    needs: [pick, windows, types, mic-effect]
+    needs: [pick, windows, types, mic-effect, engine-tsan]
     if: ${{ !cancelled() && (github.repository == 'Onion-Alien/onion-board' || github.event_name != 'schedule') }}
     runs-on: ubuntu-latest
     steps:
@@ -444,9 +511,10 @@ jobs:
           WINDOWS: ${{ needs.windows.result }}
           TYPES: ${{ needs.types.result }}
           MIC: ${{ needs.mic-effect.result }}
+          TSAN: ${{ needs.engine-tsan.result }}
           MATRIX: ${{ needs.pick.outputs.matrix }}
         run: |
-          echo "pick: $PICK, types: $TYPES, mic effect: $MIC, Windows jobs: $WINDOWS ($MATRIX)"
+          echo "pick: $PICK, types: $TYPES, mic effect: $MIC, engine TSan: $TSAN, Windows jobs: $WINDOWS ($MATRIX)"
           if [ "$PICK" != success ]; then
             echo "ruff or the test pick failed: see the pick job"; exit 1
           fi
@@ -455,6 +523,9 @@ jobs:
           fi
           if [ "$MIC" != success ] && [ "$MIC" != skipped ]; then
             echo "the mic effect's checks failed: see the mic-effect job"; exit 1
+          fi
+          if [ "$TSAN" != success ] && [ "$TSAN" != skipped ]; then
+            echo "ThreadSanitizer found a race in the engine: see the engine-tsan job"; exit 1
           fi
           if [ "$MATRIX" != "[]" ] && [ "$WINDOWS" != success ]; then
             echo "a Windows test job didn't pass"; exit 1
@@ -478,8 +549,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         id: py
         with:
           python-version: "3.13"
@@ -490,7 +561,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libportaudio2 libsndfile1 \
             libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 \
             libpulse0 libx11-xcb1 libxrandr2
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         id: venv
         with:
           path: .venv
@@ -498,13 +569,19 @@ jobs:
       - if: steps.venv.outputs.cache-hit != 'true'
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
+          .venv/bin/python -m pip install --require-hashes -r requirements.txt -r requirements-dev.txt
+      # the native playback engine the tests' Engines play on (tests/conftest.py), and the
+      # audio maths in C++
+      - run: |
+          .venv/bin/python scripts/buildtools/build_engine.py
+          .venv/bin/python scripts/buildtools/build_dsp.py
       - run: |
           set -o pipefail
-          .venv/bin/python -m pytest --durations=20 --reruns 2 -rfER $TESTS | tee pytest.log
+          .venv/bin/python -m pytest --durations=20 --reruns 2 -rfER $QUICK $TESTS | tee pytest.log
         env:
           QT_QPA_PLATFORM: offscreen
           TESTS: ${{ fromJSON(needs.pick.outputs.shard_tests)[matrix.shard] }}
+          QUICK: ${{ needs.pick.outputs.quick }}
       - name: Flaky tests (passed on a rerun)
         if: always()
         shell: bash

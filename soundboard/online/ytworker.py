@@ -209,6 +209,9 @@ class _Helper:
         except (EOFError, OSError, BrokenPipeError) as e:
             self.kill()
             raise Unavailable(f"the download helper stopped: {e}") from e
+        except BaseException:   # the download was cancelled (ytdl.Cancelled from progress):
+            self.kill()         # the helper would keep downloading it to the end
+            raise
 
 
 def _wait(proc):
@@ -323,12 +326,18 @@ def _slim(info):
     out = {k: v for k, v in info.items() if k not in _LOOKUP_DROP and not k.startswith("__")}
     # a flat search entry lists its picture only here (SoundCloud's card art): keep the
     # last, the one the card reads, and drop the rest of the list
-    art = next((t["url"] for t in reversed(info.get("thumbnails") or ())
-                if isinstance(t, dict) and t.get("url")), None)
-    if art:
-        out["thumbnails"] = [{"url": art}]
-    if isinstance(out.get("entries"), list) or "entries" in info:
-        out["entries"] = [_slim(e) for e in (info.get("entries") or ()) if e]
+    thumbs = info.get("thumbnails")
+    if isinstance(thumbs, (list, tuple)):
+        art = next((t["url"] for t in reversed(thumbs)
+                    if isinstance(t, dict) and t.get("url")), None)
+        if art:
+            out["thumbnails"] = [{"url": art}]
+    entries = info.get("entries")
+    if entries is not None and not isinstance(entries, (str, bytes, dict)):
+        try:
+            out["entries"] = [_slim(e) for e in entries if e]
+        except TypeError:
+            out.pop("entries", None)
     return out
 
 
@@ -359,13 +368,13 @@ def _keep_configs(ydl, used: list, fresh: bool = False) -> None:
         except Exception:  # noqa: BLE001 - yt-dlp changed: leave it as it is
             continue
 
-        def cached(client, video_id, fetch=fetch):
+        def cached(client, *args, fetch=fetch, **kwargs):
             with _configs_lock:
                 hit = _configs.get(client)
             if hit and not fresh and time.monotonic() - hit[0] < CONFIG_KEEP_S:
                 used.append(True)
                 return copy.deepcopy(hit[1])
-            cfg = fetch(client, video_id)
+            cfg = fetch(client, *args, **kwargs)
             if cfg:
                 with _configs_lock:
                     _configs[client] = (time.monotonic(), copy.deepcopy(cfg))
@@ -396,6 +405,7 @@ def extract(yt_dlp, target: str, opts: dict, keep: bool = False):
             _keep_configs(ydl, [], fresh=True)
         if target.startswith("scsearch"):
             _listed_art_only(ydl)
+            _mark_drm_only(ydl)
         if lists:
             _playlist_counts(ydl)
         return ydl.extract_info(target, download=False)
@@ -416,8 +426,8 @@ def _playlist_counts(ydl):
     except Exception:  # noqa: BLE001 - another yt-dlp: the cards say "Playlist", as before
         return
 
-    def counted(view_model):
-        entry = lockup(view_model)
+    def counted(view_model, *args, **kwargs):
+        entry = lockup(view_model, *args, **kwargs)
         if isinstance(entry, dict) and isinstance(view_model, dict) and (
                 view_model.get("contentType") == "LOCKUP_CONTENT_TYPE_PLAYLIST"):
             n = _badge_count(view_model.get("contentImage"))
@@ -461,17 +471,76 @@ def _listed_art_only(ydl):
     except Exception:  # noqa: BLE001 - another yt-dlp: it just asks, as before
         return
 
-    def listed(info):
-        url = info.get("artwork_url") or (info.get("user") or {}).get("avatar_url")
+    def listed(info, *args, **kwargs):
+        if not isinstance(info, dict):
+            return None
+        user = info.get("user")
+        avatar = user.get("avatar_url") if isinstance(user, dict) else None
+        url = info.get("artwork_url") or avatar
         return [{"url": url}] if isinstance(url, str) and url.startswith("https://") else None
     ie._extract_thumbnails = listed
 
 
-def _lookup(conn, yt_dlp, target: str, opts: dict, keep: bool = False):
-    return _slim(extract(yt_dlp, target, opts, keep))
+_DRM = ("ctr-", "cbc-")   # yt-dlp's SoundCloud: the protocols of encrypted streams
 
 
-def _download(conn, yt_dlp, url: str, opts: dict, max_seconds: float):
+def _mark_drm_only(ydl):
+    """A SoundCloud search: many big labels' tracks only have encrypted (DRM) streams,
+    which yt-dlp can't download ("This video is DRM protected"), and they're often at
+    the top of the results. The search already lists each track's streams; yt-dlp's
+    flat entry leaves them out, so an entry with only encrypted ones gets `drm_only`
+    and the results leave it out (ytsearch._soundcloud_hit). Nothing more is asked."""
+    try:
+        ie = ydl.get_info_extractor("SoundcloudSearch")
+        entry = ie._extract_info_dict
+    except Exception:  # noqa: BLE001 - another yt-dlp: they're listed, as before
+        return
+
+    def marked(info, *args, **kwargs):
+        out = entry(info, *args, **kwargs)
+        streams = [t for t in ((info.get("media") or {}).get("transcodings") or ())
+                   if isinstance(t, dict)] if isinstance(info, dict) else []
+        protocols = [str((t.get("format") or {}).get("protocol") or "") for t in streams]
+        if protocols and all(p.startswith(_DRM) for p in protocols) and isinstance(out, dict):
+            out["drm_only"] = True
+        return out
+    ie._extract_info_dict = marked
+
+
+def full_info(yt_dlp, info):
+    """The whole of a look-up's info, as yt-dlp would save it to start a download from
+    later (its --load-info-json): what a pasted link's card keeps for its Play / Add."""
+    if not isinstance(info, dict) or info.get("_type") == "playlist":
+        return None
+    return yt_dlp.YoutubeDL.sanitize_info(info, remove_private_keys=True)
+
+
+def fetch(yt_dlp, ydl, url: str, info: dict, kept: bool):
+    """Download `info`. One from a look-up made a while ago (`kept`) that the site no
+    longer takes (an address that ran out, another route) is looked up afresh once."""
+    if not kept:
+        return ydl.process_ie_result(info, download=True)
+    failed = getattr(getattr(yt_dlp, "utils", None), "DownloadError", Exception)
+    try:
+        return ydl.process_ie_result(info, download=True)
+    except failed as e:
+        cause = (getattr(e, "exc_info", None) or (None, None))[1]
+        if isinstance(e, (Stalled, TooBig)) or isinstance(cause, (Stalled, TooBig)):
+            raise   # the download itself went wrong, not the kept look-up
+        log.info("download from the kept look-up failed (%s); looking it up again",
+                 str(e)[:120])
+    info = ydl.extract_info(url, download=False)
+    if info.get("_type") == "playlist" or info.get("is_live"):
+        return info   # the app refuses it (ytdl._check)
+    return ydl.process_ie_result(info, download=True)
+
+
+def _lookup(conn, yt_dlp, target: str, opts: dict, keep: bool = False, full: bool = False):
+    info = extract(yt_dlp, target, opts, keep)
+    return (_slim(info), full_info(yt_dlp, info)) if full else _slim(info)
+
+
+def _download(conn, yt_dlp, url: str, opts: dict, max_seconds: float, kept: dict | None = None):
     """ytdl._run's yt-dlp part: (info, the file yt-dlp names). Says how far it got
     (or, when the site gives no size, that it's still going: at least once a second):
     the app takes a download that says nothing for DOWNLOAD_QUIET_S as stuck."""
@@ -495,11 +564,13 @@ def _download(conn, yt_dlp, url: str, opts: dict, max_seconds: float):
             conn.send(("progress", f))
     opts = dict(opts, progress_hooks=[hook])
     with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=False)
+        info = kept or ydl.extract_info(url, download=False)
         if info.get("_type") == "playlist" or info.get("is_live"):
             return _slim(info), ""   # the app refuses it (ytdl._check)
         guard_requests(ydl)
-        info = ydl.process_ie_result(info, download=True)
+        info = fetch(yt_dlp, ydl, url, info, kept is not None)
+        if info.get("_type") == "playlist" or info.get("is_live"):
+            return _slim(info), ""
         return _slim(info), ydl.prepare_filename(info)
 
 

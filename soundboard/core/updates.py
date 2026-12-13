@@ -29,6 +29,7 @@ The requests carry no data about the user beyond what any HTTPS request does (se
 SECURITY.md)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -36,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -80,6 +82,7 @@ recheck_s = 0.0
 
 class UpdateError(Exception):
     """An update that couldn't be downloaded: the message is shown to the user as is."""
+    expected = True   # (ui/kit/worker: a warning in the log, not an error)
 
 
 @dataclass
@@ -393,16 +396,20 @@ def fetch(url: str, sha256: str, dest: Path, trusted: tuple[str, ...], max_size:
                                 "(its checksum doesn't match), so it wasn't kept"))
         os.replace(part, dest)
     except UpdateError:
-        part.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
         raise
     except net.TooBig:
-        part.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
         raise UpdateError(too_big) from None
     except net.ProxyError as e:   # switched off / Offline / the connection changed: its
-        part.unlink(missing_ok=True)   # message already says so, in the user's words
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)   # message already says so, in the user's words
         raise UpdateError(str(e)) from e
     except OSError as e:   # offline, disk full, connection dropped…
-        part.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
         raise UpdateError(_("the download failed ({error})", error=errors.plain(e))) from e
     log.info("downloaded %s (%d bytes, SHA-256 checked)", dest.name, dest.stat().st_size)
     return dest
@@ -416,11 +423,18 @@ def fetch_addon(offer, asset: str, downloads: str, max_size: int, local_env: str
     thread."""
     if offer.local is not None:
         if not offer.local.is_file():
+            log.warning("add-on %s: the local zip from %s isn't there", asset, local_env)
             raise UpdateError(f"{offer.local} isn't there ({local_env})")
+        log.info("add-on %s %s: using the local zip (%s)", asset, offer.version, local_env)
         return offer.local
     dest = UPDATES_DIR / f"{asset.removesuffix('.zip')}-{offer.version}.zip"
-    return fetch(offer.url, offer.sha256, dest, (downloads,), max_size, "add-on",
-                 offer.size, progress, cancelled, feature)
+    log.info("add-on %s %s: downloading (%s bytes)", asset, offer.version, offer.size or "?")
+    try:
+        return fetch(offer.url, offer.sha256, dest, (downloads,), max_size, "add-on",
+                     offer.size, progress, cancelled, feature)
+    except UpdateError as e:
+        log.warning("add-on %s %s: download failed: %s", asset, offer.version, e)
+        raise
 
 
 def installer_args(path: Path) -> list[str]:
@@ -485,12 +499,30 @@ def cleanup() -> None:
     never pile up on the disk. An add-on zip is normally deleted once it's installed;
     this catches one cut off by a crash or a closed app. One still running or still
     being written is locked: it goes next time. install.log stays."""
-    for pattern in ("OnionBoardSetup-*", "*-module-*.zip", "*-module-*.zip.part"):
-        for p in UPDATES_DIR.glob(pattern):
-            try:
-                p.unlink()
-            except OSError:
-                pass
+    _remove(_leftovers())
+
+
+def cleanup_later() -> None:
+    """cleanup() at start, without holding up the window: deleting a big installer
+    can wait 10-30 s on a virus scanner. The files are listed now, so an update
+    downloaded later in this run is never caught by it."""
+    found = _leftovers()
+    if found:
+        threading.Thread(target=_remove, args=(found,), daemon=True,
+                         name="update-cleanup").start()
+
+
+def _leftovers() -> list[Path]:
+    return [p for pattern in ("OnionBoardSetup-*", "*-module-*.zip", "*-module-*.zip.part")
+            for p in UPDATES_DIR.glob(pattern)]
+
+
+def _remove(paths: list[Path]) -> None:
+    for p in paths:
+        try:
+            p.unlink()
+        except OSError:
+            pass
 
 
 if sys.platform != "win32":   # Linux: the AppImage updates itself

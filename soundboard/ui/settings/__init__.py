@@ -46,8 +46,21 @@ class Built:
     box_programs: Any
     box_tips: Any
     btn_ffmpeg: Any
-    clean_card: Any
     copy_local_sounds: Any
+    save_edits_on_disk: Any
+    organize_by_source: Any
+    organize_flat: Any
+    own_folders: Any
+    own_folders_box: Any
+    library_buttons: Any
+    library_folder: Any
+    library_change: Any
+    library_default: Any
+    library_bar: Any
+    library_stop: Any
+    library_sort: Any
+    library_sort_words: Any
+    library_words: Any
     count_dialog: Any
     count_eye: Any
     data_folder: Any
@@ -61,7 +74,6 @@ class Built:
     ff_box: Any
     ff_note: Any
     ff_state: Any
-    get_pocket: Any
     _has_ff: Any
     hue_now: Any
     hue_reset: Any
@@ -107,15 +119,25 @@ class Built:
     plays_box: Any
     pocket_buttons: Any
     _pocket_refresh: Any
-    pocket_remove: Any
     pocket_remove_addons: Any
-    _pocket_slot: Any
-    pocket_update: Any
     problem_btn: Any
     programs_list: Any
     remote_on: Any
     _save_video_hint: Any
     star_btn: Any
+    storage_bar: Any
+    storage_limit: Any
+    storage_limit_hint: Any
+    storage_note: Any
+    storage_of: Any
+    storage_quality: Any
+    storage_quality_card: Any
+    storage_shrink: Any
+    storage_shrink_bar: Any
+    storage_shrink_stop: Any
+    storage_shrink_words: Any
+    storage_song: Any
+    storage_used: Any
     _sync_highlight: Any
     texture_off: Any
     texture_on: Any

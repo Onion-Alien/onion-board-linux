@@ -11,6 +11,11 @@ the crash reports:
 - `native-crash.txt`: Python's faulthandler writes the crashing thread's stack here if
   the process dies in native code (an access violation in Qt, PortAudio, a DLL) -- the
   kind of crash that never reaches applog's Python hooks. Emptied at a clean quit.
+- `qt-fatal.txt`: Qt's last words when it ends the app itself (a `qFatal`, such as a
+  QThread freed while it still runs). On Windows Qt then calls `__fastfail`, which
+  Windows logs as `fast-fail` in Qt6Core.dll and faulthandler never sees, and the log
+  line about it is still in the log writer's queue. Written straight to disk by
+  applog's Qt message handler (`note_qt_fatal`); gone at a clean quit or the next start.
 - Windows' own Application log: an "Application Error" (the exception code and the
   DLL it happened in) or "Application Hang" (Windows closed it as Not Responding)
   for this run's process ID. Read with wevtutil, on this PC only.
@@ -41,12 +46,16 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from soundboard import __version__
+from soundboard.win import systools
 
 log = logging.getLogger(__name__)
 
 STATE = "last-run.json"
 NATIVE = "native-crash.txt"
+QT_FATAL = "qt-fatal.txt"
+QT_FATAL_MAX = 4000     # characters of it kept
 HEARTBEAT_S = 30.0
+QUITTING_BEAT_S = 1.0   # faster check-in while shutting down, to capture a hung step
 FROZEN_S = 5.0          # the window stuck this long at a heartbeat counts as frozen
 EVENTS_MAX_AGE_MS = 14 * 24 * 3600 * 1000
 WEVTUTIL_TIMEOUT_S = 10
@@ -83,6 +92,9 @@ _FAULT_OTHER = re.compile(r"Fatal Python error|Windows fatal exception: (?!code 
 # thread" with it on (a dump an older version left behind, and fatal Python errors)
 _CRASHED_STACK = re.compile(r"^(?:Current thread|Stack)[^\n]*\n((?:[ \t]+[^\n]*\n?)*)", re.M)
 _DLL = re.compile(r"^[A-Za-z0-9_.\-]{1,40}\.(?:dll|exe|pyd)$", re.I)
+_OFFSET = re.compile(r"^0x[0-9a-f]{1,16}$", re.I)
+_STUCK_WHERE = re.compile(r"^soundboard(?:/[a-z0-9_]+){0,2}/[a-z0-9_]+\.py:\d{1,6}$")
+_QUIT_STEP = re.compile(r"^[A-Za-z0-9_.\-]{1,40}$")
 
 
 # -- while running ----------------------------------------------------------------
@@ -126,8 +138,18 @@ class ExitWatch:
         self.state = {"version": __version__, "pid": os.getpid(), "started": time.time(),
                       "alive": time.time(), "stuck_s": 0.0, "quitting": False, "run": RUN}
         self._stop = threading.Event()
+        self._wake = threading.Event()
+        # the UI thread, the heartbeat and hangwatch's thread all write it: one at a
+        # time, or two on the one .tmp file lose each other's write
+        self._writing = threading.Lock()
+        self._done = False
+        self._quit_step = ""
         self._native = None
         self._arm()
+        try:   # read_last has taken it: this run starts with none
+            (self.dir / QT_FATAL).unlink(missing_ok=True)
+        except OSError:
+            pass
         self._write()
         threading.Thread(target=self._beat, daemon=True, name="exitwatch").start()
 
@@ -150,33 +172,53 @@ class ExitWatch:
         """Windows tells faulthandler about a native error before anyone gets to catch
         it, so a caught one (ctypes turns a bad read into an OSError) writes stacks
         too. Still running at a heartbeat: it was survived. Log it, start afresh."""
-        try:
-            if self._native is None or os.fstat(self._native.fileno()).st_size == 0:
+        with self._writing:   # stopped() closes the file: not while it's read here
+            if self._done or self._native is None:
                 return
-            text = (self.dir / NATIVE).read_text(encoding="utf-8", errors="replace")
-        except (OSError, ValueError):
-            return
+            try:
+                if os.fstat(self._native.fileno()).st_size == 0:
+                    return
+                text = (self.dir / NATIVE).read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                return
+            self._arm()
         if only_harmless(text):   # Windows' own, handled by Windows: not worth a warning
             log.debug("a harmless Windows error code was caught: %s",
                       ", ".join(_FAULT_CODE.findall(text)))
         else:
-            log.warning("a native error was caught and survived:\n%s", text[:4000].strip())
-        self._arm()
+            from soundboard.core import applog
+            log.warning("a native error was caught and survived:\n%s",
+                        applog.scrub(text[:4000].strip()))
 
     def _write(self):
-        try:
-            tmp = self.dir / (STATE + ".tmp")
-            tmp.write_text(json.dumps(self.state), encoding="utf-8")
-            os.replace(tmp, self.dir / STATE)
-        except OSError:
-            pass
+        with self._writing:
+            if self._done:   # the quit finished (stopped): a late note mustn't bring it back
+                return
+            try:
+                tmp = self.dir / (STATE + ".tmp")
+                tmp.write_text(json.dumps(self.state), encoding="utf-8")
+                os.replace(tmp, self.dir / STATE)
+            except OSError:
+                pass
 
     def _beat(self):
-        while not self._stop.wait(HEARTBEAT_S):
+        while not self._stop.is_set():
+            interval = QUITTING_BEAT_S if self.state.get("quitting") else HEARTBEAT_S
+            woke = self._wake.wait(interval)
+            self._wake.clear()
+            if self._stop.is_set():
+                break
+            if woke:
+                continue
             try:
                 self.state["stuck_s"] = round(float(self.ui_stuck()), 1)
             except Exception:  # noqa: BLE001 - the black box must never take the app down
                 pass
+            step = self._quit_step
+            if step:
+                self.state["quit_step"] = step
+            if screens := screen_status():
+                self.state["screens"] = screens
             self._survived()
             self.state["alive"] = time.time()
             self._write()
@@ -186,6 +228,30 @@ class ExitWatch:
         self.state["quitting"] = True
         self.state["alive"] = time.time()
         self._write()
+        self._wake.set()
+
+    def quitting_step(self, name: str):
+        """Record the shutdown step currently running in memory (no UI-thread disk I/O);
+        the heartbeat thread persists it if shutdown takes longer than QUITTING_BEAT_S."""
+        if _QUIT_STEP.fullmatch(name):
+            self._quit_step = name
+
+    def note_stuck(self, where: str, stuck_s: float):
+        """Called from hangwatch's background thread when the UI thread freezes, so a
+        Not Responding kill before the next 30 s heartbeat still records where it hung."""
+        self.state["stuck_s"] = round(float(stuck_s), 1)
+        if _STUCK_WHERE.fullmatch(where):
+            self.state["stuck_where"] = where
+        self.state["alive"] = time.time()
+        self._write()
+
+    def note_unstuck(self):
+        """Called from hangwatch's background thread once the UI thread responds again."""
+        changed = self.state.pop("stuck_where", None) is not None or self.state.get("stuck_s", 0.0)
+        self.state["stuck_s"] = 0.0
+        if changed:
+            self.state["alive"] = time.time()
+            self._write()
 
     def closed_by_windows(self):
         """Windows (log-off, restart) or an installer asked the app to close: it may
@@ -203,20 +269,24 @@ class ExitWatch:
     def stopped(self):
         """The quit finished: nothing to explain next time."""
         self._stop.set()
-        try:
-            faulthandler.disable()
-        except RuntimeError:
-            pass
-        if self._native is not None:
+        self._wake.set()
+        with self._writing:
+            self._done = True
             try:
-                self._native.close()
-            except OSError:
+                faulthandler.disable()
+            except RuntimeError:
                 pass
-        for name in (NATIVE, STATE):
-            try:
-                (self.dir / name).unlink(missing_ok=True)
-            except OSError:
-                pass
+            if self._native is not None:
+                try:
+                    self._native.close()
+                except OSError:
+                    pass
+                self._native = None
+            for name in (NATIVE, STATE, QT_FATAL):
+                try:
+                    (self.dir / name).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 _current: list[ExitWatch] = []
@@ -232,6 +302,21 @@ def start(app_dir: Path, ui_stuck=lambda: 0.0) -> ExitWatch:
 def quitting():
     for w in _current:
         w.quitting()
+
+
+def quitting_step(name: str):
+    for w in _current:
+        w.quitting_step(name)
+
+
+def note_stuck(where: str, stuck_s: float):
+    for w in _current:
+        w.note_stuck(where, stuck_s)
+
+
+def note_unstuck():
+    for w in _current:
+        w.note_unstuck()
 
 
 def closed_by_windows():
@@ -251,17 +336,146 @@ def stopped():
     _disarm_early()   # arm_early ran but ExitWatch never started (an early exit)
 
 
+# the built app names its files from the bundle's root (`soundboard\core\app.py`), with
+# no folder in front: the separator before `soundboard` is optional
+_OWN_FILE = re.compile(r"(?:^|[\\/])(soundboard(?:[\\/][a-z0-9_]+){0,2}[\\/][a-z0-9_]+\.py)$")
+_HANDLER_FILES = ("soundboard/core/applog.py", "soundboard/core/exitwatch.py")
+
+
+def _own_frames() -> list[str]:
+    """This thread's frames in our own code, outermost first (`soundboard/x.py:12:f`),
+    without the message handler's own (applog, this file)."""
+    import traceback
+    out = []
+    for fr in traceback.extract_stack():
+        m = _OWN_FILE.search(fr.filename or "")
+        if not m:
+            continue
+        f = m.group(1).replace("\\", "/")
+        if f not in _HANDLER_FILES:
+            out.append(f"{f}:{fr.lineno}:{fr.name}")
+    return out
+
+
+def note_qt_fatal(app_dir: Path, msg: str, category: str = "") -> None:
+    """Qt is about to end the app (QtFatalMsg reached applog's handler): keep what it
+    said, on which thread and from which of our lines, for the next start. Written and
+    closed here, before Qt aborts: the log writer's thread never gets to it."""
+    try:
+        frames = _own_frames()
+    except Exception:  # noqa: BLE001 - the message matters more than the frames
+        frames = []
+    thread = threading.current_thread().name
+    lines = [f"message: {' '.join(str(msg).split())}", f"category: {category or '?'}",
+             f"thread: {thread}"]
+    if screens := screen_status():   # as they were the moment Qt gave up
+        lines.append(f"screens: {json.dumps(screens)}")
+    lines += [f"frame: {f}" for f in frames[-12:]]
+    try:
+        with open(Path(app_dir) / QT_FATAL, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines)[:QT_FATAL_MAX] + "\n")
+    except OSError:
+        pass
+
+
+def read_qt_fatal(text: str) -> dict:
+    """qt-fatal.txt read back: {"message", "category", "thread", "frames"}, and
+    "screens" when it says ({} for none)."""
+    out: dict = {}
+    frames = []
+    for line in text.splitlines():
+        key, _, val = line.partition(": ")
+        if key == "frame":
+            frames.append(val.strip())
+        elif key == "screens" and key not in out:
+            try:
+                screens = json.loads(val)
+            except ValueError:
+                continue
+            if isinstance(screens, dict):
+                out["screens"] = screens
+        elif key in ("message", "category", "thread") and key not in out:
+            out[key] = val.strip()
+    if out or frames:
+        out["frames"] = frames
+    return out
+
+
+def qt_fatal_key(msg: str) -> str:
+    """What Qt said, safe to count: its fixed words only, as `qthread-destroyed-while-
+    thread-is-still-running`. Quoted parts (object and thread names), paths, numbers and
+    anything else that could be the user's are dropped."""
+    text = re.sub(r"'[^']*'|\"[^\"]*\"|\([^)]*\)", " ", msg or "")
+    words = [w for w in re.split(r"[\s:,;.!?=]+", text.lower())
+             if re.fullmatch(r"[a-z][a-z_-]{0,30}", w)]
+    return "-".join(words)[:60].strip("-")
+
+
+def qt_fatal_attrs(state: dict) -> dict:
+    """For the usage event, when Qt ended the last run: what it said (qt_fatal_key), on
+    which kind of thread, and our deepest line on it (`soundboard/x.py:12`)."""
+    qt = state.get("qt_fatal")
+    if not isinstance(qt, dict):
+        return {}
+    thread = str(qt.get("thread") or "")
+    out = {"qt_fatal": qt_fatal_key(str(qt.get("message") or "")) or "unknown",
+           # our threads have names; Qt's own (and audio drivers') show up as Dummy-N
+           "qt_thread": re.sub(r"-\d+$", "-N", thread)[:30]}
+    frames = [f for f in qt.get("frames") or [] if isinstance(f, str)]
+    if frames:
+        file, line = (frames[-1].split(":") + [""])[:2]
+        out["qt_where"] = f"{file}:{line}"
+    return {k: v for k, v in out.items() if v}
+
+
+def screen_status() -> dict:
+    """win/screenkeep's counts for the black box ({} if it can't tell). Any thread."""
+    try:
+        from soundboard.win import screenkeep
+        return screenkeep.status()
+    except Exception:  # noqa: BLE001 - the black box must never take the app down
+        return {}
+
+
+def screen_attrs(state: dict) -> dict:
+    """For the usage event: whether win/screenkeep ran, the spells without monitors it
+    held Qt's screens through, how many monitors Windows listed and how many seconds
+    since it last said the displays changed, at the last heartbeat or when Qt ended the
+    app. Counts, seconds and yes/no only."""
+    screens = state.get("screens")
+    if not isinstance(screens, dict):
+        return {}
+    out: dict = {}
+    if screens.get("keep") in ("yes", "no"):
+        out["screen_keep"] = screens["keep"]
+    for key in ("held", "stood_in", "monitors", "change_s"):
+        val = screens.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and 0 <= val < 10**9:
+            out[f"screen_{key}"] = val
+    return out
+
+
 # -- at the next start --------------------------------------------------------------
 
 def read_last(app_dir: Path) -> tuple[dict, str]:
-    """The last run's black box: its state and native-crash stacks ("" for none).
-    Call before ExitWatch() starts this run's (it empties both)."""
+    """The last run's black box: its state (with `qt_fatal` when Qt ended it, see
+    note_qt_fatal) and native-crash stacks ("" for none). Call before ExitWatch()
+    starts this run's (it empties them)."""
     state, native = {}, ""
     try:
         state = json.loads((Path(app_dir) / STATE).read_text(encoding="utf-8"))
         if not isinstance(state, dict):
             state = {}
     except (OSError, ValueError):
+        pass
+    try:
+        qt = read_qt_fatal((Path(app_dir) / QT_FATAL).read_text(
+            encoding="utf-8", errors="replace")[:QT_FATAL_MAX])
+        if qt:
+            if "screens" in qt:   # the moment Qt gave up, not the last heartbeat's
+                state["screens"] = qt.pop("screens")
+            state["qt_fatal"] = qt
+    except OSError:
         pass
     try:
         native = (Path(app_dir) / NATIVE).read_text(encoding="utf-8",
@@ -283,15 +497,16 @@ def boot_time() -> float:
 
 def windows_events(pid: int) -> list[dict]:
     """Windows' "Application Error" / "Application Hang" events for process `pid` of
-    Onion Board in the last two weeks: [{"kind", "code", "module"}], newest first."""
+    Onion Board in the last two weeks: [{"kind", "code", "module", "offset"}], newest
+    first (`offset`: where in the module, for the report only, never counted)."""
     if not pid or sys.platform != "win32":
         return []
     query = ("*[System[(Provider[@Name='Application Error'] or "
              "Provider[@Name='Application Hang']) and "
              f"TimeCreated[timediff(@SystemTime) <= {EVENTS_MAX_AGE_MS}]]]")
     try:
-        out = subprocess.run(["wevtutil", "qe", "Application", f"/q:{query}", "/c:30",
-                              "/rd:true", "/f:xml"], capture_output=True,
+        out = subprocess.run([systools.tool("wevtutil"), "qe", "Application", f"/q:{query}",
+                              "/c:30", "/rd:true", "/f:xml"], capture_output=True,
                              timeout=WEVTUTIL_TIMEOUT_S,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         text = out.stdout.decode("utf-8", "replace")
@@ -319,12 +534,15 @@ def parse_events(xml_text: str, pid: int) -> list[dict]:
         provider = ev.find("System/Provider")
         name = provider.get("Name", "") if provider is not None else ""
         if name == "Application Hang":
-            found.append({"kind": "not-responding", "code": "", "module": ""})
+            found.append({"kind": "not-responding", "code": "", "module": "", "offset": ""})
             continue
-        # Application Error: app, version, stamp, module, module version, stamp, code…
+        # Application Error: app, version, stamp, module, module version, stamp, code,
+        # offset…
         module = data[3] if len(data) > 3 and _DLL.match(data[3]) else ""
         code = data[6] if len(data) > 6 else ""
-        found.append({"kind": "windows-error", "code": code_name(code), "module": module})
+        offset = data[7] if module and len(data) > 7 and _OFFSET.match(data[7]) else ""
+        found.append({"kind": "windows-error", "code": code_name(code), "module": module,
+                      "offset": offset.lower()})
     return found
 
 
@@ -352,15 +570,17 @@ def _names_harmless(what: str) -> bool:
 
 
 def native_tag(native: str, events: list[dict]) -> str:
-    """What to count for a native crash ("" when it isn't one): the error, then our own
-    line on the crashing thread or, without one, the DLL Windows says it happened in."""
+    """What to count for a native crash ("" when it isn't one): the error, our own line
+    on the crashing thread, and the DLL Windows says it happened in. Both, when both are
+    known: the line is often only where Python was (the event loop, a sum) when Qt or a
+    driver crashed under it, and the DLL is what says whose code it was."""
     if only_harmless(native):
         return ""
     err, where = native_summary(native)
     if not err and not where:
         return ""
     module = next((ev["module"] for ev in events if ev["kind"] == "windows-error"), "")
-    return "@".join(p for p in (err, where or module) if p)
+    return "@".join(p for p in (err, where, module) if p)
 
 
 def native_summary(native: str) -> tuple[str, str]:
@@ -395,6 +615,16 @@ def native_summary(native: str) -> tuple[str, str]:
     return err, where
 
 
+def _safe_stuck_where(state: dict) -> str:
+    val = state.get("stuck_where")
+    return val if isinstance(val, str) and _STUCK_WHERE.fullmatch(val) else ""
+
+
+def _safe_quit_step(state: dict) -> str:
+    val = state.get("quit_step")
+    return val if isinstance(val, str) and _QUIT_STEP.fullmatch(val) else ""
+
+
 def diagnose(state: dict, native: str, events: list[dict], booted: float) -> tuple[str, str]:
     """(kind, detail tag) for a run that ended without closing itself; the tag is short
     and safe to count (an error name, a DLL name, our own file:line), or ""."""
@@ -405,13 +635,13 @@ def diagnose(state: dict, native: str, events: list[dict], booted: float) -> tup
         if ev["kind"] == "windows-error":
             return "windows-error", "@".join(p for p in (ev["code"], ev["module"]) if p)
     if any(ev["kind"] == "not-responding" for ev in events):
-        return "not-responding", ""
+        return "not-responding", _safe_stuck_where(state)
     if state.get("closed_by_windows"):
         return "windows-closed", ""
     if state.get("quitting"):
-        return "while-closing", ""
+        return "while-closing", _safe_quit_step(state)
     if float(state.get("stuck_s") or 0) >= FROZEN_S:
-        return "frozen", ""
+        return "frozen", _safe_stuck_where(state)
     alive = float(state.get("alive") or 0)
     if alive and booted and booted > alive:
         return "pc-restarted", ""
@@ -463,10 +693,25 @@ def report_text(state: dict, native: str, events: list[dict], kind: str, tag: st
              f"Started:  {when(state.get('started'))}",
              f"Last seen running: {when(state.get('alive'))}",
              f"Window stuck then: {state.get('stuck_s', '?')} s",
-             f"Closing:  {'yes' if state.get('quitting') else 'no'}",
-             "", _plain(kind)]
+             f"Closing:  {'yes' if state.get('quitting') else 'no'}"]
+    if screens := screen_attrs(state):
+        lines.append("Screens:  " + ", ".join(f"{k.removeprefix('screen_')} {v}"
+                                              for k, v in screens.items()))
+    if where := _safe_stuck_where(state):
+        lines.append(f"Window stuck at: {where}")
+    if step := _safe_quit_step(state):
+        lines.append(f"Closing step: {step}")
+    lines += ["", _plain(kind)]
     for ev in events:
-        lines.append(f"Windows log: {ev['kind']} {ev['code']} {ev['module']}".rstrip())
+        at = f"+{ev['offset']}" if ev.get("offset") else ""
+        lines.append(f"Windows log: {ev['kind']} {ev['code']} {ev['module']}{at}".rstrip())
+    qt = state.get("qt_fatal")
+    if isinstance(qt, dict):
+        lines += ["", "Qt ended it (qFatal)", "--------------------",
+                  f"Message:  {qt.get('message', '?')}",
+                  f"Category: {qt.get('category', '?')}",
+                  f"Thread:   {qt.get('thread', '?')}"]
+        lines += [f"  {f}" for f in reversed(qt.get("frames") or [])]
     if native:
         lines += ["", "Native crash (faulthandler)", "---------------------------", native]
     if prev_log:
@@ -492,6 +737,17 @@ def check_last(app_dir: Path, state: dict, native: str, unclean_event: dict):
                                                       _prev_log(app_dir))))
     path = applog._save(rep)
     attrs = {**unclean_event.get("attrs", {}), "why": kind, **({"detail": tag} if tag else {})}
+    if state.get("quitting"):   # a windows-error says nothing about closing by itself
+        attrs["closing"] = "yes"
+        if kind != "while-closing" and (step := _safe_quit_step(state)):
+            attrs["closing_step"] = step
+    if kind in ("native-crash", "windows-error"):
+        offset = next((ev.get("offset", "") for ev in events
+                       if ev["kind"] == "windows-error" and ev.get("offset")), "")
+        if offset and _OFFSET.match(offset):
+            attrs["offset"] = offset.lower()
+    attrs.update(qt_fatal_attrs(state))
+    attrs.update(screen_attrs(state))
     try:   # how long it ran (to its last heartbeat): crashed on start, or hours in?
         attrs["lasted_s"] = max(0, round(float(state["alive"]) - float(state["started"])))
     except (KeyError, TypeError, ValueError):

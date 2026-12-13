@@ -9,7 +9,8 @@ from soundboard.core.usagetags import DL_SITES
 
 
 # the tabs whose use is counted (tabcontrol.TAB_KEYS); anything else is never sent
-TABS = ("sounds", "radio", "apps", "triggers", "voice", "setup", "store")
+TABS = ("sounds", "radio", "apps", "triggers", "voice", "setup", "store", "pocket")
+_TOGGLE_TABS = ("radio", "apps", "triggers", "voice", "store", "pocket")
 # the Onion Watch add-on's feature names (onionwatch/core/usage.py USED + SET_UP)
 TRIGGERS_FEATURES = (
     "watching", "went-off", "test", "cut-from-window", "picture-file", "paste-picture",
@@ -25,21 +26,30 @@ VOICES = ("chipmunk", "deep-voice", "high-voice", "male-voice", "demon", "robot"
           "autotune", "masked-caller", "anonymous", "secret-detective", "dark-lord", "hothead",
           "alien", "ghost", "walkie-talkie", "old-telephone", "megaphone", "stadium-announcer",
           "cave", "singing-monk", "dalek", "haunted-radio", "underwater", "podcast-voice",
-          "drunk", "choir", "goblin", "fairy", "zombie", "evil-twin", "giant", "mecha",
+          "drunk", "rollercoaster", "running-out-of-steam", "helium-leak", "pitch-roulette",
+          "staircase", "shouty-squeak", "choir", "goblin", "fairy", "zombie", "evil-twin",
+          "giant", "mecha",
           "ship-computer", "pilot", "drive-thru-speaker", "old-film", "cathedral", "nightcore",
           "slowed-reverb", "cat", "dog", "goat", "duck", "pig", "sheep", "cow", "farm",
           "ear-destroyer", "virtual-idol", "80s-robot", "glitch", "8-bit", "critter-chatter",
-          "fart", "drum-kit", "whistle", "kazoo")
+          "fart", "drum-kit", "whistle", "kazoo",
+          "velvet-marquee", "blade-flutter", "canyon-relay", "loose-jack", "lobby-buzz",
+          "peel-squeal", "balloon-lilt", "turnip-trader", "iron-carapace", "hellwave-am",
+          "swarm-chorus", "prism-arpeggio", "double-decker", "pixel-pipers", "rubber-reed",
+          "quiverglass", "neon-ripple", "crooked-cap", "circuit-ferret", "amp-scuff",
+          "tilted-big-top")
 AI_VOICES = ("bear", "duke", "brick", "max", "riley", "atlas", "sarge", "moose", "bjorn", "hank",
              "finn", "river", "ivy", "sage", "nova", "pixie", "nana", "zoe", "onyx", "luna",
              "vera", "poppy", "willow", "hazel", "daisy", "squeak", "bean", "milo", "kiwi",
-             "titan")
+             "titan", "kodiak", "bruno", "arthur", "cole", "vance", "leo", "toby", "ash", "sky",
+             "raven", "margo", "claire", "ruby", "faye", "chloe", "pip", "ziggy", "pebble",
+             "grimm", "drake")
 OWN_VOICE = "own"
 # what a phone remote add-on's request did, by part of the app (control/remote.py
 # PHONE_PARTS): a button pressed there, never a page only reading what's on
 PHONE_PARTS = ("pads", "queue", "replay", "sound", "voice", "radio", "apps", "setups", "hotkeys")
 # the Voice tab's tabs (ui/voice/voicepanel.py VoicePanel._section keys)
-VOICE_TABS = ("clean", "fx", "ai", "speak", "mixes")
+VOICE_TABS = ("fx", "ai", "speak", "mixes")
 # The Mic effect card's actions (ui/setup/audiorecovery.py; "cleanup-none" counts as cleanup)
 RECOVERY = ("install", "repair", "update", "reinstall", "cleanup", "remove")
 # why one of them failed: an install's reason (MIC_FAILS), or leftovers still there after
@@ -77,7 +87,8 @@ MIC_KINDS = ("usb", "bluetooth", "built-in", "virtual", "other")
 # why a download from a link or search failed (errors.download_reason): the kind only
 DL_FAILS = ("private", "age", "bot", "members", "region", "gone", "no-formats", "429",
             "403", "5xx", "stalled", "timeout", "cut-off", "offline", "proxy", "sign-in",
-            "too-big", "no-downloader", "disk-full", "no-ffmpeg", "tls", "other")
+            "too-big", "no-downloader", "disk-full", "no-ffmpeg", "tls", "drm",
+            "unsupported", "other")
 # why the mic effect still wasn't working when the wait after its set-up ran out
 # (statuscontrol._no_load_why): sent elsewhere since, Windows took it off, not on the
 # mic, the board's sending into it not open, or open but the effect never ran
@@ -90,7 +101,8 @@ MIC_TESTS = ("heard", "silent", "no-open", "no-mic", "blocked")
 # a pad's "On press" modes other than the default (library.MODES, without "restart")
 PRESS_MODES = ("overlap", "toggle", "solo", "queue")
 # the add-ons with install steps (their module.json id); any other is "other"
-ADDONS = ("ai-voices", "live-voice", "other")
+ADDONS = ("ai-voices", "live-voice", "clip-voices", "pocket-tts", "voice-import",
+          "voice-trainer", "other")
 # why an add-on's install failed (modules._install): add-ons switched off, no Python
 # for it (pyget), a step that wouldn't start, its venv / pip / model download step
 # failing, another step, a step stopped for taking too long (the model download's
@@ -105,11 +117,11 @@ VOICE_SERVERS = ("kokoro", "alltalk", "openedai", "other")
 # the Live controls' tabs (ui/voice/livesetups.py)
 LIVE_TABS = ("sounds", "radio", "apps")
 # the Live controls' sliders and switches (ui/sounds/speedpitch.py; the effects by their
-# livefx.PARAMS keys, "crunch" being Distortion)
-LIVE_CONTROLS = ("speed", "pitch", "keep-pitch", "redline", "reset",
+# liveknobs.PARAMS keys, "crunch" being Distortion)
+LIVE_CONTROLS = ("speed", "pitch", "keep-pitch", "redline", "repeat", "reset",
                  *(f"fx-{k}" for k in ("bass", "treble", "muffle", "reverb", "echo", "crunch",
                                           "volume")))
-# their effect presets (audio/livefx.py PRESETS, as dashed words); any other is "other"
+# their effect presets (audio/liveknobs.py PRESETS, as dashed words); any other is "other"
 LIVE_PRESETS = ("nightcore", "slowed-reverb", "bass-boosted", "chipmunk", "deep-voice",
                 "underwater", "other")
 # what was done to a Voice tab recording or an Apps tab saved clip (ui/apps/clipshelf.py)
@@ -123,7 +135,7 @@ EDIT_SETTINGS = ("name", "colour", "picture", "hotkey", "press", "loop", "hold",
                  "volume", "trim", "speed", "pitch", "keep-pitch", "knobs", "boost",
                  "reverse", "eq", "effects", "voice", "fades", "wait", "cooldown")
 # Settings' pages (settings.SettingsDialog's page keys, without Show advanced)
-SETTINGS_PAGES = ("audio", "appearance", "hotkeys", "tabs", "general", "about",
+SETTINGS_PAGES = ("audio", "appearance", "hotkeys", "tabs", "storage", "general", "about",
                   "overlay", "privacy", "connection", "data", "updates", "help",
                   "remote", "achievements")
 # what else is counted, only ever these names (see the docstring)
@@ -137,8 +149,11 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # + More tabs: opened it, added a tab from it, or closed it adding none; and
             # a tab hidden from its right-click menu
             "more-tabs-opened", "more-tabs-closed",
-            *(f"more-tabs-added-{k}" for k in ("radio", "apps", "triggers", "voice", "store")),
-            *(f"tab-hidden-{k}" for k in ("radio", "apps", "triggers", "voice", "store")),
+            *(f"more-tabs-added-{k}" for k in _TOGGLE_TABS),
+            *(f"tab-hidden-{k}" for k in _TOGGLE_TABS),
+            # The Pocket tab: an install or update started from the app, its result, and removal.
+            "pocket-get", "pocket-installed", "pocket-install-failed",
+            "pocket-update", "pocket-updated", "pocket-update-failed", "pocket-removed",
             # the Store tab: a sound heard, added to the board, voted on, or shared
             "store-heard", "store-added", "store-voted", "store-shared",
             # its Voices: a community voice taken into yours, or one of yours shared
@@ -171,6 +186,8 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # the mini player's mic mute switch; the setup guide opened from Setup; the
             # mini player turned into Bun (ui/bun/bunmode.py)
             "mini-mic-mute", "setup-guide-opened", "bun-mode",
+            # The in-game overlay and its own switches.
+            "overlay-opened", "overlay-blind", "overlay-live", "overlay-mic", "overlay-voice",
             # the side rail: Ctrl+1-9 / Ctrl+Tab, a tab given its own key, the version
             # clicked for What's new, kept shut (features_now)
             "tab-keys", "tab-key-set", "whats-new", "rail-shut",
@@ -220,6 +237,9 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # why a set-up or the fix-by-itself failed (MIC_FAILS: a fixed word, never
             # the message)
             "mic-effect-on", "mic-effect-stream-slot",
+            # Virtual mic advice: which way forward was chosen, never the mic name.
+            "virtual-mic-warning", "virtual-mic-use-real", "virtual-mic-retry",
+            "virtual-mic-try-anyway", "virtual-mic-use-cable",
             "mic-effect-fixed", "mic-effect-updated", "mic-effect-said-no",
             "mic-effect-failed", *(f"mic-effect-failed-{k}" for k in MIC_FAILS),
             "mic-effect-fix-failed", *(f"mic-effect-fix-failed-{k}" for k in MIC_FAILS),
@@ -247,10 +267,12 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             *(f"voice-tab-{k}" for k in VOICE_TABS), "translate-on",
             # Radio: a station played, a station that wouldn't play, the list down
             "radio-played", "radio-failed", "radio-list-down",
+            "radio-refused-stations",
             # Settings' Mic effect card: what was run on a mic, No to Windows' prompt for
             # it, and it failing (and why: MIC_FAILS, RECOVERY_FAILS)
             *(f"recovery-{k}" for k in RECOVERY), "recovery-said-no", "recovery-failed",
             *(f"recovery-failed-{k}" for k in (*MIC_FAILS, *RECOVERY_FAILS)),
+            *(f"recovery-code-8-{k}" for k in MIC_UNSTARTED),
             # a file import stopped from its card; an import that skipped some files
             "import-stopped", "import-skipped",
             # Pause and Stop all (the side menu, a hotkey), and the taskbar preview's
@@ -275,8 +297,15 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             "voice-code-shared", "voice-code-imported",
             # the Random voice card (or its key) and a voice changer voice's Hear it
             "voice-roll", "voice-hear",
+            # Computer voices to download: the list opened, a voice heard, downloaded or
+            # removed, a downloaded voice's card, Get AI voices from the list
+            "computer-voices-list", "computer-voice-hear", "computer-voice-download",
+            "computer-voice-remove", "computer-voice-card", "computer-voices-get-addon",
             # Edit voice's Reset, Mix in a voice, and Edit voice from a card's right-click
             "voice-edit-reset", "voice-mix-in", "voice-edit-menu",
+            "voice-edit-advanced", "voice-edit-compare", "voice-layer-added",
+            "voice-layer-removed", "voice-layer-reordered", "voice-effect-reordered",
+            "voice-effect-added", "voice-effect-duplicated",
             # a voice's bar: its pause button
             "voice-bar-pause",
             # the voice bar's Effects pop-up opened
@@ -297,9 +326,9 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # ...a pack's Add pressed (so one left before it all came still counts), its
             # download failing, and a links pack with sounds asked for again later
             *(f"pack-started-{k}" for k in PACKS), "pack-failed", "pack-links-try-later",
-            # the Voice tab's Simple / Advanced switch, a voice server's card clicked on
-            # AI voices and which kind of voice server was added (VOICE_SERVERS)
-            "voice-view-simple", "voice-view-advanced", "voice-server-card",
+            # a voice server's card clicked on AI voices and which kind of voice server
+            # was added (VOICE_SERVERS)
+            "voice-server-card",
             *(f"voice-server-added-{k}" for k in VOICE_SERVERS),
             # Edit sound moving on to the pad that started playing
             "edit-followed",
@@ -320,9 +349,8 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # a sound played at 0% Sounds volume (the warning), its Set to 100%; a
             # hotkey no keyboard can press or Windows keeps (Win+L) refused
             "sound-vol-0", "sound-vol-0-fixed", "hotkey-refused",
-            # Cards or a list (features_now): the Sounds or Apps tab set to a list; the
-            # Voice tab's cards set to Advanced
-            *(f"view-list-{k}" for k in ("sounds", "apps")), "view-advanced-voice",
+            # Cards or a list (features_now): the Sounds or Apps tab set to a list
+            *(f"view-list-{k}" for k in ("sounds", "apps")),
             # hotkeys: the game no longer gets the key (Settings), a key for a voice, auto
             # push-to-talk's key set (all features_now)
             "hotkeys-share-off", "voice-hotkeys", "auto-ptt",
@@ -383,6 +411,7 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             "voice-background-hear", "mini-full-board",
             # a deleted category's Undo; a sound played while muted (the note), its Go live
             "category-undo", "muted-note", "muted-go-live",
+            "subcategory-drop",
             # Plain instead of Textured (features_now)
             "textures-off",
             # Live controls (ui/sounds/speedpitch.py): opened, and changed while open, on
@@ -423,7 +452,7 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             "github-star", "mic-helper-off")
 STEPS = ("added-sound", "played-sound", "sent-to-others",
          # a tab a new user starts without (+ More tabs, Settings > Tabs)
-         "added-radio-tab", "added-apps-tab", "added-triggers-tab")
+         "added-radio-tab", "added-apps-tab", "added-triggers-tab", "added-pocket-tab")
 ROUTES = ("cable", "device", "off", "mic")   # library.ROUTES
 # the Apps tab's own categories (ui/apps/approw.py APP_CATEGORIES + "Other"): any other
 # name in Config.apps_categories is one the user made (counted as apps-own-categories)

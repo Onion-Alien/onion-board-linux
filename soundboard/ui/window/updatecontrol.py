@@ -344,7 +344,7 @@ class UpdateControl(Controller):
         """A newer Onion Watch (check_updates): its Triggers tab offers it, and an
         urgent one gets the banner too, on that tab only (_urgent_now)."""
         mw = self.mw
-        if self._addons_auto and autoupdate.wanted(mw.cfg):
+        if self._addons_auto and autoupdate.wanted_watch(mw.cfg):
             mw.triggers.auto_update(offer)   # (it offers Update itself if that fails)
             return
         mw.triggers.offer_update(offer)
@@ -355,14 +355,15 @@ class UpdateControl(Controller):
     def _on_addons_update(self, found: autoupdate.Found):
         """The start's check found newer add-ons (autoupdate.check): they install
         themselves, each the way its own Update button does it. AI voices waits while
-        one of its voices is on (the next start has another go), and a downloaded
+        one of its voices is on and the voice trainer while a voice trains (the next start has
+        another go), and a downloaded
         language still missing its voice gets it."""
         mw = self.mw
         if not autoupdate.wanted(mw.cfg):
             return
         if found.pocket is not None:
             offer = found.pocket
-            mw.pocket_offer = None   # Settings > Remote: nothing to offer once it's in
+            mw.pocket_offer = None   # the Pocket tab: nothing to offer once it's in
             netlog.cause(autoupdate.FEATURE, "Installing a newer Onion Pocket by itself")
             worker.start(lambda: autoupdate.install_pocket(offer), name="onion-pocket-auto")
         voice = getattr(mw, "voice", None)
@@ -370,6 +371,10 @@ class UpdateControl(Controller):
         if found.ai is not None and ai is not None and hasattr(ai, "auto_update"):
             netlog.cause(autoupdate.FEATURE, "Installing a newer AI voices add-on by itself")
             ai.auto_update()
+        trained = getattr(ai, "sec_trained", None)
+        if found.trainer is not None and trained is not None:
+            netlog.cause(autoupdate.FEATURE, "Installing a newer voice trainer by itself")
+            trained.auto_update(found.trainer)
         installs = getattr(getattr(voice, "speech", None), "installs", None)
         if installs is not None and hasattr(installs, "auto_get_voice"):
             installs.auto_get_voice()
@@ -721,7 +726,7 @@ class UpdateControl(Controller):
         was started, say whether it worked; then What's new, once per version."""
         mw = self.mw
         pending, mw.cfg.update_pending = mw.cfg.update_pending, ""
-        updates.cleanup()
+        updates.cleanup_later()   # off the UI thread: a scanner can hold it
         from soundboard import __version__
         if pending:
             mw._save_later()

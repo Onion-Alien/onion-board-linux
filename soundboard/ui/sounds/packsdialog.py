@@ -20,9 +20,9 @@ import numpy as np
 from PySide6.QtCore import (QCoreApplication, QEvent, QObject, QRectF, QSize, Qt, QTimer,
                             QUrl, Signal)
 from PySide6.QtGui import (QDesktopServices, QFont, QIcon, QPainter, QPainterPath, QPixmap)
-from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
-                               QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
+                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from soundboard.core import backup, errors, updates, usage
 from soundboard.sounds import library, packs
@@ -34,6 +34,7 @@ from soundboard.ui.kit import busy, fit, icons
 from soundboard.ui.kit.modalframe import ModalFrame
 from soundboard.ui.kit.panel import HoverCard, hint_label, section_label
 from soundboard.ui.kit.panellayouts import CardGrid, Flow
+from soundboard.ui.kit.layouts import take_out
 from soundboard.ui.kit.plaintext import plain_tip
 from soundboard.i18n import _, ngettext
 from shiboken6 import isValid as qt_valid
@@ -743,6 +744,7 @@ class PacksDialog(QDialog):
         self._preloads: deque[packs.Pack] = deque()   # previews still to fetch, in order
         self._preload_key: tuple | None = None   # the one being fetched now
         self._closed = False
+        self.had_focus = False   # (on closing: the page it went back to takes it)
         self.preview: PreviewDialog | None = None   # the open preview
         self._playing: SampleButton | None = None
         self._serial = 0               # the newest sample pressed: an older one never plays
@@ -904,7 +906,7 @@ class PacksDialog(QDialog):
             else:
                 slots.append(p)   # its card is made by _step
         while self.list.count():
-            self.list.takeAt(0)
+            take_out(self.list)
         for c in old.values():   # packs no longer on offer (or changed)
             c.hide()
             c.deleteLater()
@@ -1270,4 +1272,10 @@ class PacksDialog(QDialog):
         self._closed = True   # (a download still going goes on: Downloads)
         if self._jobs.page is self:
             self._jobs.page = None
+        fw = QApplication.focusWidget()
+        if fw is not None and self.isAncestorOf(fw):
+            # let go of it first: hiding the page passes it on as a Tab press does, to
+            # the first rail tab, which then shows the keyboard's ring
+            self.had_focus = True
+            fw.clearFocus()
         super().done(r)

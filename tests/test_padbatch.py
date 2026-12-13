@@ -110,6 +110,27 @@ def test_bulk_menu_starts_with_its_actions_not_a_blank_section(window, monkeypat
     assert not seen[0].isSeparator() and seen[0].menu() is not None   # Colour
 
 
+def test_closed_bulk_menus_are_released(window, monkeypatch):
+    from shiboken6 import isValid
+    from soundboard.ui.sounds import padbatch
+
+    opened = []
+
+    class DismissedMenu(QMenu):
+        def exec(self, *args):
+            opened.append(self)
+
+    monkeypatch.setattr(padbatch, "QMenu", DismissedMenu)
+    monkeypatch.setattr(padbatch, "DropdownMenu", DismissedMenu)
+    selection = window.selection
+    selection.picked = {"s0", "s1"}
+    selection.menu(window.pos())
+    selection._color_menu(window.btn_view)
+    selection._cats_menu(window.btn_view)
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert len(opened) == 3 and not any(isValid(menu) for menu in opened)
+
+
 def test_category_colour_menu_is_the_bulk_one_with_no_colour(window, monkeypatch):
     """A category tab's Colour menu: names and a real tick, like the bulk one (it had
     a "  âœ“" typed after the name and bold text)."""
@@ -155,9 +176,8 @@ def test_ctrl_click_toggles_and_shift_click_picks_a_range(window, monkeypatch):
     order = [p.meta.id for p in w.grid.pads]            # s0 s1 x0 x1
     played = []
     w.playctl.play = played.append
-    for p in w.pads.values():                           # reconnect to the stub
-        p.activated.disconnect()
-        p.activated.connect(w.playctl.play)
+    w._pad_signals.activated.disconnect()              # reconnect to the stub
+    w._pad_signals.activated.connect(w.playctl.play)
     click(w.pads["s0"], Qt.ControlModifier)
     assert w.selection.picked == {"s0"} and w.pads["s0"].picked
     assert not w.selection.bar.isHidden()
@@ -264,15 +284,15 @@ def test_keyboard_plays_picks_and_moves_focus(window):
     w = window
     played = []
     pad = w.pads["s0"]
-    pad.activated.disconnect()
-    pad.activated.connect(played.append)
+    w._pad_signals.activated.disconnect()   # (the board's pads all send through it)
+    w._pad_signals.activated.connect(played.append)
     key(pad, Qt.Key_Return)
     assert played == ["s0"]
     key(pad, Qt.Key_Space, Qt.ControlModifier)
     assert w.selection.picked == {"s0"}
     moved = []
-    pad.step.disconnect()
-    pad.step.connect(lambda p, dx, dy: moved.append((p.meta.id, dx, dy)))
+    w._pad_signals.step.disconnect()
+    w._pad_signals.step.connect(lambda p, dx, dy: moved.append((p.meta.id, dx, dy)))
     key(pad, Qt.Key_Right)
     assert moved == [("s0", 1, 0)]
 
@@ -296,8 +316,13 @@ def test_tab_stops_once_on_the_pads_between_categories_and_player_bar(window, qa
     assert QApplication.focusWidget() is shown[0]
     QTest.keyClick(shown[0], Qt.Key_Tab)
     after = QApplication.focusWidget()
+    if after is w.live_dock.header:   # (the Live controls header sits right above it)
+        QTest.keyClick(after, Qt.Key_Tab)
+        after = QApplication.focusWidget()
     assert after.parentWidget() is w.btn_st.parentWidget()   # the player bar
     QTest.keyClick(after, Qt.Key_Backtab)
+    if QApplication.focusWidget() is w.live_dock.header:
+        QTest.keyClick(w.live_dock.header, Qt.Key_Backtab)
     assert QApplication.focusWidget() is shown[-1]   # back into the pads: the last one
     QTest.keyClick(shown[-1], Qt.Key_Backtab)
     assert QApplication.focusWidget() is new_cat
@@ -310,8 +335,8 @@ def test_click_selects_double_click_plays(window, monkeypatch):
     w = window
     played = []
     pad = w.pads["s0"]
-    pad.activated.disconnect()
-    pad.activated.connect(played.append)
+    w._pad_signals.activated.disconnect()
+    w._pad_signals.activated.connect(played.append)
     QTest.mouseClick(pad, Qt.LeftButton, pos=QPoint(10, 10))
     assert played == [] and w.current == "s0"
     QTest.mouseDClick(pad, Qt.LeftButton, pos=QPoint(10, 10))

@@ -217,7 +217,10 @@ def test_rare_launch_glows_and_shows_its_drop_rate(qapp, monkeypatch):
         assert img.pixelColor(5, splash.CARD_H // 2).alpha() > 0, rare   # the glow
         assert img.height() == splash.CARD_H + splash.RARE_H, rare   # room for its line
         assert img.copy(0, 228, img.width(), 22) != plain.copy(0, 228, img.width(), 22), rare
-        looks.add(img.copy(80, 30, 80, 96).bits().tobytes())
+        # (the copy held while its bytes are read: a temporary's were read after it was
+        # freed, the same leftover memory for every tier on Linux)
+        part = img.copy(80, 30, 80, 96)
+        looks.add(part.bits().tobytes())
     assert len(looks) == len(splashacts.RARES)
     assert len({splash.tier_name(r) for r in splashacts.RARES}) == len(splashacts.RARES)
     splash._surfaces.clear()
@@ -310,3 +313,148 @@ def test_a_native_splash_that_failed_falls_back_to_qt(qapp, monkeypatch):
         assert isinstance(s, splash.Splash)
     finally:
         splash.close()
+
+
+def test_frame_wait_keeps_30_a_second_on_a_fast_pc():
+    # a 1 ms frame: the rest of its 1/30 s, as before
+    assert abs(splash.frame_wait(0.001) - (1 / splash.NATIVE_FPS - 0.001)) < 1e-9
+
+
+def test_frame_wait_draws_fewer_when_a_frame_is_slow():
+    # a 10 ms frame on a slow PC: it rests long enough to take at most NATIVE_SHARE
+    spent = 0.010
+    wait = splash.frame_wait(spent)
+    assert spent / (spent + wait) <= splash.NATIVE_SHARE + 1e-9
+    assert splash.frame_wait(0.5) > 0   # a frame over its whole budget still rests
+
+
+def test_still_bun_is_drawn_once_not_every_frame(qapp, monkeypatch):
+    # Animation effects off: Bun at rest goes into the cached panel, so the frames
+    # after the first only draw the dots (not him again, 30 times a second)
+    from PySide6.QtGui import QImage, QPainter
+    from soundboard.ui.bun import splashacts
+    calls = []
+    real = splashacts.still
+    monkeypatch.setattr(splashacts, "still", lambda *a: (calls.append(1), real(*a)))
+    monkeypatch.setattr(splash, "_animate", False)
+    monkeypatch.setattr(splash, "_show", splashacts.Show(act=next(iter(splashacts.ACTS))))
+    splash._surfaces.clear()
+    img = QImage(splash.CARD_W, splash.card_h(), QImage.Format.Format_ARGB32_Premultiplied)
+    try:
+        for i in range(5):
+            p = QPainter(img)
+            splash.paint_frame(p, i / 30, splash.CARD_W, splash.card_h())
+            p.end()
+        assert len(calls) == 1
+    finally:
+        splash._surfaces.clear()
+
+
+SCREEN = (0, 0, 1920, 1080)
+
+
+def test_a_game_fills_the_screen_and_a_maximised_window_does_not():
+    assert splash.fills_screen(SCREEN, SCREEN, 0x80000000)   # borderless: a bare pop-up
+    assert splash.fills_screen((-1, -1, 1921, 1081), SCREEN, 0x80000000)
+    assert not splash.fills_screen((100, 100, 900, 700), SCREEN, 0x80000000)   # windowed
+    assert not splash.fills_screen((0, 0, 1920, 1040), SCREEN, 0x00CF0000)   # above the taskbar
+    # maximised over a taskbar that hides itself: it covers the monitor, with a title bar
+    assert not splash.fills_screen((-8, -8, 1928, 1088), SCREEN, 0x01CF0000)
+    # the second monitor's game isn't on the splash's monitor
+    assert not splash.fills_screen((1920, 0, 3840, 1080), SCREEN, 0x80000000)
+
+
+class _User:
+    """user32 with one window in front."""
+
+    def __init__(self, front, rect=SCREEN, style=0x80000000, cls="UnrealWindow", shell=7):
+        self.front, self.rect, self.style, self.cls, self.shell = front, rect, style, cls, shell
+
+    def GetForegroundWindow(self):
+        return self.front
+
+    def GetShellWindow(self):
+        return self.shell
+
+    def GetClassNameW(self, hwnd, buf, n):
+        buf.value = self.cls
+
+    def GetWindowRect(self, hwnd, ref):
+        r = ref._obj
+        r.left, r.top, r.right, r.bottom = self.rect
+        return 1
+
+    def GetWindowLongW(self, hwnd, index):
+        return self.style
+
+
+def test_the_splash_goes_behind_a_full_screen_game_only():
+    # a reported start "in game": the always-on-top splash sat mid-screen over the game
+    assert splash.full_screen_in_front(_User(42), SCREEN, own=1) == 42
+    assert splash.full_screen_in_front(_User(42, rect=(200, 100, 1200, 800)), SCREEN, own=1) == 0
+    assert splash.full_screen_in_front(_User(42, rect=(-8, -8, 1928, 1088), style=0x01CF0000),
+                                       SCREEN, own=1) == 0
+    assert splash.full_screen_in_front(_User(None), SCREEN, own=1) == 0   # nothing in front
+    # the desktop covers the monitor too: the splash stays on top of it
+    assert splash.full_screen_in_front(_User(7), SCREEN, own=1) == 0
+    assert splash.full_screen_in_front(_User(42, cls="WorkerW"), SCREEN, own=1) == 0
+
+
+class _Stack:
+    """user32 with windows stacked top to bottom, the mouse over `under`."""
+
+    def __init__(self, order, under, ex=0, cls="Chrome_WidgetWin_1", shell=7):
+        self.order, self.under, self.ex, self.cls, self.shell = order, under, ex, cls, shell
+
+    def GetCursorPos(self, ref):
+        return 1
+
+    def WindowFromPoint(self, pt):
+        return self.under
+
+    def GetAncestor(self, hwnd, how):
+        return hwnd
+
+    def GetShellWindow(self):
+        return self.shell
+
+    def GetWindowLongW(self, hwnd, index):
+        return self.ex
+
+    def GetClassNameW(self, hwnd, buf, n):
+        buf.value = self.cls
+
+    def GetWindow(self, hwnd, how):   # GW_HWNDPREV: the one above it
+        i = self.order.index(hwnd)
+        return self.order[i - 1] if i else None
+
+
+def test_a_click_on_the_window_under_the_card_puts_the_card_behind_it():
+    # reported: started from a chat app, the card came up over it and stayed there
+    # however often they clicked the app (it had the focus already, so Windows didn't
+    # bring it in front again)
+    assert splash.clicked_window(_Stack([1, 42], under=42), own=1) == 42
+    assert splash.clicked_window(_Stack([42, 1], under=42), own=1) == 0   # already above
+    assert splash.clicked_window(_Stack([1, 42], under=1), own=1) == 0   # a drag of the card
+    assert splash.clicked_window(_Stack([1, 7], under=7), own=1) == 0   # the desktop
+    assert splash.clicked_window(_Stack([1, 42], under=42, cls="WorkerW"), own=1) == 0
+    # the taskbar is always on top: going behind it would pin the card on top too
+    assert splash.clicked_window(_Stack([42, 1], under=42, ex=0x8), own=1) == 0
+    assert splash.clicked_window(_Stack([1], under=None), own=1) == 0
+
+
+def test_the_window_only_jumps_in_front_while_the_user_is_on_the_loading_screen():
+    on = dict(covered=False, front=5, own=5, front0=3, ours=False, input_since=True)
+    assert not splash.moved_on(**on)   # they clicked the loading screen itself
+    assert not splash.moved_on(**{**on, "front": 3})   # still where they started it from
+    assert not splash.moved_on(**{**on, "front": 9, "ours": True})   # another of our windows
+    assert not splash.moved_on(**{**on, "front": 0})   # nothing in front
+    # Windows moved the focus by itself (the installer closed): no click or key since
+    assert not splash.moved_on(**{**on, "front": 9, "input_since": False})
+    assert splash.moved_on(**{**on, "front": 9})   # went to the browser and used it
+    assert splash.moved_on(**{**on, "covered": True})   # brought a window over the card
+
+
+def test_with_no_native_loading_screen_the_window_comes_to_the_front(monkeypatch):
+    monkeypatch.setattr(splash, "_splash", None)
+    assert splash.in_front()

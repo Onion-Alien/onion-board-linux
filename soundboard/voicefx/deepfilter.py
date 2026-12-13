@@ -49,6 +49,7 @@ RATE = 48000
 FRAME = 480          # its frame: 10 ms at 48 kHz
 DELAY = 960          # its output trails its input by two frames (measured: 20 ms)
 PRIME = 2 * FRAME    # Stream: silence the output starts with, for our thread's slack
+BACKLOG = 8 * FRAME  # Stream: mic waiting to be cleaned, at most (80 ms)
 # the plugin's ports after Audio In / Out: attenuation limit (100 dB: no limit), min
 # processing threshold, max ERB / DF thresholds, min buffer frames, post-filter beta.
 # Its thresholds skip the work on frames that are only noise or already clean voice:
@@ -137,6 +138,8 @@ class _Descriptor(ctypes.Structure):
 _lock = threading.Lock()
 _plugins: dict[str, _Plugin] = {}
 _lib: ctypes.CDLL | None = None
+_lib_lock = threading.Lock()   # (plugin() holds _lock while it loads)
+_load_failed = False   # descriptor_addr: the DLL wouldn't load (said once)
 _timer_users = 0
 
 
@@ -157,20 +160,111 @@ def _fine_timer(on: bool):
         pass
 
 
+_PF_AVX = 39    # PF_AVX_INSTRUCTIONS_AVAILABLE
+_PF_AVX2 = 40   # PF_AVX2_INSTRUCTIONS_AVAILABLE
+
+
+def _cpu_supported() -> bool:
+    """This CPU has the AVX2 instructions deep_filter.dll is built for (without them its
+    first run takes the whole app down). True when it can't be asked."""
+    if sys.platform != "win32":
+        return True
+    try:
+        fn = ctypes.windll.kernel32.IsProcessorFeaturePresent
+        return bool(fn(_PF_AVX)) and bool(fn(_PF_AVX2))
+    except (OSError, AttributeError):
+        return True
+
+
+def _load_lib() -> ctypes.CDLL:
+    """deep_filter.dll, loaded once (kept for the process). Raises RuntimeError or
+    OSError."""
+    global _lib
+    with _lib_lock:
+        if _lib is None:
+            if not _cpu_supported():
+                log.info("DeepFilterNet needs AVX2, which this CPU doesn't have")
+                raise RuntimeError(_("it didn't start"))   # (said on the card)
+            p = path()
+            if not p.is_file():
+                raise RuntimeError(_("Strong isn't downloaded"))
+            lib = ctypes.CDLL(str(p))
+            lib.ladspa_descriptor.restype = ctypes.POINTER(_Descriptor)
+            lib.ladspa_descriptor.argtypes = [_ul]
+            _lib = lib
+        return _lib
+
+
+_ahead: threading.Thread | None = None   # load_ahead's thread while it loads
+
+
+def _load_quietly():
+    """load_ahead's thread: deep_filter.dll loaded below normal priority (a new 50 MB DLL
+    takes Windows most of a second the first time, more on a slower PC)."""
+    global _load_failed
+    if sys.platform == "win32":
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.SetThreadPriority(ctypes.c_void_p(k32.GetCurrentThread()), -1)   # below normal
+        except (OSError, AttributeError):
+            pass
+    try:
+        _load_lib()
+    except (OSError, RuntimeError, AttributeError) as ex:
+        _load_failed = True
+        log.warning("DeepFilterNet didn't load for the mic pump: %s", ex)
+
+
+def load_ahead() -> bool:
+    """deep_filter.dll is loaded (True), or it's being loaded on a thread of its own and
+    this says False at once. For the mic feed's thread, which must never wait for it:
+    loading it there held the feed long enough to be reopened as stalled."""
+    global _ahead
+    if _lib is not None:
+        return True
+    if _load_failed or not downloaded():
+        return False
+    with _lock:
+        if _ahead is None or not _ahead.is_alive():
+            _ahead = threading.Thread(target=_load_quietly, daemon=True,
+                                      name="clean-mic-strong-load")
+            _ahead.start()
+    return _lib is not None
+
+
+def load_failed() -> bool:
+    """deep_filter.dll was there but wouldn't load (said once)."""
+    return _load_failed
+
+
+def descriptor_addr() -> int | None:
+    """The address of deep_filter.dll's ladspa_descriptor, for the native mic pump
+    (nativeengine.NativeEngine.mic_deepfilter), or None: not downloaded, or it won't
+    load (said once)."""
+    global _load_failed
+    if _load_failed or not downloaded():
+        return None
+    try:
+        return ctypes.cast(_load_lib().ladspa_descriptor, ctypes.c_void_p).value
+    except (OSError, RuntimeError, AttributeError) as ex:
+        _load_failed = True
+        log.warning("DeepFilterNet didn't load for the mic pump: %s", ex)
+        return None
+
+
+def error_text(code: int) -> str:
+    """Why Strong stopped in the native mic pump (ob_mp_clean_strong_err's code), as
+    Stream.error says it, or "" (0: it hasn't)."""
+    return {1: _("Strong isn't downloaded"), 2: _("it didn't start"),
+            3: _("it's too slow on this PC"), 4: _("it stopped answering")}.get(code, "")
+
+
 class _Plugin:
     """One DeepFilterNet (mono) at 48 kHz. `run` is called by one thread at a time
     (`lock`). `broken` says why it can't be used any more, for good."""
 
     def __init__(self):
-        global _lib
-        p = path()
-        if not p.is_file():
-            raise RuntimeError(_("Strong isn't downloaded"))
-        if _lib is None:
-            _lib = ctypes.CDLL(str(p))
-            _lib.ladspa_descriptor.restype = ctypes.POINTER(_Descriptor)
-            _lib.ladspa_descriptor.argtypes = [_ul]
-        ptr = _lib.ladspa_descriptor(0)
+        ptr = _load_lib().ladspa_descriptor(0)
         if not ptr or ptr.contents.Label != b"deep_filter_mono":
             raise RuntimeError("not DeepFilterNet's plugin")
         d = self._d = ptr.contents
@@ -197,6 +291,8 @@ class _Plugin:
         once it's too slow to go on (`broken`)."""
         if self.broken:
             return None
+        if not np.all(np.isfinite(frame)):
+            frame = np.nan_to_num(frame, nan=0.0, posinf=0.0, neginf=0.0)
         self._in[:] = frame
         t = time.perf_counter()
         self._d.run(self._h, FRAME)
@@ -217,7 +313,10 @@ class _Plugin:
             if self._calm > 1000 and took < 0.5 and self._late > 0:
                 self._late -= 1
                 self._calm = 0
-        return self._out.copy()
+        out = self._out.copy()
+        if not np.all(np.isfinite(out)):
+            out = np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+        return out
 
 
 def plugin(use: str) -> _Plugin:
@@ -247,6 +346,7 @@ class Stream:
         self._done: deque[np.ndarray] = deque()   # cleaned frames back
         self._have = np.zeros(PRIME, np.float32)  # cleaned, not given out yet
         self._late = 0      # silence given out when it fell short, for latency()
+        self._dropped = 0   # ...and mic left out after a hold-up (_work), which takes it back
         self._short_s = 0.0
         self._wake = threading.Event()
         self._plugin: _Plugin | None = None
@@ -256,7 +356,8 @@ class Stream:
 
     def latency(self) -> float:
         p = self._plugin
-        return ((p.delay() if p is not None else DELAY) + PRIME + self._late) / RATE
+        late = max(self._late - self._dropped, 0)
+        return ((p.delay() if p is not None else DELAY) + PRIME + late) / RATE
 
     def feed(self, x: np.ndarray) -> np.ndarray | None:
         if self.error:
@@ -309,6 +410,12 @@ class Stream:
                     while self._todo:
                         got.append(self._todo.popleft())
                     pending = np.concatenate(got) if len(got) > 1 else pending
+                    # after a hold-up only the newest BACKLOG: feed() gave out silence in
+                    # the meantime, so cleaning the rest would only add its length of delay
+                    # for good (the native pump's worker does the same)
+                    if len(pending) > BACKLOG:
+                        self._dropped += len(pending) - BACKLOG
+                        pending = pending[-BACKLOG:]
                     i = 0
                     while len(pending) - i >= FRAME and not self._stop:
                         y = p.run(pending[i:i + FRAME])

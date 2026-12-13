@@ -5,14 +5,18 @@ import sys
 
 import pytest
 from PySide6.QtCore import QSize
-from PySide6.QtWidgets import QLabel, QLayout
+from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from soundboard.ui.window import fitcontrol, livesize, responsive
 from test_mainwindow import window  # noqa: F401 - the real window, offscreen
 from test_responsive import LONG, SHORT, header
 
+# under the mini player's line: at 440 px the board itself fits (by a few px, so
+# fonts and timing decided which one showed)
+MINI_W = fitcontrol.MINI_SIZE.width() - 10
 
-def test_a_live_fit_does_not_walk_every_layout(qapp):
+
+def test_a_live_fit_does_not_walk_every_layout(qapp, monkeypatch):
     """Finding and invalidating every layout made Qt measure the whole window again on
     each mouse move of a drag (3-10 ms of each step)."""
     root, pill = header(LONG)
@@ -20,17 +24,26 @@ def test_a_live_fit_does_not_walk_every_layout(qapp):
     f.add(10, "w", lambda short: pill.setText(SHORT if short else LONG))
     root.show()
     qapp.processEvents()
-    real, walks = root.findChildren, []
-    root.findChildren = lambda t: (walks.append(t), real(t))[1]
+    hidden = QWidget(root)
+    hidden.hide()
+    hidden_layout = QVBoxLayout(hidden)
+    real, walks = responsive._visible_layouts, []
+
+    def measured(widget, hidden=None):
+        layouts = real(widget, hidden)
+        walks.append(layouts)
+        return layouts
+
+    monkeypatch.setattr(responsive, "_visible_layouts", measured)
     f.fit(QSize(2000, 400))
-    assert QLayout in walks          # not dragging: measured fresh, as before
+    assert walks and root.layout() in walks[0] and hidden_layout not in walks[0]
     walks.clear()
     f.live = True
     f.fit(QSize(10, 400))            # dragged narrow: the step still goes...
     assert pill.text() == SHORT
     f.fit(QSize(2000, 400))          # ...and comes back
     assert pill.text() == LONG
-    assert QLayout not in walks
+    assert not walks
     root.deleteLater()
 
 
@@ -338,10 +351,42 @@ def test_the_mixer_comes_back_after_the_mini_player(window, qapp):  # noqa: F811
     _idle(qapp)
     assert window.mixer.isVisibleTo(window) and not window.fitctl.is_mini()
     fresh = window.fitctl._fit.compact_count()
-    window.resize(440, 800)
+    window.resize(MINI_W, 800)
     _idle(qapp)
     assert window.fitctl.is_mini()
     window.resize(750, 800)
     _idle(qapp)
     assert window.mixer.isVisibleTo(window) and not window.fitctl.is_mini()
     assert window.fitctl._fit.compact_count() == fresh
+
+
+def test_clicking_back_in_again_fits_nothing_new(window, qapp, monkeypatch):  # noqa: F811
+    """A window too small for everything always has a part given way: each click back
+    into it (from a game too) fitted the whole window again, finding the same. One try
+    per size, tab and parts given way; a new size tries again."""
+    monkeypatch.setattr(fitcontrol, "SETTLE_MS", 0)
+    fitctl = window.fitctl
+    window.show()
+    window.tabs.setCurrentWidget(window.sounds_page)
+    window.resize(700, 500)
+    _idle(qapp)
+    fitctl._refit()
+    _idle(qapp)
+    assert fitctl._fit.compact_count()          # (too small: something gave way)
+    fits = []
+    real = fitctl._fit.fit
+    monkeypatch.setattr(fitctl._fit, "fit", lambda size: (fits.append(size), real(size))[1])
+    fitctl.window_activated()                   # the first click back in at this state
+    _idle(qapp)
+    assert fitctl._clicked_at == fitctl._settle_key()
+    fits.clear()
+    for _ in range(3):
+        fitctl.window_activated()
+        _idle(qapp)
+    assert not fits                             # the same state: nothing again
+    window.resize(720, 500)
+    _idle(qapp)
+    fits.clear()
+    fitctl.window_activated()
+    _idle(qapp)
+    assert fits                                 # another size: tried again

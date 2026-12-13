@@ -54,7 +54,7 @@ trap cleanup EXIT
 git fetch -q origin main "+refs/pull/$n/head:refs/remotes/origin/pr/$n"
 head=$(git rev-parse "origin/pr/$n")
 [ "$head" = "$head_oid" ] || { echo "PR #$n changed while checking it; run this again." >&2; exit 1; }
-sh "$here/checks/check_utc.sh" "origin/main..$head"
+sh "$here/checks/check_utc.sh" "origin/main..$head" --not --remotes=upstream   # upstream's are public already
 
 # the hooks and the merge driver are this checkout's, never the PR's: the merged tree
 # holds the PR's .githooks and scripts, and they'd run here, with your rights

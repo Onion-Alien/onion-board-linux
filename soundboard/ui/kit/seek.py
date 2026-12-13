@@ -24,6 +24,7 @@ class CrispSlider(QSlider):
         style = self.style()
         handle = style.subControlRect(QStyle.ComplexControl.CC_Slider, opt,
                                       QStyle.SubControl.SC_SliderHandle, self)
+        self._knob_drawn = handle   # (SeekSlider: a move inside the same pixel isn't drawn)
         groove = QRectF(style.subControlRect(QStyle.ComplexControl.CC_Slider, opt,
                                             QStyle.SubControl.SC_SliderGroove, self))
         p = QPainter(self)
@@ -75,18 +76,35 @@ class SeekSlider(CrispSlider):
         self.setProperty("atstart", True)
 
     def sliderChange(self, change):
+        at = self.value() <= self.minimum()
+        if (change == QSlider.SliderChange.SliderValueChange
+                and self.property("atstart") == at and self._knob_stays()):
+            # Playback moves it 24 times a second in steps of a thousandth: most of
+            # those leave the knob and the fill on the same pixel. Repainting it then
+            # repainted the player card under it too, for nothing new on screen
+            return
         super().sliderChange(change)
         if change not in (QSlider.SliderChange.SliderValueChange,
                           QSlider.SliderChange.SliderRangeChange):
             return
         # Playback blocks signals to avoid seeking on each tick. This virtual
         # callback still runs, so the fill follows both playback and user input.
-        at = self.value() <= self.minimum()
         if self.property("atstart") != at:   # restyle only when it flips, not every tick
             self.setProperty("atstart", at)
             self.style().unpolish(self)
             self.style().polish(self)
             self.update()
+
+    def _knob_stays(self) -> bool:
+        """The knob would be drawn where it was last drawn (and so would the fill,
+        which ends at its centre)."""
+        drawn = getattr(self, "_knob_drawn", None)
+        if drawn is None or self.orientation() != Qt.Orientation.Horizontal:
+            return False
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        return self.style().subControlRect(QStyle.ComplexControl.CC_Slider, opt,
+                                           QStyle.SubControl.SC_SliderHandle, self) == drawn
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
@@ -147,7 +165,10 @@ class NameAndSeek(QWidget):
 
     GAP = 10
     SEEK_MIN = 120   # the slider, at the least
-    NAME_MIN = 70    # the name, at the least: past that it's cut (the tooltip has it all)
+    # the name, at the least: past that it's cut (the tooltip has it all). Room for a
+    # short name ("Pick a sound", "Airhorn test") whole, so the window gives up other
+    # things first
+    NAME_MIN = 110
 
     def __init__(self, name: QLabel, seek: QWidget, max_name: int, parent=None):
         super().__init__(parent)
@@ -224,12 +245,28 @@ class NameAndSeek(QWidget):
             self.relayout()
 
 
+# the widest time the player shows: an hour-plus song's "112:40 / 112:40" (the labels
+# keep this width, measured in each theme's font: panellabels.steady_number)
+TIME_WIDEST = "888:88 / 888:88"
+
+
+# under this many seconds a length shows tenths ("4.2s"); from it on m:ss ("0:45"), on the
+# pads, in the player and in the "Added" message alike
+SHORT_S = 10
+
+
 def fmt_time(s: float) -> str:
     s = max(0, int(s))
     return f"{s // 60}:{s % 60:02d}"
 
 
+def fmt_len(s: float) -> str:
+    """A sound's length on its pad: tenths of a second under ten seconds ("4.2s"),
+    minutes and seconds from ten on ("0:45", "3:05"), the same as the player's time."""
+    return f"{max(s, 0):.1f}s" if round(s, 1) < SHORT_S else fmt_time(round(s))
+
+
 def fmt_pos(pos: float, total: float) -> str:
-    if total < 60:  # short clips: tenths of a second are more useful
+    if round(total, 1) < SHORT_S:  # short clips: tenths of a second are more useful
         return f"{max(pos, 0):.1f}s / {total:.1f}s"
-    return f"{fmt_time(pos)} / {fmt_time(total)}"
+    return f"{fmt_time(pos)} / {fmt_time(round(total))}"

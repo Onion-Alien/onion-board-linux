@@ -175,7 +175,8 @@ def test_pad_hover_has_no_fade(qapp):
     lite.set_on(True)
     pad._fade_hover(True)
     assert pad._hover_k == 1.0
-    assert pad._hover_anim.state() != QAbstractAnimation.State.Running
+    from soundboard.ui.kit.pad import HoverFades
+    assert not HoverFades.get().running(pad)
     pad._fade_hover(False)
     assert pad._hover_k == 0.0
 
@@ -201,9 +202,9 @@ def test_the_theme_cover_does_not_fade(qapp):
 
 
 def test_overlay_shows_and_goes_at_once(qapp):
-    from soundboard.ui.sounds import overlay
+    from soundboard.ui.sounds import overlaywindow
     from types import SimpleNamespace
-    win = overlay.OverlayWindow(SimpleNamespace(s=SimpleNamespace(scale=100)))
+    win = overlaywindow.OverlayWindow(SimpleNamespace(s=SimpleNamespace(scale=100)))
     lite.set_on(True)
     win.show()
     win._animate(1.0, 120)
@@ -319,10 +320,10 @@ def test_the_audio_runs_in_bigger_blocks_in_lite_mode(window, qapp, monkeypatch)
     w.themectl.set_lite_mode(True)
     assert reopened == [] and w.engine.block_s == 0.0   # not beside the window's repaint
     swapped()
-    assert reopened == [LITE_BLOCK_S] and w.engine.ring_main.est_scale == 2.0
+    assert reopened == [LITE_BLOCK_S]
     w.themectl.set_lite_mode(False)
     swapped()
-    assert reopened == [LITE_BLOCK_S, 0.0] and w.engine.ring_main.est_scale == 1.0
+    assert reopened == [LITE_BLOCK_S, 0.0]
     w.themectl.set_lite_mode(True)      # on and off again at once: nothing to change
     w.themectl.set_lite_mode(False)
     swapped()

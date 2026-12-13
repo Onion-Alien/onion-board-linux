@@ -7,6 +7,7 @@ icon, so the app never depends on them.
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -24,6 +25,7 @@ ROUND = 0.24      # corner radius, as a fraction of the side
 _images: dict[str, QImage | None] = {}
 _icons: dict[str, QIcon] = {}
 _files: dict[str, tuple[int, QImage | None]] = {}   # path: (its mtime, the picture)
+_listed: tuple[Path, frozenset[str]] | None = None   # ART_DIR and its pictures' keys
 
 
 def slug(text: str) -> str:
@@ -42,8 +44,26 @@ def _image(key: str) -> QImage | None:
     return _images[key]
 
 
+def _keys() -> frozenset[str]:
+    """The keys of ART_DIR's pictures, from one look at the folder."""
+    global _listed
+    if _listed is None or _listed[0] != ART_DIR:
+        try:
+            names = frozenset(n[:-4].lower() for n in os.listdir(ART_DIR)
+                              if n.lower().endswith(".png"))
+        except OSError:
+            names = frozenset()
+        _listed = (ART_DIR, names)
+    return _listed[1]
+
+
 def exists(key: str) -> bool:
-    return _image(key) is not None
+    """There's a picture for `key`. From the folder's list, not by reading it: the
+    Voice tab asks for ~130 of them while the window is built, and a picture is read
+    only once it's drawn (one that can't be read draws as nothing)."""
+    if key in _images:
+        return _images[key] is not None
+    return bool(key) and key.lower() in _keys()
 
 
 def pixmap(key: str, size: int) -> QPixmap | None:
@@ -69,7 +89,8 @@ def file_icon(path: Path) -> QIcon | None:
     """A picture file as a rounded-square icon, like the art's, or None."""
     if _file_image(path) is None:
         return None
-    return icons.sharp_icon(lambda px, _mode, _state: file_pixmap(path, px) or QPixmap())
+    return icons.sharp_icon(lambda px, _mode, _state: file_pixmap(path, px) or QPixmap(),
+                            uniform=True)
 
 
 def file_pixmap(path: Path, size: int) -> QPixmap | None:
@@ -101,8 +122,15 @@ def icon(key: str) -> QIcon | None:
     if not exists(key):
         return None
     if key not in _icons:   # drawn at the exact size shown (sharp on scaled screens)
-        _icons[key] = icons.sharp_icon(lambda px, _mode, _state: pixmap(key, px))
+        _icons[key] = icons.sharp_icon(lambda px, _mode, _state: pixmap(key, px) or _blank(px),
+                                       uniform=True)
     return _icons[key]
+
+
+def _blank(size: int) -> QPixmap:
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    return pm
 
 
 def _dice(size: int) -> QPixmap:
@@ -144,7 +172,7 @@ def random_icon() -> QIcon:
     if pic is not None:
         return pic
     if "dice" not in _icons:
-        _icons["dice"] = icons.sharp_icon(lambda px, _mode, _state: _dice(px))
+        _icons["dice"] = icons.sharp_icon(lambda px, _mode, _state: _dice(px), uniform=True)
     return _icons["dice"]
 
 
@@ -174,7 +202,7 @@ def _mystery(size: int) -> QPixmap:
 def mystery_icon() -> QIcon:
     """For a voice tile without a picture of its own (yet)."""
     if "mystery" not in _icons:
-        _icons["mystery"] = icons.sharp_icon(lambda px, _mode, _state: _mystery(px))
+        _icons["mystery"] = icons.sharp_icon(lambda px, _mode, _state: _mystery(px), uniform=True)
     return _icons["mystery"]
 
 
@@ -183,7 +211,18 @@ def first(*keys: str) -> str:
     return next((k for k in keys if k and exists(k)), "")
 
 
-def reload():
-    """Forget what was loaded (pictures added or changed while running, tests)."""
+def release():
+    """Let the pictures read so far go (Release RAM, the idle release): each is read
+    again from its file when next drawn. Tiles keep the icons they have, at the sizes
+    they drew; the full-size picture behind them is the big part."""
     _images.clear()
     _icons.clear()
+    _files.clear()
+
+
+def reload():
+    """Forget what was loaded (pictures added or changed while running, tests)."""
+    global _listed
+    _images.clear()
+    _icons.clear()
+    _listed = None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+import time
 from collections.abc import Callable
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QSignalBlocker, QSize, Qt, QTimer, Signal
@@ -34,6 +35,7 @@ from soundboard.ui.settings.keys import (KeysPage, HOTKEY_ACTIONS as HOTKEY_ACTI
 from soundboard.ui.settings.general import GeneralPage
 from soundboard.ui.settings.connection import ConnectionPage
 from soundboard.ui.settings.privacy import PrivacyPage
+from soundboard.ui.settings.storage import StoragePage
 from soundboard.ui.settings.achievements import AchievementsPage
 from soundboard.ui.settings.addons import AddonsPage
 from soundboard.ui.settings.heading import Heading, _BackArrow, _Mark
@@ -53,8 +55,13 @@ NOTE = _("No ads, no account, no spying, free forever. Found a bug? Tell me. Hav
 class _Row(QStyledItemDelegate):
     """A category row. Narrow, it's an icon with no name: the icon goes in the middle
     of its highlight (the style put it at the left, with twice the room on its right)."""
+    SCROLL_GAP = 8
 
     def paint(self, painter: QPainter, option, index):
+        option = QStyleOptionViewItem(option)
+        # Keep the highlight, hover and contents clear of the scroll bar, including
+        # icon-only rows. Centre the icon in this smaller painted area too.
+        option.rect.adjust(0, 0, -self.SCROLL_GAP, 0)
         if index.data(Qt.ItemDataRole.DisplayRole):
             super().paint(painter, option, index)
             return
@@ -106,12 +113,14 @@ class SettingsDialog(QDialog, Built):
     TITLE_COG = 18   # the heading's cog, px
     PAGE_TOP = 18    # the pages start this far down: where a tab's do (its 10 + 8)
     # (the arrow is moved by _level_icons; a click shows no ring round it, Tab still does)
-    BACK_STYLE = ("QPushButton { padding:7px 0px 7px 3px; }"
+    BACK_SIZE = 24
+    BACK_STYLE = ("QPushButton { padding:0px; border-radius:6px; }"
                   "QPushButton:pressed { border-color:transparent; }")
 
     # the row between the everyday pages and the rest: Show advanced / Hide advanced.
     # It has an empty page of its own, so a row is still its page's tab index.
     ADVANCED = "advanced"
+    _search_moves = False   # the search box is moving the page (not counted)
 
     def __init__(self, mw, page: str = "audio", lazy: bool = False, count: bool = True):
         """A page in the main window, in place of the tabs (SettingsControl.open_settings),
@@ -130,6 +139,7 @@ class SettingsDialog(QDialog, Built):
         self.general = GeneralPage(self)
         self.connection = ConnectionPage(self)
         self.privacy = PrivacyPage(self)
+        self.storage = StoragePage(self)
         self.addons = AddonsPage(self)
         self.achievements = AchievementsPage(self)
         self.heading = Heading(self)
@@ -154,6 +164,7 @@ class SettingsDialog(QDialog, Built):
                  ("appearance", _("Appearance"), "palette", self.appearance._appearance),
                  ("hotkeys", _("Hotkeys"), "keyboard", self.keys._hotkeys),
                  ("tabs", _("Tabs"), "sounds", self._tabs),
+                 ("storage", _("Storage"), "archive", self.storage._storage),
                  ("general", _("General"), "settings", self.general._general),
                  ("about", _("About"), "star", self.help._about),
                  (self.ADVANCED, _("Show advanced"), "sliders", None),
@@ -180,7 +191,8 @@ class SettingsDialog(QDialog, Built):
         self._unbuilt: dict[int, Callable[[], QWidget]] = {}   # tab index -> its page's builder
         self._builders: dict[int, Callable[[], QWidget]] = {}  # every page's (mark_stale)
         self._page_attrs: dict[int, set[str]] = {}   # what each page keeps on the dialog
-        self._stale: set[int] = set()   # built, to be built afresh when next shown
+        self._stale: set[int] = set()   # built, to be refreshed when next shown
+        self._building: set[int] = set()   # mid-build: scroll area has no widget yet
         for i, (key, title, icon, build) in enumerate(pages):
             sa = self._scroll()
             if build is not None:
@@ -238,7 +250,9 @@ class SettingsDialog(QDialog, Built):
         # no right-click menu over a few words: Ctrl+C / Ctrl+V still copy and paste
         self.search_box.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self._search_wait = QTimer(self, singleShot=True, interval=150)
-        self._search_wait.timeout.connect(lambda: self._apply_search(self.search_box.text()))
+        self._search_wait.timeout.connect(self._start_search)
+        self._search_step = QTimer(self, singleShot=True, interval=0)
+        self._search_step.timeout.connect(self._step_search)
         self.search_box.textChanged.connect(lambda _t: self._search_wait.start())
         find = QShortcut(QKeySequence.StandardKey.Find, self)
         find.activated.connect(lambda: (
@@ -264,14 +278,13 @@ class SettingsDialog(QDialog, Built):
         self.title_cog = _Mark("settings", "accent", self.TITLE_COG)
         self.title_cog.setObjectName("pagetitlecog")   # (moved by _level_icons)
         self._title_cog()
-        # Keep the arrow over the category icons, with room between its hover
+        # Keep the arrow compact and centred, with room between its hover
         # background and the heading.
-        back.setFixedWidth(26)   # (just round the arrow: the heading right after it)
-        # 14 px of padding: the controls' height
+        back.setFixedSize(self.BACK_SIZE, self.BACK_SIZE)
         back.setStyleSheet(self.BACK_STYLE)
         top = self._top = QHBoxLayout()
         top.setSpacing(2)   # (the heading close after the arrow)
-        top.addWidget(back)
+        top.addWidget(back, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addWidget(self.page_title)
         top.addSpacing(4)   # (the cog as close as the arrow)
         top.addWidget(self.title_cog)
@@ -339,7 +352,9 @@ class SettingsDialog(QDialog, Built):
         Offline mode's Privacy page) opens the advanced rows too."""
         if i > self._adv_row and not self._advanced:
             self._set_advanced(True)
-        if self.counting and 0 <= i < len(self._page_keys):
+        if 0 <= i < len(self._page_keys) and self._page_keys[i] == "storage":
+            self.storage.refresh()   # sounds were added or removed since it was last shown
+        if self.counting and not self._search_moves and 0 <= i < len(self._page_keys):
             usage.used(f"settings-page-{self._page_keys[i]}")   # the page's name only
         self.categories.setCurrentRow(i)
 
@@ -436,6 +451,8 @@ class SettingsDialog(QDialog, Built):
         dropdown items (tags stripped: some labels are rich text)."""
         bits = [card.property("search_words") or ""]
         for w in card.findChildren(QWidget):
+            if w.property("no_search"):   # a folder path: its letters aren't a setting
+                continue
             # a painted name (ThemeCard): only text, not a widget kept as `name`
             if isinstance(name := getattr(w, "name", None), str) and name:
                 bits.append(name)
@@ -448,6 +465,44 @@ class SettingsDialog(QDialog, Built):
             elif isinstance(w, QLineEdit):
                 bits.append(w.placeholderText())
         return html.unescape(re.sub(r"<[^>]+>", " ", " ".join(bits))).lower()
+
+    SEARCH_SLICE_S = 0.05   # build lazy/stale pages in ~50 ms slices so search never freezes
+
+    def _start_search(self):
+        """Run a search after typing pauses: build any unbuilt or stale pages in short
+        slices so the window stays responsive instead of building all 13 pages at once."""
+        self._search_step.stop()
+        text = self.search_box.text()
+        if not text.strip():
+            self._apply_search(text)
+            return
+        if self._unbuilt or self._stale:
+            self._step_search()
+        else:
+            self._apply_search(text)
+
+    def _step_search(self):
+        text = self.search_box.text()
+        if not text.strip():
+            self._apply_search(text)
+            return
+        todo = [*self._unbuilt, *sorted(self._stale)]
+        if not todo:
+            self._apply_search(text)
+            return
+        self._searching = True
+        try:
+            deadline = time.monotonic() + self.SEARCH_SLICE_S
+            for i in todo:
+                self._build_page(i)
+                if time.monotonic() >= deadline:
+                    break
+        finally:
+            self._searching = False
+        if self._unbuilt or self._stale:
+            self._search_step.start()
+        else:
+            self._apply_search(text)
 
     def _apply_search(self, text: str):
         """Hide every card without the words, and every page without a card left;
@@ -479,10 +534,13 @@ class SettingsDialog(QDialog, Built):
             if self._page_keys[i] in self._offline_pages():   # hidden in Offline mode
                 self.categories.item(i).setHidden(True)
                 continue
-            if i in self._unbuilt:   # (only with no words: spaces, or cleared first)
+            if i in self._unbuilt or i in self._building:   # (unbuilt, or mid-build)
                 self.categories.item(i).setHidden(False)
                 continue
             page = self._tab_page(i)
+            if page is None:
+                self.categories.item(i).setHidden(False)
+                continue
             hits = whole = 0
             for card in page.findChildren(QFrame, "setcard"):
                 # (_offline_hide; the Mic effect card off the mic route) as if it weren't there
@@ -517,25 +575,34 @@ class SettingsDialog(QDialog, Built):
                 cur_n = whole
             if hits and first is None:
                 first = i
-            # "hotkey" goes to the Hotkeys page, not the first page that mentions one
-            if hits and named is None and words and all(w in title for w in words):
+            # "hotkey" goes to the Hotkeys page, not the first page that mentions one (at
+            # a word's start: "tor" is in "Storage", and goes to Connection's Tor)
+            if hits and named is None and words and all(
+                    re.search((r"\b" if w[:1].isalnum() else "") + re.escape(w), title)
+                    for w in words):
                 named = i
         if audio_tabs is not None:
             audio_tabs.searched(bool(words))
         nothing = bool(words) and first is None
-        if words:   # the names only, never what was typed (usage.py)
-            usage.used("settings-search-nothing" if nothing else "settings-search")
+        # the names only, never what was typed (usage.py): once a search, not once each
+        # time typing stops for a moment, and again only once the box is emptied
+        usage.shown("settings-search", bool(words) and not nothing)
+        usage.shown("settings-search-nothing", nothing)
         self.no_match.setText(_("No settings match “{text}”", text=text.strip()))
         self.no_match.setVisible(nothing)
         self.tabs.setVisible(not nothing)
         self._fold(bool(words))
         on_hidden = self.categories.item(self.tabs.currentIndex()).isHidden()
-        if named is not None:
-            self.tabs.setCurrentIndex(named)
-        elif best is not None and cur_n * BUSIER <= best_n:
-            self.tabs.setCurrentIndex(best)
-        elif words and first is not None and on_hidden:
-            self.tabs.setCurrentIndex(first)
+        self._search_moves = True   # the search moved it, not a click: not a page opened
+        try:
+            if named is not None:
+                self.tabs.setCurrentIndex(named)
+            elif best is not None and cur_n * BUSIER <= best_n:
+                self.tabs.setCurrentIndex(best)
+            elif words and first is not None and on_hidden:
+                self.tabs.setCurrentIndex(first)
+        finally:
+            self._search_moves = False
 
     def _category_icons(self):
         for i in range(self.categories.count()):
@@ -567,18 +634,33 @@ class SettingsDialog(QDialog, Built):
         for label in page.findChildren(QLabel):
             # (a short field label beside its control keeps one line: wrapping, the
             # row squeezed it onto two with room to spare)
-            label.setWordWrap(not label.property("keepline"))
+            wrap = not label.property("keepline")
+            if label.wordWrap() != wrap:
+                label.setWordWrap(wrap)
         for combo in page.findChildren(QComboBox):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(6)
         sa.setWidget(page)
 
     def _build_page(self, i: int):
-        """A lazy page, the first time it's shown; a stale one (mark_stale) afresh."""
+        """Build a lazy page or refresh a stale one (mark_stale)."""
+        if i in self._building:
+            return
         if i in self._stale:
-            self._rebuild_page(i)
-        elif self._unbuilt.pop(i, None) is not None:
-            self._fill(self._tab_area(i), self._make(i))
+            if self._page_keys[i] == "achievements":
+                # Keep the tiles and filters. A search also needs newly revealed
+                # names, even if the user hasn't returned to the page yet.
+                self.achievements.refresh()
+                self._stale.discard(i)
+            else:
+                self._rebuild_page(i)
+        elif i in self._unbuilt:
+            self._building.add(i)
+            try:
+                self._fill(self._tab_area(i), self._make(i))
+                self._unbuilt.pop(i, None)
+            finally:
+                self._building.discard(i)
 
     def _make(self, i: int) -> QWidget:
         """Page i built, noting the attributes it keeps on the dialog (its widgets, its
@@ -589,7 +671,7 @@ class SettingsDialog(QDialog, Built):
         return page
 
     def mark_stale(self, keys) -> None:
-        """Those pages (the ones built) are built afresh the next time they're shown or
+        """Those pages (the ones built) are refreshed the next time they're shown or
         searched: they show state from outside the config (downloads, add-ons, updates).
         A closed Settings that showed one is kept, not built again from scratch (a
         few hundred ms on a slower PC, and every page loaded again behind it)."""
@@ -603,12 +685,28 @@ class SettingsDialog(QDialog, Built):
         still holding it (a download's answer) found it as it was; after, its widgets
         are gone, as when a whole Settings was freed (and out of those lists)."""
         self._stale.discard(i)
-        for name in self._page_attrs.pop(i, ()):
-            if not isinstance(vars(self).get(name), (dict, list)):
-                vars(self).pop(name, None)
+        old_attrs = self._page_attrs.pop(i, set())
+        kept = {}   # put back if the new page can't be built (the old one stays)
+        for name in old_attrs:
+            if name in vars(self) and not isinstance(vars(self)[name], (dict, list)):
+                kept[name] = vars(self).pop(name)
+        before = set(vars(self))
         sa = self._tab_area(i)
+        self._building.add(i)
         old = sa.takeWidget()
-        self._fill(sa, self._make(i))
+        try:
+            self._fill(sa, self._make(i))
+        except Exception:
+            if old is not None and sa.widget() is None:
+                sa.setWidget(old)
+            for name in set(vars(self)) - before:   # the half-built page's
+                vars(self).pop(name, None)
+            vars(self).update(kept)
+            self._page_attrs[i] = old_attrs
+            self._stale.add(i)
+            raise
+        finally:
+            self._building.discard(i)
         if old is not None:
             from soundboard.ui.setup.cardhome import give_back
             give_back(old)   # (Setup's Your mic card, if it's visiting this page)
@@ -631,11 +729,9 @@ class SettingsDialog(QDialog, Built):
         assert isinstance(sa, QScrollArea)
         return sa
 
-    def _tab_page(self, i: int) -> QWidget:
-        """Page i's contents (a lazy one not built yet: its placeholder)."""
-        page = self._tab_area(i).widget()
-        assert page is not None
-        return page
+    def _tab_page(self, i: int) -> QWidget | None:
+        """Page i's contents, or None when a lazy or mid-build page has no widget yet."""
+        return self._tab_area(i).widget()
 
     @staticmethod
     def _card(title: str, hint: str = "", icon: str = "", beside=(), end=()):
@@ -692,6 +788,7 @@ class SettingsDialog(QDialog, Built):
                    "your mic goes out as it is."),
         "store": _("Sounds and voices other players shared, voted on: add them, or share "
                    "your own."),
+        "pocket": _("Tap your pads on your phone to play them here (Onion Pocket)."),
     }
 
     def _tabs(self):
@@ -743,8 +840,7 @@ class SettingsDialog(QDialog, Built):
             self._watch_refresh()
         if key == "voice" and hasattr(self, "voices_card"):
             self.voices_card.setVisible(on and (self._advanced or not self.voices_card.property(
-                "adv_card")))
-            self.clean_card.setVisible(on)   # (and with both gone, the Voices tab goes)
+                "adv_card")))   # (gone, the Voices tab goes)
 
     def _link_button(self, text: str, url: str, icon: str = "") -> QPushButton:
         btn = WrapButton(text)   # a long translation wraps rather than widen the page
@@ -803,7 +899,7 @@ class SettingsDialog(QDialog, Built):
         "sounds_web": _("Searches and pasted links on the Sounds tab go to that site, and "
                         "search results show its thumbnails. Off: the search bar only "
                         "searches your own sounds."),
-        "sound_packs": _("Free sound packs (Sounds tab → Backup) reads the list of packs "
+        "sound_packs": _("Free sound packs (Sounds tab → Library) reads the list of packs "
                          "from GitHub, and downloads one from there when you press Add."),
         "sound_store": _("The Community tab: the project's own store, for its list, the "
                          "sounds and voices you play or add, your votes and what you share."),
@@ -829,7 +925,7 @@ class SettingsDialog(QDialog, Built):
         "tor_download": _("Get Tor / Update Tor (Connection page) downloads Tor from the "
                           "Tor Project (dist.torproject.org). Off: a Tor that's already "
                           "here still works."),
-        "ffmpeg_download": _("Get FFmpeg (Data & quality) installs FFmpeg, the free tool "
+        "ffmpeg_download": _("Get FFmpeg (Updates) installs FFmpeg, the free tool "
                              "that plays M4A, AAC and video files (through Microsoft's "
                              "winget). Off: install it yourself from ffmpeg.org."),
         "usage_stats": _("Anonymous usage stats once a day, and a log with your mic's name "
@@ -857,6 +953,8 @@ class SettingsDialog(QDialog, Built):
                     sig.disconnect(slot)
                 except (RuntimeError, TypeError):
                     pass
+        self._search_wait.stop()   # closed mid-search: no pages built behind it
+        self._search_step.stop()
         # hiding it hands the focus on as if Tab were pressed (a keyboard ring on the
         # Sounds rail tab): the window takes it back, but only knows to if told here
         fw = QApplication.focusWidget()
@@ -864,7 +962,6 @@ class SettingsDialog(QDialog, Built):
         super().done(r)
 
 
-    POCKET_CHECK_S = 3600   # how often Settings → Remote asks GitHub for a newer one
 
 
 

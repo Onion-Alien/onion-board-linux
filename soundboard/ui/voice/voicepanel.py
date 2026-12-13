@@ -1,8 +1,8 @@
-"""The Voice tab: lays out its cards (Clean mic, voice changer, AI voices, Languages)
-and the tab's bottom bar.
+"""The Voice tab: lays out its cards (voice changer, AI voices, Languages) and the tab's
+bottom bar. (Clean mic is the main window's, in Settings → Audio: it runs before them.)
 
-The cards live in their own files: `CleanMicPanel` (cleanmicpanel.py), `VoiceFxPanel`
-(voicefxpanel.py), `SpeechPanel` (speechpanel.py) and `AiVoicePanel` (aivoicepanel.py).
+The cards live in their own files: `VoiceFxPanel` (voicefxpanel.py), `SpeechPanel`
+(speechpanel.py) and `AiVoicePanel` (aivoicepanel.py).
 `VoicePanel` owns the chain wiring between them. Its methods live in four mixins beside
 it: `voicecombos` (My voice combos), `voiceswitch` (voices on and off), `voicecards` (the
 cards, tabs and status chips) and `voiceaddons` (finding add-ons, custom voices).
@@ -15,7 +15,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton,
-                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+                               QScrollArea, QVBoxLayout, QWidget)
 
 from soundboard.addons import modules as mods
 from soundboard.core import usage
@@ -26,7 +26,7 @@ from soundboard.speech.aivoice import AiVoiceController
 from soundboard.speech.live import SpeechController
 from soundboard.ui.kit import a11y, appstate, icons
 from soundboard.ui.kit.panel import Flow, UndoBar
-from soundboard.ui.window.responsive import FitWidth, touch
+from soundboard.ui.window.responsive import FitWidth
 from soundboard.ui.voice import aivoicefx
 from soundboard.ui.voice.speechpanel import SpeechPanel
 from soundboard.ui.voice.voicefxpanel import EffectRow, VoiceFxPanel
@@ -58,12 +58,29 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
     room_changed = Signal()   # the voices' minimum height changed: the window fits again
     live_tabs_changed = Signal()   # a tab's "on" dot came or went (live_tabs)
 
+    def _create_voice(self):
+        """AI: describe a voice; its effects go on as your own mix, Edit voice open on
+        Advanced with what the AI says it made."""
+        from soundboard.ui.voice.voicedesigndialog import VoiceDesignDialog
+
+        dialog = VoiceDesignDialog(self)
+        dialog.accepted.connect(lambda: self.fx.use_made(dialog.mix, dialog.summary))
+        dialog.open()
+
+    def show_computer_voices(self) -> bool:
+        """The voices that read typed lines: AI voices' Computer voices shown. False when
+        the AI voices tab isn't there (Offline mode with nothing installed)."""
+        if not self._tabs["ai"].isVisibleTo(self):
+            return False
+        self.show_tab("ai", asked=True)
+        self.ai._pick_tab("computer", save=True)
+        return True
+
     def _show_custom(self):
-        """Custom voices: AI voices shown (their button is on its head), then the dialog
-        under that button."""
-        if self._tabs["ai"].isVisibleTo(self):
-            self.show_tab("ai", asked=True)
-        self.custom.open_by(self.b_custom)
+        """Custom voices: Computer voices shown (its server cards live there), then the
+        dialog under its Add voices card (no tab: the window's middle)."""
+        self.show_computer_voices()
+        self.custom.open_by(self.ai.add_tile)
 
     def set_light(self, on: bool):
         """Show Use less CPU as on or off (the main window decides; no signal)."""
@@ -71,16 +88,17 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         self.chk_light.setChecked(bool(on))
         self.chk_light.blockSignals(False)
 
-    def __init__(self, engine, fx_spec: dict | None = None, speech: dict | None = None):
+    def __init__(self, engine, fx_spec: dict | None = None, speech: dict | None = None,
+                 chain: voicefx.VoiceChain | None = None):
+        """`chain`: the main window's (Clean mic runs on it too); without one, its own."""
         super().__init__()
         self.engine = engine
         self._active = None              # last is_active() sent out (active_changed)
-        # Clean mic goes on with a voice unless Settings > Audio says not to (set by the
-        # main window), and the voices that were on when it last looked (_clean_with_voice;
-        # None while the tab is built or Undo puts the voices back: nothing was picked)
-        self.clean_with_voice: Callable[[], bool] = lambda: True
-        self._voices_seen: dict | None = None
-        self.chain = voicefx.VoiceChain()
+        # the warning shown (_show_problem): its panel is made further down, but a
+        # signal can already flip the voice on while the tab is still being built
+        self._oops_for = ""
+        self._own_chain = chain is None
+        self.chain = chain if chain is not None else voicefx.VoiceChain()
         engine.voice_chain = self.chain
         # the Background's loops (changed built-in sounds, board sounds), made on a
         # worker and handed straight to the chain
@@ -104,7 +122,7 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         # the ones Stop all turned off: remembered for Voices ON, but not left on the On
         # Air card in red
         self._stopped: set[str] = set()
-        self._stopping_all = False   # Stop all at work: Clean mic stays (_clean_with_voice)
+        self._stopping_all = False   # Stop all at work
         # the voice changer's ✕: ON won't turn its picked voice on until it's on again
         self._fx_forgot = False
         self._switching = False          # set_voices / toggle_one at work (_update_bar)
@@ -189,25 +207,6 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         self.setups = voicesetups.Store()   # (its bar is placed once the panels are made)
         outer.addWidget(scroll, 1)
 
-        # Clean mic, the first tab: noise out of your mic before any voice. Unlike the
-        # voices it stays on from last time: it doesn't change who you sound like
-        from soundboard.ui.voice.cleanmicpanel import CleanMicPanel
-        self.clean = CleanMicPanel(self.chain, engine,
-                                   speech.get("clean") if isinstance(speech, dict) else None)
-        self.clean.changed.connect(self._clean_changed)
-        self.clean.live_changed.connect(self._clean_live)
-        self._section("clean", self.clean, self.clean.title, self.clean.head)
-        # its bar, as a voice's: its preset by name, and Edit for its Mic settings (no
-        # Effects: it isn't a voice). Its pause turns it off with the bar kept, dimmed
-        from soundboard.ui.voice.voicebar import VoiceBar
-        self.clean_bar = VoiceBar(self.clean, self.clean.is_on, effects=False)
-        self.clean_bar.btn_tweak.setText(_("Edit"))   # (not a voice: "Edit voice" was wrong)
-        self.clean_bar.btn_tweak.setToolTip(_("Input volume, sensitivity, noise suppression "
-                                              "and gain control"))
-        self.clean_bar.edit_wanted.connect(self._edit_clean)
-        self._clean_paused = False
-        self._show_clean_bar()
-
         # the voice changer. It always starts off (the voice you picked is kept):
         # left on from last time, it changed your mic the moment the app opened.
         # (Hear it on a voice: a sample in your headphones only)
@@ -261,17 +260,7 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         self.ai.install_started.connect(self._ai_install_started)
         self.ai.live_changed.connect(lambda on: on or self._check_voices_need())
         self.ai._event.connect(lambda _ev: self._update_bar())   # starting -> on / failed
-        # custom voices (a TTS server on this PC, voice packs): a button at the right
-        # end of AI voices' head opens them (few people want them: no tab of their own)
-        self.b_custom = QPushButton(_("Custom voices"))
-        icons.set_icon(self.b_custom, "speech")
-        self.b_custom.setToolTip(_("Your own voices: a TTS server on your PC (Kokoro, "
-                                   "AllTalk…) or Piper voice packs"))
-        self.b_custom.clicked.connect(self.speech.show_custom_voices)
-        self.b_custom.setAccessibleName(_("Custom voices"))
-        self._ai_card = self._section("ai", self.ai, self.ai.title, self.ai.head,
-                                      end=self.b_custom)
-        self._ai_card.installEventFilter(self)   # narrow: the button goes down to its icon
+        self._ai_card = self._section("ai", self.ai, self.ai.title, self.ai.head)
         net.on_change(self._ai_net_changed)
         self.speech.live_changed.connect(self._speech_live)
         self.speech.lang_changed.connect(self._emit_active)
@@ -292,11 +281,30 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         self.custom = CustomVoices(self, self.speech.custom_title, self.speech.custom_box,
                                    self.speech.servers.check)   # the voice servers, again
         self.speech.custom_wanted.connect(self._show_custom)
+        # the Say bar's Read by: the voices to pick from (no AI voices tab: the dialog)
+        self.speech.voices_wanted.connect(
+            lambda: self.show_computer_voices()
+            or self.custom.open_by(self.speech.b_reader))
         # each voice server is a card on AI voices too: a click switches it, as its
         # switch in the dialog does
         self.speech.servers.changed.connect(lambda: self.ai.set_servers(
             [(r.cv, r.online, r.switch.isChecked()) for r in self.speech.servers.rows.values()]))
         self.ai.server_switched.connect(self.speech._server_switched)
+        # the voices downloaded on AI voices' Computer voices: the same, and a download
+        # lists them again
+        self.ai.computer.picked.connect(self.speech._server_switched)
+        self.ai.computer.voices_changed.connect(self.speech.installs._recheck_voices)
+        # Pocket TTS's clip voices: their cards switch the typed lines' voice the same way
+        clips = self.ai.sec_clips
+        clips.switched.connect(self.speech._server_switched)
+        clips.voices_changed.connect(self.speech.installs._recheck_voices)
+        # the card of the voice reading typed lines lit: when Read by changes, and when
+        # the voices load (that fills Read by with its signals off, so a voice picked
+        # before a restart needs this to light its card)
+        self.speech.cb_voice.currentIndexChanged.connect(lambda _i: self._light_reader())
+        self.speech.lang_changed.connect(self._light_reader)
+        self._light_reader()
+        self.ai.custom_wanted.connect(lambda: self.custom.open_by(self.ai.add_tile))   # its + card
         # Mixes: your saved mixes as cards, the last tab, there once you have one
         from soundboard.ui.voice.voicesetupsbar import SetupsBar
         self.setups_bar = SetupsBar(self.setups, self.current_setup, self.use_setup,
@@ -311,19 +319,36 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         # the last in the row of tabs, and as tall as one: it sits level with them
         self.chk_light.setFixedHeight(self._tabs["fx"].sizeHint().height())
         self._tab_flow.addWidget(self.chk_light)
+        # a voice as a line of text: one a friend sent, or what you have on, to send one
+        self.btn_import_code = QPushButton(_("Import code"))
+        icons.set_icon(self.btn_import_code, "download", "muted")
+        self.btn_import_code.setToolTip(_("Add a voice someone sent you as a code (it starts "
+                                          "with “OB”)"))
+        self.btn_import_code.clicked.connect(lambda: self.fx.import_code())
+        self.btn_export_code = QPushButton(_("Export code"))
+        icons.set_icon(self.btn_export_code, "upload", "muted")
+        self.btn_export_code.setToolTip(_("Copy the voice you have on as a short code to "
+                                          "paste to a friend"))
+        self.btn_export_code.clicked.connect(self.export_code)
+        self.btn_export_code.hide()   # until a voice is on (_update_bar)
+        # Describe a voice (the AI makes a voice changer mix): a card on the voice
+        # changer's cards. Custom voices: AI voices' Computer voices, its Add voices card
+        self.fx.design_wanted.connect(self._create_voice)
+        for b in (self.btn_import_code, self.btn_export_code):
+            self._tab_flow.addWidget(b)   # (centred on the tabs' line)
         self.fx.take_code = self.take_code   # a code with an AI voice or a setup in it
         from soundboard.ui.store.storevoices import kind_name
         self.setups_bar.share = lambda n: self.share_asked.emit(f"{kind_name('setup')}: {n}")
         self.fx.share_asked.connect(lambda n: self.share_asked.emit(f"{kind_name('fx')}: {n}"))
         outer.insertWidget(0, self.speech.say_bar)   # on top: the bottom has the mixer
-        # the voice is on but can't work (the mic won't open, an effect broke): sad Bun
-        # says so across the top, with Try again (poll)
+        # Keep navigation and switches above the scrolling voices in place when a
+        # problem appears. The warning takes room from the scroll area, above the
+        # pinned voice bars, rather than moving every control down from the top.
         from soundboard.ui.kit import oops
         self.oops = oops.OopsPanel(compact=True)
         self.oops.show_problem("", "", self.try_again)
         self.oops.hide()
-        outer.insertWidget(1, self.oops)
-        self._oops_for = ""
+        outer.addWidget(self.oops)
         # Save what's on, over the voices' bars while there's more than one voice to keep
         # together (the Mixes tab shows once there is a mix, with its own + card)
         self.save_mix_row = QWidget()
@@ -340,31 +365,29 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         save_line.addStretch(1)
         self.save_mix_row.hide()
         outer.addWidget(self.save_mix_row)
-        # each voice that's on has its bar pinned under the cards, on every tab (the voice
-        # changer's and an AI voice's both, when both are on): its Edit voice and Hear
-        # it never scroll out of sight
+        # each voice that's on has its bar pinned under the cards, on every tab (Clean mic,
+        # the voice changer, an AI voice and a language, when on): its Edit voice and
+        # pause/stop controls stay visible at the bottom even at minimum height
         for _key, panel in self._barred():
             lay = panel.layout()
             assert lay is not None   # made in the panel's __init__
             lay.removeWidget(panel.picked)
             outer.addWidget(panel.picked)
             panel.picked.setProperty("pinned", True)
-            panel.picked.installEventFilter(self)   # shown / hidden: _voices_room
+            panel.picked.installEventFilter(self)   # shown / hidden: room_changed
             panel.show_picked_row(True)
         self._make_bar_controls()
         outer.addWidget(self.bar)
-        # Simple or Advanced cards: one setting for all three (the window keeps the voice
-        # changer's)
-        self.fx.view_toggle.changed.connect(self.ai.set_view)
-        self.fx.view_toggle.changed.connect(self.speech.set_view)
-        self.ai.view_toggle.changed.connect(self.fx.view_toggle.changed)
-        self.speech.view_toggle.changed.connect(self.fx.view_toggle.changed)
+        for p in (self.fx, self.ai, self.speech):
+            p.show_detailed()   # the big cards, that say what each one does
         self.fx.sound_list = lambda: [(m.id, m.name, list(m.tags)) for m in self.board_sounds()]
         self.chain.configure(self.fx.spec())
         self._update_backdrop(self.fx.spec())
         self._ai_effects_text()
         self._emit_active()
-        self._voices_seen = self._voices_now()
+        # a flip while the tab was built (the loading screen runs queued signals during
+        # its imports) came before the warning's panel: show what applies now
+        self._refresh_problem(activating=bool(self._active))
 
         # the voice changer's mic meter (only while the tab is showing)
         self._meter_timer = QTimer(self)
@@ -373,12 +396,18 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
-        self.place_bars()   # (a fit does it first; this is in case none ran)
+        self.room_changed.emit()
         self._meter_timer.start(appstate.interval(50))
 
     def hideEvent(self, e):
         super().hideEvent(e)
         self._meter_timer.stop()   # no wake-ups while another tab is showing
+
+    def _light_reader(self):
+        """The computer or clip voice card reading typed lines now: lit, the rest not."""
+        voice = self.speech.cb_voice.currentData() or ""
+        self.ai.computer.set_current(voice)
+        self.ai.sec_clips.sync(voice)
 
     def _meter(self):
         if self.isVisible():
@@ -393,16 +422,12 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
     def fit_steps(self):
         """What the main window may hide here when it gets small (ui/window/responsive.py)."""
         from soundboard.ui.window import responsive as r
-        return [(50, "w", r.hide(self.speech.say_stop)),
-                # a short window: the picked voice's bar scrolls with the voices (still
-                # there, under them) rather than the window turning into the mini player
-                # before the mixer goes: in their cards the bars are all still there
-                (35, "h", self._pin_picked_off)]
+        return [(50, "w", r.hide(self.speech.say_stop))]
 
     def _barred(self):
-        """The cards with a picked voice's bar: (tab key, panel). Clean mic's first, as
-        the sound goes through it."""
-        bars = (("clean", self.clean_bar), ("fx", self.fx), ("ai", self.ai))
+        """The cards with a picked voice's bar: (tab key, panel), as the sound goes
+        through them."""
+        bars = (("fx", self.fx), ("ai", self.ai))
         lang = getattr(self, "lang_bar", None)   # (made after the other cards)
         return bars + (("lang", lang),) if lang is not None else bars
 
@@ -414,110 +439,9 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         if not has and self._tab == "mixes":
             self.show_tab("fx")
 
-    def set_view(self, view: str):
-        """Simple or Advanced voice cards, in all three cards."""
-        self.fx.set_view(view)
-        self.ai.set_view(view)
-        self.speech.set_view(view)
-
-    def _pin_picked_off(self, compact: bool):
-        """Pinned under the scrolling card, or (`compact`) at the end of its card (the
-        voice changer's, AI voices' before More options), scrolling with it. Not while
-        the tab's size doesn't count (Settings showing): each hop into Settings and back
-        moved and restyled every bar twice for nothing, a 2 s freeze on a slower PC with
-        a few voices on. The window puts the step back on the way out, or place_bars
-        moves them before it measures."""
-        self._bars_compact = compact
-        if self._size_counts():
-            self._move_bars(compact)
-
-    def _size_counts(self) -> bool:
-        """Whether the window's layout counts this tab's size: not under a part whose size
-        is ignored (the tabs behind Settings, SettingsControl._board_counts)."""
-        w = self.parentWidget()
-        while w is not None:
-            if w.sizePolicy().verticalPolicy() == QSizePolicy.Policy.Ignored:
-                return False
-            w = w.parentWidget()
-        return True
-
-    def place_bars(self) -> bool:
-        """The bars where the last fit step asked, if that was put off and the tab's size
-        counts again. Whether any moved."""
-        compact = getattr(self, "_bars_compact", None)
-        if compact is None or not self._size_counts() or not any(
-                bool(p.picked.property("pinned")) == compact for _key, p in self._barred()):
-            return False
-        self._move_bars(compact)
-        return True
-
-    def _move_bars(self, compact: bool):
-        outer = self.layout()
-        assert isinstance(outer, QVBoxLayout)
-        for _key, panel in self._barred():
-            picked = panel.picked
-            if bool(picked.property("pinned")) != compact:
-                continue
-            own = panel.layout()
-            assert isinstance(own, QVBoxLayout)
-            outer.removeWidget(picked)
-            own.removeWidget(picked)
-            if compact:
-                at = own.indexOf(self.ai.btn_opts) if panel is self.ai else own.count()
-                own.insertWidget(at, picked)
-            else:
-                outer.insertWidget(outer.indexOf(self.bar), picked)
-            picked.setProperty("pinned", not compact)
-            picked.style().unpolish(picked)
-            picked.style().polish(picked)
-            panel.show_picked_row(True)   # (in its card: shown with it)
-        self._voices_room()
-        touch(self._scroll)   # measured afresh: the fitter checks it fits now
-
-    # what the voices keep while bars are pinned under them: the card's top and two
-    # rows of voices. Three or four bars on took it all on a short window (560x700:
-    # no voices left), so the bars go into their cards (fit_steps) before that
-    VOICES_MIN_H = 440
-
-    def _voices_room(self):
-        """The voices' minimum height: VOICES_MIN_H while a pinned bar shows, else none."""
-        pinned = any(p.picked.property("pinned") and not p.picked.isHidden()
-                     for _key, p in self._barred())
-        h = self.VOICES_MIN_H if pinned else 0
-        if self._scroll.minimumHeight() != h:
-            self._scroll.setMinimumHeight(h)
-            touch(self._scroll)
-            self.room_changed.emit()
-
-    def _fit_custom_button(self):
-        """Custom voices as just its icon (the words in its tooltip) when the AI voices
-        card is too narrow for its name beside the card's own, its switch and its pill."""
-        b = self.b_custom
-        card = self._ai_card.layout()
-        assert card is not None
-        top = card.itemAt(0)
-        head = top.layout() if top is not None else None   # (_section's head row)
-        assert head is not None
-        words = _("Custom voices")
-        text = b.text()
-        b.setText(words)
-        full = b.sizeHint().width()
-        b.setText(text)
-        items = (head.itemAt(i) for i in range(head.count()))
-        others = [it.widget() for it in items if it is not None]
-        need = sum(w.sizeHint().width() for w in others if w is not None and w is not b
-                   and not w.isHidden()) + head.spacing() * head.count() + full
-        m = card.contentsMargins()
-        room = self._ai_card.width() - m.left() - m.right()
-        b.setText(words if need <= room else "")
-
     def eventFilter(self, obj, e):
-        if obj is self._ai_card:
-            if e.type() in (QEvent.Type.Resize, QEvent.Type.Show):
-                self._fit_custom_button()
-            return super().eventFilter(obj, e)
         if e.type() in (QEvent.Type.Show, QEvent.Type.Hide):
-            self._voices_room()   # a bar came or went
+            self.room_changed.emit()   # a bar came or went
         return super().eventFilter(obj, e)
 
     def stack_steps(self):
@@ -532,13 +456,28 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         src_fx = self.chain.source_fx
         if src_fx is not None and src_fx.errors and self.ai_edit is not None:
             self.ai_edit.show_errors(dict(src_fx.errors))   # (the AI voice's own effects)
+        self._refresh_problem()
+
+    def _refresh_problem(self, *, activating: bool = False):
+        """Use cached device state on activation; keep a brief reopen from flashing."""
         why = self.problem()
         # no mic for two polls in a row: a mic being reopened (a device switch) is
         # closed for a moment, and the strip shouldn't flash for that
         gone = why == self._no_mic_text()
-        self._no_mic_polls = getattr(self, "_no_mic_polls", 0) + 1 if gone else 0
-        if gone and self._no_mic_polls >= 2:
-            usage.used("voice-no-mic")
+        if activating:
+            worker = getattr(self.engine, "devices", None)
+            busy = getattr(worker, "busy", False)
+            mic_error = getattr(self.engine, "errors", {}).get("mic")
+            # No selected input is already a known failure. A named input with no
+            # stream or error may just be opening on the device worker.
+            pending = busy or bool(getattr(self.engine, "names", {}).get("mic"))
+            self._no_mic_polls = 2 if gone and not pending else 0
+            if busy and mic_error:
+                why = ""   # the worker may still be about to clear the last failure
+        else:
+            self._no_mic_polls = getattr(self, "_no_mic_polls", 0) + 1 if gone else 0
+        # once each time the strip comes up, not every poll while it shows
+        usage.shown("voice-no-mic", gone and self._no_mic_polls >= 2)
         self._show_problem("" if gone and self._no_mic_polls < 2 else why)
 
     def problem(self) -> str:
@@ -561,6 +500,8 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
                              "or pick it in Settings → Audio."), quote=False)
 
     def _show_problem(self, why: str):
+        if getattr(self, "oops", None) is None:
+            return   # still being built: __init__ shows it once the panel is there
         if why == self._oops_for:
             return
         self._oops_for = why
@@ -581,8 +522,7 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
                 and hasattr(eng, "set_mic_device")):
             threading.Thread(target=lambda: eng.set_mic_device(name), daemon=True,
                              name="voice-retry-mic").start()
-        self._oops_for = ""
-        self.oops.hide()   # back if it still can't (the next poll)
+        self._show_problem("")   # back if it still can't (the next poll)
 
     def add_recordings(self, shelf):
         """The Recordings list (ui.clipshelf.ClipShelf, voice=True): what the bar's
@@ -596,11 +536,13 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         """Closing the app, or the tab switched off in Settings > Tabs. A download or
         install still running finishes quietly (busy.emit) or, a translation, stops."""
         self._meter_timer.stop()
-        self.clean.shutdown()
         if getattr(self, "recordings", None) is not None:
             self.recordings.shutdown()
         self.speech.installs._dl_cancel = True
         self.ai.shutdown()
         self.controller.shutdown()
         self.backdrop.close()
-        self.engine.voice_chain = None
+        if self._own_chain:
+            self.engine.voice_chain = None
+        else:   # the window's: Clean mic goes on cleaning, the voices are gone
+            self.chain.voices_off()

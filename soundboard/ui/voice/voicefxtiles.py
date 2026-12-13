@@ -3,6 +3,7 @@ a random voice, hearing one, the tiles themselves and where they go (grid or lis
 favourites, search matches)."""
 from __future__ import annotations
 
+import copy
 import html
 import logging
 import random
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QWidget
 
 from soundboard import voicefx
 from soundboard.voicefx import critters
+from soundboard.voicefx.layers import KEY as LAYERS
 from soundboard.core import errors, usage
 from soundboard.i18n import _
 from soundboard.online import net
@@ -25,18 +27,15 @@ from soundboard.ui.voice.aivoicebrowser import HEAR, MAKING
 from soundboard.ui.voice.effectrow import on_top
 from soundboard.ui.voice.groupbar import no_match
 from soundboard.ui.voice.voicetiles import (
-    ADVANCED,
     ALL,
     CUSTOM,
     FAVS,
     MAX_COLS,
     MINE,
-    SIMPLE,
     TILE_ART,
     VOICE_GROUPS,
     VoiceTile,
     fx_detail,
-    is_advanced,
     voice_group,
 )
 
@@ -54,6 +53,7 @@ TICK_MS = 100   # how often a voice waiting for its download looks again
 class VoiceFxTiles(_Base):
     if TYPE_CHECKING:   # what VoiceFxPanel has that these use
         _custom: Any
+        _state: Any
         _emit: Any
         _favs: Any
         _fit_width: Any
@@ -86,10 +86,10 @@ class VoiceFxTiles(_Base):
         pick: Any
         play_sample: Any
         random_tile: Any
+        design_tile: Any
         rows: Any
         store: Any
         tiles: Any
-        view_toggle: Any
         width: Any
 
     # ------------------------------------------------------------------ saved voices
@@ -218,11 +218,14 @@ class VoiceFxTiles(_Base):
         if name in self.store.voices:
             fx = self.store.voices[name]
         elif name == self._preset or name == CUSTOM:
-            fx = {t: r.state() for t, r in self.rows.items()}
+            fx = self._state()
         else:
             fx = self._custom
-        return {t: dict(cfg) for t, cfg in fx.items()
-                if not on_top(t) and isinstance(cfg, dict) and cfg.get("on")}
+        out = {t: dict(cfg) for t, cfg in fx.items()
+               if not on_top(t) and isinstance(cfg, dict) and cfg.get("on")}
+        if isinstance(fx.get(LAYERS), dict):   # the voices mixed in on top, and the order
+            out[LAYERS] = copy.deepcopy(fx[LAYERS])
+        return out
 
     def hear(self, name: str):
         """Hear it: a short line in the voice `name`, in your headphones only. Made off
@@ -320,7 +323,8 @@ class VoiceFxTiles(_Base):
                            "with it; right-click to rename or delete it.", name=name))
             self._saved_tiles.append(b)
         self._place_tiles()
-        self.btn_bin.setVisible(bool(self.store.deleted))
+        if getattr(self, "_editor_built", True):
+            self.btn_bin.setVisible(bool(self.store.deleted))
         self._refresh()
 
     def _place_tiles(self):
@@ -330,13 +334,12 @@ class VoiceFxTiles(_Base):
         names = [n for n in (*voicefx.PRESETS, CUSTOM, *(n for n in self.store.voices
                                                            if n in self._tile))
                  if self.offered(n)]
-        for w in (*self._tile.values(), *self._heads.values(), self.random_tile):
+        for w in (*self._tile.values(), *self._heads.values(), self.random_tile,
+                  self.design_tile):
             g.removeWidget(w)
         rows: list[tuple[str, list[str]]]
         if self._group == ALL:
-            # Mine first once you've saved a voice, last until then
-            keys = [k for k, _t, _n in VOICE_GROUPS]
-            keys = [MINE, *keys] if self.store.voices else [*keys, MINE]
+            keys = [MINE, *(k for k, _t, _n in VOICE_GROUPS)]
             rows = [(k, [n for n in names if voice_group(n) == k]) for k in keys]
         elif self._group == FAVS:
             rows = [("", [n for n in self._favs if n in self._tile and self.offered(n)])]
@@ -350,8 +353,13 @@ class VoiceFxTiles(_Base):
         self._shown = []
         # (the die needs two voices to pick from: _roll_pool, before they're placed)
         rolls = not found and sum(n != CUSTOM for _h, ns in rows for n in ns) >= 2
+        # Describe a voice, with Make your own voice (it makes your own mix too): not
+        # offline, it asks a service online
+        design = (not found and not net.offline()
+                  and any(CUSTOM in ns for _h, ns in rows))
+        extras = [w for w, on in ((self.random_tile, rolls), (self.design_tile, design)) if on]
         r = last = last_n = 0
-        die_at = None
+        extra_at = None
         for head, group in rows:
             if not group:
                 continue
@@ -361,16 +369,19 @@ class VoiceFxTiles(_Base):
             for i, n in enumerate(group):
                 g.addWidget(self._tile[n], r + i // cols, i % cols)
             last, last_n = r, len(group)
-            if head == MINE and rolls:   # the die stays in Mine's row, wherever it is
-                die_at = (r + last_n // cols, last_n % cols)
-                last_n += 1
+            if head == MINE and extras:   # the die stays in Mine's row, wherever it is
+                extra_at = (r, last_n)
+                last_n += len(extras)
             r += (last_n + cols - 1) // cols
             shown.update(group)
             self._shown += group
-        # the die, right after the last card (Mine's), while there are two voices to pick from
-        if rolls:
-            g.addWidget(self.random_tile, *(die_at or (last + last_n // cols, last_n % cols)))
+        # the die (while there are two voices to pick from) and Describe a voice, right
+        # after the last card (Mine's)
+        row0, n0 = extra_at or (last, last_n)
+        for j, w in enumerate(extras):
+            g.addWidget(w, row0 + (n0 + j) // cols, (n0 + j) % cols)
         self.random_tile.setVisible(rolls)
+        self.design_tile.setVisible(design)
         for k, lbl in self._heads.items():
             lbl.setVisible(self._group == ALL and any(voice_group(n) == k for n in shown))
         for n, b in self._tile.items():
@@ -380,13 +391,11 @@ class VoiceFxTiles(_Base):
         for c in range(MAX_COLS):
             g.setColumnStretch(c, 1 if c < cols else 0)
 
-    def set_view(self, view: str):
-        """Simple cards (picture and name), or Advanced: bigger ones that say what each
-        voice does (fx_detail)."""
-        self._detailed = is_advanced(view)
-        self.view_toggle.set_view(ADVANCED if self._detailed else SIMPLE)
+    def show_detailed(self):
+        """Every card the big kind, saying what its voice does (fx_detail)."""
+        self._detailed = True
         for b in self._tile.values():
-            b.set_detailed(self._detailed)
+            b.set_detailed(True)
         self._tile_cols = 0   # refit for the new width a voice needs
         self._fit_width(self.width())
 

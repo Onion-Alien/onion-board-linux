@@ -7,6 +7,7 @@ on the UI thread."""
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,7 @@ from soundboard.sounds import videos
 from soundboard.audio.engine import SR
 from soundboard.i18n import _
 from soundboard.ui.kit import worker
+from soundboard.ui.window import taboff
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
 from soundboard.ui.kit.widgets import fmt_pos
@@ -32,40 +34,64 @@ class TransportControl(Controller):
 
     def __init__(self, mw: MainWindow):
         super().__init__(mw)
+        self._scroll_at = 0.0
         self._refit_due = False   # a refit for the player bar is on its way
+        self._no_video = False    # this copy can't show videos: the button stays hidden
         self._video_ask = 0       # the Video button's latest click: only its answer opens
         self._video_checked.connect(self._open_video)
 
-    def _show_transport(self, playing=None):
+    def _show_transport(self, playing=None, *, refit=True):
         """The player bar: always on the Sounds tab; on the others only while a sound
         plays or is paused, so it can be stopped without going back to the pads (and
         doesn't take the room the rest of the time)."""
         mw = self.mw
         from_tick = playing is not None
-        if mw.tabs.currentWidget() is mw.sounds_page and not mw.setctl.settings_open():
+        page = mw.tabs.currentWidget()
+        settings = mw.setctl.settings_open()
+        sounds = page is mw.sounds_page and not settings
+        dock = getattr(mw, "live_dock", None)   # its header: the card's top line there
+        if dock is not None:
+            # Live controls on Sounds and on Free sounds (what you play from there
+            # changes with them too); open, the panel floats over the tab showing
+            store = (not settings and page is getattr(mw, "store", None)
+                     and not isinstance(page, (taboff.TabOff, taboff.TabLoading)))
+            if store:
+                dock.move_to(mw.tabs, left=0)   # in line with the player card
+            elif dock.host() is not mw.sounds_page:
+                dock.move_to(mw.sounds_page, mw._pad_scroll, mw.sounds_toolbar)
+            here = sounds or store
+            if dock.isHidden() == here:
+                dock.setVisible(here)
+        if sounds:
             want = True
         else:
             if playing is None:
                 playing = mw.engine.playing()
             want = any(sid in mw._meta or sid == LINK_ID for sid in playing)
+            # Now playing is in the card: its chips (Up next too) bring the card with them
+            want = want or not mw.playing_row.isHidden()
         if mw.transport.isHidden() == want:
             mw.transport.setVisible(want)
             # fitted again with the bar: on another tab the window gave its room back,
             # and coming to Sounds the bar's name was cut off ("Sound wählen" in 0 px).
             # From the play tick: just after it, not inside it
-            if want and hasattr(mw.fitctl, "_fit"):
+            if want and refit and hasattr(mw.fitctl, "_fit"):
                 if not from_tick:
                     if not mw.fitctl.setup_switching():   # (it fits again next)
                         mw.fitctl._refit(hop=True)
                 elif not self._refit_due:
                     self._refit_due = True
 
-                    def refit():
+                    def refit_after_tick():
                         self._refit_due = False
                         mw.fitctl._refit()
-                    QTimer.singleShot(0, mw, refit)   # with the window: not after it's gone
+                    QTimer.singleShot(0, mw, refit_after_tick)
+
+    def scrolling(self) -> bool:
+        return time.monotonic() - self._scroll_at < 0.25
 
     def _scroll_background_board(self, value):
+        self._scroll_at = time.monotonic()
         mw = self.mw
         if not mw.grid.background_image:
             return
@@ -182,14 +208,16 @@ class TransportControl(Controller):
                 self._ask_video(now)
             return
         mw._video_for = (sid, path)
-        if mw.btn_video.isHidden() == (path is not None):
-            mw.btn_video.setVisible(path is not None)
+        show = path is not None and not self._no_video
+        if mw.btn_video.isHidden() == show:
+            mw.btn_video.setVisible(show)
 
     def _update_video(self, sid, m, playing):
         mw = self.mw
         path = self._video_of(sid) if m else None
-        if mw.btn_video.isHidden() == (path is not None):
-            mw.btn_video.setVisible(path is not None)
+        show = path is not None and not self._no_video
+        if mw.btn_video.isHidden() == show:
+            mw.btn_video.setVisible(show)
         w = mw._video_win
         if w is None or not w.isVisible():
             return
@@ -233,6 +261,7 @@ class TransportControl(Controller):
                 from soundboard.ui.sounds.videowindow import VideoWindow
             except ImportError:
                 log.exception("can't show videos")
+                self._no_video = True   # (the player's next update would show it again)
                 mw.btn_video.hide()
                 mw.toast(_("Videos can't be shown in this copy of Onion Board"), "warn")
                 return

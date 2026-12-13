@@ -10,8 +10,10 @@ Effects are classes registered by type id. The built-in ones live in
 draw sliders for effects it has never heard of.
 
 Thread safety follows the engine's rule: the audio thread never takes a lock. The
-UI builds a new tuple of effects and swaps it in; parameter changes replace an
-effect's whole `p` dict (one atomic attribute write).
+thread that changes the settings builds the new effects (and Clean mic's noise
+remover) for the mic's rate and posts them; the mic callback only swaps them in, so a
+change never makes one mic block late (heard as a click). Parameter changes replace
+an effect's whole `p` dict (one atomic attribute write).
 """
 from __future__ import annotations
 
@@ -65,6 +67,8 @@ class Effect:
     # works only with something downloaded (the animals' recordings): a voice with it
     # isn't offered while the app can't download voices (needs_download below)
     needs_download: bool = False
+    # its C++ twin (voicefx.native.Twin), which VoiceChain runs in its place; None: Python
+    twin = None
 
     def __init__(self, rate: int, values: dict | None = None):
         self.rate = rate
@@ -85,16 +89,21 @@ class Effect:
         self.light = bool(on)
 
     def run(self, x: np.ndarray, rate: int) -> np.ndarray:
-        raise NotImplementedError
+        """A built-in effect runs in C++ (its twin, voicefx.native, made on first use, for
+        the rate it was made for); an add-on's effect overrides this."""
+        return native.twin_of(self).run(self, x)
 
     def latency(self) -> float:
         """Seconds this effect delays the voice with its current settings (shown in
-        the Voice tab). Most effects work sample by sample: 0."""
+        the Voice tab): a built-in effect's C++ twin says. Most effects work sample by
+        sample: 0."""
+        if native.ported(self) and native.libs() is not None:
+            return native.twin_of(self).latency(self)
         return 0.0
 
     def rung_out(self, floor: float) -> bool:
         """Its memory is under `floor`: silence in gives silence out and changes
-        nothing that can be heard, so it may be skipped (livefx.LiveFx rests on this).
+        nothing that can be heard, so it may be skipped (nativefx.BusFx rests on this).
         An effect that doesn't say is never skipped."""
         return False
 
@@ -155,13 +164,13 @@ def needs_download(spec: dict) -> bool:
     needs a download? A saved voice's effect switched off ({"on": False}) doesn't count."""
     return any(getattr(REGISTRY.get(t), "needs_download", False)
                and not (isinstance(cfg, dict) and cfg.get("on") is False)
-               for t, cfg in (spec or {}).items())
+               for t, cfg in layers.all_effects(spec or {}))
 
 
 def downloads(effects: dict) -> list[str]:
     """Every voicefx.critters kind the effects switched on ({type: {"on", ...}}) play."""
     out: list[str] = []
-    for t, cfg in (effects or {}).items():
+    for t, cfg in layers.all_effects(effects or {}):
         cls = REGISTRY.get(t)
         if cls is not None and isinstance(cfg, dict) and cfg.get("on", True):
             out += [k for k in cls.downloads(cfg) if k not in out]
@@ -172,7 +181,7 @@ def downloads(effects: dict) -> list[str]:
 # reading the new name shows Custom with the same effects, so nothing is lost)
 RENAMED = {"Female voice": "High voice"}
 # effects that were taken out, still found in older settings, saved voices and codes:
-# dropped quietly ("cleanup", Clean up my mic: Clean mic on the Voice tab does it now)
+# dropped quietly ("cleanup", Clean up my mic: Clean mic does it now)
 RETIRED = frozenset({"cleanup"})
 
 
@@ -196,7 +205,8 @@ def clean_spec(raw) -> dict:
         out = {t: {k: x for k, x in cfg.items()
                    if isinstance(k, str) and (isinstance(x, bool) if k == "on" else _number(x))}
                for t, cfg in (v.items() if isinstance(v, dict) else ())
-               if isinstance(t, str) and isinstance(cfg, dict) and t not in RETIRED}
+               if isinstance(t, str) and isinstance(cfg, dict) and t not in RETIRED
+               and t != layers.KEY}
         for t, cfg in out.items():
             cls = REGISTRY.get(t)
             if cls is not None:
@@ -204,6 +214,8 @@ def clean_spec(raw) -> dict:
                     cfg.update(cls.clean_extra(v[t]))
                 except Exception as ex:  # noqa: BLE001 - an add-on's: its extras are dropped
                     log.warning("effect %r: its other settings couldn't be read: %s", t, ex)
+        if isinstance(v, dict) and (mix := layers.clean(v.get(layers.KEY), effects)):
+            out[layers.KEY] = mix   # mixed-in voices and the effects' order
         return out
     out["effects"] = effects(raw.get("effects"))
     if isinstance(raw.get("custom"), dict):   # "My own mix", kept while a preset is on
@@ -234,12 +246,32 @@ def defaults(etype: str) -> dict:
     return {q.key: q.default for q in REGISTRY[etype].params}
 
 
+class _Made:
+    """What the settings thread made for the mic callback, for `rate` and settings
+    generation `gen`. Taken at most once, by whichever thread asks first: the mic
+    callback (it swaps it in) or the settings thread (newer settings came first: it
+    closes what was made). list.pop is atomic, so no lock is needed."""
+
+    __slots__ = ("rate", "gen", "_box")
+
+    def __init__(self, rate: int, gen: int, made):
+        self.rate, self.gen = rate, gen
+        self._box = [made]
+
+    def take(self):
+        try:
+            return self._box.pop()
+        except IndexError:
+            return None
+
+
 class VoiceChain:
     """The effects currently applied to the mic, in order.
 
     `configure(spec)` (UI thread) takes the saved settings:
         {"enabled": bool, "effects": {type: {"on": bool, param: value, ...}, ...}}
-    and effects run in registry order (built-ins first, then modules' in load order).
+    and effects run in registry order (built-ins first, then modules' in load order),
+    with the optional voice blend/output control last.
 
     `tap` (optional) receives every raw mono block before the effects run; the live
     voice-to-speech feature uses it to listen. With `replace` set the chain outputs
@@ -260,13 +292,16 @@ class VoiceChain:
         self._effects: tuple[Effect, ...] = ()
         self._top: tuple[Effect, ...] = ()   # those of _effects on top of the voice
         self._rate = 0
-        # Only the audio thread builds the effects (process). The UI thread posts a new
-        # spec and bumps _gen; process() rebuilds when _gen moved past _built. (Built on
-        # both threads, the UI could install effects made for the mic's old rate, which
-        # process() then never rebuilt, or undo the mic thread's bypass of a broken one.)
+        # The settings thread (configure) builds the effects for the mic's last rate and
+        # posts them in _ready, then bumps _gen; process() swaps them in when _gen moved
+        # past _built. Only what was made for the rate the mic runs at now and for the
+        # latest settings is taken: anything else (the first block, a new mic rate,
+        # which means the mic stream just started) is built by process() itself.
         self._gen = 0
         self._built = 0
+        self._ready: tuple[int, int, tuple[Effect, ...]] | None = None
         self._light = False   # Use less CPU as the effects were last told
+        self._lazy = False    # (settings_only) its twins make their C++ effect when first run
         self.tap: Callable[[np.ndarray, int], None] | None = None
         self.replace = False
         self.source = None
@@ -280,31 +315,108 @@ class VoiceChain:
         self._clean_opts: dict = {}   # cleanmic.options(): volume, sensitivity, AGC
         self._clean_gen = 0
         self._clean_built = 0
+        self._clean_ready: _Made | None = None   # made by set_clean, like _ready
         self.cleaner = None   # voicefx.cleanmic.Cleaner, the audio thread's
         self.clean_error = ""
+        # while the native mic pump cleans instead: () -> (level, peak_db, open_db)
+        self.pump_meter: Callable[[], tuple[float, float, float]] | None = None
+        # ...and why Strong stopped there (deepfilter.error_text's code, 0: it hasn't)
+        self.pump_strong_err: Callable[[], int] | None = None
 
     # ------------------------------------------------------------ UI thread
     def configure(self, spec: dict):
-        """Post new settings: the next mic block (process) builds the effects for them."""
+        """Post new settings: the effects for them are built here, for the mic's rate,
+        and the next mic block (process) swaps them in."""
         spec = spec or {}
         self._spec = spec   # first the spec, then the bump: process() never misses it
         self.enabled = bool(spec.get("enabled"))
-        self._gen += 1
-        for etype, cfg in (spec.get("effects") or {}).items() if self.enabled else ():
+        for etype, cfg in layers.all_effects(spec.get("effects") or {}) if self.enabled else ():
             cls = REGISTRY.get(etype)
             if cls is not None and isinstance(cfg, dict) and cfg.get("on"):
                 try:
                     cls.prepare(cfg)
                 except Exception as ex:  # noqa: BLE001 - it runs without what it fetches
                     log.warning("voice effect %r couldn't get ready: %s", etype, ex)
+        self._bump()
+
+    def _bump(self):
+        """(Settings thread.) The effects for the current spec made ahead, then the
+        generation moved on: the mic callback finds them ready."""
+        gen = self._gen + 1
+        rate = self._rate
+        self._ready = (rate, gen, self._made_ahead(rate)) if rate else None
+        self._gen = gen
+
+    def _made_ahead(self, rate: int) -> tuple[Effect, ...]:
+        """(Settings thread.) The effects for `rate`, the new ones told Use less CPU
+        (ones already running keep theirs: the mic callback tells them)."""
+        running = {id(e) for e in self._effects}
+        effects = self._make(rate)
+        return self._told(tuple(e for e in effects if id(e) not in running), _light,
+                          keep=effects)
+
+    def voices_off(self):
+        """(UI thread.) The Voice tab went: every voice off (effects, the AI voice, the
+        listening tap, a replacement) and its loops let go. Clean mic stays as it is."""
+        self.tap = None
+        self.replace = False
+        self.source = None
+        self.source_fx = None
+        self.beds = None
+        self.errors.clear()
+        self.configure({})
 
     def set_clean(self, on: bool, strength: str = "normal", opts: dict | None = None):
         """(UI thread.) Clean mic on (at that strength, with cleanmic.options() `opts`)
-        or off, from the next mic block."""
+        or off, from the next mic block. What that needs is made here."""
         self._clean_opts = dict(opts or {})   # first the options, then the strength
         self._clean_want = strength if on else None
         self.clean_error = ""
-        self._clean_gen += 1
+        self._clean_bump()
+
+    def _clean_bump(self):
+        """(Settings thread.) Clean mic's noise remover for the wanted strength made
+        ahead (a new one, or Strong's stream for the one running), then the generation
+        moved on. Made ahead but never taken (newer settings came first): closed."""
+        gen = self._clean_gen + 1
+        want, opts, old = self._clean_want, self._clean_opts, self.cleaner
+        rate = old.rate if old is not None else self._rate
+        # (cleaner, Strong's stream for it, made here, strength, options)
+        made: tuple = (None, None, False, None, opts)
+        if want is None or not rate:
+            pass
+        elif old is not None:   # the running one keeps its state: no click
+            deep = None
+            # (the mic pump cleans: it runs Strong itself, and a second model loading here
+            # at the same time only took a full CPU core and ~130 MB for nothing. Should
+            # Python clean again, the Cleaner starts its own: set_strength.)
+            if old.wants_deep(want) and self.pump_meter is None:
+                from soundboard.voicefx import deepfilter
+                deep = deepfilter.Stream()
+            made = (old, deep, False, want, opts)
+        else:
+            from soundboard.voicefx import cleanmic
+            try:
+                made = (cleanmic.Cleaner(rate, want, opts), None, True, want, opts)
+            except Exception as ex:  # noqa: BLE001 - the mic goes on uncleaned
+                self.clean_error = errors.plain(ex)
+                log.error("Clean mic failed to start", exc_info=ex)
+        prev, self._clean_ready = self._clean_ready, _Made(rate, gen, made)
+        self._clean_gen = gen
+        if prev is not None:
+            self._close_made(prev.take())
+
+    @staticmethod
+    def _close_made(made):
+        """What _clean_bump made, never swapped in: closed (a running Cleaner it only
+        added to is left alone)."""
+        if made is None:
+            return
+        cleaner, deep, new = made[:3]
+        if deep is not None:
+            deep.close()
+        if new:
+            cleaner.close()
 
     @property
     def clean_on(self) -> bool:
@@ -313,8 +425,50 @@ class VoiceChain:
 
     def clean_level(self) -> float:
         """The cleaned mic's last peak (0 while Clean mic is off), for its meter."""
+        meter = self.pump_meter
+        if meter is not None:
+            return meter()[0]
         c = self.cleaner
         return c.level if c is not None else 0.0
+
+    def clean_note(self) -> str:
+        """Why Strong stopped (Normal cleans instead), for the card, or ""."""
+        fn = self.pump_strong_err
+        if fn is not None:
+            from soundboard.voicefx import deepfilter
+            return deepfilter.error_text(fn())
+        return getattr(self.cleaner, "note", "")
+
+    def clean_gate_db(self) -> tuple[float, float] | None:
+        """Clean mic's (loudest moment of the last block, where the gate opens) in dB, or
+        None while nothing cleans (the sensitivity bar's)."""
+        meter = self.pump_meter
+        if meter is not None:
+            return meter()[1:]
+        c = self.cleaner
+        return c.gate_db if c is not None and hasattr(c, "gate_db") else None
+
+    def _swap_clean(self, rate: int, made: _Made | None):
+        """(Audio thread, in process.) What set_clean made swapped in; built here only
+        when nothing fits (Clean mic's first block, or a new mic rate)."""
+        got = made.take() if made is not None and made.rate == rate else None
+        if got is None:
+            self._rebuild_clean(rate)
+            return
+        cleaner, deep, new, want, opts = got
+        old = self.cleaner
+        if not new and cleaner is not None:   # more of the running one
+            if cleaner is not old:   # (it failed meanwhile and was dropped)
+                if deep is not None:
+                    deep.close()
+                self._rebuild_clean(rate)
+                return
+            cleaner.set_options(opts)
+            cleaner.set_strength(want, deep)
+            return
+        self.cleaner = cleaner
+        if old is not None and old is not cleaner:
+            old.close()
 
     def _rebuild_clean(self, rate: int):
         """(Audio thread, in process.) The Cleaner for the wanted strength and `rate`."""
@@ -335,15 +489,38 @@ class VoiceChain:
             self.clean_error = errors.plain(ex)
             log.error("Clean mic failed to start", exc_info=ex)
 
+    def settings_only(self, rate: int):
+        """(The settings thread, after configure.) Its effects made for `rate` as the first
+        mic block would make them, without running them and without their C++ twins'
+        effects (each made only if it's ever run or asked for its latency): a chain whose
+        settings are handed to another one (voicefx.native.PumpVoice.sync)."""
+        self._lazy = True
+        self._rate, self._built = rate, self._gen
+        self._rebuild(rate)
+
     def _rebuild(self, rate: int):
-        """(Audio thread, in process.) The effects the spec asks for, made for `rate`."""
+        """(Audio thread, in process.) The effects the spec asks for, made for `rate`:
+        those configure made ahead if they fit, else made here."""
+        ready = self._ready
+        if ready is not None and ready[0] == rate and ready[1] == self._built:
+            self._set_effects(ready[2])
+        else:
+            self._set_effects(self._make(rate))
+        self._light = _light
+        self._tell_light()
+
+    def _make(self, rate: int) -> tuple[Effect, ...]:
+        """The effects the spec asks for, made for `rate` (ones already running at
+        that rate are kept, with the new settings: no click when a slider moves)."""
         if not rate:
-            self._set_effects(())
-            return
+            return ()
         wanted = self._spec.get("effects", {})
         old = {e.type: e for e in self._effects}
         new = []
-        for etype, cls in REGISTRY.items():
+        for etype in layers.ordered(REGISTRY, layers.of(wanted).get("order")):
+            cls = REGISTRY[etype]
+            if etype == "voice_output":
+                new += self._layers(rate, wanted, old)
             cfg = wanted.get(etype)
             if not cfg or not cfg.get("on") or etype in self.errors:
                 continue
@@ -361,25 +538,60 @@ class VoiceChain:
                 continue
             if hasattr(e, "beds"):
                 e.beds = self.beds  # pyright: ignore[reportAttributeAccessIssue] - the Background's
+            native.attach(e, self._lazy)   # (its C++ twin, if it has one: it keeps e's state)
             new.append(e)
-        self._set_effects(tuple(new))
-        self._light = _light
-        self._tell_light()
+        if "voice_output" not in REGISTRY:
+            new += self._layers(rate, wanted, old)
+        return tuple(new)
+
+    def _layers(self, rate: int, wanted: dict, old: dict) -> list[Effect]:
+        """(In _make.) The mixed-in voices that play, one step each,
+        made for `rate` (ones already running keep their state)."""
+        out: list[Effect] = []
+        mix = layers.of(wanted)
+        playing = layers.playing(wanted)
+        for i, entry in enumerate(mix.get("stack", ())):
+            if not any(entry is d for d in playing):
+                continue
+            lay = old.get(f"layer{i + 1}")
+            if not isinstance(lay, layers.Layer) or lay.rate != rate:
+                lay = layers.Layer(rate, i)
+
+            def failed(etype, ex, n=i + 1):
+                self.errors[f"layer{n}:{etype}"] = errors.plain(ex)
+                log.error("voice effect %r of layer %d failed to start; bypassed", etype, n,
+                          exc_info=ex)
+            lay.update(entry, mix.get("order"), failed, self._lazy)
+            if lay.effects:
+                out.append(lay)
+        return out
 
     def _tell_light(self):
         """(Audio thread.) Each effect told whether to use less CPU; one that fails
         is bypassed, like a failing run()."""
-        for e in self._effects:
-            tell = getattr(e, "set_light", None)   # (an add-on's own class may not have it)
-            if tell is None or getattr(e, "light", False) == self._light:
+        effects = self._effects
+        kept = self._told(effects, self._light)
+        if len(kept) != len(effects):
+            self._set_effects(kept)
+
+    def _told(self, tell: tuple[Effect, ...], on: bool,
+              keep: tuple[Effect, ...] | None = None) -> tuple[Effect, ...]:
+        """The effects of `tell` told Use less CPU `on`: `keep` (default `tell`) without
+        any that failed to switch."""
+        failed = []
+        for e in tell:
+            set_light = getattr(e, "set_light", None)   # (an add-on's class may lack it)
+            if set_light is None or getattr(e, "light", False) == on:
                 continue
             try:
-                tell(self._light)
+                set_light(on)
             except Exception as ex:  # noqa: BLE001
                 self.errors[e.type] = errors.plain(ex)
-                self._drop(e)
+                failed.append(e)
                 log.error("voice effect %r failed to switch Use less CPU; bypassed", e.type,
                           exc_info=ex)
+        keep = tell if keep is None else keep
+        return tuple(e for e in keep if not any(e is f for f in failed)) if failed else keep
 
     def _set_effects(self, effects: tuple[Effect, ...]):
         """(Audio thread.) The effects to run, and which of them are on top."""
@@ -404,6 +616,13 @@ class VoiceChain:
                 e.beds = beds  # pyright: ignore[reportAttributeAccessIssue] - the Background's
         if self.source_fx is not None:
             self.source_fx.set_beds(beds)
+
+    @property
+    def pending(self) -> bool:
+        """New settings posted (configure) that no block has swapped in yet: only process()
+        does, so whoever runs the mic without Python (the native pump) has to hand it a
+        block first, or the new voice is never heard."""
+        return self._gen != self._built
 
     @property
     def active(self) -> bool:
@@ -438,29 +657,38 @@ class VoiceChain:
 
     def clear_errors(self):
         self.errors.clear()
-        self._gen += 1   # the next mic block gives the bypassed effects another go
+        self._bump()   # the next mic block gives the bypassed effects another go
         if self.clean_error:
             self.clean_error = ""
-            self._clean_gen += 1
+            self._clean_bump()
 
     def render_effects(self, top_only: bool = False) -> dict[str, dict]:
         """The effects render() would run, {type: settings}, in the order it runs them."""
         if not self.enabled and not top_only:
             return {}
         spec = self._spec.get("effects", {})
-        return {etype: cfg for etype in REGISTRY
-                if (cfg := spec.get(etype)) and cfg.get("on") and etype not in self.errors
-                and (on_top(etype) or not top_only)}
+        out = {etype: cfg for etype in layers.ordered(REGISTRY, layers.of(spec).get("order"))
+               if (cfg := spec.get(etype)) and cfg.get("on") and etype not in self.errors
+               and (on_top(etype) or not top_only)}
+        if not top_only and layers.playing(spec):
+            out[layers.KEY] = layers.of(spec)
+        return out
 
     def render(self, mono: np.ndarray, rate: int, block: int = 1024,
                top_only: bool = False) -> np.ndarray:
         """A whole clip (the computer voice's line) through the voice changer, with its
-        own fresh effects so the mic's running ones keep their state. Off, or no
-        effect on: the clip as it is. A failing effect is left out, as on the mic.
+        own fresh effects so the mic's running ones keep their state, all in one C++ call
+        (voicefx.native.render; with an add-on's effect among them, effect by effect).
+        Off, or no effect on: the clip as it is. A failing effect is left out, as on the mic.
         `top_only`: just the effects on top of the voice (`on_top`), whether or not
         the voice changer is on."""
         effects = []
-        for etype, cfg in self.render_effects(top_only).items():
+        wanted = self.render_effects(top_only)
+        for etype, cfg in wanted.items():
+            if etype == layers.KEY:
+                continue
+            if etype == "voice_output":
+                effects += self._render_layers(rate, wanted)
             try:
                 effect = REGISTRY[etype](rate, cfg)
                 if hasattr(effect, "beds"):
@@ -469,6 +697,8 @@ class VoiceChain:
             except Exception:  # noqa: BLE001
                 log.warning("voice effect %r couldn't start for the computer voice",
                             etype, exc_info=True)
+        if "voice_output" not in wanted:
+            effects += self._render_layers(rate, wanted)
         if not effects:
             return mono
         # the effects that delay the voice (pitch, formants, hiss removal) still hold
@@ -485,21 +715,46 @@ class VoiceChain:
         n = len(m)
         if lag:
             m = np.concatenate([m, np.zeros(lag, np.float32)])
+        out = native.render(effects, m, rate, block=block)   # the whole voice in C++ at once
+        if out is not None:
+            return out[lag:lag + n] if lag else out
+        # one of them is an add-on's effect: one effect after another, block by block
         out = np.empty_like(m)
+        blend = isinstance(effects[-1], builtin.VoiceOutput)
         for i in range(0, len(m), block):
             y = m[i:i + block]
+            dry, latency = y, 0.0
             for e in list(effects):
                 try:
-                    z = e.run(y, rate)
+                    z = (e.finish(dry, y, rate, latency) if isinstance(e, builtin.VoiceOutput)
+                         else e.run(y, rate))
                     if z.shape != y.shape or not np.all(np.isfinite(z)):
                         raise ValueError("bad output")
                     y = z.astype(np.float32, copy=False)
+                    if blend:
+                        try:
+                            latency += max(0.0, float(e.latency()))
+                        except Exception:  # noqa: BLE001 - an add-on's optional latency
+                            pass
                 except Exception:  # noqa: BLE001
                     effects.remove(e)
                     log.warning("voice effect %r failed on the computer voice", e.type,
                                 exc_info=True)
             out[i:i + len(y)] = y
         return out[lag:lag + n] if lag else out
+
+    @staticmethod
+    def _render_layers(rate: int, wanted: dict) -> list[Effect]:
+        """Fresh layers for render() (the mic's keep their own state)."""
+        out: list[Effect] = []
+        order = layers.of(wanted).get("order")
+        for i, entry in enumerate(layers.playing(wanted)):
+            lay = layers.Layer(rate, i)
+            lay.update(entry, order, lambda etype, _ex: log.warning(
+                "voice effect %r couldn't start for the computer voice", etype), True)
+            if lay.effects:
+                out.append(lay)
+        return out
 
     # ------------------------------------------------------------ audio thread
     def process(self, x: np.ndarray, rate: int) -> np.ndarray:
@@ -520,7 +775,8 @@ class VoiceChain:
         cgen = self._clean_gen
         if cgen != self._clean_built or (self.cleaner is not None and self.cleaner.rate != rate):
             self._clean_built = cgen
-            self._rebuild_clean(rate)
+            made = self._clean_ready
+            self._swap_clean(rate, made if made is not None and made.gen == cgen else None)
         tap, replace, src, cleaner = self.tap, self.replace, self.source, self.cleaner
         effects = self._effects if self.enabled else self._top if src is not None else ()
         if not effects and tap is None and not replace and src is None and cleaner is None:
@@ -581,12 +837,20 @@ class VoiceChain:
 
     def _run_effects(self, m: np.ndarray, rate: int,
                      effects: tuple[Effect, ...]) -> np.ndarray:
+        dry, latency = m, 0.0
+        blend = bool(effects) and isinstance(effects[-1], builtin.VoiceOutput)
         for e in effects:
             try:
-                y = e.run(m, rate)
+                y = (e.finish(dry, m, rate, latency) if isinstance(e, builtin.VoiceOutput)
+                     else e.run(m, rate))
                 if y.shape != m.shape or not np.isfinite(y).all():
                     raise ValueError(f"returned {y.shape} / non-finite audio")
                 m = y.astype(np.float32, copy=False)
+                if blend:
+                    try:
+                        latency += max(0.0, float(e.latency()))
+                    except Exception:  # noqa: BLE001 - an add-on's optional latency
+                        pass
             except Exception as ex:  # noqa: BLE001
                 # a broken effect is bypassed, never allowed to kill the mic stream
                 self.errors[e.type] = errors.plain(ex)
@@ -595,7 +859,9 @@ class VoiceChain:
         return m
 
 
+from soundboard.voicefx import native  # noqa: E402  (before the built-ins: they use it)
 from soundboard.voicefx import builtin  # noqa: E402,F401  (registers the built-ins)
+from soundboard.voicefx import layers  # noqa: E402
 from soundboard.voicefx.builtin import PRESET_ICONS, PRESETS  # noqa: E402
 
 _shown: tuple[str, dict[str, str]] = ("", {})   # (language, shown_texts()) last built
