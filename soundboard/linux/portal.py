@@ -77,6 +77,17 @@ def desktop_entry() -> Path:
     return Path(data_home()) / "applications" / f"{APP_ID}.desktop"
 
 
+def _wm_class_line() -> str:
+    """StartupWMClass: how an X11 desktop ties the app's windows to this file (the dock
+    icon); "" before Qt has an application."""
+    try:
+        from soundboard.linux import dockicon
+        name = dockicon.wm_class()
+    except Exception:  # noqa: BLE001
+        return ""
+    return f"StartupWMClass={name}\n" if name else ""
+
+
 def write_desktop_entry() -> bool:
     """The .desktop file the portal looks the app id up in (xdg-desktop-portal's
     Registry refuses an id without one: "App info not found"). An AppImage installs
@@ -91,7 +102,7 @@ def write_desktop_entry() -> bool:
             pass
     text =("[Desktop Entry]\nType=Application\nName=Onion Board\n"
             f"Exec={autostart.command(False)}\nIcon={APP_ID}\nTerminal=false\n"
-            "NoDisplay=true\n")
+            "NoDisplay=true\n" + _wm_class_line())
     try:
         if p.is_file() and p.read_text(encoding="utf-8") == text:
             return True
