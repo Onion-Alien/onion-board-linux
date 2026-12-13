@@ -5775,5 +5775,8 @@
   "Preview privately": "ลองฟังคนเดียว",
   "Private preview": "ฟังคนเดียว",
   "Loaded tabs": "แท็บที่โหลดแล้ว",
-  "Unload": "ยกเลิกการโหลด"
+  "Unload": "ยกเลิกการโหลด",
+  "Linux beta testers": "ผู้ทดสอบเบต้าบน Linux",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "ขอบคุณทุกคนที่ลองใช้ Onion Board บน Linux เป็นกลุ่มแรกและบอกฉันว่าอะไรพัง",
+  "Your name could be here: help test the Linux version on the Discord.": "ชื่อของคุณอาจอยู่ตรงนี้: ช่วยทดสอบเวอร์ชัน Linux ได้ที่ Discord"
 }

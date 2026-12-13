@@ -5775,5 +5775,8 @@
   "Preview privately": "Nghe thử riêng",
   "Private preview": "Nghe thử riêng",
   "Loaded tabs": "Các thẻ đã tải",
-  "Unload": "Giải phóng"
+  "Unload": "Giải phóng",
+  "Linux beta testers": "Người thử nghiệm beta trên Linux",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "Cảm ơn mọi người đã dùng thử Onion Board trên Linux đầu tiên và báo cho mình chỗ nào bị lỗi.",
+  "Your name could be here: help test the Linux version on the Discord.": "Tên bạn có thể ở đây: giúp thử nghiệm bản Linux trên Discord."
 }

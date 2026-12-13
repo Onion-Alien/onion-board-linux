@@ -5892,5 +5892,8 @@
   "Preview privately": "अकेले सुनें",
   "Private preview": "निजी प्रीव्यू",
   "Loaded tabs": "लोड किए गए टैब",
-  "Unload": "अनलोड करें"
+  "Unload": "अनलोड करें",
+  "Linux beta testers": "Linux बीटा टेस्टर",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "उन सभी का धन्यवाद जिन्होंने सबसे पहले Linux पर Onion Board आज़माया और मुझे बताया कि क्या टूटा।",
+  "Your name could be here: help test the Linux version on the Discord.": "आपका नाम यहाँ हो सकता है: Discord पर Linux वर्ज़न टेस्ट करने में मदद करें।"
 }

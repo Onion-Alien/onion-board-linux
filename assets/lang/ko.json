@@ -5775,5 +5775,8 @@
   "Preview privately": "나만 미리 듣기",
   "Private preview": "나만 미리 듣기",
   "Loaded tabs": "로드된 탭",
-  "Unload": "메모리 해제"
+  "Unload": "메모리 해제",
+  "Linux beta testers": "Linux 베타 테스터",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "Linux에서 Onion Board를 처음 써 보고 고장 난 곳을 알려 준 모든 분께 감사해요.",
+  "Your name could be here: help test the Linux version on the Discord.": "여기에 내 이름이 들어갈 수도 있어요: Discord에서 Linux 버전 테스트를 도와주세요."
 }
