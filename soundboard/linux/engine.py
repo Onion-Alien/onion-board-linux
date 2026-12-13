@@ -259,8 +259,9 @@ def patch_engine(cls):
 
 
 patch_engine(sys.modules["soundboard.audio.engine"].Engine)   # this runs at its end
-_bus = sys.modules["soundboard.audio.enginebus"]   # (the mic's chain makes its leveler there)
-setattr(_bus, "VoiceLeveler", seeded_leveler(_bus.VoiceLeveler))
+# (the mic's chain makes its leveler in enginebus)
+_bus = sys.modules["soundboard.audio.enginebus"]
+_bus.VoiceLeveler = seeded_leveler(_bus.VoiceLeveler)  # pyright: ignore[reportAttributeAccessIssue]
 # the device side moved into enginedevices.py, which imports sounddevice itself (not a
 # part of engine's _Parts, so seat() doesn't reach it): its streams open through the
 # sound server's stand-in too (the mic: "Invalid number of channels" on PipeWire)
