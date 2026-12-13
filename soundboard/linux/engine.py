@@ -263,4 +263,5 @@ _bus.VoiceLeveler = seeded_leveler(_bus.VoiceLeveler)
 # the device side moved into enginedevices.py, which imports sounddevice itself (not a
 # part of engine's _Parts, so seat() doesn't reach it): its streams open through the
 # sound server's stand-in too (the mic: "Invalid number of channels" on PipeWire)
-sys.modules["soundboard.audio.enginedevices"].sd = sd
+# (a module's global, swapped as seat() swaps engine's; pyright sees only ModuleType)
+sys.modules["soundboard.audio.enginedevices"].sd = sd  # pyright: ignore[reportAttributeAccessIssue]

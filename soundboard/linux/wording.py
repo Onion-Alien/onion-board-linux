@@ -11,6 +11,13 @@ HTML-escaped form (a toast escapes its message). WHOLE are exact whole texts,
 for short ones like "Windows default" that mustn't match inside other text.
 tests/test_linux_wording.py checks every "Windows" string in the app's source is
 either reworded here or never shown on Linux (a Windows-only feature or code path).
+
+That's English. In the other languages the text reaching Qt is already translated,
+so the rewording happens a step earlier: catalog_wording() gives a catalog text's
+Linux English, and assets/lang/linux/<code>.json has its translation
+(soundboard/linux/lang.py swaps it in when a language loads). SAME_EVERYWHERE are
+the phrases translations keep word for word (a program, a file, a device name):
+linux() rewords those on screen in every language.
 """
 from __future__ import annotations
 
@@ -296,6 +303,7 @@ def update_phrases(frozen: bool, appimage: str) -> list[tuple[str, str]]:
              html.escape(why) + ".")]
 
 
+_UPSTREAM = len(PHRASES)   # (the ones after it are this copy's own: update_phrases)
 PHRASES += update_phrases(bool(getattr(sys, "frozen", False)), os.environ.get("APPIMAGE", ""))
 
 WHOLE: dict[str, str] = {
@@ -313,18 +321,31 @@ WHOLE: dict[str, str] = {
 }
 
 
-def _table() -> dict[str, str]:
-    t = {}
-    for old, new in PHRASES:
-        t[old] = new
-        t.setdefault(html.escape(old), html.escape(new))
-        t.setdefault(html.escape(old, quote=False), html.escape(new, quote=False))
-    return t
+# kept word for word in every language's translation, so linux() rewords them on
+# screen whatever the language (the catalogs' tests check they're still there)
+SAME_EVERYWHERE = {"%APPDATA%\\OnionBoard", "tor.exe", "install.bat", "CABLE Output",
+                   "CABLE Input", "Windows+"}
 
 
-_MAP = _table()
-_RE = re.compile("|".join(re.escape(k) for k in sorted(_MAP, key=len, reverse=True)))
+def _rewording(phrases, whole):
+    """A function that rewords a text by `phrases` (anywhere in it, HTML-escaped too)
+    and `whole` (the whole text)."""
+    table = {}
+    for old, new in phrases:
+        table[old] = new
+        table.setdefault(html.escape(old), html.escape(new))
+        table.setdefault(html.escape(old, quote=False), html.escape(new, quote=False))
+    found = re.compile("|".join(re.escape(k) for k in sorted(table, key=len, reverse=True)))
 
+    def reword(text: str) -> str:
+        w = whole.get(text)
+        if w is not None:
+            return w
+        return found.sub(lambda m: table[m.group(0)], text) if found.search(text) else text
+    return reword
+
+
+_reword = _rewording(PHRASES, WHOLE)
 
 active = True   # tests of upstream's own text switch it off (tests/platform_hooks.py)
 
@@ -333,10 +354,25 @@ def linux(text):
     """`text` in Linux wording; anything that isn't a str comes back as it is."""
     if type(text) is not str or not active:
         return text
-    whole = WHOLE.get(text)
-    if whole is not None:
-        return whole
-    return _RE.sub(lambda m: _MAP[m.group(0)], text) if _RE.search(text) else text
+    return _reword(text)
+
+
+FOLDER = "{appimage_folder}"   # in catalog_wording(): filled in by linux/lang.py
+
+
+def catalog_wording(frozen: bool | None = None, appimage: str | None = None):
+    """A function giving a catalog text's (an upstream English msgid's) Linux English:
+    the key of its translation in assets/lang/linux/<code>.json. SAME_EVERYWHERE stay
+    as they are, and an AppImage's folder is FOLDER. `frozen` and `appimage` default to
+    this copy's own."""
+    if frozen is None:
+        frozen = bool(getattr(sys, "frozen", False))
+    if appimage is None:
+        appimage = os.environ.get("APPIMAGE", "")
+    upstream = [(old, new) for old, new in PHRASES[:_UPSTREAM]
+                if old not in SAME_EVERYWHERE]
+    built = update_phrases(frozen, appimage and FOLDER + "/OnionBoard.AppImage")
+    return _rewording(upstream + built, WHOLE)
 
 
 # ---------------------------------------------------------------- the Qt calls

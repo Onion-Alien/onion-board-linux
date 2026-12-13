@@ -577,7 +577,7 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         from soundboard.linux import engine as linux_engine
         monkeypatch.setattr(linux_engine, "MIC_CLEANUP", False)
     if request.node.module.__name__.endswith(("test_render_progress", "test_ytworker",
-                                               "test_linehelper")):
+                                               "test_linehelper", "test_bake")):
         # the render, download and line helpers' sockets are made in the temp folder, and a
         # socket's path has room for 107 bytes: a worker's test folder is longer
         import shutil

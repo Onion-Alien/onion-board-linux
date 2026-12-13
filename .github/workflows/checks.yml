@@ -71,7 +71,10 @@ jobs:
           AFTER: ${{ github.event.after }}
         run: |
           if [ "$EVENT" = pull_request ]; then
-            sh scripts/checks/check_utc.sh "$PR_HEAD" --not origin/main
+            # the Linux port: upstream's commits come in by merge and are public already
+            # (some predate its UTC rule), so only the port's own are checked
+            git fetch -q https://github.com/Onion-Alien/onion-board.git main:refs/remotes/upstream/main || true
+            sh scripts/checks/check_utc.sh "$PR_HEAD" --not origin/main --remotes=upstream
           elif ! sh scripts/checks/check_utc.sh "$BEFORE..$AFTER"; then
             echo "::warning::A merge on main isn't in UTC: merge with scripts/merge_pr.sh, not gh pr merge or the button"
           fi

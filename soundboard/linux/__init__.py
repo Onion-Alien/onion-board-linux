@@ -97,7 +97,8 @@ class _WhenImported:
             def exec_module(self, module):
                 loader.exec_module(module)
                 fn(module)
-        spec.loader = Then()
+        # settable at run time; the stub calls it read-only
+        spec.loader = Then()  # pyright: ignore[reportAttributeAccessIssue]
         return spec
 
 
@@ -293,3 +294,7 @@ if not WIN:
     # (soundboard/linux/wording.py: one table, no edits in the upstream modules)
     from soundboard.linux import wording as _wording
     _wording.install_with_qt()
+    # ...and in every language: the catalogs' texts the wording changes take their
+    # Linux translations (soundboard/linux/lang.py, assets/lang/linux/)
+    from soundboard.linux import lang as _lang
+    when_imported("soundboard.i18n", _lang.install)

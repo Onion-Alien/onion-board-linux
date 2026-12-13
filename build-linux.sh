@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a self-contained Onion Board for Linux (the Linux counterpart of build.ps1):
 #   dist/OnionBoard/OnionBoard           (one folder)
-#   dist/OnionBoard-x86_64.AppImage      (the one file to give people)
+#   dist/OnionBoard-x86_64.AppImage      (the one file to give people; -aarch64 on ARM64)
 #
 # Needs: a Python 3.12+ venv with requirements-dev.txt and requirements-linux.txt
 # (.venv), git + a C compiler + the ALSA headers (PortAudio: build-essential
@@ -121,5 +121,6 @@ cp LICENSE dist/OnionBoard/LICENSE.txt
 tool="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
 [ -n "$tool" ] || { echo "appimagetool not found: set APPIMAGETOOL or use --no-appimage" >&2; exit 1; }
 "$py" scripts/make_appdir.py dist/OnionBoard dist/OnionBoard.AppDir
-ARCH=x86_64 "$tool" --no-appstream dist/OnionBoard.AppDir dist/OnionBoard-x86_64.AppImage
-echo "built dist/OnionBoard-x86_64.AppImage"
+arch=$(uname -m)
+ARCH=$arch "$tool" --no-appstream dist/OnionBoard.AppDir "dist/OnionBoard-$arch.AppImage"
+echo "built dist/OnionBoard-$arch.AppImage"
