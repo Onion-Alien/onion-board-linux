@@ -12,6 +12,9 @@ instead of silently doing nothing.
 """
 from __future__ import annotations
 
+import errno
+import os
+import select as _select
 import sys
 from typing import Any
 
@@ -298,3 +301,35 @@ if not WIN:
     # Linux translations (soundboard/linux/lang.py, assets/lang/linux/)
     from soundboard.linux import lang as _lang
     when_imported("soundboard.i18n", _lang.install)
+
+
+def poll_select(rlist, wlist, xlist, timeout: float | None = None):
+    """select.select() for sockets, pipes and devices, by poll(): the same answer, and
+    the same ValueError for a closed socket (fileno() -1), for any file number. Linux's
+    select() refuses a file number of 1024 or more, and an app that has the radio's
+    globe, a few windows and their threads open can be past that."""
+    wanted: dict[int, int] = {}
+    for items, event in ((rlist, _select.POLLIN), (wlist, _select.POLLOUT),
+                         (xlist, _select.POLLPRI)):
+        for obj in items:
+            fd = _fd(obj)
+            if fd < 0:
+                raise ValueError(f"file descriptor cannot be a negative integer ({fd})")
+            wanted[fd] = wanted.get(fd, 0) | event
+    poller = _select.poll()
+    for fd, events in wanted.items():
+        poller.register(fd, events)
+    ms = None if timeout is None else max(0, int(timeout * 1000 + 0.999))
+    got = dict(poller.poll(ms))
+    if any(ev & _select.POLLNVAL for ev in got.values()):
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+    # select() counts a hung-up or failed file as readable and writable, poll() apart
+    done = _select.POLLHUP | _select.POLLERR
+    return ([o for o in rlist if got.get(_fd(o), 0) & (_select.POLLIN | done)],
+            [o for o in wlist if got.get(_fd(o), 0) & (_select.POLLOUT | done)],
+            [o for o in xlist if got.get(_fd(o), 0) & _select.POLLPRI])
+
+
+def _fd(obj) -> int:
+    return obj if isinstance(obj, int) else obj.fileno()
+
