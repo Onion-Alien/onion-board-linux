@@ -13,7 +13,8 @@ import sys
 
 import pytest
 
-__all__ = ["linux_collection_modifyitems", "_linux_never_touches_the_real_desktop", "REAL"]
+__all__ = ["linux_collection_modifyitems", "_linux_never_touches_the_real_desktop",
+           "_python_build_settings_stay_whole", "REAL"]
 
 REAL: dict = {}   # what the guards replace, for the tests of those very functions
 if sys.platform != "win32":
@@ -560,6 +561,27 @@ Source #5
 \tMonitor of Sink: n/a
 """
 STAND_IN_INFO = "Default Sink: test_speakers\nDefault Source: test_mic\n"
+
+
+# Python reads its build settings (sysconfig) the first time something asks. Should that
+# happen inside a test that has patched what it reads, the read stops halfway and the
+# half-filled table stays for good (3.13 only fills it once): every later `import scipy`
+# then fails on a missing 'abi_thread'. Read once here, before any test, and name a test
+# that ever leaves it broken (put back, so the rest of the run isn't hit too).
+import sysconfig  # noqa: E402
+
+_SYSCONFIG = dict(sysconfig.get_config_vars())
+
+
+@pytest.fixture(autouse=True)
+def _python_build_settings_stay_whole():
+    yield
+    now = sysconfig._CONFIG_VARS  # noqa: SLF001 - what get_config_vars() hands out
+    if now is None or "abi_thread" in now:
+        return
+    sysconfig._CONFIG_VARS = dict(_SYSCONFIG)  # noqa: SLF001
+    pytest.fail("this test left Python's build settings (sysconfig) half read: "
+                "later imports of scipy fail", pytrace=False)
 
 
 @pytest.fixture(autouse=True)
