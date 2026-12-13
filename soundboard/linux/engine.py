@@ -70,7 +70,7 @@ MIC_PREFILL_S, MIC_GROW_TO_S, MIC_MAX_S = 0.03, 0.06, 0.12
 
 
 # Windows' mic drivers take the DC and the rumble out of a mic; ALSA hands some cards'
-# built-in mics over raw (found on an ARM64 handheld with PipeWire: an offset, a sub-25 Hz
+# built-in mics over raw (found on an ARM64 Linux PC with PipeWire: an offset, a sub-25 Hz
 # rumble louder than the room and a 50 Hz hum). The rumble then counted as your voice:
 # the leveler turned it (and the hum) up ~10 dB and the voice was a small part of what
 # was sent. So the mic is high-passed as it comes in, before the meter and everything
@@ -100,6 +100,7 @@ class MicHighpass:
             self._key = key
             self._run = dsp.SosRun(dsp.butter(MIC_HIGHPASS_ORDER, MIC_HIGHPASS_HZ, "high",
                                               fs=key[0]))
+        assert self._run is not None
         return np.ascontiguousarray(self._run.run(x), np.float32)
 
 
@@ -259,7 +260,7 @@ def patch_engine(cls):
 
 patch_engine(sys.modules["soundboard.audio.engine"].Engine)   # this runs at its end
 _bus = sys.modules["soundboard.audio.enginebus"]   # (the mic's chain makes its leveler there)
-_bus.VoiceLeveler = seeded_leveler(_bus.VoiceLeveler)
+setattr(_bus, "VoiceLeveler", seeded_leveler(_bus.VoiceLeveler))
 # the device side moved into enginedevices.py, which imports sounddevice itself (not a
 # part of engine's _Parts, so seat() doesn't reach it): its streams open through the
 # sound server's stand-in too (the mic: "Invalid number of channels" on PipeWire)

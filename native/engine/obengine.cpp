@@ -1342,7 +1342,7 @@ void estimate(InRing &g, i64 w, int n) {
     // the line by up to six times the points' spread over the span. The fit "found" a
     // 1-2 % clock difference that wasn't there, and the mic others heard came out that
     // much slower or faster (a quarter of a semitone) for tens of seconds while the
-    // follower unwound it (an ARM64 handheld with PipeWire: its mic's clock was within
+    // follower unwound it (an ARM64 Linux PC with PipeWire: its mic's clock was within
     // 0.07 %). A slope counts only once it's past what the spread can tilt, and never
     // past 0.5 %: sound cards' clocks are within ~0.1 % of each other, and with the app
     // busy several late or lost quanta tilted it past the spread too. A real difference

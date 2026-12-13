@@ -46,7 +46,7 @@ def _peak_hz(x: np.ndarray, lo: float, hi: float) -> float:
 
 
 def test_the_mics_offset_rumble_and_hum_go_before_anything_hears_them():
-    """An ARM64 handheld's built-in mic (PipeWire): live on the left only, with an offset,
+    """An ARM64 Linux PC's built-in mic (PipeWire): live on the left only, with an offset,
     a rumble louder than the room and a 50 Hz hum. The voice goes out as it was, on both
     channels; the offset is gone and the hum is ~16 dB down."""
     from enginemix import mix
