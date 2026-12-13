@@ -12,9 +12,10 @@ import errno
 import logging
 import os
 import re
-import select
 import threading
 from pathlib import Path
+
+from soundboard.linux import poll_select
 
 log = logging.getLogger(__name__)
 
@@ -128,7 +129,7 @@ class AlsaRawMidi:
         lost = False
         try:
             while True:
-                r, _w, _x = select.select([h.fd, h.stop_r], [], [])
+                r, _w, _x = poll_select([h.fd, h.stop_r], [], [])
                 if h.stop_r in r:
                     break
                 try:

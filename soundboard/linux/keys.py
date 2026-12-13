@@ -18,13 +18,12 @@ from __future__ import annotations
 
 import logging
 import os
-import select
 import threading
 
 from PySide6.QtCore import QObject, Signal
 
 from soundboard.control import midi
-from soundboard.linux import portal, x11
+from soundboard.linux import poll_select, portal, x11
 
 log = logging.getLogger(__name__)
 
@@ -176,7 +175,7 @@ class Hotkeys(QObject):
             while not self._quit and d.alive:
                 timeout = _w().HELD_POLL_MS / 1000 if held else None
                 if not d.pending():
-                    r, _w2, _x = select.select([fd, self._wake_r], [], [], timeout)
+                    r, _w2, _x = poll_select([fd, self._wake_r], [], [], timeout)
                     if self._wake_r in r:
                         os.read(self._wake_r, 64)
                         self._apply(d, grabs)
