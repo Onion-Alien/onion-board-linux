@@ -451,6 +451,7 @@ def test_every_patch_is_on_the_method_upstream_calls(qapp):
                (mainwindow.MainWindow, "shutdown"), (mainwindow.MainWindow, "__init__"),
                (mainwindow.MainWindow, "_nudge_triggers"), (OverlayWindow, "_screen"),
                (Overlay, "_set_previewing"), (SpeechPanel, "_refresh_translation"),
+               (SpeechPanel, "reader_name"),
                (setupwizard.SetupWizard, "recheck_cable"),
                (setupwizard.SetupWizard, "install_cable"), (RecoveryCard, "__init__"),
                (PrivacyPage, "_switches_card"), (AddonsPage, "_addons_card"),
@@ -628,3 +629,19 @@ def test_settings_says_the_distribution_updates_ffmpeg(window):
         assert "They update with the app" not in words[0]
     finally:
         d.close()
+
+
+def test_read_by_never_names_windows(qapp):
+    """The Say bar's "Read by: …" before the voice list is in (or with no speech) names
+    the default voice, not "Windows default"."""
+    from types import SimpleNamespace
+    from soundboard.i18n import _
+    from soundboard.ui.voice.voicepanel import SpeechPanel
+    loading = SimpleNamespace(cb_voice=SimpleNamespace(
+        isEnabled=lambda: False, currentData=lambda: "", currentText=lambda: ""))
+    name = SpeechPanel.reader_name(loading)
+    assert "Windows" not in name and name
+    assert "Windows" not in _("Read by: {voice}", voice=name)
+    picked = SimpleNamespace(cb_voice=SimpleNamespace(
+        isEnabled=lambda: True, currentData=lambda: "x", currentText=lambda: "Alan (en-gb)"))
+    assert SpeechPanel.reader_name(picked) == "Alan (en-gb)"

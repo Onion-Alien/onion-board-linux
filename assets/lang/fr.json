@@ -5892,5 +5892,8 @@
   "Preview privately": "Écouter en privé",
   "Private preview": "Écoute privée",
   "Loaded tabs": "Onglets chargés",
-  "Unload": "Décharger"
+  "Unload": "Décharger",
+  "Linux beta testers": "Bêta-testeurs Linux",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "Merci à toutes celles et ceux qui ont essayé Onion Board sur Linux en premier et m'ont dit ce qui ne marchait pas.",
+  "Your name could be here: help test the Linux version on the Discord.": "Ton nom pourrait être ici : aide à tester la version Linux sur le Discord."
 }

@@ -45,6 +45,7 @@ mkdir -p build
     --add-data "assets/radio:radio" \
     --add-data "assets/backgrounds:backgrounds" \
     --add-data "assets/lang:lang" \
+    --add-data "assets/testers.txt:." \
     --add-binary "build/dsp/libobdsp.so:dsp" \
     --add-binary "build/engine/libobengine.so:engine" \
     --add-binary "build/qjs/qjs:qjs" --add-data "build/qjs/LICENSE.txt:qjs" \

@@ -6009,5 +6009,8 @@
   "Preview privately": "Прослушать только у себя",
   "Private preview": "Только для вас",
   "Loaded tabs": "Загруженные вкладки",
-  "Unload": "Выгрузить"
+  "Unload": "Выгрузить",
+  "Linux beta testers": "Бета-тестеры версии для Linux",
+  "Thanks to everyone who tried Onion Board on Linux first and told me what broke.": "Спасибо всем, кто первым попробовал Onion Board на Linux и рассказал мне, что сломалось.",
+  "Your name could be here: help test the Linux version on the Discord.": "Здесь может быть твоё имя: помоги тестировать версию для Linux в Discord."
 }

@@ -19,7 +19,7 @@ from __future__ import annotations
 import html
 import logging
 
-from soundboard.linux import portal, vcable, x11
+from soundboard.linux import portal, vcable, wording, x11
 
 log = logging.getLogger(__name__)
 
@@ -417,6 +417,12 @@ def patch_speech_panel(cls):
 
     cls._refresh_translation = _refresh_translation
 
+    # the Say bar's "Read by: {voice}" while the voice list loads (or speech isn't
+    # working) names upstream's "Windows default": inside a sentence, which the
+    # wording's whole-text match (linux/wording.py WHOLE) doesn't reach
+    orig_reader = cls.reader_name
+    _swap(cls, "reader_name", lambda self: wording.linux(orig_reader(self)))
+
 
 def patch_setup_wizard(cls):
     orig_recheck = cls.recheck_cable
@@ -502,11 +508,16 @@ def patch_settings(cls):
     """Privacy & security: no "Virtual cable download" switch, the app makes its own
     cable and downloads nothing for it. Add-ons & help: no Onion Watch card (there's
     no Triggers tab on Linux). Audio: no "Don't ask for admin each time" (the helper is
-    Windows': linux/michelper.py). `cls` is SettingsDialog; its pages get the patches."""
+    Windows': linux/michelper.py). About: a card thanking the Linux beta
+    testers by name (linux/testers.py). `cls` is SettingsDialog; its pages get the patches."""
     from soundboard.ui.settings.addons import AddonsPage
+    from soundboard.ui.settings.help import HelpPage
     from soundboard.ui.settings.keys import KeysPage
     from soundboard.ui.settings.privacy import PrivacyPage
     from soundboard.ui.setup.audiorecovery import RecoveryCard
+
+    from soundboard.linux import testers
+    testers.patch_about(HelpPage)   # About: the Linux beta testers, by name
     orig_tabs = cls._tabs
 
     def _tabs(self):   # Tabs: no switch for Triggers (hidden: patch_main_window)

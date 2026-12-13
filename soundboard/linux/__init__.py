@@ -135,6 +135,33 @@ def data_home() -> str:
     return os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
 
 
+# What 2.12.0 beta 1 left in ~/OnionBoard: the start breadcrumb and the early crash file
+# were written before APPDATA pointed at the data folder (soundboard/__init__.py now sets
+# it first).
+STRAY_FILES = frozenset({"starting.txt", "native-crash.txt", "startup-stall.txt"})
+
+
+def tidy_stray_home_folder() -> bool:
+    """Remove ~/OnionBoard when it holds nothing but those files (anything else in it:
+    left alone). True when it was removed."""
+    from pathlib import Path
+    stray = Path.home() / "OnionBoard"
+    try:
+        if stray.is_symlink() or not stray.is_dir():
+            return False
+        if stray.resolve() == (Path(data_home()) / "OnionBoard").resolve():
+            return False
+        files = list(stray.iterdir())
+        if any(f.name not in STRAY_FILES or not f.is_file() or f.is_symlink() for f in files):
+            return False
+        for f in files:
+            f.unlink()
+        stray.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def config_home() -> str:
     """$XDG_CONFIG_HOME, or ~/.config."""
     import os
@@ -293,6 +320,8 @@ if not WIN:
     # package before anything reads it.
     import os as _os
     _os.environ.setdefault("APPDATA", data_home())
+    if LINUX:
+        tidy_stray_home_folder()
     # the app's Windows wording, reworded for Linux as it reaches the screen
     # (soundboard/linux/wording.py: one table, no edits in the upstream modules)
     from soundboard.linux import wording as _wording
