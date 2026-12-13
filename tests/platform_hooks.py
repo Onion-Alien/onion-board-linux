@@ -4,7 +4,8 @@
   case-insensitive environment) are skipped off Windows, each with its reason; what
   those modules do on Linux is tested in tests/test_linux_*.py
 - upstream's tests see upstream's text: soundboard/linux/wording.py is off for
-  them (tests/test_linux_wording.py checks it)
+  them (tests/test_linux_wording.py checks it), and upstream's mic: the Linux mic's
+  high-pass and leveler floor (linux/engine.py, MIC_CLEANUP) too
 - the Linux versions of conftest's "never touch the real thing" guards: real MIDI
   devices, the real autostart folder, the real sound server (a stand-in with
   speakers, a mic and the cable answers instead), and the desktop's own display"""
@@ -571,6 +572,10 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
     if not request.node.module.__name__.rsplit(".", 1)[-1].startswith("test_linux_"):
         from soundboard.linux import wording
         monkeypatch.setattr(wording, "active", False)
+        # ...and upstream's mic: its tests feed exact blocks (DC ones too) and compare
+        # what's sent; the Linux mic's high-pass and leveler floor have their own tests
+        from soundboard.linux import engine as linux_engine
+        monkeypatch.setattr(linux_engine, "MIC_CLEANUP", False)
     if request.node.module.__name__.endswith(("test_render_progress", "test_ytworker",
                                                "test_linehelper")):
         # the render, download and line helpers' sockets are made in the temp folder, and a
