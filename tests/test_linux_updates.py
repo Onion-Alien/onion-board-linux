@@ -127,3 +127,69 @@ def test_the_release_check_reads_the_linux_repos_releases():
     assert updates.OLD_DOWNLOADS.startswith("https://github.com/Onion-Alien/onion-board-linux/")
     assert updates.REPO == "Onion-Alien/onion-board"
     assert updates.DOWNLOADS.startswith("https://github.com/Onion-Alien/onion-board/")
+
+
+def _beta_json(tag, *, prerelease=True, draft=False):
+    d = _release_json()
+    d.update(tag_name=tag, prerelease=prerelease, draft=draft)
+    return d
+
+
+def test_the_check_finds_betas_that_githubs_latest_leaves_out(monkeypatch):
+    """Every Linux release is a pre-release, so /releases/latest finds none: the check
+    reads the release list and takes the highest beta, drafts left out."""
+    from soundboard.linux import updates as lu
+    asked = []
+
+    def get(url, *_f):
+        asked.append(url)
+        return [_beta_json("linux-2.12.0-beta.3"), _beta_json("linux-2.12.0-beta.5", draft=True),
+                _beta_json("linux-2.12.0-beta.4"), _beta_json("linux-2.12.0-beta.1")]
+
+    monkeypatch.setattr(updates, "_get", get)
+    monkeypatch.setattr(lu, "BUILD_TAG", "linux-2.12.0-beta.3")
+    rel = updates.latest()
+    assert asked == [updates.RECENT]
+    assert rel.version == "2.12.0-beta.4"
+    assert updates.newer(rel.version)
+    assert updates.installer_path(rel).name == "OnionBoard-2.12.0-beta.4-x86_64.AppImage"
+
+
+def test_a_beta_is_newer_only_than_an_older_beta_of_the_same_version(monkeypatch):
+    from soundboard.linux import updates as lu
+    monkeypatch.setattr(lu, "BUILD_TAG", "linux-2.12.0-beta.4")
+    assert not updates.newer("2.12.0-beta.4")
+    assert not updates.newer("2.12.0-beta.3")
+    assert updates.newer("2.12.0-beta.5")
+    assert updates.newer("2.13.0-beta.1")
+    monkeypatch.setattr(lu, "BUILD_TAG", "")    # a source checkout: no beta nagging
+    assert not updates.newer("2.12.0-beta.9")
+
+
+def test_plain_versions_still_compare_as_on_windows(monkeypatch):
+    """Add-ons and What's new pass plain versions: the beta number changes nothing."""
+    from soundboard.linux import updates as lu
+    monkeypatch.setattr(lu, "BUILD_TAG", "linux-2.12.0-beta.3")
+    assert updates.newer("9.0.0", "1.0.0")
+    assert not updates.newer("1.0.0", "9.0.0")
+    assert not updates.newer(updates.__version__)    # What's new: this version's notes show
+
+
+def test_a_fresh_beta_still_waits_30_minutes(monkeypatch):
+    """The settling wait works on the release list as on /releases/latest."""
+    from soundboard.sounds.library import Config
+    from soundboard.linux import updates as lu
+    now = time.time()
+
+    def beta(n, age_h):
+        d = _beta_json(f"linux-2.12.0-beta.{n}")
+        d["published_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - age_h * 3600))
+        return d
+
+    answer = [beta(4, 0.25), beta(3, 30)]
+    monkeypatch.setattr(updates, "_get", lambda url, *_f: answer)
+    monkeypatch.setattr(lu, "BUILD_TAG", "linux-2.12.0-beta.3")
+    assert updates.check(Config()) is None
+    assert updates.check(Config(), force=True).version == "2.12.0-beta.4"
+    answer[0] = beta(4, 0.6)
+    assert updates.check(Config()).version == "2.12.0-beta.4"

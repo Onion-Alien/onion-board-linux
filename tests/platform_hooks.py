@@ -293,6 +293,11 @@ WINDOWS_ONLY = {
         "OnionBoardSetup.exe under the old repo name",
     "tests/test_trim_updates_autostart.py::test_latest_takes_the_checksum_from_the_notes_without_a_digest":
         "OnionBoardSetup.exe (Linux: tests/test_linux_updates.py)",
+    # they fake only /releases/latest's answer; Linux reads the release list (betas)
+    "tests/test_trim_updates_autostart.py::test_a_fresh_release_waits_30_minutes":
+        "/releases/latest (Linux: tests/test_linux_updates.py)",
+    "tests/test_trim_updates_autostart.py::test_a_settling_release_is_asked_for_again_once_it_has_settled":
+        "/releases/latest (Linux: tests/test_linux_updates.py)",
     "tests/test_addon_cpp_runtime.py::test_each_compiled_package_gets_the_runtime_once":
         "Microsoft's C++ runtime for .pyd files; Linux add-ons don't use it",
     "tests/test_addon_cpp_runtime.py::test_a_pip_step_gives_the_runtime_before_the_next_step":
