@@ -1,3 +1,5 @@
+# pyright: reportAttributeAccessIssue=false
+# (select.poll and the POLL* flags exist on Linux only; the type check runs on Windows)
 """Linux side of soundboard.online.net. Windows' environment ignores case, so setting
 http_proxy there also sets HTTP_PROXY; on Linux they are two variables, and a
 user's own HTTPS_PROXY or NO_PROXY left beside the relay's lowercase ones could
