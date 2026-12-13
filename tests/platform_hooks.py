@@ -537,9 +537,12 @@ LINUX_KNOWN.update({
     "tests/test_net_leaks.py::test_ytdlp_probes_and_downloads_through_the_proxy": _RUNNER,
     "tests/test_net_switches.py::test_a_station_redirecting_to_this_pc_is_refused": _RUNNER,
     "tests/test_net_switches.py::test_a_switched_off_feature_makes_no_connection": _RUNNER,
-    "tests/test_net_switches.py::test_a_switched_off_site_is_refused_and_the_others_still_search": _RUNNER,
-    "tests/test_net_switches.py::test_ffmpeg_in_direct_mode_only_reaches_a_station_through_the_relay": _RUNNER,
-    "tests/test_net_switches.py::test_qt_in_direct_mode_goes_nowhere_while_its_feature_is_off": _RUNNER,
+    "tests/test_net_switches.py::test_a_switched_off_site_is_refused_and_the_others_still_search":
+        _RUNNER,
+    "tests/test_net_switches.py::test_ffmpeg_in_direct_mode_only_reaches_a_station_through_the_relay":
+        _RUNNER,
+    "tests/test_net_switches.py::test_qt_in_direct_mode_goes_nowhere_while_its_feature_is_off":
+        _RUNNER,
     "tests/test_netlog.py::test_the_relay_lists_what_it_carries_but_not_its_secret": _RUNNER,
     "tests/test_netlog.py::test_through_a_proxy_the_route_names_it_but_never_its_password": _RUNNER,
     "tests/test_proxsim.py::test_find_chirps_in_a_noisy_recording": _RUNNER,
@@ -557,7 +560,8 @@ LINUX_KNOWN.update({
     "tests/test_radio.py::test_search_spammed_with_the_same_words_asks_once": _RUNNER,
     "tests/test_radio.py::test_send_is_ringed_only_while_a_station_plays_to_just_you": _RUNNER,
     "tests/test_radio.py::test_station_rows_paint_without_making_fonts_each_time": _RUNNER,
-    "tests/test_radio.py::test_stations_refused_after_a_failed_play_leave_the_map_and_list": _RUNNER,
+    "tests/test_radio.py::test_stations_refused_after_a_failed_play_leave_the_map_and_list":
+        _RUNNER,
     "tests/test_radio.py::test_stopping_the_tab_silences_what_the_engine_had_buffered": _RUNNER,
     "tests/test_radio.py::test_tab_filter_change_goes_through_the_stations_once": _RUNNER,
     "tests/test_radio.py::test_tab_filters_by_genre_country_and_quality": _RUNNER,
@@ -568,10 +572,12 @@ LINUX_KNOWN.update({
     "tests/test_radio.py::test_tab_reload_updates_stations_already_known": _RUNNER,
     "tests/test_radio.py::test_tab_remembers_recently_played_stations": _RUNNER,
     "tests/test_radio.py::test_tab_star_toggles_by_uuid_and_rows_paint": _RUNNER,
-    "tests/test_radio.py::test_the_decoder_preloads_once_the_stations_are_up_not_at_start_up": _RUNNER,
+    "tests/test_radio.py::test_the_decoder_preloads_once_the_stations_are_up_not_at_start_up":
+        _RUNNER,
     "tests/test_radio.py::test_the_dice_plays_any_popular_station_whatever_the_filters": _RUNNER,
     "tests/test_radio.py::test_the_first_station_asks_once_who_hears_it_and_remembers": _RUNNER,
-    "tests/test_radio.py::test_the_map_is_the_only_view_and_the_3d_globe_setting_moves_to_it": _RUNNER,
+    "tests/test_radio.py::test_the_map_is_the_only_view_and_the_3d_globe_setting_moves_to_it":
+        _RUNNER,
     "tests/test_radio.py::test_the_radio_being_down_is_sad_bun_on_the_map_and_plain_words": _RUNNER,
     "tests/test_radio.py::test_the_station_list_never_says_it_needs_less_than_its_tabs": _RUNNER,
 })
