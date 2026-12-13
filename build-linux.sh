@@ -29,9 +29,11 @@ done
 scripts/build_portaudio.sh
 # QuickJS for YouTube's player challenge (most desktops have no Deno or Node)
 "$py" scripts/fetch_qjs_linux.py build/qjs
-# the audio maths in C++ (native/dsp), as build.ps1: libobdsp.so, bundled as dsp/ (the
-# Python versions still run if it's missing)
+# the audio maths in C++ (native/dsp), as build.ps1: libobdsp.so, bundled as dsp/
 "$py" scripts/buildtools/build_dsp.py
+# the playback engine in C++ (native/engine), as build.ps1: libobengine.so, bundled as
+# engine/ (without it no sound plays)
+"$py" scripts/buildtools/build_engine.py
 
 # the same as build.ps1, with ":" between source and destination; no VB-Cable
 # installer (the app makes its own cable on Linux)
@@ -44,6 +46,7 @@ mkdir -p build
     --add-data "assets/backgrounds:backgrounds" \
     --add-data "assets/lang:lang" \
     --add-binary "build/dsp/libobdsp.so:dsp" \
+    --add-binary "build/engine/libobengine.so:engine" \
     --add-binary "build/qjs/qjs:qjs" --add-data "build/qjs/LICENSE.txt:qjs" \
     --copy-metadata yt-dlp --collect-all yt_dlp_ejs \
     --collect-all curl_cffi --hidden-import yt_dlp.networking._curlcffi \

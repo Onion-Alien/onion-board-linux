@@ -436,7 +436,8 @@ def test_every_patch_is_on_the_method_upstream_calls(qapp):
     from soundboard.ui.settings.privacy import PrivacyPage
     from soundboard.ui.setup import cablestep, setupwizard
     from soundboard.ui.setup.audiorecovery import RecoveryCard
-    from soundboard.ui.sounds.overlay import Overlay, OverlayWindow
+    from soundboard.ui.sounds.overlay import Overlay
+    from soundboard.ui.sounds.overlaywindow import OverlayWindow
     from soundboard.ui.voice.voicepanel import SpeechPanel
     from soundboard.ui.window import mainwindow
     from soundboard.ui.window.appsetupcontrol import AppSetupControl

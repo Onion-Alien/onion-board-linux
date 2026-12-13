@@ -223,79 +223,72 @@ def test_a_new_stream_gets_time_to_start(server, monkeypatch):
     """PulseAudio gives a new stream on a null sink (the cable) a few callbacks and
     then none for up to 2 s: the watchdog reopened it at 1.5 s, which started the
     wait over, so the cable never carried a sound. A stream still silent after its
-    start-up time is reopened as before."""
+    start-up time is reopened as before. (The outputs play from the native engine's
+    lanes now, watched by their device's state, not their callbacks: the mic is the
+    stream that still needs it.)"""
     import time
+
+    import sounddevice
     from soundboard.audio import engine
     from soundboard.linux import engine as linux_engine
+
+    class QuietMic:   # no real sound server needed: the pretend cable isn't there
+        latency, active = 0.01, True
+
+        def __init__(self, **kw):
+            pass
+
+        def start(self):
+            pass
+
+        stop = abort = close = start
+
+    monkeypatch.setattr(sounddevice, "InputStream", QuietMic)   # looked up at each call
     clock = [1000.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(linux_engine, "GONE_POLL_S", 1e9)
     e = engine.Engine()
     try:
-        e.set_main_device("Onion Board Cable Input")
-        first = e.main_stream
+        e.set_mic_device("Onion Board Cable Output")
+        first = e.mic_stream
         assert first is not None and not e.errors
-        e._last_cb["main"] = clock[0]          # its first few callbacks, then quiet
+        e._last_cb["mic"] = clock[0]           # its first few callbacks, then quiet
         for _ in range(int(linux_engine.START_S / 0.5) - 1):
             clock[0] += 0.5
             e.check_streams()
-        assert e.main_stream is first and e.stalls == 0
-        e._last_cb["main"] = clock[0]          # it got going
+        assert e.mic_stream is first and e.stalls == 0
+        e._last_cb["mic"] = clock[0]           # it got going
         clock[0] += 1.0
         e.check_streams()
-        assert e.main_stream is first and e.stalls == 0
+        assert e.mic_stream is first and e.stalls == 0
         clock[0] += engine.STALL_S + 0.5       # then really stopped: reopened
         e.check_streams()
         assert e.devices.wait(5)                # (on the device thread)
-        assert e.stalls == 1 and e.main_stream is not first
-        again = e.main_stream                  # and the reopened one gets its time too
+        assert e.stalls == 1 and e.mic_stream is not first
+        again = e.mic_stream                   # and the reopened one gets its time too
         clock[0] += linux_engine.START_S - 0.5
         e.check_streams()
-        assert e.stalls == 1 and e.main_stream is again
+        assert e.stalls == 1 and e.mic_stream is again
     finally:
         e.shutdown()
 
 
-def _quantum_low(ring, cycles=3000):
-    """The sound server's way, as measured on Fedora at 48 kHz: each quantum (1024
-    frames) the mic hands over 480 + 480 + 64 frames, then the output takes what it
-    owes in 480-frame reads: two, and every 7th or 8th quantum three (1440 frames).
-    Drift tracking is on (start-up's glitches switch it on). Returns the gaps and the
-    lowest fill a three-read burst found, once settled."""
-    import numpy as np
-    ring.track_drift = True
-    owed, lows = 0, []
-    for k in range(cycles):
-        for n in (480, 480, 64):
-            ring.write(np.zeros((n, 2), np.float32))
-        owed += 1024
-        if k == 100:
-            ring.underruns, lows = 0, []
-        if owed >= 3 * 480:
-            lows.append(ring.count)
-        while owed >= 480:
-            ring.read(480)
-            owed -= 480
-    return ring.underruns, min(lows)
-
-
-def test_the_mics_rings_cover_the_sound_servers_quantum(server):
-    """Windows' 15 ms cushion left a three-read burst under 1 ms to spare (on Fedora
-    ~10 gaps a minute in the voice others hear, window or not: the burst found 1411
-    frames). The Linux cushion leaves it 10 ms or more."""
-    from soundboard.audio import engine
+def test_the_mics_ring_covers_the_sound_servers_quantum():
+    """Windows' 15 ms cushion left a three-read burst under 1 ms to spare (on Fedora ~10
+    gaps a minute in the voice others hear, window or not: the burst found 1411 frames).
+    The mic's ring is the native engine's now: its Linux branch has the Linux cushion."""
+    import re
+    from pathlib import Path
     from soundboard.linux import engine as linux_engine
-    gaps, low = _quantum_low(engine.Ring(auto_drift=True))       # Windows' cushion
-    assert low - 3 * 480 < 48
-    e = engine.Engine()
-    try:
-        for attr in ("ring_main", "ring_mon", "ring_obs"):
-            ring = getattr(e, attr)
-            assert ring.prefill == int(ring.rate * linux_engine.MIC_PREFILL_S)
-            gaps, low = _quantum_low(ring)
-            assert gaps == 0 and low - 3 * 480 >= 480, attr
-    finally:
-        e.shutdown()
+    src = (Path(__file__).resolve().parents[1] / "native" / "engine" / "obengine.cpp").read_text(
+        encoding="utf-8")
+    mic = src[src.index("kind == RING_MIC"):src.index("kind == RING_SENT")]
+    linux = mic[mic.index("#if defined(__linux__)"):mic.index("#else")]
+    pre, mx, grow = (float(v) for v in re.search(
+        r"pre = ([\d.]+), mx = ([\d.]+), grow = ([\d.]+)", linux).groups())
+    assert (pre, grow, mx) == (linux_engine.MIC_PREFILL_S, linux_engine.MIC_GROW_TO_S,
+                               linux_engine.MIC_MAX_S)
+    assert pre * 48000 - 1024 >= 240   # a whole quantum and then some
 
 
 def test_an_unplugged_device_is_let_go_and_taken_back_when_it_returns(server, monkeypatch):
@@ -433,24 +426,6 @@ BLUETOOTH = """Source #80
 """
 
 
-def test_lite_mode_keeps_the_mic_rings_cushion_for_the_sound_server():
-    """Upstream's set_block sized the mic rings for Windows' blocks: Lite mode off put
-    them back to 15 ms, under PipeWire's 21 ms quantum (voice gaps)."""
-    from soundboard.audio.engine import Engine
-    from soundboard.linux import engine as linux_engine
-    e = Engine()
-    try:
-        start = e.ring_main.prefill_s
-        assert start == linux_engine.MIC_PREFILL_S
-        e.set_block(0.02)
-        assert e.ring_main.prefill_s > start
-        e.set_block(0.0)
-        assert e.ring_main.prefill_s == pytest.approx(start)
-        assert e.ring_main.max_s == pytest.approx(linux_engine.MIC_MAX_S)
-    finally:
-        e.shutdown()
-
-
 def test_the_default_is_asked_without_rereading_every_list(server, monkeypatch):
     """The window asks every 1.5 s, and every `pactl list` stalls every stream on
     PulseAudio. With the watcher up: `pactl info` alone, until a device comes or goes."""
@@ -479,8 +454,7 @@ def test_a_renewed_stream_gets_time_to_start_and_shutdown_takes_its_wait(server,
     from soundboard.audio import engine
     e = engine.Engine()
     try:
-        e._renew_out("mon", lambda name: None)
         e._renew_mic()
-        assert {"mon", "mic"} <= set(e.__dict__["_opened_at"])
+        assert "mic" in e.__dict__["_opened_at"]
     finally:
         e.shutdown(wait_s=1.0)

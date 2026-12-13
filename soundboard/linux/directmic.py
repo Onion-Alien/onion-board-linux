@@ -291,10 +291,10 @@ def _status(mic_name: str | None) -> str:
 
 
 def install(mic_name: str | None, *, clean: bool = False,
-            ask_windows: bool = True) -> str | None:
-    """The one click: make the mic and make it the default. None when done. (`clean`
-    and `ask_windows` are for Windows' effect: a fresh copy, and whether Windows may
-    ask for admin; there's nothing to reinstall or ask for here.)"""
+            ask_windows: bool = True, force: bool = False) -> str | None:
+    """The one click: make the mic and make it the default. None when done. (`clean`,
+    `ask_windows` and `force` are for Windows' effect: a fresh copy, whether Windows may
+    ask for admin, and a virtual mic it never worked in; nothing of that here.)"""
     if not _have_pactl():
         return ("Onion Board needs PipeWire or PulseAudio and their pactl tool (the "
                 "pulseaudio-utils package) to make its mic.")
@@ -305,7 +305,7 @@ def install(mic_name: str | None, *, clean: bool = False,
 
 
 def install_on(guid: str | None, *, clean: bool = False,
-               ask_windows: bool = True) -> str | None:
+               ask_windows: bool = True, force: bool = False) -> str | None:
     """install() by Windows' endpoint id: the mic is the board's own here, whatever
     mic the voice comes from."""
     return install(None, clean=clean, ask_windows=ask_windows)

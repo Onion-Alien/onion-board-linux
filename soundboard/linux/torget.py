@@ -20,8 +20,8 @@ VERSION = _g().VERSION
 TARBALL = f"tor-expert-bundle-linux-x86_64-{VERSION}.tar.gz"
 URL = f"https://dist.torproject.org/torbrowser/{VERSION}/{TARBALL}"
 ARCHIVE_URL = f"https://archive.torproject.org/tor-package-archive/torbrowser/{VERSION}/{TARBALL}"
-SHA256_FOR = "16.0.1"   # upstream moved VERSION on: SHA256 needs that release's (a test says)
-SHA256 = "7039cb16060ab22e669852e55774d894b55f25ea8bd0ab7194d3478429a58725"
+SHA256_FOR = "16.0.3"   # upstream moved VERSION on: SHA256 needs that release's (a test says)
+SHA256 = "a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7"
 KEEP = {
     "tor/tor": "tor",
     "tor/libcrypto.so.3": "libcrypto.so.3",

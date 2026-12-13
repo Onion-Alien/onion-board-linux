@@ -187,7 +187,7 @@ def test_the_overlay_asks_where_the_game_is_on_x11(qapp, monkeypatch):
     import soundboard.ui.window.mainwindow  # noqa: F401 - applies the Linux patches
     from PySide6.QtGui import QGuiApplication
     from soundboard.control import winkeys
-    from soundboard.ui.sounds import overlay
+    from soundboard.ui.sounds import overlaywindow as overlay
     sc = QGuiApplication.primaryScreen()
     g, k = sc.geometry(), sc.devicePixelRatio()
     asked = []

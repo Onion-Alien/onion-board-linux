@@ -414,11 +414,6 @@ WINDOWS_ONLY = {
         "test_a_second_copy_that_was_unplugged_falls_back_to_the_first")},
     "tests/test_usagetrace.py::test_a_file_outside_the_install_is_only_outside":
         r"a D:\ path isn't absolute on Linux (tests/test_linux_platform.py: a Linux path)",
-    **{f"tests/test_nativedsp.py::test_limiter_matches_python[False-{sizes}-{rate}]":
-       "the meter to the last float32 rounding: glibc's maths rounds a step apart "
-       "(tests/test_linux_nativedsp.py, to a few steps)"
-       for sizes in ("sizes0", "sizes1", "sizes2", "sizes3")
-       for rate in (48000, 44100, 8000, 2000)},
 }
 
 # Tests that fail on Linux for a reason that isn't a missing Linux hook: they still run

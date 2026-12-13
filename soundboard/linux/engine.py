@@ -63,16 +63,10 @@ def _device(name: str, kind: str) -> audio.Device | None:
 START_S = 3.0
 _SETTERS = (("main", "set_main_device"), ("mon", "set_mon_device"),
             ("mic", "set_mic_device"), ("obs", "set_obs_device"))
-# The mic's rings (mic -> what others hear / Hear my voice / OBS). The sound server
-# moves sound a quantum at a time (PipeWire: 1024 frames, 21 ms, at 48 kHz), so the
-# mic's writes and the outputs' reads each come in 21 ms bursts and the fill swings
-# by a whole quantum. Windows' 15 ms cushion (10 ms blocks there) ran dry ~10 times
-# a minute on Fedora, window or not (voice gaps: the read found ~450 frames, the mic
-# on time). 30 ms covers a quantum and a read; a ring that still runs dry grows its
-# cushion by half each time, up to 60 ms (a bigger quantum: a busy graph or a
-# Bluetooth headset), and the skip-ahead line moves up to stay above it.
+# The mic's ring (mic -> what others hear) lives in the native engine now: its Linux
+# cushion (30 ms, growing to 60, for the sound server's 21 ms quantum) is set there
+# (native/engine/obengine.cpp, ring_setup). The same numbers, for the tests:
 MIC_PREFILL_S, MIC_GROW_TO_S, MIC_MAX_S = 0.03, 0.06, 0.12
-_MIC_RINGS = ("ring_main", "ring_mon", "ring_obs")
 
 
 def patch_engine(cls):
@@ -82,35 +76,7 @@ def patch_engine(cls):
     sound server is asked on a thread when audio.watch says a device came or went
     (every GONE_POLL_S without a watcher: asking every time stalled every stream for
     ~20 ms on PulseAudio). And a stream opened less than START_S ago isn't stalled
-    yet. The mic's rings get a cushion for the sound server's quantum (MIC_PREFILL_S)."""
-    orig_init = cls.__init__
-
-    def __init__(self, *a, **k):
-        orig_init(self, *a, **k)
-        for attr in _MIC_RINGS:
-            ring = getattr(self, attr)
-            ring.prefill_s, ring.grow_to_s, ring.max_s = MIC_PREFILL_S, MIC_GROW_TO_S, MIC_MAX_S
-            ring.configure(ring.rate)
-
-    cls.__init__ = __init__
-    orig_set_block = cls.set_block
-
-    def set_block(self, seconds: float):
-        """Lite mode's block on or off: upstream sizes the mic rings for Windows' 10 ms
-        blocks (engineparts.MIC_RING_S, MIC_RING_BIG_S); the sound server's quantum
-        needs the same extra here as at start (MIC_PREFILL_S over Windows' 15 ms). Off
-        again, they were Windows' size: the voice gaps came back."""
-        from soundboard.audio import engineparts
-        orig_set_block(self, seconds)
-        plain_prefill, plain_max = engineparts.MIC_RING_S
-        for attr in _MIC_RINGS:
-            ring = getattr(self, attr)
-            ring.prefill_s += MIC_PREFILL_S - plain_prefill
-            ring.max_s += MIC_MAX_S - plain_max
-            ring.grow_to_s = max(ring.grow_to_s, MIC_GROW_TO_S)
-            ring.configure(ring.rate)
-
-    cls.set_block = set_block
+    yet."""
     orig = cls.check_streams
 
     for key, setter in _SETTERS:
@@ -163,29 +129,26 @@ def patch_engine(cls):
         return list(dict.fromkeys(touched))
 
     cls.check_streams = check_streams
-    orig_renew_out, orig_renew_mic = cls._renew_out, cls._renew_mic
-
-    def _renew_out(self, key, setter):
-        """A stream renewed in place (a new latency or block) is a new stream too: it
-        gets START_S like one that was opened, or PulseAudio's start-up gap reads as a
-        stall and it's reopened right after."""
-        self.__dict__.setdefault("_opened_at", {})[key] = time.monotonic()
-        return orig_renew_out(self, key, setter)
+    orig_renew_mic = cls._renew_mic
 
     def _renew_mic(self):
+        """The mic renewed in place (a new latency or block) is a new stream too: it gets
+        START_S like one that was opened, or PulseAudio's start-up gap reads as a stall
+        and it's reopened right after. (Outputs aren't renewed: their native lanes keep
+        their own buffers.)"""
         self.__dict__.setdefault("_opened_at", {})["mic"] = time.monotonic()
         return orig_renew_mic(self)
 
-    cls._renew_out, cls._renew_mic = _renew_out, _renew_mic
+    cls._renew_mic = _renew_mic
     orig_open_out = cls._open_out
 
-    def _open_out(self, key, name, callback):
+    def _open_out(self, key, name):
         """Straight into my mic: what others hear plays into Onion Board's mic (linux/
         directmic.py), an output like the cable; the mic stays the board's own stream
         (upstream's Windows path takes the clean mic from its effect instead)."""
         from soundboard.mic import directmic
         if key != "main" or name != directmic.DEVICE:
-            return orig_open_out(self, key, name, callback)
+            return orig_open_out(self, key, name)
         self.main_direct = False
         # made now (it goes with every quit, or the sound server restarted): it takes
         # the default too. There already, another mic as the default is the user's
@@ -194,7 +157,7 @@ def patch_engine(cls):
             raise RuntimeError("couldn't make Onion Board's mic")
         audio.refresh()   # (made just now: the lists don't have it yet)
         with audio.showing_hidden():
-            s = orig_open_out(self, key, directmic.SINK_DESC, callback)
+            s = orig_open_out(self, key, directmic.SINK_DESC)
         log.info("main output is straight into the mic (%s)", directmic.SOURCE_DESC)
         return s
 
@@ -227,3 +190,7 @@ def patch_engine(cls):
 
 
 patch_engine(sys.modules["soundboard.audio.engine"].Engine)   # this runs at its end
+# the device side moved into enginedevices.py, which imports sounddevice itself (not a
+# part of engine's _Parts, so seat() doesn't reach it): its streams open through the
+# sound server's stand-in too (the mic: "Invalid number of channels" on PipeWire)
+sys.modules["soundboard.audio.enginedevices"].sd = sd

@@ -272,7 +272,7 @@ def patch_main_window(cls):
     _swap(MicControl, "open_windows_mic", open_windows_mic)
     from soundboard.ui.voice.voicepanel import SpeechPanel
     patch_speech_panel(SpeechPanel)
-    from soundboard.ui.sounds.overlay import OverlayWindow
+    from soundboard.ui.sounds.overlaywindow import OverlayWindow
     patch_overlay(OverlayWindow)
     from soundboard.ui.window.ffmpegcontrol import FfmpegControl
     patch_ffmpeg(FfmpegControl)
@@ -338,7 +338,7 @@ def patch_overlay(cls):
     def _screen(self, follow_game: bool):
         from PySide6.QtGui import QGuiApplication
         from soundboard.control import winkeys
-        from soundboard.ui.sounds import overlay
+        from soundboard.ui.sounds import overlaywindow as overlay
         if follow_game and self.ov.s.monitor == overlay.MONITOR_GAME \
                 and QGuiApplication.platformName() == "xcb":
             name, rect = winkeys.foreground_monitor_info()

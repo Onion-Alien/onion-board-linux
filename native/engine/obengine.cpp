@@ -1264,7 +1264,15 @@ void ring_setup(InRing &g, int kind) {
         pre = 0.1, mx = 0.6, grow = 0.3;
         g.drift = 1, g.kp = 0.01, g.ki = 0.0002;
     } else if (kind == RING_MIC) {
+#if defined(__linux__)
+        // the Linux port: the sound server moves sound a quantum at a time (PipeWire:
+        // 1024 frames, 21 ms), so the mic's writes and the lane's reads come in 21 ms
+        // bursts. Windows' 15 ms cushion ran dry ~10 times a minute (voice gaps): 30 ms
+        // covers a quantum and a read, growing to 60 ms for a bigger quantum
+        pre = 0.03, mx = 0.12, grow = 0.06;
+#else
         pre = 0.015, mx = 0.08, grow = 0.0;
+#endif
         g.drift = 0, g.kp = 0.004, g.ki = 0.000005, g.mic_aim = 1, g.auto_drift = 1;
     } else if (kind == RING_SENT) {   // engine.py's ring_sent (SENT_RING_S, auto drift)
         pre = 0.025, mx = 0.14, grow = 0.06;

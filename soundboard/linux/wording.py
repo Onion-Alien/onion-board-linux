@@ -52,6 +52,7 @@ PHRASES: list[tuple[str, str]] = [
     ("re-zip it with Windows (Send to → Compressed folder)",
      "re-zip it with your file manager (Compress)"),
     ("the Windows Recycle Bin", "the Trash"),
+    ("the Recycle Bin", "the Trash"),   # Storage's Shrink (storage.py, shrink.py)
     # the Voice tab's Reload voices (Windows' voice installs are hidden: linux/ui.py)
     ("pick up new Windows voices", "pick up new voices"),
     # errors.py
@@ -130,6 +131,8 @@ PHRASES: list[tuple[str, str]] = [
     # hotkeys (settings.pretty_key): the Windows key is Super on Linux
     ("Windows+", "Super+"),
     ("Shift or Windows if you like", "Shift or Super if you like"),
+    ("Holding Ctrl, Alt, Shift or Windows affects typing.",
+     "Holding Ctrl, Alt, Shift or Super affects typing."),
     ("Windows keeps {key} for itself", "Your desktop keeps {key} for itself"),
     # the setup guide and the Setup tab, straight into my mic (linux/directmic.py)
     ("when I sign in to Windows (quietly, in the tray)", "when I sign in (quietly, in the tray)"),
@@ -306,6 +309,7 @@ WHOLE: dict[str, str] = {
     # the mic route's button and its Settings card ("driver" in the phrases above)
     "Driver": "Onion Board Mic", "Sound driver": "Onion Board Mic",
     "Driver removed": "Onion Board Mic removed",
+    "Total (Task Manager)": "Total (system monitor)",   # resourcedetail.py's RAM
 }
 
 
