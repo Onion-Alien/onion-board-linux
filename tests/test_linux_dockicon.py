@@ -1,6 +1,12 @@
 """The dock's icon (soundboard/linux/dockicon.py): GNOME shows the icon of the .desktop
 file a window belongs to, and an AppImage installs none, so the app writes its own."""
+import sys
+
+import pytest
+
 from soundboard.linux import dockicon, portal
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux desktops' dock")
 
 
 def test_the_first_icon_sets_up_the_desktop_file_and_icon(qapp, monkeypatch):
