@@ -199,3 +199,19 @@ def test_the_language_picker_speaks_each_language_the_linux_way(language):
     fr = _linux("fr")
     assert i18n.in_language("fr", lambda: i18n._("Driver")) == fr["Onion Board Mic"]
     assert i18n._("Driver") == "Driver"   # English: linux() rewords it on screen
+
+
+def test_each_language_is_worked_out_once(language, monkeypatch):
+    """set_language runs at every start and again for each language Settings offers in
+    its own words: the Linux translations are matched up once per language."""
+    from soundboard.linux import lang
+    i18n = language
+    made = []
+    real = lang.overlay
+    monkeypatch.setattr(lang, "_made", {})
+    monkeypatch.setattr(lang, "overlay", lambda *a: made.append(a[0]) or real(*a))
+    for _ in range(3):
+        i18n.set_language("de")
+        i18n.in_language("fr", lambda: i18n._("Driver"))
+    assert made == ["de", "fr"]
+    assert i18n._("Install driver") == _linux("de")["Make Onion Board Mic"]

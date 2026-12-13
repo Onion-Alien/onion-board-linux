@@ -73,6 +73,21 @@ def overlay(code: str, catalog: dict, lang_dir) -> dict:
     return out
 
 
+_made: dict = {}   # overlay() per language: it rewords ~5,500 texts (tens of ms)
+
+
+def _overlay(code: str, catalog: dict, lang_dir) -> dict:
+    """overlay(), once per language: set_language runs at every start and again for
+    each language Settings and the set-up offer in their own words."""
+    import sys
+    # (the update texts name how this copy runs and the AppImage's folder)
+    key = (code, str(lang_dir), bool(getattr(sys, "frozen", False)),
+           os.environ.get("APPIMAGE", ""))
+    if key not in _made:
+        _made[key] = overlay(code, catalog, lang_dir)
+    return _made[key]
+
+
 def install(i18n) -> None:
     """Make i18n.set_language put the Linux translations over each catalog it loads."""
     if getattr(i18n.set_language, "_linux_lang", False):
@@ -83,14 +98,14 @@ def install(i18n) -> None:
         used = upstream(code)
         if i18n._catalog:
             i18n._catalog = LinuxCatalog(i18n._catalog,
-                                         overlay(used, i18n._catalog, i18n.LANG_DIR))
+                                         _overlay(used, i18n._catalog, i18n.LANG_DIR))
         return used
 
     set_language._linux_lang = True
     i18n.set_language = set_language
     if i18n._catalog and not isinstance(i18n._catalog, LinuxCatalog):
         i18n._catalog = LinuxCatalog(i18n._catalog,
-                                     overlay(i18n._lang, i18n._catalog, i18n.LANG_DIR))
+                                     _overlay(i18n._lang, i18n._catalog, i18n.LANG_DIR))
 
 
 __all__: list[str] = []
