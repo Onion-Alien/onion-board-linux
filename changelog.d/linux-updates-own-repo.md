@@ -1,0 +1,1 @@
+- Linux: the update check reads the Linux releases, so the AppImage finds its own updates.

@@ -115,3 +115,15 @@ def test_cleanup_removes_downloaded_appimages():
         (updates.UPDATES_DIR / name).write_bytes(b"x")
     updates.cleanup()
     assert [p.name for p in updates.UPDATES_DIR.iterdir()] == ["install.log"]
+
+
+def test_the_release_check_reads_the_linux_repos_releases():
+    """The AppImage comes from the Linux repo's releases; Windows' releases have none.
+    Sound packs and yt-dlp pins still come from the main project."""
+    from soundboard.core import updates
+    assert "onion-board-linux/releases" in updates.API
+    assert "onion-board-linux/releases" in updates.RECENT
+    assert "onion-board-linux/releases" in updates.RELEASES
+    assert updates.OLD_DOWNLOADS.startswith("https://github.com/Onion-Alien/onion-board-linux/")
+    assert updates.REPO == "Onion-Alien/onion-board"
+    assert updates.DOWNLOADS.startswith("https://github.com/Onion-Alien/onion-board/")
