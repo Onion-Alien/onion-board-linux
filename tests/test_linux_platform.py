@@ -430,6 +430,43 @@ def test_the_parts_of_net_and_library_have_the_linux_functions():
     assert files.recycle is library.recycle is linux_library.recycle
 
 
+def test_the_relay_waits_on_files_numbered_past_1024():
+    """select.select() refuses a file number of 1024 or more on Linux: with that many
+    files open the relay dropped what it carried. Theirs is poll()'s, with no limit."""
+    import resource
+    import select
+    import socket
+    from soundboard.online import nethttp, netrelay
+    from soundboard.linux import net as linux_net
+    assert netrelay.select.select is nethttp.select.select is linux_net.poll_select
+    assert netrelay.select.POLLIN == select.POLLIN   # the rest is the real module
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft < 1200:
+        if hard != resource.RLIM_INFINITY and hard < 1200:
+            pytest.skip(f"only {hard} open files allowed here")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1200, hard))
+    filler = []
+    try:
+        while not filler or filler[-1] < 1100:
+            filler.append(os.open(os.devnull, os.O_RDONLY))
+        a, b = socket.socketpair()
+        with a, b:
+            assert a.fileno() >= 1024 and b.fileno() >= 1024
+            with pytest.raises(ValueError):
+                select.select([a], [], [], 0)
+            assert linux_net.poll_select([a, b], [a], [], 0) == ([], [a], [])
+            b.sendall(b"x")
+            assert linux_net.poll_select([a, b], [], [], 1) == ([a], [], [])
+            b.close()   # closed: as select(), a ValueError (fakeproxy and the relay catch it)
+            with pytest.raises(ValueError):
+                linux_net.poll_select([a, b], [], [], 0)
+            assert linux_net.poll_select([a], [], [], 1) == ([a], [], [])   # data, hung up
+    finally:
+        for fd in filler:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
 def test_a_folder_goes_to_the_trash_as_the_uninstaller_asks(tmp_path, monkeypatch):
     from soundboard.sounds import files
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
