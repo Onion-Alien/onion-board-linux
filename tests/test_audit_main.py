@@ -8,8 +8,9 @@ import pytest
 from PySide6.QtCore import QEvent, QSize
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
 
-from conftest import loose_look, own_module, said
+from conftest import loose_look, said
 from soundboard.audio import appaudio
+from soundboard.audio.engine import SR
 from soundboard.core import autostart
 from soundboard.sounds import library
 from soundboard.online import net
@@ -17,7 +18,6 @@ from soundboard.ui.setup import chatguide
 from soundboard.ui.window import responsive
 from soundboard.ui.window import importcontrol, playbackcontrol
 from soundboard.ui.sounds.dialogs import EditDialog
-from soundboard.ui.window import mainwindow as main
 from soundboard.ui.kit import worker
 from test_trim_updates_autostart import FakeReg
 
@@ -76,6 +76,7 @@ def test_radio_switched_off_and_on_swaps_its_fit_steps(window, qapp):
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)   # the old Radio tab is gone
     net.configure_features()
     window.netctl._radio_follow_switch()
+    window.tabctl.load_tab("radio")   # (made when it's next opened)
     qapp.sendPostedEvents(None, QEvent.DeferredDelete)
     ids = {id(s[2]) for s in window.fitctl._fit.steps}
     assert window._radio_steps and all(id(s[2]) in ids for s in window._radio_steps)
@@ -192,7 +193,7 @@ def test_a_long_sounds_effects_preview_renders_only_what_plays_first(window, qap
     from tests.conftest import process_events
     monkeypatch.setattr(playbackcontrol, "PREVIEW_WHOLE_S", 2)
     monkeypatch.setattr(playbackcontrol, "PREVIEW_S", 1)
-    long_ = np.zeros((5 * main.SR, 2), np.int16)
+    long_ = np.zeros((5 * SR, 2), np.int16)
     window.audio["s0"] = long_
     monkeypatch.setattr(playbackcontrol, "load_original", lambda m: long_)
     monkeypatch.setattr(library, "render_cached", lambda *a, **k: pytest.fail("whole render"))
@@ -201,10 +202,29 @@ def test_a_long_sounds_effects_preview_renders_only_what_plays_first(window, qap
         (sid, len(data))))
     assert window.playctl.preview("s0", fx={"pitch": 5}) == "rendering"
     assert process_events(qapp, lambda: played, timeout=10)
-    assert played == [("s0~fx:preview", main.SR)]
+    assert played == [("s0~fx:preview", SR)]
+
+
+def test_a_short_sounds_effects_preview_writes_nothing(window, qapp, monkeypatch):
+    """Each effects preview wrote its whole render to the disk, though most are never
+    saved: a short sound's is rendered in memory."""
+    from tests.conftest import process_events
+    short = np.zeros((2 * SR, 2), np.int16)
+    window.audio["s0"] = short
+    monkeypatch.setattr(playbackcontrol, "load_original", lambda m: short)
+    monkeypatch.setattr(library, "render_cached", lambda *a, **k: pytest.fail("written"))
+    played = []
+    monkeypatch.setattr(window.engine, "play", lambda sid, data, *a, **k: played.append(
+        (sid, len(data), data.dtype)))
+    assert window.playctl.preview("s0", fx={"pitch": 5}) == "rendering"
+    assert process_events(qapp, lambda: played, timeout=10)
+    assert played[0][0] == "s0~fx:preview" and played[0][2] == np.int16
+    from soundboard.audio import soundfx
+    assert not library.cache_path("s0", soundfx.key({"pitch": 5})).exists()
 
 
 def test_a_newer_preview_stops_the_render_still_going(window, monkeypatch):
+    monkeypatch.setattr(playbackcontrol, "PREVIEW_MEM_S", 0)   # the render to a file
     seen = []
 
     def render(sid, data, fx, cancel=None):
@@ -216,10 +236,8 @@ def test_a_newer_preview_stops_the_render_still_going(window, monkeypatch):
     monkeypatch.setattr(playbackcontrol, "load_original", lambda m: np.zeros((10, 2), np.int16))
     window.audio["s0"] = np.zeros((10, 2), np.int16)
     threads = []
-    own_module(monkeypatch, worker, "threading",
-               Thread=lambda target, args=(), kwargs=None, **k: threads.append(
-                   lambda: target(*args, **(kwargs or {}))) or type(
-                   "T", (), {"start": lambda self: None})())
+    monkeypatch.setattr(worker, "_spawn", lambda target, args, kwargs, name: threads.append(
+        lambda: target(*args, **kwargs)))
     window.playctl.preview("s0", fx={"pitch": 5})
     threads[-1]()                         # runs the render here: no error, nothing played
     assert seen == [False, True]
@@ -414,22 +432,12 @@ def test_settings_and_edit_built_behind_the_loading_screen(window, qapp):
     qapp.processEvents()
 
 
-def test_a_new_theme_builds_the_spare_edit_sound_again(window, qapp, monkeypatch):
-    """A new theme drops the made-ahead Edit sound (it was styled in the old one) and
-    builds it again a moment later, on its own (inside the switch it made the switch's
-    wait longer: freezes on slower PCs): the next Edit opens it, not a new build (it
-    was left for the first click, ~1 s on a slower PC). Not while one is open: that
-    one's kept when it closes."""
-    from soundboard.ui.window import themecontrol
-    monkeypatch.setattr(themecontrol, "SPARE_AFTER_MS", 0)
+def test_a_new_theme_keeps_the_spare_edit_sound(window, qapp, monkeypatch):
     sc = window.setctl
     sc.preload_dialogs()
-    old = sc._spare_editor
-    window.themectl.apply_theme("Light" if window.cfg.theme != "Light" else "Dark")
-    assert sc._spare_editor is None   # not part of the switch itself
-    qapp.processEvents()
     spare = sc._spare_editor
-    assert spare is not None and spare is not old
+    window.themectl.apply_theme("Light" if window.cfg.theme != "Light" else "Dark")
+    assert sc._spare_editor is spare
     made = []
     real = EditDialog.__init__
     monkeypatch.setattr(EditDialog, "__init__",
@@ -441,6 +449,39 @@ def test_a_new_theme_builds_the_spare_edit_sound_again(window, qapp, monkeypatch
     d.reject()
     qapp.processEvents()
     assert sc._spare_editor is d
+
+
+def test_a_new_theme_lets_the_closed_settings_go_without_a_rebuild(window, qapp, monkeypatch):
+    """A theme switch frees the closed Settings and builds nothing behind it: a rebuild
+    a moment later ran its page builds into the next clicks and menus. The next open of
+    the cog builds Settings in the new theme."""
+    from soundboard.ui.window import themecontrol
+    sc = window.setctl
+    sc.preload_dialogs()
+    kept = sc._settings_kept
+    assert kept is not None
+    rebuilt = []
+    monkeypatch.setattr(sc, "_prebuild_settings", lambda *a, **k: rebuilt.append(a))
+    later = []
+
+    class Timer:   # the switch's timers, whatever their delay
+        @staticmethod
+        def singleShot(_ms, *args):  # noqa: N802 - Qt API
+            later.append(args[-1])
+    real_timer, themecontrol.QTimer = themecontrol.QTimer, Timer
+    try:
+        window.themectl.apply_theme("Light" if window.cfg.theme != "Light" else "Dark")
+    finally:
+        themecontrol.QTimer = real_timer
+    assert sc._settings_kept is None
+    for fn in later:
+        fn()
+    qapp.processEvents()
+    assert not rebuilt
+    dlg = sc.open_settings("audio")
+    assert dlg is not None and dlg is not kept and sc.settings_open()
+    sc.close_settings()
+    qapp.processEvents()
 
 
 def test_settings_kept_after_a_live_page_only_that_page_built_again(window, qapp, monkeypatch):
@@ -465,9 +506,14 @@ def test_settings_kept_after_a_live_page_only_that_page_built_again(window, qapp
     process_events(qapp, lambda: False, timeout=0.3)
     assert sc._settings_kept is first
     made = []
-    real = settingscontrol.SettingsDialog
-    monkeypatch.setattr(settingscontrol, "SettingsDialog",
-                        lambda *a, **k: made.append(a) or real(*a, **k))
+    from soundboard.ui.settings import settings as settings_mod
+    real = settings_mod.SettingsDialog
+
+    class Spy(real):
+        def __init__(self, *a, **k):
+            made.append(a)
+            super().__init__(*a, **k)
+    monkeypatch.setattr(settings_mod, "SettingsDialog", Spy)
     t0 = time.perf_counter()
     assert sc.open_settings() is first and sc.settings_open()
     ms = (time.perf_counter() - t0) * 1000

@@ -196,40 +196,6 @@ def test_a_filter_bank_equals_one_sosfilt_per_filter_block_by_block():
     assert np.allclose(np.concatenate(got, axis=-1), want, atol=1e-10)
 
 
-def test_a_plan_shared_by_two_audio_threads_stays_right():
-    """The main output and the cable run the same plan on their own threads: both
-    building a square at once used to leave [P, P², P², …] for good. The block
-    matrices (scan) are built on first use the same way: whoever builds them, every
-    thread gets the same ones."""
-    import sys
-    import threading
-    old = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)   # switch threads as often as possible
-    try:
-        for k in range(100):
-            p = dsp._Plan([dsp._sections_ss(dsp.butter(8, 0.01 + k * 1e-6))],
-                          np.dtype(np.float64))
-            go = threading.Barrier(4)
-            got = []
-            threads = [threading.Thread(target=lambda go=go, p=p, got=got: (
-                go.wait(), p.square(64, 5), got.append(p.scan(60, 8))))
-                for _ in range(4)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
-            sq = p._squares[64]
-            assert len(sq) == 6
-            assert np.allclose(sq[2], sq[1] @ sq[1])
-            fresh = dsp._Plan([dsp._sections_ss(dsp.butter(8, 0.01 + k * 1e-6))],
-                              np.dtype(np.float64)).scan(60, 8)
-            assert len(got) == 4
-            for mats in got:
-                assert all(np.array_equal(a, b) for a, b in zip(mats, fresh))
-    finally:
-        sys.setswitchinterval(old)
-
-
 def test_long_signals_take_the_prefix_scan_and_blocks_the_one_product_path():
     """Both paths must agree exactly: a song baked in one go, then played back in
     10 ms blocks, is the same filter."""
@@ -257,3 +223,59 @@ def test_blocks_with_a_remainder_chunk_match_the_recursion():
     y3, zf3 = dsp.sosfilt(sos, x[:, 250:], zi=zf2)
     assert np.allclose(np.concatenate([y2, y3], axis=1), y, atol=1e-10)
     assert np.allclose(zf3, zf, atol=1e-10)
+
+
+def test_smooth_sos_without_memory_starts_again():
+    """Two streams' blocks overlapping left it with no memory: every later block raised
+    "too many values to unpack", and Clean mic went off for the rest of the call."""
+    from soundboard.audio.dsp import SmoothSos, butter
+    f, sos = SmoothSos(), butter(2, 80, btype="high", fs=48000)
+    x = np.random.default_rng(1).standard_normal(480).astype(np.float32)
+    f.run(x, sos)
+    f.zi = None
+    y = f.run(x, sos)
+    assert y.shape == x.shape and np.isfinite(y).all()
+    assert f.run(x, sos).shape == x.shape
+
+
+def test_running_min_and_hermite_give_what_they_should():
+    """The C++ running_min against a brute-force window minimum, and hermite against the
+    Catmull-Rom formula, in every dtype mix and broadcast the callers use."""
+    rng = np.random.default_rng(3)
+    for dt in (np.float32, np.float64, np.int16):
+        for n in (1, 2, 7, 64, 1001):
+            for w in sorted(v for v in {1, 2, 3, n // 2 or 1, n} if v <= n):
+                x = (rng.standard_normal(n) * 1000).astype(dt)
+                want = np.array([x[i:i + w].min() for i in range(n - w + 1)], dt)
+                got = dsp.running_min(x, w)
+                assert got.dtype == x.dtype and np.array_equal(got, want)
+    for pt in (np.float32, np.float64):
+        for ft in (np.float32, np.float64):
+            for shp, fs in (((500,), (500,)), ((500, 2), (500, 1)), ((), ())):
+                ps = [rng.standard_normal(shp).astype(pt) if shp else pt(rng.standard_normal())
+                      for _ in range(4)]
+                f = rng.random(fs).astype(ft) if fs else ft(rng.random())
+                p0, p1, p2, p3 = (np.asarray(q, np.float64) for q in ps)
+                t = np.asarray(f, np.float64)
+                want = p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3
+                                                    + t * (3 * (p1 - p2) + p3 - p0)))
+                got = np.asarray(dsp.hermite(*ps, f), np.float64)
+                assert got.shape == want.shape
+                np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
+    # the edges: at 0 and 1 it's exactly p1 and p2
+    ps = [np.float64(v) for v in (0.3, -0.2, 0.7, 0.1)]
+    assert float(dsp.hermite(*ps, 0.0)) == pytest.approx(-0.2, abs=1e-12)
+    assert float(dsp.hermite(*ps, 1.0)) == pytest.approx(0.7, abs=1e-12)
+
+
+def test_without_the_dll_the_filters_say_so(monkeypatch):
+    """No numpy stand-in any more: a missing DLL is an error that says what to do."""
+    from soundboard.audio import nativedsp
+    monkeypatch.setattr(nativedsp, "LIB", None)
+    monkeypatch.setattr(nativedsp, "HOLD", None)
+    dsp._plans.clear()
+    with pytest.raises(nativedsp.Missing, match="build_dsp.py"):
+        dsp.sosfilt(dsp.butter(2, 0.1), np.ones(10))
+    with pytest.raises(nativedsp.Missing):
+        dsp.running_min(np.ones(10), 3)
+    dsp._plans.clear()

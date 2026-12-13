@@ -35,6 +35,7 @@ class StatusControl(Controller):
         super().__init__(mw)
         self._xruns_shown = 0             # drop-out count last told (the "audio" toast)
         self._audio_said = ""             # what that toast says now
+        self._mini_shown: tuple | None = None   # what the mini player's connection says
         self.virtual_mic: str | None = None
         self.setup_state = ""
 
@@ -130,14 +131,16 @@ class StatusControl(Controller):
             # device drops for a few seconds and comes back by itself, so that's no error
             # (still failing once the wait is over, it shows: _mic_attached redraws then)
             errs = []
+        xr = sum(e.xruns.values())
+        # counted as told even while a device problem is said instead: the tick redraws
+        # everything when this count differs, so left behind it redrew every second
+        self._xruns_shown = xr
         if errs:
             self._say_audio(_("<span style='color:{status}'>Audio device problem: "
                               "{problems}</span>", status=theme.status('error'),
                               problems=" · ".join(errs)), "error")
             return
         text = ""
-        xr = sum(e.xruns.values())
-        self._xruns_shown = xr
         if xr:
             tip = ("" if mw.cfg.latency == "high" else
                    _(", try Settings → Audio → Audio buffering: Safer"))
@@ -174,6 +177,7 @@ class StatusControl(Controller):
         return "no-stream" if self.mw.engine.main_stream is None else "not-running"
 
     def _update_flow(self):
+        from soundboard.ui.setup import audiorecovery
         mw = self.mw
         e = mw.engine
         vm = self.virtual_mic
@@ -293,6 +297,7 @@ class StatusControl(Controller):
             reason = self._show_route_status(state, bool(vm), dev, step)
         mw.mic_reason.setText(reason)
         reveal.set_shown(mw.mic_reason, bool(reason))
+        mw.routectl.lock_while_setting_up()   # (a set-up from Settings' card too)
         # a card asking for a click after a failed set-up: the report button under it
         mw.mic_report.set_failed(mic_route and button is not None and not mw._attaching
                                  and bool(mw.micctl.fail_code))
@@ -340,6 +345,8 @@ class StatusControl(Controller):
         no_mic = mic_route and not mic_busy and not mw.cfg.mic_device
         mw.btn_michange.setVisible(no_mic and mw.cb_mic.count() > 0)
         # (Smart App Control blocking it: a reinstall puts the same blocked file back)
+        mw.btn_mictest.setVisible(state == "ok" and route != "off"
+                                  and not mic_busy and not mw.setup_show.on)
         mw.btn_micredo.setVisible(effect_on and not no_mic and not mw.micctl.sac_blocks)
         mw.btn_micoff.setVisible(effect_on and not no_mic)
         said = mw._done_toast
@@ -394,8 +401,8 @@ class StatusControl(Controller):
         mw.btn_rmcable_on.setVisible(
             route == "cable" and not mic_busy and mw.micctl._spare_cable()
             and "voicemeeter" not in (mw.cfg.main_device or "").lower())   # (not what it removes)
-        mw.mic_fix.setVisible(not (mw.btn_micredo.isHidden() and mw.btn_micoff.isHidden()
-                                   and mw.btn_rmcable_on.isHidden()))
+        mw.mic_fix.setVisible(not (mw.btn_mictest.isHidden() and mw.btn_micredo.isHidden()
+                                   and mw.btn_micoff.isHidden() and mw.btn_rmcable_on.isHidden()))
         if route == "mic":
             mw._direct_shown = mw.micctl._direct_health()
         mw.netctl._cable_follow_switch()
@@ -437,6 +444,8 @@ class StatusControl(Controller):
                         else _("In your mic: Discord / games hear your sounds"))
             elif mic_busy and mw.micctl._autofixing:
                 pill = _("Fixing your mic…")
+            elif mw._attaching and audiorecovery.taking_off(mw):
+                pill = audiorecovery.taking_off(mw)
             elif mic_busy:
                 pill = _("Setting up…") if short else _("Setting up your mic…")
             elif route == "mic" and state != "missing":
@@ -476,9 +485,13 @@ class StatusControl(Controller):
             # it makes the strip wider with no resize to fit it again: squeezed, it read
             # "ice on" and Hear what they hear lost letters too
             QTimer.singleShot(0, mw, mw.fitctl.strip_changed)
-        if hasattr(mw, "mini_connection"):
-            route_name = (_("My mic") if route == "mic" else
-                          _("Only you") if state == "off" else _("Output"))
+        route_name = (_("My mic") if route == "mic" else
+                      _("Only you") if state == "off" else _("Output"))
+        mini = (route_name, pill_short, pill, state, theme.current_name)
+        # (only when it changed: a restyle runs every style rule and event filter again,
+        # and a PC short of memory froze for seconds on the once-a-second redraws)
+        if hasattr(mw, "mini_connection") and mini != self._mini_shown:
+            self._mini_shown = mini
             mw.mini_connection.setText(_("{route}: {status}",
                                           route=route_name, status=pill_short))
             mw.mini_connection.setToolTip(pill)
@@ -530,9 +543,12 @@ class StatusControl(Controller):
 
     def _show_route_status(self, state: str, cable_mic: bool, dev: str | None, step: str) -> str:
         """The status box off the mic route (on it: _show_mic_status). Gives its reason."""
+        from soundboard.ui.setup import audiorecovery
         mw = self.mw
         voice = bool(mw.cfg.mic_device) and mw.cfg.mic_enabled
-        if mw._attaching:   # on its way to the mic: the route only turns once it works
+        if mw._attaching and audiorecovery.taking_off(mw):
+            look = ("warn", "reload", audiorecovery.taking_off(mw))
+        elif mw._attaching:   # on its way to the mic: the route only turns once it works
             look = ("warn", "reload", _("Setting up…"))
         elif state == "off":
             look = ("", "headphones", _("Only you hear your sounds"))

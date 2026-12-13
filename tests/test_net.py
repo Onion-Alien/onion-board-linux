@@ -5,6 +5,7 @@ import ipaddress
 import http.server
 import os
 import socket
+import ssl
 import threading
 import urllib.error
 import urllib.parse
@@ -656,6 +657,98 @@ def test_one_tls_context_is_shared_and_made_again_later(monkeypatch):
                if isinstance(h, net._HTTPSHandler))
     clock[0] += net.TLS_KEEP_S + 1
     assert net._tls_context() is not ctx and len(made) == 2
+
+
+def test_community_retry_uses_public_and_server_auth_windows_roots(monkeypatch):
+    from unittest.mock import Mock
+    import certifi
+    from soundboard.online import nethttp
+
+    def certificates(store):
+        assert store == "ROOT"
+        return [(b"a", "x509_asn", True), (b"b", "x509_asn", {ssl.Purpose.SERVER_AUTH.oid}),
+                (b"c", "x509_asn", {ssl.Purpose.CLIENT_AUTH.oid}), (b"d", "pkcs_7_asn", True)]
+
+    make_context = Mock()
+    monkeypatch.setattr(ssl, "enum_certificates", certificates, raising=False)
+    monkeypatch.setattr(ssl, "create_default_context", make_context)
+    ctx = nethttp._community_tls_context()
+    make_context.assert_called_once_with(cafile=certifi.where())
+    ctx.load_verify_locations.assert_called_once_with(cadata=b"ab")
+
+
+@pytest.mark.parametrize("feature,code,redirect,retry", [
+    ("sound_store", 10, False, True), ("usage_stats", 10, False, True),
+    ("sound_store", 62, False, False), ("radio", 10, False, False),
+    ("sound_store", 10, True, False), ("sound_store", 20, False, False),
+    # a fresh Windows without the AI service's root yet: Create a voice said
+    # "Couldn't connect to OpenAI" until Windows itself had visited the site
+    ("voice_servers", 20, False, True), ("voice_servers", 10, False, False),
+    ("voice_servers", 20, True, False),   # a voice server the user typed in: never
+])
+def test_expired_windows_intermediate_retries_only_the_handshake(
+        monkeypatch, feature, code, redirect, retry):
+    from soundboard.core import usage
+    from soundboard.online import aichat, nethttp, store
+    endpoint = {"sound_store": store.BASE, "voice_servers": aichat.BY_ID["openai"].url
+                }.get(feature, usage.ENDPOINT)
+    host = "elsewhere.test" if redirect else urllib.parse.urlsplit(endpoint).hostname
+    monkeypatch.setattr(nethttp, "_tls", (None, 0.0))   # just read: not read again
+    conn = net._HTTPSConnection(host, feature=feature, context=net._tls_context())
+    contexts = []
+    error = ssl.SSLCertVerificationError("verification failed")
+    error.verify_code = code
+    roots = object()
+
+    def handshake(ctx):
+        contexts.append(ctx)
+        raise error   # even the root-only check can reject an expired peer
+
+    monkeypatch.setattr(nethttp.sys, "platform", "win32")
+    monkeypatch.setattr(nethttp, "_community_tls_context", lambda: roots)
+    monkeypatch.setattr(conn, "_handshake", handshake)
+    monkeypatch.setattr(conn, "_stale", lambda: "")
+    with pytest.raises(ssl.SSLCertVerificationError):
+        conn.connect()
+    assert contexts == ([net._tls_context(), roots] if retry else [net._tls_context()])
+
+
+@pytest.mark.parametrize("age,shared,retry", [
+    (600, True, True),     # the store was read ten minutes ago: read it again
+    (5, True, False),      # just read: reading it again finds nothing new
+    (600, False, False),   # a context of its own is never swapped for Windows' roots
+])
+def test_a_root_windows_added_since_is_found_by_reading_the_store_again(
+        monkeypatch, age, shared, retry):
+    """A fresh Windows adds a root the first time its own networking needs one. The
+    shared context had read the store before that, so a language's voice failed
+    "The secure connection failed" for up to an hour, until the app was restarted."""
+    from soundboard.online import nethttp
+    clock = [1000.0]
+    monkeypatch.setattr(nethttp.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(nethttp, "_tls", (None, 0.0))
+    old = nethttp._tls_context() if shared else ssl.create_default_context()
+    conn = net._HTTPSConnection("huggingface.co", feature="voices", context=old)
+    clock[0] += age
+    contexts = []
+    error = ssl.SSLCertVerificationError("unable to get local issuer certificate")
+    error.verify_code = 20
+
+    def handshake(ctx):
+        contexts.append(ctx)
+        if ctx is old:
+            raise error
+
+    monkeypatch.setattr(nethttp.sys, "platform", "win32")
+    monkeypatch.setattr(conn, "_handshake", handshake)
+    monkeypatch.setattr(conn, "_stale", lambda: "")
+    if retry:
+        conn.connect()
+        assert contexts == [old, nethttp._tls_context()] and contexts[1] is not old
+    else:
+        with pytest.raises(ssl.SSLCertVerificationError):
+            conn.connect()
+        assert contexts == [old]
 
 
 # the shared address space (RFC 6598): its first, a middle and its last address, then

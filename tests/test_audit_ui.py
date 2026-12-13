@@ -49,6 +49,45 @@ def test_settings_changed_while_the_voice_list_loads_keep_the_saved_voice(speech
     assert s.s["voice"] == "custom:Kokoro"
 
 
+def test_a_clip_voice_card_reads_the_typed_lines(speech, qapp):
+    s = speech
+    assert process_events(qapp, lambda: s.cb_voice.isEnabled())
+    s._fill_voices(["Microsoft Zira Desktop", "pockettts:clara"], "")   # a voice made from a clip
+    assert s.cb_voice.findData("pockettts:clara") > 0
+    s._server_switched("pockettts:clara", True)  # its card clicked
+    assert s.s["voice"] == "pockettts:clara"
+    assert s.ctl.speaker.voice == "pockettts:clara"
+    s._server_switched("pockettts:clara", False)  # and off again: Windows' voice reads
+    assert s.ctl.speaker.voice == ""
+
+
+def test_a_language_missing_its_voice_says_so_and_its_card_offers_it(speech, qapp,
+                                                                      monkeypatch):
+    """Downloaded, but its voice's download failed: the card said "Downloaded", the
+    switch stayed off and the only Download the voice was far down the card."""
+    from soundboard.speech import translation
+    from soundboard.ui.kit import modalframe
+    s = speech
+    assert process_events(qapp, lambda: s.cb_voice.isEnabled())
+    fr = SimpleNamespace(id="fr", language="fr", language_name="French", installed=True,
+                         kind="translation", error="", voice={"url": "https://x", "bytes": 61e6})
+    monkeypatch.setattr(translation, "voice_ready", lambda m: False)
+    monkeypatch.setattr(translation, "size_mb", lambda m: 61)
+    monkeypatch.setattr(s, "can_say", lambda m: False)      # no voice speaks French
+    s.voices_need = ""                                      # the AI voices add-on is in
+    asked, got = [], []
+    monkeypatch.setattr(modalframe, "confirm",
+                        lambda _p, title, text, verb, **k: asked.append(title) or True)
+    monkeypatch.setattr(s.installs, "_download", lambda m=None, why="": got.append(m))
+    s.langs = [fr]
+    s._fill_langs()
+    assert s._tile["fr"].detail == "Voice not downloaded"
+    s._tile_clicked("fr")
+    assert s.cb_lang.currentData() == "fr"                  # on, waiting for its voice
+    assert process_events(qapp, lambda: asked)
+    assert asked == ["Download the French voice?"] and got == [fr]
+
+
 def test_a_reload_asked_for_mid_load_runs_after_it(speech, qapp, monkeypatch):
     s = speech
     assert process_events(qapp, lambda: not s.installs._loading())

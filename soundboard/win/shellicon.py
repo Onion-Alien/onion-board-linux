@@ -135,6 +135,8 @@ if sys.platform == "win32":
     _ole32.CoInitializeEx.restype = ctypes.c_long   # S_FALSE / RPC_E_CHANGED_MODE are fine
     _ole32.CoInitializeEx.argtypes = (ctypes.c_void_p, wintypes.DWORD)
     _ole32.CoTaskMemFree.argtypes = (ctypes.c_void_p,)
+    _ole32.PropVariantClear.restype = ctypes.HRESULT
+    _ole32.PropVariantClear.argtypes = (ctypes.c_void_p,)
 
     IID_IPropertyStore = _guid("{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}")
     CLSID_ShellLink = _guid("{00021401-0000-0000-C000-000000000046}")
@@ -148,7 +150,7 @@ if sys.platform == "win32":
         "common programs": "{0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8}",
     }
     PID_ID, PID_COMMAND, PID_ICON, PID_DISPLAY_NAME = 5, 2, 3, 4
-    VT_EMPTY, VT_LPWSTR = 0, 31
+    VT_EMPTY, VT_BSTR, VT_LPWSTR = 0, 8, 31
     STGM_READ = 0
     SHCNE_UPDATEITEM = 0x00002000
     SHCNF_PATHW = 0x0005
@@ -219,6 +221,25 @@ if sys.platform == "win32":
             path = self._text(16, ((ctypes.POINTER(ctypes.c_int), ctypes.byref(idx)),))
             return path, idx.value   # GetIconLocation
 
+        def aumid(self) -> str:
+            store = ctypes.c_void_p()
+            try:
+                _call(self.link, 0, (ctypes.c_void_p, ctypes.c_void_p),   # QueryInterface
+                      ctypes.byref(IID_IPropertyStore), ctypes.byref(store))
+            except OSError:
+                return ""
+            pv = PROPVARIANT()
+            try:
+                key = PROPERTYKEY(FMTID_AppUserModel, PID_ID)
+                _call(store, 5, (ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(PROPVARIANT)),
+                      ctypes.byref(key), ctypes.byref(pv))   # IPropertyStore::GetValue
+                return ctypes.wstring_at(pv.ptr) if pv.vt in (VT_BSTR, VT_LPWSTR) and pv.ptr else ""
+            except OSError:
+                return ""
+            finally:
+                _ole32.PropVariantClear(ctypes.byref(pv))
+                _release(store)
+
         def set_icon(self, path: str, index: int) -> None:
             _call(self.link, 17, (wintypes.LPCWSTR, ctypes.c_int), path, index)
             _call(self.file, 6, (wintypes.LPCWSTR, wintypes.BOOL), None, True)   # Save
@@ -267,6 +288,76 @@ def clear_window(hwnd: int) -> None:
                           (PID_COMMAND, None)))
     except OSError:
         log.debug("couldn't clear the window's relaunch properties", exc_info=True)
+
+
+def set_class_icons(hwnd: int, icon: Path) -> bool:
+    """Put `icon` on the window class (GCLP_HICON / GCLP_HICONSM) and re-send WM_SETICON.
+
+    On Windows 10/11 multi-monitor taskbars, secondary monitor taskbars
+    (Shell_SecondaryTrayWnd) often ignore a lone WM_SETICON or fall back to the window
+    class icon. Setting both from the theme's .ico keeps every monitor's taskbar in
+    sync with the theme.
+    """
+    if sys.platform != "win32" or not hwnd or not icon:
+        return False
+    try:
+        user = ctypes.windll.user32
+        user.GetSystemMetrics.restype = ctypes.c_int
+        user.GetSystemMetrics.argtypes = (ctypes.c_int,)
+        user.LoadImageW.restype = wintypes.HANDLE
+        user.LoadImageW.argtypes = (wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                                    ctypes.c_int, ctypes.c_int, wintypes.UINT)
+        user.SetClassLongPtrW.restype = ctypes.c_void_p
+        user.SetClassLongPtrW.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_void_p)
+        user.DestroyIcon.restype = wintypes.BOOL
+        user.DestroyIcon.argtypes = (wintypes.HICON,)
+        user.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+        user.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                             wintypes.LPARAM, wintypes.UINT, wintypes.UINT,
+                                             ctypes.c_void_p)
+
+        image_icon, lr_loadfromfile = 1, 0x0010
+        wm_seticon, smto_abortifhung = 0x0080, 0x0002
+        big = user.LoadImageW(None, str(icon), image_icon,
+                              user.GetSystemMetrics(11), user.GetSystemMetrics(12),
+                              lr_loadfromfile)
+        small = user.LoadImageW(None, str(icon), image_icon,
+                                user.GetSystemMetrics(49), user.GetSystemMetrics(50),
+                                lr_loadfromfile)
+        if not big and not small:
+            return False
+        for key, gclp, kind, handle in (("hicon_big", -14, 1, big),
+                                        ("hicon_small", -34, 0, small)):
+            if not handle:
+                continue
+            old = user.SetClassLongPtrW(hwnd, gclp, handle)
+            user.SendMessageTimeoutW(hwnd, wm_seticon, kind, handle,
+                                     smto_abortifhung, 100, None)
+            prev = _state.get(key)
+            if old and old == prev and old != handle:
+                user.DestroyIcon(old)
+            _state[key] = handle
+        return True
+    except OSError:
+        log.debug("couldn't set the window class icons", exc_info=True)
+        return False
+
+
+def refresh_taskbar_icon(hwnd: int) -> None:
+    """Ask Windows to re-read the window's frame and icon across all monitor taskbars
+    without hiding, moving, resizing or focusing the window."""
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        user = ctypes.windll.user32
+        user.SetWindowPos.restype = wintypes.BOOL
+        user.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                      wintypes.UINT)
+        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+        user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+    except OSError:
+        log.debug("couldn't refresh taskbar icon", exc_info=True)
 
 
 # --------------------------------------------------------------------------- shortcuts
@@ -322,8 +413,25 @@ def is_ours(target: str, args: str, *, frozen: bool | None = None,
             and _norm(Path(target).parent) == _norm(Path(exe or sys.executable).parent))
 
 
+def _implicit_shortcut_folders(appdata: str | os.PathLike) -> list[Path]:
+    """Windows Explorer caches a per-AppUserModelID shortcut under
+    User Pinned\\ImplicitAppShortcuts\\<hash>\\<name>.lnk and uses its icon for
+    combined taskbar buttons (including Windows 11 secondary-monitor taskbars)."""
+    implicit = (Path(appdata) / "Microsoft" / "Internet Explorer" / "Quick Launch"
+                / "User Pinned" / "ImplicitAppShortcuts")
+    try:
+        return [p for p in implicit.iterdir() if p.is_dir()] if implicit.is_dir() else []
+    except OSError:
+        return []
+
+
+def _is_implicit_shortcut(path: Path) -> bool:
+    return path.parent.parent.name.lower() == "implicitappshortcuts"
+
+
 def shortcut_folders() -> list[Path]:
-    """Where the installer, scripts/install.ps1 and a taskbar pin put "Onion Board.lnk"."""
+    """Where the installer, scripts/install.ps1 and Windows taskbar pins/groups put
+    "Onion Board.lnk"."""
     if sys.platform != "win32":
         return []
     out = [p for p in (_known_folder(g) for g in FOLDERS.values()) if p]
@@ -331,6 +439,7 @@ def shortcut_folders() -> list[Path]:
     if appdata:
         out.append(Path(appdata) / "Microsoft" / "Internet Explorer" / "Quick Launch"
                    / "User Pinned" / "TaskBar")
+        out.extend(_implicit_shortcut_folders(appdata))
     return out
 
 
@@ -370,7 +479,10 @@ def update_shortcuts(icon: Path, folders: list[Path] | None = None,
             log.debug("couldn't read %s", path, exc_info=True)
             continue
         try:
-            if not is_ours(link.target(), link.arguments()):
+            ours = is_ours(link.target(), link.arguments())
+            if not ours and _is_implicit_shortcut(path):
+                ours = getattr(link, "aumid", lambda: "")() == AUMID
+            if not ours:
                 continue
             cur, idx = link.icon()
             if cur and idx == 0 and _norm(cur) == want:
@@ -432,12 +544,37 @@ def follow_theme(window, c1: str, c2: str) -> None:
 
 
 def attach(window) -> None:
-    """Put the current theme icon on the window's relaunch properties."""
+    """Put the current theme icon on the window's relaunch properties and class icons,
+    and nudge Windows so secondary monitor taskbars pick up the change too."""
     if _state["icon"] is None or not _native():
         return
     hwnd = int(window.winId())
     if set_window(hwnd, _state["icon"]):
         _state["hwnd"] = hwnd
+    set_class_icons(hwnd, _state["icon"])
+    if hasattr(window, "isVisible") and window.isVisible():
+        refresh_taskbar_icon(hwnd)
+    wh = window.windowHandle() if hasattr(window, "windowHandle") else None
+    if wh is not None and hasattr(wh, "screenChanged") and _state.get("screen_wh") is not wh:
+        _state["screen_wh"] = wh
+        wh.screenChanged.connect(lambda _scr, w=window: on_screen_changed(w))
+
+
+def on_screen_changed(window) -> None:
+    """When the window moves to another monitor (possibly at a different DPI), re-sync
+    the icon so the destination monitor's taskbar shows the themed icon."""
+    if _state["icon"] is None or not _native() or window is None:
+        return
+    try:
+        if window.windowHandle() is None:
+            return
+        hwnd = int(window.winId())
+        visible = hasattr(window, "isVisible") and window.isVisible()
+    except RuntimeError:
+        return
+    set_class_icons(hwnd, _state["icon"])
+    if visible:
+        refresh_taskbar_icon(hwnd)
 
 
 def on_show(window) -> None:
@@ -449,6 +586,7 @@ def on_show(window) -> None:
 
 def detach() -> None:
     hwnd, _state["hwnd"] = _state["hwnd"], None
+    _state.pop("screen_wh", None)
     clear_window(hwnd)
 
 
@@ -481,8 +619,8 @@ def paint_background(window, color: str) -> None:
 def cloak(window, on: bool) -> None:
     """Hide the window from the screen while it stays shown to Windows and Qt
     (DWMWA_CLOAK): a window back from the tray is on screen before Qt has drawn it,
-    and Windows fills it white until then, for a second or more once its memory went
-    back to Windows (memtrim). Cloaked at showEvent, uncloaked once it's drawn."""
+    and Windows fills it white until then, for a second or more on a PC that moved the
+    app's memory out to disk meanwhile. Cloaked at showEvent, uncloaked once it's drawn."""
     if not _native() or window.windowHandle() is None:
         return
     import ctypes

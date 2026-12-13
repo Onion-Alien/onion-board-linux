@@ -38,6 +38,7 @@ from soundboard.ui.voice import art
 from soundboard.ui.kit import busy, icons
 from soundboard.style.owl import OwlWidget
 from soundboard.ui.kit.panel import Flow, HoverCard, ShownStack, hint_label
+from soundboard.ui.kit.wrapbutton import WrapButton
 from soundboard.ui.kit.widgets import LoadingBar
 from soundboard.ui.triggers.logoduel import LogoDuel
 from soundboard.core import errors
@@ -203,7 +204,10 @@ class TriggersTab(QWidget):
         self.error.hide()
         text.addWidget(self.error)
         buttons = Flow(gap=8)
-        self.btn_get = QPushButton()
+        # two lines rather than the whole window wide: this card sets the narrowest
+        # window that isn't the mini player, also while another tab shows (German's
+        # "Onion Watch zu diesem Tab hinzufügen" turned the Voice tab into it at 500 px)
+        self.btn_get = WrapButton()
         self.btn_get.setObjectName("primary")
         icons.set_icon(self.btn_get, "triggers", "on_accent")
         self.btn_get.clicked.connect(lambda: (usage.used("watch-prompt-get"), self.get()))
@@ -610,7 +614,7 @@ class TriggersTab(QWidget):
         if was_active:
             self.active_changed.emit(False)
         try:
-            watchaddon.remove(info, self._base())
+            watchaddon.remove(info, self._base(), after=panel)
         except modules.ModuleError as e:
             log.warning("Onion Watch couldn't be removed: %s", e)
             busy.toast(self, html.escape(_("Onion Watch wasn't removed: {error}",

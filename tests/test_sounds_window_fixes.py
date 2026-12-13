@@ -4,6 +4,7 @@ back, "Save as new sound" stays in its category, a backup restores sounds that w
 just removed, and imported settings a control can't show don't stop the window."""
 import json
 import zipfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -118,20 +119,43 @@ def test_save_as_new_sound_stays_in_the_category(window, monkeypatch, qapp):
     process_events(qapp, lambda: window.pads[new.id].state == "ready", 5)
 
 
+@pytest.mark.parametrize("yes", [False, True])
+def test_first_audio_edit_asks_once_and_keeps_sources(window, qapp, modal_answers, yes):
+    assert not window.cfg.save_edits_on_disk
+    modal_answers.add("confirm", yes)
+    for sid in ("s0", "s1"):
+        source = Path(window.meta(sid).file)
+        original = source.read_bytes()
+        dest = source.with_name(f"{source.stem} (edit).wav")
+        dest.write_bytes(b"existing")
+        other = dest.with_name(f"{source.stem} (edit) (2).wav")
+        d = window.editctl.edit(sid, "trim")
+        d.effects.trim.set_values(0.02, 0.09, True)
+        d.btn_save.click()
+        process_events(qapp, lambda sid=sid: window.pads[sid].state == "ready")
+        if yes:
+            process_events(qapp, lambda path=other: path.exists() and path.stat().st_size > 44)
+            assert sf.info(other).frames == round(0.07 * SR)
+        assert other.exists() == yes
+        assert dest.read_bytes() == b"existing" and source.read_bytes() == original
+        assert window.meta(sid).fx["start"] == 0.02
+        cfg = Config.from_raw(window.cfg.to_raw())
+        assert cfg.asked_save_edits and cfg.save_edits_on_disk == yes
+
+
 def test_clicking_save_a_copy_keeps_the_original(window, qapp):
-    """A real click on Save a copy: the box's accepted ran before the button's own
-    clicked, so the edits went onto the original and no copy was made."""
+    """Save's ▾ → Save a copy: the edits go onto a new pad, never onto the original
+    (once, the box's accepted ran before the button's own clicked and they did)."""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QDialogButtonBox
     n = len(window.cfg.sounds)
     d = window.editctl.edit("s0", "trim")
     d.effects.speed.set_value(2.0)
     d.effects._edited()
-    copy = next(b for b in d._bb.buttons()
-                if d._bb.buttonRole(b) == QDialogButtonBox.ButtonRole.AcceptRole
-                and b is not d._bb.button(QDialogButtonBox.StandardButton.Save))
-    QTest.mouseClick(copy, Qt.MouseButton.LeftButton)
+    QTest.mouseClick(d.btn_save_more, Qt.MouseButton.LeftButton)   # the menu opens
+    assert d._save_menu.isVisible()
+    d._save_menu.close()
+    d.btn_copy.trigger()
     assert window.meta("s0").fx == {}
     assert len(window.cfg.sounds) == n + 1
     new = window.cfg.sounds[1]
@@ -139,8 +163,7 @@ def test_clicking_save_a_copy_keeps_the_original(window, qapp):
     # the same window reused: a plain Save goes onto the sound again
     d = window.editctl.edit("s1")
     d.vol.setValue(50)
-    QTest.mouseClick(d._bb.button(QDialogButtonBox.StandardButton.Save),
-                     Qt.MouseButton.LeftButton)
+    QTest.mouseClick(d.btn_save, Qt.MouseButton.LeftButton)
     assert len(window.cfg.sounds) == n + 1 and window.meta("s1").volume == 0.5
 
 

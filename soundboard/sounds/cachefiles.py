@@ -150,7 +150,17 @@ def render_cached(sid: str, data: np.ndarray, fx: dict | None,
             _npy_header(f, n)
         if soundfx.clean(fx)["reverse"]:
             _reverse_frames(tmp, n)
-        tmp.replace(dest)
+        try:
+            _replace(tmp, dest, 0.25)
+        except PermissionError:
+            # dest is mapped by audio still playing it. It only ever appears by a
+            # rename of a finished render of these same effects, so it's whole: use it
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            out = load_cached(sid, key)
+            if out is not None:
+                return out
+            raise
         _refused.discard(dest)
     except OSError:   # e.g. dest is mapped by audio still in use: prune_cache tidies up
         log.warning("couldn't write the effects cache for %s; rendering in memory", sid,
@@ -167,12 +177,24 @@ def render_cached(sid: str, data: np.ndarray, fx: dict | None,
 
 
 def cache_keep(sounds: list[SoundMeta]) -> set[str]:
-    """Cache file stems still in use: every original, and each sound's current effects."""
+    """Cache file stems still in use: every original, its waveform (decoding.wave_path)
+    and each sound's current effects. A long sound that plays from its own file
+    (sounds.stream) keeps only its waveform, and its effects version if a stream can't
+    make those: so prune_cache clears out the decoded copies of long sounds made before
+    they played from their files (a library of 1,000 songs had 37 GB of them). Only
+    where its file opens: a moved or ffmpeg-only one keeps what it has."""
     from soundboard.audio import soundfx
+    from soundboard.sounds import stream
     keep = set()
     for m in sounds:
-        keep.add(m.id)
+        keep.add(f"{m.id}.wave")
         k = soundfx.key(m.fx)
+        if stream.long_enough(m):
+            if k and stream.plan_fx(m.fx) is None:
+                keep.add(f"{m.id}.{k}")
+            keep.add(f"{m.id}.stream")   # (the sound's id stays known to prune_cache)
+            continue
+        keep.add(m.id)
         if k:
             keep.add(f"{m.id}.{k}")
     return keep

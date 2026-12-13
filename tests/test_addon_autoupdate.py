@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from conftest import process_events
 from test_triggerstab import FakeHost, addon_zip, pkg  # noqa: F401 - fixtures
 
-from soundboard.addons import aiaddon, autoupdate, pocketaddon, watchaddon
+from soundboard.addons import aiaddon, autoupdate, pocketaddon, traineraddon, watchaddon
 from soundboard.core import updates
 from soundboard.online import net
 from soundboard.ui.triggers.triggerstab import TriggersTab
@@ -19,14 +19,17 @@ def _cfg(**kw):
 def test_only_with_install_updates_by_themselves_on_an_installed_copy(monkeypatch):
     monkeypatch.setattr(updates, "can_install", lambda: True)
     monkeypatch.setattr(net, "allowed", lambda feature: True)
-    assert autoupdate.wanted(_cfg())
+    assert autoupdate.wanted(_cfg()) and autoupdate.wanted_watch(_cfg())
     assert not autoupdate.wanted(_cfg(update_auto=False))
     assert not autoupdate.wanted(_cfg(update_check=False))
     monkeypatch.setattr(net, "allowed", lambda feature: feature != "addons")
     assert not autoupdate.wanted(_cfg())      # add-ons switched off in Privacy & security
     monkeypatch.setattr(net, "allowed", lambda feature: True)
     monkeypatch.setattr(updates, "can_install", lambda: False)
-    assert not autoupdate.wanted(_cfg())      # run from source: git brings them
+    # run from source: downloaded add-ons (AI voices models, Pocket) still auto-update,
+    # while Onion Watch stays frozen-only so a linked dev checkout isn't overwritten
+    assert autoupdate.wanted(_cfg())
+    assert not autoupdate.wanted_watch(_cfg())
 
 
 def _info(version, installed=True):
@@ -63,6 +66,22 @@ def test_check_skips_what_is_current_not_set_up_or_cannot_be_asked(monkeypatch):
     monkeypatch.setattr(aiaddon, "installed", lambda: _info("0.3.0"))
     monkeypatch.setattr(aiaddon, "latest", offline)
     assert autoupdate.check() == autoupdate.Found()       # logged, never raised
+
+
+def test_check_finds_a_newer_voice_trainer_only_for_a_set_up_download(monkeypatch):
+    monkeypatch.setattr(aiaddon, "installed", lambda: None)
+    monkeypatch.setattr(pocketaddon, "installed", lambda: None)
+    monkeypatch.setattr(traineraddon, "installed", lambda: _info("0.1.0"))
+    monkeypatch.setattr(traineraddon, "removable", lambda info: True)
+    monkeypatch.setattr(traineraddon, "latest", lambda: aiaddon.Offer("0.1.1"))
+    assert autoupdate.check().trainer.version == "0.1.1"
+    monkeypatch.setattr(traineraddon, "installed", lambda: _info("0.1.1"))
+    assert autoupdate.check().trainer is None                 # already the newest
+    monkeypatch.setattr(traineraddon, "installed", lambda: _info("0.1.0", installed=False))
+    assert autoupdate.check().trainer is None                 # downloaded but never set up
+    monkeypatch.setattr(traineraddon, "installed", lambda: _info("0.1.0"))
+    monkeypatch.setattr(traineraddon, "removable", lambda info: False)
+    assert autoupdate.check().trainer is None                 # came with the app
 
 
 def test_a_loaded_onion_watch_updates_itself_for_the_next_start(qapp, tmp_path, addon_zip):  # noqa: F811

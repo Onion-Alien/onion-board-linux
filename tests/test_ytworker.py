@@ -425,3 +425,76 @@ def test_a_new_file_starting_at_zero_counts_as_new_data():
             ydl.urlopen("piece")
             hooks[0]({"status": "downloading", "filename": name, "downloaded_bytes": got + 1})
     assert len(asks) == 200
+
+
+def test_a_soundcloud_search_leaves_out_tracks_it_cannot_download():
+    """Many big labels' tracks on SoundCloud only have encrypted (DRM) streams, which
+    yt-dlp can't download, and they're often the top results. The search lists each
+    track's streams: a track with only encrypted ones isn't shown, the rest are."""
+    yt_dlp = pytest.importorskip("yt_dlp")
+
+    def track(n, *protocols):
+        return {"id": n, "title": f"t{n}", "permalink_url": f"https://soundcloud.com/a/{n}",
+                "media": {"transcodings": [
+                    {"url": "https://api-v2.soundcloud.com/x", "preset": "aac_160k",
+                     "format": {"protocol": p, "mime_type": "audio/mp4"}}
+                    for p in protocols]}}
+    with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
+        ytworker._mark_drm_only(ydl)
+        ie = ydl.get_info_extractor("SoundcloudSearch")
+        ie._extract_thumbnails = lambda info: None
+        ie._CLIENT_ID = "x"   # (the search sets it before its first request)
+        locked = ie._extract_info_dict(track(1, "cbc-encrypted-hls", "ctr-encrypted-hls"),
+                                       extract_flat=True)
+        plain = ie._extract_info_dict(track(2, "hls", "ctr-encrypted-hls"), extract_flat=True)
+        bare = ie._extract_info_dict(track(3), extract_flat=True)
+    assert locked.get("drm_only") is True
+    assert "drm_only" not in plain and "drm_only" not in bare
+    assert ytdl._soundcloud_hit(ytworker._slim(locked)) is None
+    assert ytdl._soundcloud_hit(ytworker._slim(plain)).url == "https://soundcloud.com/a/2"
+
+
+def test_slim_and_hooks_do_not_raise_typeerror_on_unexpected_shapes():
+    """Unexpected thumbnail/entry shapes or extra yt-dlp hook args must not raise TypeError."""
+    gen = ({"url": "https://img/x.jpg"} for _ in range(1))
+    slimmed = ytworker._slim({"id": "abc", "thumbnails": gen, "entries": 42})
+    assert slimmed["id"] == "abc" and "entries" not in slimmed
+
+    class _IE:
+        def _download_ytcfg(self, client, video_id, extra=None):
+            return {"ok": extra}
+
+        def _extract_lockup_view_model(self, view_model, extra=None):
+            return {"extra": extra}
+
+        def _extract_thumbnails(self, info, extra=None):
+            return []
+
+    ie = _IE()
+    ydl = type("YDL", (), {"get_info_extractor": lambda self, _k: ie})()
+    ytworker.forget_configs()
+    ytworker._keep_configs(ydl, [], fresh=True)
+    assert ie._download_ytcfg("web", "id1", extra=7) == {"ok": 7}
+    ytworker._playlist_counts(ydl)
+    assert ie._extract_lockup_view_model({}, extra=3) == {"extra": 3}
+    ytworker._listed_art_only(ydl)
+    assert ie._extract_thumbnails(None, extra=1) is None
+    assert ie._extract_thumbnails({"user": "not-a-dict"}) is None
+
+
+def test_a_cancelled_download_ends_its_helper():
+    """Cancel raises ytdl.Cancelled from the progress callback: the helper is ended,
+    not left downloading to the end with nobody reading its answer."""
+    from multiprocessing import Pipe
+    from soundboard.online import ytdl
+    mine, theirs = Pipe()
+    h = ytworker._Helper.__new__(ytworker._Helper)
+    h.conn, killed = mine, []
+    h.kill = lambda: killed.append(True)
+    theirs.send(("progress", 0.1))
+
+    def progress(_f):
+        raise ytdl.Cancelled
+    with pytest.raises(ytdl.Cancelled):
+        h.call(("download",), timeout=5, progress=progress)
+    assert killed

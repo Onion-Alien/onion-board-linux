@@ -15,7 +15,7 @@ FLAG = "--direct-mic"
 CLSID = "{C55E76FE-6667-4828-81FD-05B393FD649E}"   # obmic.cpp CLSID_OnionMic
 DEVICE = "Your mic (no cable)"         # the send "device" for the engine
 DLL_NAME = "obmic.dll"
-EFFECT_VERSION = 5                                  # obmic.cpp EFFECT_VERSION
+EFFECT_VERSION = 6                                  # obmic.cpp EFFECT_VERSION
 
 STATE_KEY = r"SOFTWARE\OnionBoard\MicPlugin"
 ENDPOINTS_KEY = STATE_KEY + r"\Endpoints"
@@ -36,7 +36,9 @@ SLOTS_FX = {"sfx": SFX, "lfx": LFX, "efx": EFX}     # where the effect goes on a
 MODERN = (SFX, MFX, EFX)
 LEGACY = (LFX, GFX)
 COMPOSITE_SFX = 13                                  # PKEY_CompositeFX_StreamEffectClsid
+COMPOSITE_MFX = 14                                  # PKEY_CompositeFX_ModeEffectClsid
 COMPOSITE_EFX = 15                                  # PKEY_CompositeFX_EndpointEffectClsid
+COMPOSITE = (COMPOSITE_SFX, COMPOSITE_MFX, COMPOSITE_EFX)   # effect lists: a modern driver
 ENDPOINT_SLOTS = (EFX, COMPOSITE_EFX)               # raw streams get these too
 OUR_SLOTS = (SFX, LFX, COMPOSITE_SFX, EFX, COMPOSITE_EFX)
 # Equalizer APO works like this effect: it takes a slot and runs the effect it replaced,
@@ -59,8 +61,59 @@ _GUID = re.compile(r"\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 _CREATE_NO_WINDOW = 0x08000000
 
 
+_PROGRAM_DATA = "{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}"    # FOLDERID_ProgramData
+_PROGRAM_FILES = "{905e63b6-c1bf-494e-b29c-65b732d3d21a}"   # FOLDERID_ProgramFiles
+
+
+_shell = None   # (shell32, ole32), set up once: the mic effect's status is asked
+# every few seconds, and each WinDLL made a function class of its own (garbage that
+# piled up between the app's full collections)
+
+
+def known_folder(folder_id: str, default: str) -> Path:
+    """A system folder as Windows itself says (SHGetKnownFolderPath), never from an
+    environment variable: the admin step and the SYSTEM helper run with what the account
+    that started them set, so %ProgramData% could point them at a folder of its own.
+    `default` only off Windows, or if Windows can't say."""
+    global _shell
+    if os.name == "nt":
+        try:
+            import ctypes
+            import uuid
+            from ctypes import wintypes
+            if _shell is None:
+                shell = ctypes.WinDLL("shell32")
+                ole = ctypes.WinDLL("ole32")
+                shell.SHGetKnownFolderPath.restype = ctypes.HRESULT
+                shell.SHGetKnownFolderPath.argtypes = [ctypes.c_char_p, wintypes.DWORD,
+                                                       wintypes.HANDLE,
+                                                       ctypes.POINTER(ctypes.c_wchar_p)]
+                ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+                _shell = (shell, ole)
+            shell, ole = _shell
+            out = ctypes.c_wchar_p()
+            shell.SHGetKnownFolderPath(uuid.UUID(folder_id).bytes_le, 0, None,
+                                       ctypes.byref(out))   # (raises on a failed HRESULT)
+            try:
+                if out.value:
+                    return Path(out.value)
+            finally:
+                ole.CoTaskMemFree(out)
+        except (AttributeError, OSError, ValueError):
+            logging.getLogger(__name__).warning("Windows didn't say where %s is", folder_id)
+    return Path(default)
+
+
+def program_data() -> Path:
+    return known_folder(_PROGRAM_DATA, r"C:\ProgramData")
+
+
+def program_files() -> Path:
+    return known_folder(_PROGRAM_FILES, r"C:\Program Files")
+
+
 def data_dir() -> Path:
-    return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "OnionBoard" / "MicPlugin"
+    return program_data() / "OnionBoard" / "MicPlugin"
 
 
 def ring_path() -> Path:
@@ -68,7 +121,7 @@ def ring_path() -> Path:
 
 
 def install_dir() -> Path:
-    return Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Onion Board Mic"
+    return program_files() / "Onion Board Mic"
 
 
 def _old_install_dirs() -> list[Path]:

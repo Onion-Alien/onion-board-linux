@@ -5,7 +5,7 @@ voice, live, on your PC's CPU. It isn't part of Onion Board or its installer; th
 Voice tab's *Get AI voices* button downloads it (`AiVoices-module.zip` from this
 project's `ai-voices` release, checked against GitHub's SHA-256) and
 *Remove AI voices* deletes it again. Its install (`install.bat` does the same) uses
-the PC's own Python 3.12 or 3.13, or one the app downloads into the add-on's `.python`
+the PC's own Python 3.12, 3.13 or 3.14, or one the app downloads into the add-on's `.python`
 folder (`soundboard/online/pyget.py`), and makes its own `.venv` with the pinned
 `onnxruntime` and `numpy`; nothing of it runs inside the app.
 
@@ -55,6 +55,17 @@ voices, so a new blend of speakers the model already has reaches old downloads
 without a new release. A voice needing a speaker the model lacks is left out.
 `about` and `tags` are for the app's *All voices* window.
 
+## Reading text out loud (reader.py)
+
+`reader.py` reads the app's typed lines with a computer voice: a translation add-on's
+language voice or a Piper voice from the app's *Download voices* list (a `.onnx`, run
+by `piper-tts`), or a Kokoro voice from that list (a `.bin`: the Kokoro-82M model,
+int8, run by onnxruntime). Kokoro's words are turned into sounds by the espeak-ng
+that comes with `piper-tts`, so it needs no package of its own; Japanese and Chinese
+Kokoro voices would (misaki's), so the list doesn't have them. The app keeps one
+reader running and closes it after 10 minutes unused. 0.6.0 is the first that reads
+Kokoro voices.
+
 ## Licences
 
 - Model design, training code and pretrained weights: [beatrice-trainer]
@@ -64,6 +75,8 @@ without a new release. A voice needing a speaker the model lacks is left out.
 - The Beatrice VST's own runtime is closed source and is **not** used here; this
   runtime is our own ONNX export (`tools/stream_model.py`).
 - onnxruntime: MIT licence.
+- Kokoro-82M and its voices (downloaded by the app, never in this zip): Apache 2.0;
+  its French voice ff_siwis was trained on the SIWIS database (CC BY 4.0).
 
 The model in `model/` (in the released zip; never committed) isn't this project's own
 work: it's converted from Project Beatrice's pretrained models, which their repository releases under the MIT
@@ -84,5 +97,11 @@ python ..\..\scripts\buildtools\make_ai_voices_zip.py --model path\to\model
 `export_model.py --checkpoint my.pt.gz` exports a model you trained yourself with
 beatrice-trainer (e.g. on a free Colab GPU); point `voices.json`'s `mix` at its
 speaker numbers.
+
+The app's *Import a model* does this for users without touching `voices.json`:
+the `voice-import` add-on (PyTorch) runs `tools/import_model.py`, which writes each
+checkpoint into its own folder. The helper (0.6.0 and newer) lists those voices from
+`ONIONBOARD_IMPORTED_AI_VOICES`, finds their folders under `ONIONBOARD_AI_MODELS`, and
+loads that folder's model when such a voice is picked.
 
 [beatrice-trainer]: https://huggingface.co/fierce-cats/beatrice-trainer

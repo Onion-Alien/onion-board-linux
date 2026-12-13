@@ -73,7 +73,8 @@ from soundboard.core import errors  # noqa: F401
 from soundboard.i18n import _  # noqa: F401
 from soundboard.online import ytsites, ytupdate, ytfetch, ytsearch
 from soundboard.online.ytsites import (  # noqa: F401
-    blocked_by_site, BROWSER_HEADERS, DownloadError, FEATURE, FetchError, _gate, IMAGE_EXTS, _lock,
+    blocked_by_site, BROWSER_HEADERS, Cancelled, DownloadError, FEATURE, FetchError, _gate,
+    IMAGE_EXTS, _lock,
     MAX_BYTES, MYINSTANTS, _over_tor, PLAYLIST, PROGRESS_EVERY_S, Result, RETRY_CHECK_AFTER,
     RETRY_CLIENTS,
     RETRY_PAUSE_S, _SharedLock, silent_over_tor, site_allowed, site_feature, _site_name, site_of,
@@ -89,7 +90,8 @@ from soundboard.online.ytfetch import (  # noqa: F401
     as_link, as_links, _check, clean_title, _count_used, _direct_leaf, _direct_title, _download,
     download_audio, _download_direct, DOWNLOAD_QUIET_S, downloadable, _drop_broken, _extract,
     _as_result, _found, lookup, lookup_all, MAX_LINKS, _opts, Playlist, probe, _readable, _remote,
-    _run, _run_helper, save_video, _sendable,
+    _run, _run_helper, save_video, _sendable, quick_name, quick_result, _kept_info, _keep_info,
+    KEEP_INFO_S,
     _went_nowhere, _worth_another_try, _ydl)
 from soundboard.online.ytsearch import (  # noqa: F401
     _count, _myinstants, _myinstants_page, _playlist_hit, search, _soundcloud_hit,

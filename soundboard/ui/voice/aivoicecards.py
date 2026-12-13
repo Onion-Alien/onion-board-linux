@@ -3,6 +3,7 @@ cards and the bar under the voice that's on (Edit voice). Mixed into AiVoicePane
 (aivoicepanel.py)."""
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QPoint, QSize, Qt
@@ -19,10 +20,11 @@ from soundboard.ui.kit import icons
 from soundboard.ui.voice.aivoicebrowser import HEAR, mine_icon
 from soundboard.ui.voice.groupbar import no_match
 from soundboard.ui.voice.speechtiles import lang_icon
-from soundboard.ui.voice.voicetiles import ADVANCED, SIMPLE, is_advanced
 from soundboard.ui.voice.voicefxpanel import (DETAIL_MIN_W, MAX_COLS, PICKED_ART, TILE_ART,
                                               TILE_GAP, TILE_MIN_W, VoiceTile)
 from soundboard.ui.voice.voiceservers import picture_pixmap
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
 
@@ -36,6 +38,7 @@ else:
 # the chips over the voice cards: All shows a heading per kind (avl.who), your own
 # first (under the long ready-made grid, the ones you recorded were out of sight)
 ALL, FAVS, MINE, LANGS = "", "favs", "mine", "languages"
+IMPORTED = "imported"   # a model you imported: its card is in Import a model
 MAKE = "+make"   # the Make your own voice card's place among the voice ids
 KINDS = ((MINE, _("Mine")), ("men", _("Men")), ("women", _("Women")),
          ("other", _("In between & fun")), (LANGS, _("Languages")))
@@ -48,6 +51,8 @@ def voice_kind(voice: dict) -> str:
     voice under Languages, else who it sounds like."""
     if voice.get("language"):
         return LANGS
+    if voice.get("imported"):
+        return IMPORTED      # (in Import a model's own section, not under a heading here)
     return MINE if avl.is_mine(voice) else avl.who(voice)
 
 
@@ -174,16 +179,12 @@ class AiVoiceCards(_Panel):
         for w in (*self._tile.values(), *self._heads.values(), self.make_tile):
             g.removeWidget(w)
         by_id = {vo["id"]: vo for vo in (*self.voices, *self.language_voices)
-                 if vo["id"] in self._tile}
+                 if vo["id"] in self._tile and not vo.get("imported")}
         low_first = sorted(by_id.values(), key=lambda vo: vo.get("pitch_hz", 0))
         rows: list[tuple[str, list[str]]]
         if self._group == ALL:
             rows = [(k, [vo["id"] for vo in low_first if voice_kind(vo) == k])
                     for k, _t in KINDS]
-            # Mine first once you have a voice of your own, last until then
-            if not any(ids for k, ids in rows if k == MINE):
-                rows = [*(row for row in rows if row[0] != MINE),
-                        *(row for row in rows if row[0] == MINE)]
         elif self._group == FAVS:
             rows = [("", [i for i in self._favs if i in by_id])]
         else:
@@ -219,6 +220,8 @@ class AiVoiceCards(_Panel):
         no_match(self.no_match, found, shown)
         for c in range(MAX_COLS):
             g.setColumnStretch(c, 1 if c < cols else 0)
+        self.sec_import.place({vo["id"]: self._tile[vo["id"]] for vo in self.voices
+                               if vo.get("imported") and vo["id"] in self._tile}, cols)
 
     def show_group(self, key: str):
         """Show one chip's voices (ALL, FAVS, MINE or an avl.WHO key)."""
@@ -229,7 +232,7 @@ class AiVoiceCards(_Panel):
     def _group_count(self, key: str) -> int:
         """How many voices a group holds (the dropdown's numbers)."""
         listed = [vo for vo in (*self.voices, *self.language_voices)
-                  if vo["id"] in self._tile]
+                  if vo["id"] in self._tile and not vo.get("imported")]
         if key == ALL:
             return len(listed)
         if key == FAVS:
@@ -292,16 +295,23 @@ class AiVoiceCards(_Panel):
             b.set_detail(_("Checking…") if online is None
                          else _("Online") if online else _("Offline"))
             b.setChecked(on)
-        self.server_box.setVisible(bool(servers))
 
     def _place_servers(self):
-        g, cols = self._server_grid, self._tile_cols
-        for i, b in enumerate(self._server_tiles.values()):
+        """The server cards, the downloaded voices' and Download voices
+        (computervoices), then Add voices last."""
+        g, cols = self._server_grid, max(1, self._tile_cols)
+        cards = self._computer_cards()
+        for i, b in enumerate(cards):
             g.removeWidget(b)
             g.addWidget(b, i // cols, i % cols)
         for c in range(MAX_COLS + 1):   # spare width after the last card, not between
-            g.setColumnStretch(c, 1 if c == min(cols, len(self._server_tiles)) else 0)
+            g.setColumnStretch(c, 1 if c == min(cols, len(cards)) else 0)
         self._size_servers()
+
+    def _computer_cards(self) -> list:
+        """Computer voices' cards in order: servers, downloaded voices, Add voices."""
+        more = self.computer.cards() if hasattr(self, "computer") else []
+        return [*self._server_tiles.values(), *more, self.add_tile]
 
     def _size_servers(self):
         """The server cards as wide as the AI voices' cards under them: a column's share
@@ -309,18 +319,14 @@ class AiVoiceCards(_Panel):
         stretching its columns made the cards a few pixels wider)."""
         cols = max(1, self._tile_cols)
         w = (self.width() - (cols - 1) * TILE_GAP) // cols
-        for b in self._server_tiles.values():
+        for b in self._computer_cards():
             b.setFixedWidth(max(w, DETAIL_MIN_W if self._detailed else TILE_MIN_W))
 
-    def set_view(self, view: str):
-        """Simple cards, or Advanced: bigger ones that say what each voice sounds like
-        (the voice changer's switch: the Voice tab keeps them the same)."""
-        self._detailed = is_advanced(view)
-        self.view_toggle.set_view(ADVANCED if self._detailed else SIMPLE)
-        for b in (*self._tile.values(), self.make_tile):
-            b.set_detailed(self._detailed)
-        for b in self._server_tiles.values():
-            b.set_detailed(self._detailed)
+    def show_detailed(self):
+        """Every card the big kind, saying what its voice sounds like."""
+        self._detailed = True
+        for b in (*self._tile.values(), self.make_tile, *self._computer_cards()):
+            b.set_detailed(True)
         self._tile_cols = 0   # refit for the new width a voice needs
         self._fit_width(self.width())
 
@@ -373,7 +379,7 @@ class AiVoiceCards(_Panel):
 
     def _card_menu(self, vid: str, pos: QPoint):
         """A voice card's right-click menu, as the voice changer's: Hear it, Edit voice,
-        its hotkey, and for one of your own voices change and delete."""
+        its hotkey, and for one of your own voices change, share code and delete."""
         from soundboard.ui.kit.hotkeypick import pretty_key
         vo = next((v for v in self.voices if v["id"] == vid), None)
         if vo is None:
@@ -392,12 +398,21 @@ class AiVoiceCards(_Panel):
         if key:
             m.addAction(icons.icon("close"), _("Clear hotkey"),
                         lambda: self.hotkey_cleared.emit(vid))
+        if (tile := self._tile.get(vid)) is not None:
+            tile.add_star_action(m)
+        if vo.get("imported"):
+            m.addSeparator()
+            m.addAction(icons.icon("trash", "danger_text"), _("Delete"),
+                        lambda: self.sec_import.delete(vid))
         if avl.is_mine(vo):
             m.addSeparator()
             if self.can_make():
                 m.addAction(icons.icon("edit"), _("Change this voice"), lambda: self.edit(vid))
             m.addAction(icons.icon("image"), _("Change picture…"),
                         lambda: self.change_picture(vid))
+            if self.can_copy_code(vid):
+                m.addAction(icons.icon("copy"), _("Copy share code"),
+                            lambda: self.copy_code(vid))
             m.addAction(icons.icon("trash", "danger_text"), _("Delete"),
                         lambda: self.delete(vid))
         m.exec(pos)
@@ -445,6 +460,7 @@ class AiVoiceCards(_Panel):
         """Make this the voice: the next Start, or now if it's on."""
         if vid not in self._tile:
             return
+        log.info("AI voices: picked %s (on: %s)", vid, self.ctl.running)
         self.s["voice"] = vid
         self._show_about()
         if self.ctl.running:

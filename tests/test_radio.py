@@ -22,8 +22,10 @@ from PySide6.QtWidgets import QWidget
 from conftest import closed_port, process_events
 from soundboard.online import radio
 from soundboard.audio.engine import SR, Engine
+from soundboard.audio.nativeengine import LANES, RING_RADIO
 from soundboard.sounds.library import Config
 from soundboard.online.radio import RadioDirectory, RadioPlayer, Station
+from enginemix import mix
 
 
 def api_station(i, **kw):
@@ -508,14 +510,14 @@ def test_engine_radio_goes_to_headphones_and_to_others_only_when_live():
     out = np.zeros((480, 2), np.float32)
     e.radio_live = False
     e.feed_radio(x)
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     assert np.abs(out).max() == 0                 # not live: others hear nothing
-    e._mon(out, 480)
+    mix(e, "mon", out, 480)
     assert np.abs(out).max() > 0.05               # ...but you do
     assert not e.radio_on_air()
     e.radio_live = True
     e.feed_radio(x)
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     assert np.abs(out).max() > 0.1
     assert e.radio_on_air() and e.level_radio > 0.2
     e.radio_vol = 0.0
@@ -553,6 +555,12 @@ class Server:
                 srv.hits.append(self.path)
                 if srv.down and self.path.startswith("/json/"):
                     self.send_error(503)
+                    return
+                if self.path.startswith("/moved"):   # a station that moved (to nowhere)
+                    self.send_response(307)
+                    self.send_header("Location", "/gone")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                     return
                 if self.path.startswith("/stream.wav"):
                     body, kind = srv.audio, "audio/wav"
@@ -1625,6 +1633,34 @@ def test_tab_play_stop_and_star_relabel_rows_without_rebuilding(tab, monkeypatch
     assert "No favorites" in tab.list.empty_text()
 
 
+def test_radio_animation_follows_the_playing_row_after_filtering(tab, monkeypatch):
+    monkeypatch.setattr(tab.player, "play", lambda station: setattr(tab.player, "station", station))
+    tab.play(tab._globe_list[-1])
+    tab.show()
+    repainted = []
+    looked_up = []
+    item = tab.list.item
+    monkeypatch.setattr(tab.list.viewport(), "update", lambda *args: repainted.append(args))
+    monkeypatch.setattr(tab.list, "item", lambda i: looked_up.append(i) or item(i))
+
+    def tick_rows():
+        repainted.clear()
+        looked_up.clear()
+        tab._tick()
+        assert not looked_up
+        return repainted
+
+    assert tick_rows() == [(tab.list.visualItemRect(item(tab.list.count() - 1)),)]
+    tab._toggle_fav(tab._globe_list[0].uuid)
+    tab.btn_favs.click()                    # a list that excludes the playing station
+    assert tab.list.count() == 1 and not tick_rows()
+    tab.btn_recent.click()                  # its item was recreated at a different index
+    assert tick_rows() == [(tab.list.visualItemRect(item(0)),)]
+    tab.play(tab._globe_list[1])             # the new station goes to the top of Recent
+    assert tick_rows() == [(tab.list.visualItemRect(item(0)),)]
+    tab.hide()
+
+
 def test_station_rows_paint_without_making_fonts_each_time(tab, monkeypatch):
     from soundboard.ui.radio import radiolist
     tab.list.resize(400, 300)
@@ -2063,15 +2099,17 @@ def test_stopping_the_tab_silences_what_the_engine_had_buffered(qapp, tab, serve
     tab.engine = eng
     s = tab._stations["uuid-0"]
     s.url = server.base + "/stream.wav"
-    tab.play(s)
-    assert process_events(qapp, lambda: eng.ring_rmon.count > SR // 5, timeout=15)
     out = np.zeros((480, 2), np.float32)
-    eng._mon(out, 480)
+    mix(eng, "mon", out, 480)   # (the headphones' lane, pulled)
+    tab.play(s)
+    queued = lambda: eng.native.ring_stats(LANES["mon"], RING_RADIO)[2]  # noqa: E731
+    assert process_events(qapp, lambda: queued() > SR // 5, timeout=15)
+    mix(eng, "mon", out, 480)
     assert np.abs(out).max() > 0.05                 # playing
     tab.stop()
     peaks = []
     for _ in range(12):                              # 10 ms to fade, then 0.1 s
-        eng._mon(out, 480)
+        mix(eng, "mon", out, 480)
         peaks.append(float(np.abs(out).max()))
     assert max(peaks[2:]) < 1e-4, peaks
 
@@ -2160,3 +2198,91 @@ def test_flat_map_dots_grow_when_zoomed_far_in(qapp):
     x, y = m._screen()
     edge = QPointF(float(x[0]) + float(m._dot_r()[0]) + 3, float(y[0]))
     assert m._hit(edge) == 0   # ...and clickable at it
+
+
+# ---------------------------------------------------------------- refused stations
+
+def _at(server, i, path):
+    return Station(uuid=f"r-{i}", name=f"Refused {i}", url=f"{server.base}{path}",
+                   lat=50.0, lon=8.0 + i / 10, cc="DE", country="Germany")
+
+
+def test_refused_stations_stay_off_for_a_day_and_across_restarts(app_dir, monkeypatch):
+    from soundboard.online import radiodead
+    assert radiodead.refused(404) and radiodead.refused(403) and radiodead.refused(410)
+    assert not any(radiodead.refused(c) for c in (0, 200, 307, 408, 429, 500, 503))
+    a, b = (Station(uuid=u, name=u, url="http://example.com/" + u) for u in "ab")
+    radiodead.mark([a.uuid])
+    assert radiodead.alive([a, b]) == [b]
+    radiodead._loaded_from = None                      # a restart reads the saved list
+    assert radiodead.is_dead(a.uuid) and not radiodead.is_dead(b.uuid)
+    real = time.time
+    later = real() + radiodead.DEAD_S + 1              # a day on: it gets another chance
+    monkeypatch.setattr(radiodead.time, "time", lambda: later)
+    assert radiodead.alive([a, b]) == [a, b]
+    monkeypatch.setattr(radiodead.time, "time", real)
+    radiodead.mark([b.uuid])
+    radiodead.forget(b.uuid)                           # it played after all
+    assert not radiodead.is_dead(b.uuid)
+
+
+def test_a_refused_station_takes_its_dead_neighbours_off_too(qapp, app_dir, server):
+    """Its server says "not found": the other stations listed on it are asked too, and
+    the ones it refuses (a redirect to nowhere too) go; one that plays stays."""
+    from soundboard.online import radiodead
+    failed = _at(server, 0, "/gone/0")
+    others = [_at(server, 1, "/gone/1"), _at(server, 2, "/stream.wav"), _at(server, 3, "/moved")]
+    elsewhere = Station(uuid="x", name="x", url="http://example.com/x")
+    assert radiodead.same_server(failed, others + [elsewhere]) == [failed] + others
+    got = []
+    check = radiodead.DeadCheck()
+    check.found.connect(got.append)
+    check.check(failed, others)
+    assert process_events(qapp, lambda: got, timeout=10)
+    assert sorted(got[0]) == ["r-0", "r-1", "r-3"]
+
+
+def test_a_station_its_server_still_serves_leaves_the_neighbours_alone(qapp, app_dir, server):
+    """It failed for another reason (the stream answers): nothing is hidden, and the
+    other stations on its server aren't asked at all."""
+    from soundboard.online import radiodead
+    got = []
+    check = radiodead.DeadCheck()
+    check.found.connect(got.append)
+    check.check(_at(server, 0, "/stream.wav"), [_at(server, 1, "/gone/1")])
+    assert process_events(qapp, lambda: not check._busy and not check._queue, timeout=10)
+    process_events(qapp, lambda: False, timeout=0.3)
+    assert got == [] and not any(h.startswith("/gone") for h in server.hits)
+
+
+def test_stations_refused_after_a_failed_play_leave_the_map_and_list(qapp, tab, server):
+    from soundboard.online import radiodead
+    dead = [_at(server, 0, "/gone/0"), _at(server, 1, "/gone/1")]
+    fine = _at(server, 2, "/stream.wav")
+    tab._on_globe_stations(tab._globe_list + dead + [fine])
+    assert tab.list.count() == 8
+    tab._fed_by = dead[0]                          # it was picked and wouldn't play
+    tab._on_error(radio.station_off_air())
+    assert process_events(qapp, lambda: tab.list.count() == 6, timeout=10)
+    ids = {s.uuid for s in tab._globe_list}
+    assert "r-0" not in ids and "r-1" not in ids and "r-2" in ids
+    # a fresh list from the directory still leaves them off
+    tab._on_globe_stations(tab._globe_list + dead)
+    assert tab.list.count() == 6 and radiodead.is_dead("r-1")
+
+
+def test_filter_and_genre_words_follow_the_language_now_on():
+    """The sort, quality and genre words are translated when they're read, not once at
+    import: a window built after a language change shows the new language's words."""
+    from soundboard import i18n
+    from soundboard.ui.radio.radiolist import GENRE_LABELS, QUALITIES, SORTS
+    try:
+        i18n.set_language("de")
+        german = (SORTS[0][0], QUALITIES[0][0], GENRE_LABELS["News & Talk"])
+    finally:
+        i18n.set_language("en")
+    assert german != ("Default order", "Any quality", "News & Talk")
+    assert (SORTS[0][0], QUALITIES[0][0], GENRE_LABELS["News & Talk"]) == (
+        "Default order", "Any quality", "News & Talk")
+    assert [key for _label, key in QUALITIES] == [0, 128, 192, 256]
+    assert len(SORTS) == 6 and SORTS[-1][1] is not None

@@ -24,11 +24,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from soundboard.core import backup
 from soundboard import otherboards
 from soundboard.i18n import _
 from soundboard.sounds.library import PAD_COLORS
-from soundboard.ui.kit import a11y, icons
+from soundboard.ui.kit import a11y, icons, theme
 from soundboard.ui.window.fitcontrol import SEARCH_MAX_W, SEARCH_MIN_W
 from soundboard.ui.sounds.linkbar import LinkBar
 from soundboard.ui.sounds.padbatch import PadSelection
@@ -42,7 +41,8 @@ from soundboard.ui.kit.panel import (
 )
 from soundboard.ui.window.playbackcontrol import CHIPS_GAP
 from soundboard.ui.kit.playbutton import PlayButton
-from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+from soundboard.ui.sounds.livedock import PILL_PAD, TEXT_PAD, LiveDock, PillRow, TabCut
+from soundboard.ui.window.volpresets import VolumePresetsButton
 from soundboard.ui.kit.widgets import (
     DropdownMenu,
     NameAndSeek,
@@ -50,8 +50,9 @@ from soundboard.ui.kit.widgets import (
     SeekSlider,
     fit_placeholder,
 )
-from soundboard.ui.sounds.ytsearch import SearchResults
 from soundboard.ui.kit.wheelguard import no_wheel
+from soundboard.ui.kit.seek import TIME_WIDEST
+from soundboard.ui.kit.panellabels import steady_number
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
@@ -67,13 +68,15 @@ class _Moved(QObject):
     """Calls `fn` (once, after the layout settles) when the watched widget moves or
     changes size."""
 
-    def __init__(self, widget: QWidget, fn):
+    def __init__(self, widget: QWidget, fn, *, layout: bool = False):
         super().__init__(widget)
         self._fn = fn
+        self._layout = layout
         widget.installEventFilter(self)
 
     def eventFilter(self, obj, e):
-        if e.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show):
+        if (e.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show)
+                or (self._layout and e.type() == QEvent.Type.LayoutRequest)):
             QTimer.singleShot(0, self, self._fn)
         return False
 
@@ -110,6 +113,9 @@ class SoundsPageBuild:
         mw: MainWindow
 
     def _build_sounds_page(self) -> QWidget:
+        from soundboard.ui.sounds.ytsearch import SearchResults
+        from soundboard.core import backup
+        from soundboard.ui.sounds.speedpitch import SpeedPitchButton
         mw = self.mw
         c = mw.cfg
         page = QWidget()
@@ -209,6 +215,10 @@ class SoundsPageBuild:
         mm.aboutToShow.connect(lambda: (
             mw._act_export_cat.setEnabled(bool(mw.cfg.category)),
             pm.menuAction().setVisible(bool(backup.packs()))))
+        mm.addSeparator()
+        icons.set_icon(mm.addAction(_("Resource monitor"),
+                                   lambda: mw.resourcectl.show_monitor(more)), "wave")
+        icons.set_icon(mm.addAction(_("Release RAM"), mw.resourcectl.quick_release), "reload")
         more.setMenu(mm)
         more.setProperty("toolbarMenu", True)
         mw.btn_bin = QPushButton()
@@ -242,7 +252,49 @@ class SoundsPageBuild:
         tb.addWidget(vsep())
         tb.addWidget(mw.search, 1)
         tb.addWidget(mw.btn_yt)
-        tb.addStretch(0)   # past SEARCH_MAX_W: the room goes here, the library tools stay right
+        # past SEARCH_MAX_W: the room goes here, the library tools stay right. Made here,
+        # not read back with itemAt(): that wrapper is only borrowed, and PySide can mark
+        # it deleted while Qt still has the item (focuschain.py)
+        spare = QSpacerItem(0, 0, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        tb.addItem(spare)
+        resources = mw.btn_resources = QPushButton(parent=mw.sounds_toolbar)
+        resources.setObjectName("iconbutton")
+        resources.setProperty("quiet", True)
+        resources.setFixedSize(36, 34)
+        resources.setAccessibleName(_("Resource monitor"))
+        resources.setToolTip(_("Resource monitor"))
+        icons.set_icon(resources, "wave", size=18, gap=False)
+        resources.clicked.connect(lambda: mw.resourcectl.show_monitor(resources))
+        resources.hide()
+        release = mw.btn_release_ram = QPushButton(parent=mw.sounds_toolbar)
+        release.setObjectName("iconbutton")
+        release.setProperty("quiet", True)
+        release.setFixedSize(resources.size())
+        release.setAccessibleName(_("Release RAM"))
+        release.setToolTip(_("Release RAM"))
+        icons.set_icon(release, "reload", size=16, gap=False)
+        release.clicked.connect(mw.resourcectl.quick_release)
+        release.hide()
+
+        def place_resources():
+            # Use the spare space without shrinking Search or the library tools.
+            rtl = mw.isRightToLeft()
+            room = spare.geometry().adjusted(10 if rtl else 6, 0, -6 if rtl else -10, 0)
+            width = resources.width()
+            if room.width() < width:
+                resources.hide()
+                release.hide()
+                return
+            x = room.left() if rtl else room.right() + 1 - width
+            y = room.top() + (room.height() - resources.height()) // 2
+            resources.move(x, y)
+            resources.show()
+            has_room = room.width() >= 2 * width + 4
+            if has_room:
+                release.move(x + (width + 4) * (1 if rtl else -1), y)
+            release.setVisible(has_room)
+
+        _Moved(mw.sounds_toolbar, place_resources, layout=True)
         gaps: list[QSpacerItem] = []
 
         def gap():   # more room here when the bar is wide (_WideGaps)
@@ -359,6 +411,10 @@ class SoundsPageBuild:
         mw.grid.files_dropped.connect(mw.impctl.import_files,
                                         Qt.ConnectionType.QueuedConnection)
         mw.grid.image_dropped.connect(mw.padctl.set_picture, Qt.ConnectionType.QueuedConnection)
+        # an empty board's buttons (a new player's first sound)
+        mw.grid.get_sounds.connect(lambda: mw.impctl.show_packs())
+        mw.grid.add_files.connect(lambda: mw.impctl.add_dialog())
+        mw.grid.can_get = mw.netctl.packs_reachable
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(mw.grid)
@@ -382,6 +438,7 @@ class SoundsPageBuild:
         # ---- "3 selected · Colour · Volume · Delete": Ctrl / Shift+click picks pads
         mw.selection = PadSelection(mw, scroll)
         left.addWidget(mw.selection.bar)
+        mw._sounds_left = left   # Live controls go under it (LiveDock, with the player bar)
         # Ctrl+V anywhere on the page (a text box keeps its own): a copied clip from
         # the Apps tab's editor becomes a sound; a copied picture goes on the selected
         # pad (or the picked ones)
@@ -446,11 +503,9 @@ class SoundsPageBuild:
         mw.seek.valueChanged.connect(mw.playctl._seek_preview)
         no_wheel(mw.seek)
         mw.np_time = QLabel("")   # blank until a sound is picked: "0:00 / 0:00" said nothing
-        # room for a long sound's "75:12 / 112:40" in this font (84 px cut it, and
-        # "12:34 / 45:67" too in the Consolas themes)
-        mw.np_time.setFixedWidth(
-            mw.np_time.fontMetrics().horizontalAdvance("888:88 / 888:88") + 4)
-        mw.np_time.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        # room for a long sound's "75:12 / 112:40", measured again in each theme's font:
+        # measured once in the default font, a Consolas theme cut "17:40" to "7:40"
+        steady_number(mw.np_time, TIME_WIDEST)
         mw.np_time.setObjectName("muted")
         mw.np_time.hide()   # until there is a time to show (_set_np_time)
         th.addWidget(mw.btn_pp)
@@ -474,13 +529,53 @@ class SoundsPageBuild:
         th.addWidget(mw.btn_video)
         mw.speed_btn = SpeedPitchButton(
             "sounds", _("Changes every sound while it plays. Save as new pad keeps it "
-                        "as a pad of its own."))
+                        "as a pad of its own."), inline=True)
+        # its header is the player card's top line; open, its panel floats over the pads
+        mw.live_dock = LiveDock(mw.speed_btn)
+        mw.speed_btn.dock = mw.live_dock
+        mw.live_dock.reveal = lambda: mw.tabs.setCurrentWidget(mw.sounds_page)
+        # over the pads; over the categories too only when it needs the room
+        mw.live_dock.float_over(page, mw._pad_scroll, mw.sounds_toolbar)
         mw.speed_btn.changed.connect(mw.editctl.speed_changed)
         mw.speed_btn.fx_changed.connect(mw.editctl.fx_changed)
         mw.speed_btn.opening.connect(mw.editctl.pad_opening)   # the playing pad's own
         mw.speed_btn.closed.connect(mw.editctl.pad_closed)
         mw.speed_btn.save_new.connect(lambda: mw.editctl.save_live_copy())
-        th.addWidget(mw.speed_btn)
+        # as tall as Repeat beside it and the player's other buttons, in the same box: a
+        # small pill next to a big square read as two different kinds of thing
+        mw.speed_btn.setObjectName("playerspeed")
+        mw.speed_btn.setFixedHeight(CONTROL_H)
+        pair = QHBoxLayout()   # the two side by side, closer than the bar's other gaps
+        pair.setSpacing(4)
+        pair.addWidget(mw.speed_btn)
+        # Repeat by the speed, one click away: the player's song loops until it's
+        # stopped, and goes off by itself once another song takes its place
+        mw.btn_repeat = QPushButton()
+        mw.btn_repeat.setCheckable(True)
+        mw.btn_repeat.setFixedSize(CONTROL_H, CONTROL_H)
+        tip = _("Repeat: the song playing starts again each time it ends, until you stop "
+                "it or play another song")
+        mw.btn_repeat.setToolTip(tip)
+        mw.btn_repeat.setAccessibleName(_("Repeat"))
+        icons.set_icon(mw.btn_repeat, "repeat", checked_color="on_accent", size=18)
+        mw.btn_repeat.toggled.connect(mw.playctl.set_repeat)
+        pair.addWidget(mw.btn_repeat)
+        # Overlap, the whole board at once: a Solo sound plays over the others instead
+        # of stopping them (a pad's own On press still says it for that one pad)
+        mw.btn_overlap = QPushButton(_("Overlap"))
+        mw.btn_overlap.setCheckable(True)
+        mw.btn_overlap.setChecked(c.overlap_sounds)
+        mw.btn_overlap.setFixedHeight(CONTROL_H)
+        # never squeezed under its word ("Überl…"): the fitter takes the word away instead
+        mw.btn_overlap.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        mw.btn_overlap.setToolTip(_("Overlap: sounds play over each other instead of "
+                                    "stopping the one playing. Looping sounds always "
+                                    "keep playing under the others."))
+        mw.btn_overlap.setAccessibleName(_("Overlap"))
+        icons.set_icon(mw.btn_overlap, "layers", checked_color="on_accent", size=18)
+        mw.btn_overlap.toggled.connect(mw.playctl.set_overlap)
+        pair.addWidget(mw.btn_overlap)
+        th.addLayout(pair)
         sep = vsep()
         th.addWidget(sep)
         # what it changes said where it shows: people took it for their headphones' volume
@@ -490,9 +585,15 @@ class SoundsPageBuild:
                     "Type up to 1000% in the box.")
         vol_icon = QLabel(_("Sounds for others"))
         vol_icon.setObjectName("decktitle")
-        vol_icon.setToolTip(vol_tip)
+        vol_icon.setToolTip(vol_tip + "\n" + _("Double-click to rename it."))
         th.addWidget(vol_icon)
         mw.vol_sound = VolumeControl(c.sound_vol, tip=vol_tip)
+        # on the title, as a dropdown's ▾: after the % box it sat 80 px off (the box is
+        # as wide as "1000%"). Quiet / Normal / Max, an exact %
+        mw.vol_presets = VolumePresetsButton(mw.vol_sound, _("Sounds for others"))
+        mw.vol_presets.attach_title(vol_icon, c.sound_vol_name,
+                                    lambda n: mw.set_option("sound_vol_name", n))
+        th.addWidget(mw.vol_presets)
         mw.vol_sound.changed.connect(lambda v: mw.set_option("sound_vol", v))
         mw.vol_sound.changed.connect(lambda v: mw.playctl.sound_volume_changed(v))
         th.addWidget(mw.vol_sound)
@@ -500,9 +601,30 @@ class SoundsPageBuild:
         mw.chk_monitor.setChecked(c.monitor_sounds)
         mw.chk_monitor.toggled.connect(lambda b: mw.set_option("monitor_sounds", b))
         th.addWidget(mw.chk_monitor)
-        mw._transport_vol = (sep, vol_icon, mw.vol_sound)
+        mw._transport_vol = (sep, vol_icon, mw.vol_sound, mw.vol_presets)
         # under the tabs, not in this page: the other tabs show it too while a sound
         # plays, so it can be paused or stopped from anywhere (_show_transport)
-        mw.transport = f
+        # one card along the foot: Live controls (Sounds tab only), what's playing (when
+        # it says more than the player does) and the player, one block.
+        # Four loose strips before, the chips with no card of their own
+        f.setObjectName("transportrow")   # (the card is round it now)
+        f.setStyleSheet("QFrame#transportrow { background:transparent; border:none; }")
+        card = QFrame()
+        card.setObjectName("transport")
+        theme.vary_texture(card)
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(0, 2, 0, 0)
+        cv.setSpacing(0)
+        # the card's top line: two pills side by side, Live controls (Sounds tab only)
+        # and Now playing beside it, or under it in a narrow window (livedock.PillRow)
+        top = QWidget()
+        PillRow(top, mw.live_dock, mw.playing_row)
+        # (Flow keeps no margins of its own)
+        mw.playing_row.setContentsMargins(TEXT_PAD, PILL_PAD, PILL_PAD, PILL_PAD)
+        cv.addWidget(top)
+        cv.addWidget(f)
+        mw.transport = card
+        # the pills' edges, the window's background round them (livedock.TabCut)
+        mw._tab_cut = TabCut(card, mw.live_dock.header, mw.playing_row)
         mw.playctl._set_pp_icon("play")
         return page

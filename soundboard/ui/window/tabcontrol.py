@@ -8,28 +8,33 @@ UI thread."""
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+import time
+from collections.abc import Generator
+from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QMenu
+import shiboken6
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from soundboard.control import winkeys
 from soundboard.online import net
 from soundboard.core import achievements, usage
 from soundboard.i18n import _
-from soundboard.ui.kit import icons
+from soundboard.ui.kit import a11y, icons
+from soundboard.ui.kit.focuschain import next_in_focus, previous_in_focus, release_on_delete
+from soundboard.ui.kit.steps import WAITING, finish_making
 from soundboard.ui.kit.crashdialog import free_dialog
 from soundboard.ui.kit.hotkeypick import HotkeyDialog, pretty_key
 from soundboard.ui.window import taboff
-from soundboard.ui.apps.appspanel import AppsTab
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.window.livedot import set_tab_live
 from soundboard.ui.window.railtabs import set_tab_new
-from soundboard.ui.store.storetab import StoreTab
-from soundboard.ui.voice.voicepanel import VoicePanel
 
 if TYPE_CHECKING:
+    # (the tabs' own code is imported when a tab is made: windowtabs._make_tab)
+    from soundboard.ui.triggers.triggerstab import TriggersTab
+    from soundboard.ui.voice.voicepanel import VoicePanel
     from soundboard.ui.window.mainwindow import MainWindow
 
 log = logging.getLogger(__name__)
@@ -37,7 +42,34 @@ log = logging.getLogger(__name__)
 # The tabs, in order: each one is a thing you can play (or, last, the setup). The
 # tooltip says what it's for in a few words.
 # the tabs' keys (never translated: settings, Tabs on/off, the usage count) and labels
-TAB_KEYS = ("sounds", "radio", "apps", "triggers", "voice", "setup", "store")
+# made only when first opened (a circle going round until then: taboff.TabLoading), so
+# a board that never opens them never pays for them. Voice and Triggers are always made:
+# the voice changer, its hotkeys, the phone remote and Onion Watch run from them even
+# while another tab is open.
+LAZY = ("radio", "apps", "store", "pocket")
+# A tab's first open begins it once its circle is drawn; this long at most if no frame
+# comes (a hidden window)
+LAZY_WAIT_MS = 200
+# A tab's first open makes it a piece at a time, about this long a frame, so the circle
+# keeps turning and the window keeps answering. In one go, Radio held the window for
+# half a second on a fast PC and over 4 s on a busy one.
+STEP_S = 0.012
+# ...and when it's waiting on something (Radio's stations and map), it looks again this
+# often, at most this long: then it comes on as it is (its own "finding stations" shows)
+WAIT_MS = 16
+READY_MAX_S = 10.0
+# The circle shows at least this long, so a tab made in a moment doesn't flash it
+MIN_LOADING_S = 0.4
+# Release RAM puts these back to their circle when they're built but out of sight and
+# idle (drop_idle_tabs): ~10-30 MB each that nothing else gives back. Made again, the
+# way they were first made, when next opened.
+DROPPABLE = {"store": "StoreTab", "radio": "RadioTab", "pocket": "PocketTab"}
+# ...an automatic release only drops one left at least this long ago (a manual one,
+# any): one used now and then isn't made again every few minutes. The idle release
+# (ResourceControl.idle_release) runs this long after a tab is left or the window hidden
+DROP_AFTER_S = 600.0
+
+TAB_KEYS = ("sounds", "radio", "apps", "triggers", "voice", "setup", "store", "pocket")
 TABS = ((_("Sounds"), _("Your sound buttons: click one to play it")),
         (_("Radio"), _("Internet radio stations from around the world")),
         (_("Apps"), _("Send another program's sound (music player, game…)")),
@@ -45,9 +77,10 @@ TABS = ((_("Sounds"), _("Your sound buttons: click one to play it")),
         (_("Voice"), _("Change your voice, speak another language, or use text-to-speech")),
         (_("Setup"), _("Pick where your sounds go (Discord, games, OBS…), test it")),
         (_("Community"), _("Sounds and voices players share, voted on by everyone: add "
-                                 "them to your board or share your own")))
+                                 "them to your board or share your own")),
+        (_("Pocket"), _("Play your pads from your phone (Onion Pocket)")))
 TAB_INDEX = {key: i for i, key in enumerate(TAB_KEYS)}
-BEFORE_SETUP = ("store",)   # last in TAB_KEYS, but on the rail before Setup
+BEFORE_SETUP = ("store", "pocket")   # last in TAB_KEYS, but on the rail before Setup
 
 
 def rail_order(saved: list[str]) -> list[str]:
@@ -114,12 +147,44 @@ def qt_keys(combo: str) -> QKeySequence | None:
     return QKeySequence(key | mod)
 
 
+def _focus_back(was: QWidget | None):
+    """Swapping a tab's page out made Qt hand the keyboard focus to the next control
+    (the side bar's first button, drawn with its focus ring): give it back to `was`."""
+    if (was is not None and shiboken6.isValid(was) and was.isVisible()
+            and QApplication.focusWidget() is not was):
+        was.setFocus(Qt.FocusReason.OtherFocusReason)
+
+
+def _tab_order_after(before: QWidget, page: QWidget):
+    """A page made after the window: Qt put its controls at the end of Tab's order, so
+    Tab from the side rail skipped it. They go back where the page is (after `before`)."""
+    chain: list[QWidget] = []
+    w: QWidget | None = page
+    while w is not None and (w is page or page.isAncestorOf(w)):   # (together, at the end)
+        if w.focusPolicy() != Qt.FocusPolicy.NoFocus:
+            chain.append(w)
+        w = next_in_focus(w)
+        if w is page:
+            break
+    for first, second in zip((before, *chain), chain):
+        QWidget.setTabOrder(first, second)
+
+
 class TabControl(Controller):
     """The tabs of one MainWindow (``mw``)."""
+    LAZY = LAZY
 
     def __init__(self, mw: MainWindow):
         super().__init__(mw)
         self._key_shortcuts: list[QShortcut] = []
+        # LAZY tabs being made a piece at a time (_make_steps), and the ones done, waiting
+        # to be put in (windowtabs._made_tab)
+        self._making: dict[str, Generator] = {}
+        self.made: dict[str, Any] = {}
+        self._make_start: dict[str, tuple[float, float]] = {}   # (began, longest piece)
+        self._opened_at: dict[str, float] = {}   # when each one's circle came up
+        self._shown_key = ""                     # the tab on screen (note_tab)...
+        self._left_at: dict[str, float] = {}     # ...and when each other one was left
 
     def _radio_live(self, on: bool):
         mw = self.mw
@@ -158,6 +223,9 @@ class TabControl(Controller):
                 return not has()
             from soundboard.addons import watchaddon
             return watchaddon.installed() is None and watchaddon.local_zip() is None
+        if key == "pocket":   # until Onion Pocket is installed, its page is only Get
+            from soundboard.addons import pocketaddon
+            return pocketaddon.installed() is None and pocketaddon.local_zip() is None
         return False
 
     def tab_shown(self, key: str) -> bool:
@@ -335,7 +403,7 @@ class TabControl(Controller):
         """The live badge on the Voice, Triggers or Apps tab (Store has none)."""
         mw = self.mw
         achievements.live(key, on)   # (voice and apps count time: Settings > Achievements)
-        if key == "store":
+        if key in ("store", "pocket"):
             return
         page = getattr(mw, key)
         if key == "voice":   # the active voice's picture, when there is one
@@ -370,8 +438,214 @@ class TabControl(Controller):
             usage.step(mw.cfg, f"added-{key}-tab")
         mw.tab_switched.emit(key, on)
 
-    def _swap_tab(self, key: str):
-        """Put a freshly made `key` tab (or its stand-in) in place of the one there."""
+    def load_tab(self, key: str):
+        """The `key` tab, made now if it's still the circle going round (LAZY): the real
+        one, or what stands in while it's switched off."""
+        mw = self.mw
+        old = getattr(mw, key)
+        if not isinstance(old, taboff.TabLoading):
+            return old
+        making = self._making.pop(key, None)
+        if making is not None:   # being made a piece at a time: the rest now
+            finish_making(making)
+        t0 = time.perf_counter()
+        focused = QApplication.focusWidget()   # the circle (it's the open page) or other
+        held = focused is not None and (focused is old or old.isAncestorOf(focused))
+        before = previous_in_focus(old)   # where its page is in Tab's order: the
+        while (before is not None and before is not old       # last control before it
+               and before.focusPolicy() == Qt.FocusPolicy.NoFocus):
+            before = previous_in_focus(before)
+        if key == "radio":
+            mw.netctl._radio_follow_switch(now=True)
+        else:
+            self._swap_tab(key, now=True)
+        new = getattr(mw, key)
+        # removing the circle that held the focus moved it to the next control: the
+        # side bar's Sounds button, with a focus ring while this tab is open
+        _focus_back(new if held else focused)
+        if hasattr(mw.fitctl, "_fit"):   # fits kept for the old page's sizes are stale
+            mw.fitctl._fit.changes += 1
+        if before is not None:
+            _tab_order_after(before, new)
+        for w in (new, *new.findChildren(QWidget)):   # names for icon-only buttons
+            if isinstance(w, a11y.KINDS):              # (as the window's at the start)
+                a11y.label(w)
+        took = (time.perf_counter() - t0) * 1000
+        began = self._make_start.pop(key, None)
+        if began is None:
+            log.info("%s tab made on first open in %.0f ms", key, took)
+        else:
+            log.info("%s tab made on first open in %.0f ms, a piece at a time "
+                     "(the longest %.0f ms, putting it in %.0f ms)", key,
+                     (time.perf_counter() - began[0]) * 1000, began[1] * 1000, took)
+        return new
+
+    def note_tab(self, i: int):
+        """The tab switched to `i`: the one before it was left now (drop_idle_tabs)."""
+        if self._shown_key:
+            self._left_at[self._shown_key] = time.monotonic()
+        self._shown_key = TAB_KEYS[i] if 0 <= i < len(TAB_KEYS) else ""
+        if (res := getattr(self.mw, "resourcectl", None)) is not None:
+            res.idle_soon()   # dropped once it's been left DROP_AFTER_S
+
+    def loaded(self, key: str) -> bool:
+        """Exclude disabled pages and the spinner used before first open."""
+        tab = getattr(self.mw, key, None)
+        if key in DROPPABLE:
+            return type(tab).__name__ == DROPPABLE[key]
+        if key == "apps":
+            return not isinstance(tab, taboff.TabOff)
+        return self.tab_on(key)
+
+    def background_tabs(self) -> list[str]:
+        """Loaded, disposable pages other than the one on screen, even if busy."""
+        return [key for key in DROPPABLE
+                if self.loaded(key) and self.mw.tabs.currentIndex() != TAB_INDEX[key]]
+
+    def can_unload(self, key: str) -> bool:
+        if key not in self.background_tabs() or key in self._making or key in self.made:
+            return False
+        tab = getattr(self.mw, key)
+        if key == "radio":
+            recorder = getattr(tab, "recorder", None)
+            return not (tab.is_active() or (recorder is not None and recorder.recording))
+        return not getattr(tab, "_busy", None)   # Community adds and votes
+
+    def drop_idle_tabs(self, left_for: float = 0.0, *, only: str | None = None) -> list[str]:
+        """Release RAM: each built Store, Radio and Pocket tab that isn't the one open
+        and isn't doing anything (a station playing or recording, a sound being added
+        or voted on), left at least `left_for` seconds ago, goes back to its circle
+        (taboff.TabLoading) and is made again when next opened. Their widgets, the
+        Radio map's pictures and the lists they hold were kept until the app closed."""
+        now, dropped = time.monotonic(), []
+        focused = QApplication.focusWidget()
+        for key in DROPPABLE:
+            if (only is not None and key != only) or not self.can_unload(key):
+                continue
+            if now - self._left_at.get(key, float("-inf")) < left_for:
+                continue
+            release_on_delete(getattr(self.mw, key))
+            if key == "radio":
+                self._drop_radio()
+            else:
+                self._swap_tab(key)
+            dropped.append(key)
+        if dropped:
+            _focus_back(focused)   # a release never moves the keyboard focus
+            log.info("Release RAM: %s tab(s) back to their circle until opened",
+                     ", ".join(dropped))
+        return dropped
+
+    def _drop_radio(self):
+        """The Radio tab (nothing playing) back to its circle: like Settings' switch
+        off and on again (NetControl._radio_follow_switch), without the off."""
+        mw = self.mw
+        old = mw.radio
+        old.shutdown()
+        if hasattr(mw.fitctl, "_fit"):   # undone while the old tab's widgets still exist
+            mw.fitctl._fit.remove(mw._radio_steps)
+        mw.radio = mw._make_radio()
+        mw.radio_page.removeWidget(old)
+        old.deleteLater()
+        if hasattr(mw.fitctl, "_fit"):
+            mw._radio_steps = mw.radio.fit_steps()
+            mw.fitctl._fit.extend(mw._radio_steps)
+            if mw.isVisible():
+                mw.fitctl._refit()
+
+    def _open_lazy(self, i: int):
+        """A tab opened: one not made yet (LAZY) shows its circle for a moment, then is
+        made a piece at a time (_make_steps), its circle turning in between."""
+        mw = self.mw
+        key = TAB_KEYS[i] if 0 <= i < len(TAB_KEYS) else ""
+        loading = getattr(mw, key, None)
+        if (key in self.LAZY and isinstance(loading, taboff.TabLoading)
+                and key not in self._making and key not in self.made):
+            self._making[key] = self._make_steps(key)
+            self._opened_at[key] = time.perf_counter()
+            # begun once the circle is on screen, or after a moment if no frame comes
+            # (a hidden or minimised window draws nothing)
+            go = lambda: QTimer.singleShot(0, mw, lambda: self._first_step(key))  # noqa: E731
+            if loading.drawn:
+                go()
+            else:
+                loading.painted.connect(go, Qt.ConnectionType.SingleShotConnection)
+            QTimer.singleShot(LAZY_WAIT_MS, mw, lambda: self._first_step(key))
+
+    def _first_step(self, key: str):
+        if key not in self._make_start:   # (not begun yet: the circle's frame or the wait)
+            self._step(key)
+
+    def _make_steps(self, key: str):
+        """Make the `key` tab a piece at a time, then style it (Qt does that for the whole
+        tab the first time it's shown, in one go) a few widgets at a time, in the place
+        it's shown in, still hidden. It's put in by load_tab."""
+        mw = self.mw
+        tab = yield from mw._new_tab(key)   # (on its own: nothing reaches it half-made)
+        yield
+        mw._home_tab(key, tab)   # (Pocket and Store: made in one go, put there now)
+        yield
+        for w in reversed(tab.findChildren(QWidget)):   # the innermost first: each
+            w.ensurePolished()                          # call styles just one widget
+            yield
+        tab.ensurePolished()
+        self.made[key] = tab   # (wanted at once from here on: load_tab puts it in as it is)
+        prepare = getattr(tab, "prepare", None)
+        if prepare is not None:   # Radio: its stations and map, behind the circle too
+            page = mw.radio_page if key == "radio" else getattr(mw, key)
+            until = time.perf_counter() + READY_MAX_S
+            for piece in prepare(page.size()):
+                if piece is WAITING and time.perf_counter() > until:
+                    log.info("%s tab: still waiting after %.0f s, shown as it is", key,
+                             READY_MAX_S)
+                    return
+                yield piece
+
+    def _step(self, key: str):
+        """The next pieces of a tab being made (_make_steps), for about STEP_S; once it's
+        all made, it's put in place of its circle."""
+        mw = self.mw
+        making = self._making.get(key)
+        if making is None or mw._shut_down:
+            return
+        start = time.perf_counter()
+        self._make_start.setdefault(key, (start, 0.0))
+        done = False
+        waiting = False
+        while not done and not waiting and time.perf_counter() - start < STEP_S:
+            try:
+                waiting = next(making) is WAITING
+            except StopIteration:
+                done = True
+        began, longest = self._make_start[key]
+        self._make_start[key] = (began, max(longest, time.perf_counter() - start))
+        if not done:
+            QTimer.singleShot(WAIT_MS if waiting else 0, mw, lambda: self._step(key))
+            return
+        self._making.pop(key, None)
+        left = MIN_LOADING_S - (time.perf_counter() - self._opened_at.pop(key, 0.0))
+        if left > 0 and isinstance(getattr(mw, key), taboff.TabLoading):
+            QTimer.singleShot(int(left * 1000), mw, lambda: self._put_in(key))
+        else:
+            self._put_in(key)
+
+    def _put_in(self, key: str):
+        """A tab made behind its circle (_step) put in its place."""
+        mw = self.mw
+        if mw._shut_down:
+            return
+        if isinstance(getattr(mw, key), taboff.TabLoading):
+            self.load_tab(key)
+        else:   # switched off while it was made
+            self._make_start.pop(key, None)
+            tab = self.made.pop(key, None)
+            if tab is not None:
+                tab.shutdown()
+                tab.deleteLater()
+
+    def _swap_tab(self, key: str, now: bool = False):
+        """Put a freshly made `key` tab (or its stand-in) in place of the one there:
+        made at once with `now`, else (LAZY) when it's first opened."""
         mw = self.mw
         i, old = TAB_INDEX[key], getattr(mw, key)
         if key == "triggers":
@@ -380,7 +654,7 @@ class TabControl(Controller):
         steps = mw.fitctl._tab_steps.pop(key, []) if hasattr(mw.fitctl, "_fit") else []
         if steps:
             mw.fitctl._fit.remove(steps)
-        new = mw._make_tab(key)
+        new = mw._make_tab(key, now=now)
         setattr(mw, key, new)
         bar = mw.tabs.tabBar()
         text, tip, name = mw.tabs.tabText(i), mw.tabs.tabToolTip(i), bar.accessibleTabName(i)
@@ -399,13 +673,14 @@ class TabControl(Controller):
             mw.load_triggers()
         if hasattr(mw.fitctl, "_fit"):
             if key in ("voice", "triggers"):
-                assert not isinstance(new, (AppsTab, StoreTab))
-                mw.fitctl._tab_steps[key] = new.fit_steps()
+                tab = cast("VoicePanel | TriggersTab | taboff.TabOff", new)
+                mw.fitctl._tab_steps[key] = tab.fit_steps()
                 mw.fitctl._fit.extend(mw.fitctl._tab_steps[key])
             if key == "voice":
-                assert isinstance(new, (VoicePanel, taboff.TabOff))
-                mw.fitctl._stack_cols = (*mw.fitctl._stack_cols[:1], *new.stack_steps())
-            mw.fitctl._refit()
+                voice = cast("VoicePanel | taboff.TabOff", new)
+                mw.fitctl._stack_cols = (*mw.fitctl._stack_cols[:1], *voice.stack_steps())
+            if not now or mw.isVisible():   # (hidden, a fit measures nothing real)
+                mw.fitctl._refit()
 
     def _count_tab(self, i: int):
         mw = self.mw

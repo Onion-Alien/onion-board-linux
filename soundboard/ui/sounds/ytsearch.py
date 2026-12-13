@@ -13,6 +13,7 @@ A hit's card is ytcard.py (its words: ytlabels.py), the loading view ytwaiting.p
 """
 from __future__ import annotations
 
+import dataclasses
 import html
 import logging
 import threading
@@ -52,6 +53,9 @@ KIND_BTN_H = 22          # Videos / Playlists: with the toggle's edge, as tall a
 PAGE = 20          # hits per search, and per Show more
 THUMB_TIMEOUT_MS = 15_000     # a picture with no bytes arriving for this long is dropped
 THUMB_MAX_BYTES = 5_000_000   # a thumbnail is ~100 kB; a page's og:image can be anything
+# ...and decoded, one is kept at most this big: a card is under 430 px wide, so this is
+# sharp at 200 %. A page's 4K picture was kept whole, ~33 MB a card, for as long as it showed.
+THUMB_KEEP_W, THUMB_KEEP_H = 960, 540
 _decoder: ThreadPoolExecutor | None = None   # thumbnails are decoded here, not on the UI thread
 MAX_RESULTS = 200  # Show more stops here: more cards would only cost memory and scrolling
 TIPS = {"youtube": _("Search YouTube"),
@@ -68,6 +72,16 @@ def _cap_thumb(reply, got: int, total: int) -> None:
     if got > THUMB_MAX_BYTES or total > THUMB_MAX_BYTES:
         reply.setProperty("too_big", True)
         reply.abort()
+
+
+def _thumb_image(data: bytes) -> QImage:
+    """A downloaded thumbnail decoded, scaled down to THUMB_KEEP if it's bigger (on the
+    decoding worker: QImage is safe off the UI thread)."""
+    img = QImage.fromData(data)
+    if not img.isNull() and (img.width() > THUMB_KEEP_W or img.height() > THUMB_KEEP_H):
+        img = img.scaled(THUMB_KEEP_W, THUMB_KEEP_H, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+    return img
 
 
 def _thumb_decoder() -> ThreadPoolExecutor:
@@ -134,6 +148,7 @@ class SearchResults(RoundedFrame):
     _done = Signal(int, object, str)   # worker -> UI: (search number, results, error)
     _thumb_decoded = Signal(int, str, object)   # worker -> UI: (search number, url, QImage)
     _listed = Signal(str, object, str)   # worker -> UI: (playlist url, its videos, error)
+    _named = Signal(int, str, str, str)   # worker -> UI: (search number, url, name, channel)
 
     def __init__(self):
         super().__init__()
@@ -158,6 +173,7 @@ class SearchResults(RoundedFrame):
         self._done.connect(self._on_done)
         self._thumb_decoded.connect(self._on_thumb_decoded)
         self._listed.connect(self._on_listed)
+        self._named.connect(self._on_named)
         self._listing: dict[str, Any] = {}   # playlist url -> its Add all's busy.hold release
 
         v = QVBoxLayout(self)
@@ -448,7 +464,14 @@ class SearchResults(RoundedFrame):
         host = html.escape(url.split("/")[2].removeprefix("www.") if "//" in url else url)
         text = _("Looking up <b>{host}</b>…", host=host)
         self.title.setText(text)
-        self._loading(True, text)
+        quick = ytdl.quick_result(url)
+        if quick is None:
+            self._loading(True, text)
+        else:   # a YouTube video: its card now, Play and Add on it work straight away
+            self._loading(False)
+            self._add_rows([quick], self._gen)
+            threading.Thread(target=self._work_name, args=(self._gen, url),
+                             daemon=True, name="link-name").start()
         self.show()
         self.direct_btn.hide()
         threading.Thread(target=self._work_link, args=(self._gen, url, direct),
@@ -591,7 +614,9 @@ class SearchResults(RoundedFrame):
     def _fail(self, title: str, err: str):
         """The search (or a link) didn't work: the red card in the
         middle of the results area, Try again runs it once more. The site being down
-        isn't something closing the app fixes: no advice to (`errors.site_side`)."""
+        isn't something closing the app fixes: no advice to (`errors.site_side`). One
+        link that can never work (copy-protected, gone: `errors.NO_RETRY`) gets the
+        words alone: no Try again, no advice, no Report."""
         self.title.hide()
         down = any(html.escape(w) in err or w in err for w in errors.site_side())
         if down:
@@ -602,7 +627,9 @@ class SearchResults(RoundedFrame):
         if why in ("other", "timeout"):
             usage.failed(f"search-{why}", *self._why_more)
         self._why, self._why_more = "", []
-        self.oops.show_problem(title, err, self.try_again, fixable=not down)
+        final = bool(self.link) and not self.links and why in errors.NO_RETRY
+        self.oops.show_problem(title, err, None if final else self.try_again,
+                               fixable=not (down or final))
         self.oops.show()
         self.scroll_area.hide()
         self.message.show()
@@ -713,8 +740,9 @@ class SearchResults(RoundedFrame):
             log.info("%s search turned away over Tor", source)
             busy.emit(self._done, gen, "blocked", html.escape(str(e)))
         except Exception as e:  # noqa: BLE001 - shown in the panel
-            log.info("%s search failed for %r: %s", source, query, e)
             self._failed_why(e)
+            log.info("%s search failed (%s, %s) for %r: %s", source, self._why,
+                     getattr(e, "kind", "") or type(e).__name__, query, e)
             # rich text: the plain words, and a "Report it" link when it's one for us
             busy.emit(self._done, gen, [], errors.html(e, where=f"Searching {source}"))
 
@@ -732,9 +760,30 @@ class SearchResults(RoundedFrame):
             log.info("link look-up turned away over Tor")
             busy.emit(self._done, gen, "blocked", html.escape(str(e)))
         except Exception as e:  # noqa: BLE001 - shown in the panel
-            log.info("link look-up failed for %s: %s", url, e)
             self._failed_why(e)
+            log.info("link look-up failed (%s, %s) for %s: %s", self._why,
+                     getattr(e, "kind", "") or type(e).__name__, url, e)
             busy.emit(self._done, gen, [], errors.html(e, where="Looking up a link"))
+
+    def _work_name(self, gen: int, url: str):
+        title, channel = ytdl.quick_name(url)
+        if title:
+            busy.emit(self._named, gen, url, title, channel)
+
+    def _on_named(self, gen: int, url: str, title: str, channel: str):
+        """The quick name of a pasted YouTube link (quick_name): on its card, unless
+        the full look-up got there first."""
+        row = self._quick_row(gen, url)
+        if row is not None:
+            row.set_result(dataclasses.replace(row.result, title=title, channel=channel))
+
+    def _quick_row(self, gen: int, url: str) -> ResultRow | None:
+        """The card a pasted YouTube link showed before its look-up (show_link), while
+        it still waits for that."""
+        if gen != self._gen or len(self._rows) != 1 or self.links:
+            return None
+        row = self._rows[0]
+        return row if row.result.url == url and row.result.source == "youtube" else None
 
     def _work_links(self, gen: int, urls: list[str], direct: bool):
         """Each pasted link looked up, a few at a time; the ones that work, in the
@@ -745,8 +794,9 @@ class SearchResults(RoundedFrame):
             except ytdl.TorBlocked:
                 return "blocked"
             except Exception as e:  # noqa: BLE001 - counted, the rest still show
-                log.info("link look-up failed for %s: %s", url, e)
                 self._failed_why(e)
+                log.info("link look-up failed (%s, %s) for %s: %s", self._why,
+                         getattr(e, "kind", "") or type(e).__name__, url, e)
                 return None
         with ThreadPoolExecutor(max_workers=LINK_LOOKUPS, thread_name_prefix="links") as pool:
             found = list(pool.map(one, urls))
@@ -777,6 +827,14 @@ class SearchResults(RoundedFrame):
         self.more_btn.hide()
         q = html.escape(self.query)
         self.failed = bool(err)
+        quick = self._quick_row(gen, self.link) if self.link else None
+        if (quick is not None and not err and isinstance(results, list)
+                and not isinstance(results, ytdl.Playlist)
+                and len(results) == 1 and results[0].url == quick.result.url):
+            quick.set_result(results[0])   # its length and counts, on the card already shown
+            return
+        if quick is not None:   # an error, or a playlist after all: the usual way
+            self._clear()
         if err:
             if self.links:
                 self._fail(_("Can't use these links"), err)
@@ -854,7 +912,7 @@ class SearchResults(RoundedFrame):
         url = row.result.url
 
         def decode():
-            busy.emit(self._thumb_decoded, gen, url, QImage.fromData(data))
+            busy.emit(self._thumb_decoded, gen, url, _thumb_image(data))
         _thumb_decoder().submit(decode)
 
     def _on_thumb_decoded(self, gen: int, url: str, img: QImage):

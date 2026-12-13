@@ -65,6 +65,17 @@ def can_read(module) -> bool:
             or any(venv.glob("lib/python*/site-packages/piper")))
 
 
+def can_read_kokoro(module) -> bool:
+    """Whether its reader.py also reads Kokoro voices (the AI voices add-on 0.6.0 on):
+    an older one took a Kokoro voice for a missing Piper one."""
+    if not can_read(module):
+        return False
+    try:
+        return "def say_kokoro" in (module.path / "reader.py").read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
 def reader_command() -> tuple[list[str], Path] | None:
     """The AI voices add-on's reader (argv, its folder), or None when that add-on
     isn't installed. Raises RuntimeError for one from before the reader came."""
@@ -77,6 +88,9 @@ def reader_command() -> tuple[list[str], Path] | None:
         raise RuntimeError("the language voices need the newest AI voices: press Update AI "
                            "voices under More options on the AI voices tab")
     return m.resolved_command()[:1] + [str(m.path / "reader.py")], m.path
+
+
+STOPPED = "the language voice reader stopped"
 
 
 class PiperReader:
@@ -129,7 +143,7 @@ class PiperReader:
                                "own; try again.") from None
         if line is None:
             self.close(kill=True)
-            raise RuntimeError("the language voice reader stopped")
+            raise RuntimeError(STOPPED)
         try:
             ans = json.loads(line)
         except ValueError:
@@ -147,12 +161,19 @@ class PiperReader:
         try:
             with self._lock:
                 self._start()
+                # close() runs unlocked from the UI thread (the Live voice turned off,
+                # the app closing), so the reader can be gone or going by now
                 p = self._proc
-                assert p is not None and p.stdin is not None
-                p.stdin.write(json.dumps({
-                    "text": text, "model": str(model), "out": path,
-                    "speed": 2 ** (max(-10, min(10, rate)) / 10)}) + "\n")
-                p.stdin.flush()
+                if p is None or p.stdin is None:
+                    raise RuntimeError(STOPPED)
+                try:
+                    p.stdin.write(json.dumps({
+                        "text": text, "model": str(model), "out": path,
+                        "speed": 2 ** (max(-10, min(10, rate)) / 10)}) + "\n")
+                    p.stdin.flush()
+                except (OSError, ValueError):   # its pipe closed under us
+                    self.close(kill=True)
+                    raise RuntimeError(STOPPED) from None
                 ans = self._answer(LINE_TIMEOUT_S)
                 self._used = time.monotonic()
             if not ans.get("ok"):
@@ -173,6 +194,14 @@ class PiperReader:
                 if self._proc is None:
                     self._idle = None
                     return
+
+    def release_idle(self):
+        """Close the language voice helper between requests."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self.close()
+            finally:
+                self._lock.release()
 
     def close(self, kill: bool = False):
         p, self._proc = self._proc, None

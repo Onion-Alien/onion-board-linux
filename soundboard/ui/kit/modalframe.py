@@ -30,6 +30,7 @@ from shiboken6 import isValid as qt_valid
 from soundboard.i18n import _
 from soundboard.ui.kit import fit, icons, theme
 from soundboard.ui.kit.panel import icon_button
+from soundboard.ui.kit.layouts import widget_at
 
 WIDTH = 480      # the panel's width (a pop-up card); dialogs stay <= 620 (DESIGN.md)
 NARROWEST = 320  # a pop-up card's panel squeezed into a narrow window (InfoCard.place_at)
@@ -238,8 +239,7 @@ def _scroll(w: QWidget, height: int) -> None:
         return
     if _least_height(lay, w.width()) <= height:
         return
-    item = lay.itemAt(0) if lay.count() == 1 else None
-    face = item.widget() if item is not None else None
+    face = widget_at(lay, 0) if lay.count() == 1 else None
     if isinstance(face, ModalFrame):
         face.scroll_body()
         w.setProperty(fit.SCROLLS, True)   # (fit: no wider, no taller than its room)
@@ -272,7 +272,7 @@ def keep_inside(w: QWidget, *, centre: bool = False) -> None:
         x, y = mid.x() - w.width() // 2, mid.y() - w.height() // 2
     else:
         x, y = w.x(), w.y()
-    screen = (w.screen() or QApplication.primaryScreen()).availableGeometry()
+    screen = fit.screen_room(w)
     box = room if room.width() >= w.width() else screen
     x = max(box.left(), min(x, box.right() + 1 - w.width()))
     box = room if room.height() >= w.height() else screen
@@ -373,14 +373,57 @@ def _make_card_window(frame: ModalFrame, dlg: QDialog) -> None:
 
 def mascot_pixmap(kind: str, height: int, dpr: float) -> QPixmap:
     """Bun ("bun") or Hoot ("owl", the Triggers tab's), `height` px tall, sharp at `dpr`."""
+    kind, _, pose = kind.partition(":")
     if kind == "owl":
         from soundboard.style.owl import owl_image
         pm = QPixmap.fromImage(owl_image(round(height * dpr), look=0.0))
     else:
-        from soundboard.ui.bun.bunny import bunny_pixmap
-        pm = bunny_pixmap(height, dpr=dpr)
+        from soundboard.ui.bun.bunny import H, ROOM_TOP, bunny_pixmap
+        # The header's height includes the space above his ears. Rendering his body
+        # at that height too made an image taller than the label displaying it.
+        from soundboard.ui.bun.bunposes import pose_args
+        prop, kw = pose_args(pose)
+        pm = bunny_pixmap(height * H / (H + ROOM_TOP), prop, dpr=dpr, **kw)
     pm.setDevicePixelRatio(dpr)
     return pm
+
+
+class _MascotLabel(QLabel):
+    """A still mascot rendered for the screen and theme it is being shown on."""
+
+    def __init__(self, kind: str, parent: QWidget):
+        super().__init__(parent)
+        self.kind, _, self.pose = kind.partition(":")   # "bun" or "bun:<pose>" (bunposes.POSES)
+        self._key = None
+        self.setObjectName("modalmascot")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._refresh()
+
+    def _refresh(self):
+        key = (self.devicePixelRatioF(), theme.current_name, tuple(theme.T.items()))
+        if key != self._key:
+            self._key = key
+            self.setPixmap(mascot_pixmap(f"{self.kind}:{self.pose}" if self.pose else self.kind,
+                                          MASCOT, key[0] or 1.0))
+
+    def paintEvent(self, ev):  # noqa: N802 - Qt API
+        self._refresh()
+        if self.kind == "owl":
+            super().paintEvent(ev)
+            return
+        from soundboard.ui.bun.bunny import H, ROOM_TOP, W, draw_bunny
+        from soundboard.ui.kit.pixels import snap_to_pixels
+
+        # Paint the shapes straight onto the screen. A QLabel's intermediate
+        # pixmap can be resampled at fractional DPI or after changing screens.
+        p = QPainter(self)
+        snap_to_pixels(p)
+        scale = self.height() / (H + ROOM_TOP)
+        from soundboard.ui.bun.bunposes import pose_args
+        prop, kw = pose_args(self.pose)
+        draw_bunny(p, QRectF((self.width() - W * scale) / 2,
+                            ROOM_TOP * scale, W * scale, H * scale), prop, **kw)
+        p.end()
 
 
 class ModalPoint(QWidget):
@@ -438,7 +481,8 @@ class ModalPoint(QWidget):
 class ModalFrame(QFrame):
     """The panel of a pop-up card or small modal.
 
-    `mascot`: "bun", "owl" or "" (none). `icon` + `tone` instead of a mascot: an icon in
+    `mascot`: "bun", "bun:<pose>" (a still pose, bunposes.POSES), "owl" or "" (none).
+    `icon` + `tone` instead of a mascot: an icon in
     the header in the tone's colour ("info", "warn", "error": `notice`). `close`: show the
     ✕ (`close_btn`, wired by the owner). Parts: `heading` (QLabel#helptitle), `subtitle`
     (QLabel#muted, hidden when empty), `mascot`, `icon`, `close_btn`, `header` (the
@@ -464,11 +508,8 @@ class ModalFrame(QFrame):
         self.mascot: QLabel | None = None
         self.lead = BADGE   # the icon column's width: the mascot's, when there is one
         if mascot:
-            self.mascot = QLabel()
-            self.mascot.setObjectName("modalmascot")
-            self.mascot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            pm = mascot_pixmap(mascot, MASCOT, self.devicePixelRatioF() or 1.0)
-            self.mascot.setPixmap(pm)
+            self.mascot = _MascotLabel(mascot, self)
+            pm = self.mascot.pixmap()
             self.lead = round(pm.width() / pm.devicePixelRatio())
             self.mascot.setFixedSize(self.lead, MASCOT)
             header.addWidget(self.mascot, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -677,7 +718,7 @@ class InfoCard(QDialog):
         self._opener = QApplication.focusWidget()
         self.setWindowTitle(title)
         self.setAccessibleName(title)
-        room = self.screen().availableGeometry().width() - 24
+        room = fit.screen_room(self).width() - 24
         self.setFixedWidth(min(width + 2 * SHADOW, room))
         outer = QVBoxLayout(self)
         self.frame = ModalFrame(title, subtitle, mascot=mascot)
@@ -720,7 +761,7 @@ class InfoCard(QDialog):
         opens from (narrower when that window is narrower than the card), and always on
         the screen. A narrow window at 150 % had the card run past its edge, over other
         programs."""
-        room = self.screen().availableGeometry()
+        room = fit.screen_room(self)
         inside = fit.room(self)   # the window's inside (below its title bar), on the screen
         if inside.width() < self.width():
             self.setFixedWidth(max(NARROWEST + 2 * SHADOW, inside.width()))
@@ -778,8 +819,7 @@ class ModalDialog(QDialog):
         self.setWindowTitle(title)
         self.setAccessibleName(title)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
-        screen = parent.screen() if parent is not None else QApplication.primaryScreen()
-        self.setFixedWidth(min(width + 2 * SHADOW, screen.availableGeometry().width() - 24))
+        self.setFixedWidth(min(width + 2 * SHADOW, fit.screen_room(parent).width() - 24))
         outer = QVBoxLayout(self)
         self.frame = ModalFrame(title, mascot=mascot, icon=icon, tone=tone)
         outer.addWidget(self.frame)
@@ -815,7 +855,7 @@ class ModalDialog(QDialog):
         need = self.frame._foot.sizeHint().width() + side + edge + 2 * SHADOW
         if self.frame._lefts:
             need += 16   # a gap between the left buttons and the rest
-        room = self.screen().availableGeometry()
+        room = fit.screen_room(self)
         if need > self.width():
             self.setFixedWidth(min(need, room.width() - 24))
             if lay is not None:
@@ -841,11 +881,13 @@ class ModalDialog(QDialog):
 
 
 def confirm(parent, title: str, text: str, verb: str, *, danger: bool = False,
-            mascot: str = "", rich: bool = False, keep_open: bool = False) -> bool:
+            mascot: str = "", rich: bool = False, keep_open: bool = False,
+            cancel: str = "") -> bool:
     """Ask a yes / no question: `text` says what happens, `verb` is the button that does it
-    ("Delete for good"), then Cancel. True if `verb` was pressed. `danger`: the verb in the
-    danger style (it can't be undone). Enter, Esc, the ✕ and a click outside are Cancel;
-    `keep_open`: a click outside does nothing (a question the user must answer)."""
+    ("Delete for good"), then Cancel (or `cancel`'s words: "Keep it on"). True if `verb`
+    was pressed. `danger`: the verb in the danger style (it can't be undone). Enter, Esc,
+    the ✕ and a click outside are Cancel; `keep_open`: a click outside does nothing (a
+    question the user must answer)."""
     dlg = ModalDialog(parent, title, mascot=mascot)
     if keep_open:
         from soundboard.ui.kit import modals
@@ -853,7 +895,7 @@ def confirm(parent, title: str, text: str, verb: str, *, danger: bool = False,
     if text:   # (no words: no empty gap above the buttons)
         dlg.frame.add_text(text, rich=rich)
     yes = dlg.frame.add_button(verb, primary=not danger, danger=danger)
-    no = dlg.frame.add_button(_("Cancel"))
+    no = dlg.frame.add_button(cancel or _("Cancel"))
     yes.setDefault(False)
     no.setDefault(True)   # the safe one on Enter
     yes.clicked.connect(dlg.accept)

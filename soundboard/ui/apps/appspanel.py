@@ -25,7 +25,7 @@ import logging
 import os
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 
@@ -47,6 +47,7 @@ from soundboard.ui.bun.bunnywidget import BunnyWidget
 from soundboard.ui.apps.clipeditor import WAVE_H
 from soundboard.ui.apps.clipshelf import ClipShelf
 from soundboard.ui.kit.panel import UndoBar, ViewToggle, hint_label
+from soundboard.ui.kit.steps import WAITING, finish
 from soundboard.ui.window.responsive import FitWidth, settle_layouts
 from soundboard.ui.sounds.speedpitch import SpeedPitchButton
 from soundboard.ui.kit.wheelguard import no_wheel
@@ -70,8 +71,17 @@ class AppsTab(QWidget):
     clip_error = ""                    # set by whoever saves the clip, when it can't
     active_changed = Signal(bool)      # some program is / no program is sent (the tab's live dot)
 
-    def __init__(self, engine, cfg, save_cb, meter_cls):
+    def __init__(self, engine, cfg, save_cb, meter_cls, steps: bool = False):
+        """With `steps`, only begun: the rest is made a piece at a time by driving
+        `build_steps` (kit.steps, a tab's first open)."""
         super().__init__()
+        gen = self._build(engine, cfg, save_cb, meter_cls)
+        if steps:
+            self.build_steps = gen
+        else:
+            finish(gen)
+
+    def _build(self, engine, cfg, save_cb, meter_cls):
         self.engine, self.cfg, self._save, self._meter_cls = engine, cfg, save_cb, meter_cls
         if not isinstance(cfg.apps, dict):
             cfg.apps = {}
@@ -108,11 +118,15 @@ class AppsTab(QWidget):
         toolbar = QHBoxLayout()
         toolbar.setSpacing(6)
         toolbar.addWidget(self.btn_bin)
+        yield
         # Live controls: pitch and effects on every program you send (no speed: live)
-        self.fx_btn = SpeedPitchButton("apps")
+        self.fx_btn = SpeedPitchButton("apps", steps=True)
+        yield from self.fx_btn.build_steps
+        del self.fx_btn.build_steps
         self.fx_btn.changed.connect(lambda _s, p, _k: setattr(self.engine, "apps_pitch", p))
         self.fx_btn.fx_changed.connect(lambda fx: setattr(self.engine, "apps_fx", fx))
         toolbar.addWidget(self.fx_btn)
+        yield
         self.btn_add_cat = QPushButton(_("Category"))
         self.btn_add_cat.setObjectName("small")
         self.btn_add_cat.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -143,6 +157,7 @@ class AppsTab(QWidget):
         v.addLayout(toolbar)
         self.undo_bar = UndoBar(_("Remember the program again, as it was"))
         v.addWidget(self.undo_bar)
+        yield
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
@@ -157,6 +172,7 @@ class AppsTab(QWidget):
         self._wire_headings()
         self.card_size.valueChanged.connect(self._set_card_size)
         self.grid.listed = cfg.app_view == "list"
+        yield
         # nothing playing: Bun waits, a bit glum, above the how-to, halfway down the page
         self.empty = QWidget()
         ev = QVBoxLayout(self.empty)
@@ -169,6 +185,7 @@ class AppsTab(QWidget):
                                joy_lines=(_("hehe!"), _("yay!")), pong=True, naps=True,
                                dances=True, rest_after_s=BUN_REST_S)
         ev.addWidget(self.bun, 0, Qt.AlignmentFlag.AlignHCenter)
+        yield
         self.empty_text = hint_label(_("Nothing is playing sound right now. Start some music, "
                                        "a video or a call and it'll show up here."))
         self.empty_text.setObjectName("empty")   # the Sounds tab's empty line
@@ -182,6 +199,7 @@ class AppsTab(QWidget):
         self.list_layout.addStretch(0)   # no cards yet: the empty page gets the room
         self.scroll_area.setWidget(self.list)
         v.addWidget(self.scroll_area, 1)
+        yield
         self.big: AppRow | None = None   # the card in the big view (the rest are hidden)
         # what the clip editors' Save keeps, under the cards
         self.shelf = ClipShelf(engine, cfg, self)
@@ -189,6 +207,7 @@ class AppsTab(QWidget):
         self.shelf.layout_changed.connect(self._fit_big)
         self.shelf.size_changed.connect(self._save)
         self.list_layout.insertWidget(self.list_layout.count() - 1, self.shelf)
+        yield
 
         ok, why = appaudio.supported()
         if not ok:
@@ -200,13 +219,16 @@ class AppsTab(QWidget):
                 self._row(exe, saved_volume(spec.get("vol", 1.0)), bool(spec.get("monitor")),
                           str(spec.get("to", "both")), path=str(spec.get("path") or ""),
                           category=str(spec.get("category") or ""))
+                yield
         for key, spec in list(cfg.apps_paths.items())[:MAX_REMEMBERED]:
             if isinstance(spec, dict) and is_path_key(key):
                 self._row(str(spec.get("exe") or key.rsplit("\\", 1)[-1]),
                           saved_volume(spec.get("vol", 1.0)), bool(spec.get("monitor")),
                           str(spec.get("to", "both")), key=key, path=key,
                           category=str(spec.get("category") or ""))
+                yield
         self._label_folders()
+        yield
 
         self.peaks = appaudio.PeakWatcher()   # live levels; the list is only re-read every 1.5 s
         # no Qt parent: a listing still running when the panel goes (Apps tab off,
@@ -396,6 +418,17 @@ class AppsTab(QWidget):
         super().hideEvent(ev)
         self.peaks.stop()
         self._pace_list()
+
+    def prepare(self, size: QSize):
+        """Made behind its loading circle (a first open, TabControl._make_steps): laid
+        out at the size it'll be shown at and the programs playing listed, their cards
+        all in, so it comes on whole, not empty with the cards dropping in after. A
+        generator: yields WAITING till then."""
+        self.resize(size)
+        self.start()
+        yield
+        while not self._listing or getattr(self, "_list_held", False):
+            yield WAITING
 
     def start(self):
         """Begin watching for programs (also called before the tab is first shown,
@@ -766,7 +799,8 @@ class AppsTab(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if self.big is not None:
+        # (getattr: it's sized in its place while still being made, on a first open)
+        if getattr(self, "big", None) is not None:
             QTimer.singleShot(0, self._fit_big)
 
     # ------------------------------------------------------------------ controls

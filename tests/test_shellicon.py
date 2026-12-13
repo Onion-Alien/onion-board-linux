@@ -125,6 +125,9 @@ class FakeLink:
     def icon(self):
         return self.store[self.path]["icon"]
 
+    def aumid(self):
+        return self.store[self.path].get("aumid", "")
+
     def set_icon(self, path, index):
         if self.store[self.path].get("read_only"):
             raise OSError("access denied")
@@ -181,6 +184,56 @@ def test_tests_never_see_the_real_shortcut_folders():
     assert shellicon.shortcut_folders() == []   # conftest's lock
 
 
+def test_implicit_app_shortcuts_follow_theme_by_aumid(tmp_path, monkeypatch):
+    """Windows 11 combined taskbar buttons (e.g. secondary monitor taskbars) read the
+    icon from User Pinned\\ImplicitAppShortcuts\\<hash>\\Onion Board.lnk by AUMID."""
+    monkeypatch.setattr(shellicon.sys, "frozen", True, raising=False)
+    exe = tmp_path / "Programs" / "OnionBoard" / "OnionBoard.exe"
+    monkeypatch.setattr(shellicon.sys, "executable", str(exe))
+
+    implicit_root = (tmp_path / "appdata" / "Microsoft" / "Internet Explorer"
+                     / "Quick Launch" / "User Pinned" / "ImplicitAppShortcuts")
+    ours_dir = implicit_root / "78b73f18b96d392c"
+    other_dir = implicit_root / "deadbeef00000000"
+    ours_dir.mkdir(parents=True)
+    other_dir.mkdir(parents=True)
+    (implicit_root / "ignore.txt").write_text("x")
+
+    found = shellicon._implicit_shortcut_folders(tmp_path / "appdata")
+    assert sorted(found) == sorted([ours_dir, other_dir])
+    assert shellicon._implicit_shortcut_folders(tmp_path / "missing") == []
+
+    ours_lnk = ours_dir / shellicon.LINK_NAME
+    other_lnk = other_dir / shellicon.LINK_NAME
+    desk_lnk = tmp_path / "Desktop" / shellicon.LINK_NAME
+    desk_lnk.parent.mkdir()
+    for p in (ours_lnk, other_lnk, desk_lnk):
+        p.write_bytes(b"lnk")
+
+    old = ("old-default.ico", 0)
+    monkeypatch.setattr(FakeLink, "store", {
+        # Stale target from an earlier source run, but same AppUserModelID: must update
+        ours_lnk: dict(target=str(tmp_path / "pythonw.exe"), args="OnionBoard.pyw",
+                       icon=old, aumid=shellicon.AUMID),
+        # Different app in ImplicitAppShortcuts: left alone
+        other_lnk: dict(target=str(tmp_path / "other.exe"), args="",
+                        icon=old, aumid="Other.App"),
+        # Desktop shortcut for a different copy: target still governs non-implicit folders
+        desk_lnk: dict(target=str(tmp_path / "pythonw.exe"), args="OnionBoard.pyw",
+                       icon=old, aumid=shellicon.AUMID),
+    })
+
+    icon = tmp_path / "icons" / "onionboard-new.ico"
+    told = []
+    changed = shellicon.update_shortcuts(icon, [ours_dir, other_dir, desk_lnk.parent],
+                                         open_link=FakeLink, notify=told.extend)
+    assert changed == [ours_lnk]
+    assert told == [ours_lnk]
+    assert FakeLink.store[ours_lnk]["icon"] == (str(icon), 0)
+    assert FakeLink.store[other_lnk]["icon"] == old
+    assert FakeLink.store[desk_lnk]["icon"] == old
+
+
 @pytest.fixture
 def win(qapp, app_dir, monkeypatch):
     for name in ("set_main_device", "set_mon_device", "set_mic_device"):
@@ -216,26 +269,55 @@ def test_follow_theme_writes_the_icon_and_points_the_window_at_it(qapp, tmp_path
     monkeypatch.setattr(shellicon, "icon_dir", lambda: tmp_path)
     monkeypatch.setattr(shellicon, "_state", {"icon": None, "hwnd": None,
                                               "shortcuts_for": None})
-    put, started = [], []
+    put, cls_icons, refreshed, started = [], [], [], []
     monkeypatch.setattr(shellicon, "set_window", lambda h, icon: put.append((h, icon)) or True)
+    monkeypatch.setattr(shellicon, "set_class_icons",
+                        lambda h, icon: cls_icons.append((h, icon)) or True)
+    monkeypatch.setattr(shellicon, "refresh_taskbar_icon", lambda h: refreshed.append(h))
     monkeypatch.setattr(shellicon, "_shortcuts_worker", lambda: started.append(1))
+
+    class Sig:
+        def __init__(self):
+            self.slots = []
+
+        def connect(self, fn):
+            self.slots.append(fn)
+
+        def emit(self, arg):
+            for fn in list(self.slots):
+                fn(arg)
+
+    class Handle:
+        def __init__(self):
+            self.screenChanged = Sig()
+
+    handle = Handle()
 
     class Win:
         def windowHandle(self):
-            return object()
+            return handle
 
         def winId(self):
             return 4242
+
+        def isVisible(self):
+            return True
 
     shellicon.follow_theme(Win(), "#22c55e", "#0ea5e9")
     icon = shellicon._state["icon"]
     assert icon is not None and icon.parent == tmp_path and icon.exists()
     assert put == [(4242, icon)]
+    assert cls_icons == [(4242, icon)]
+    assert refreshed == [4242]
     import time
     deadline = time.monotonic() + 5
     while not started and time.monotonic() < deadline:
         time.sleep(0.01)
     assert started == [1]
+    # moving the window to another monitor re-syncs the class icons and taskbar
+    handle.screenChanged.emit(object())
+    assert cls_icons == [(4242, icon), (4242, icon)]
+    assert refreshed == [4242, 4242]
     # same colours again (a restart, the same theme picked): nothing redone
     shellicon.follow_theme(Win(), "#22c55e", "#0ea5e9")
     assert len(put) == 1

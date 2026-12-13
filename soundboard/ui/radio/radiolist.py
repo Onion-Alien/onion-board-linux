@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import zlib
+from collections.abc import Callable, Sequence
 from string import Template
 from typing import TYPE_CHECKING
 
@@ -21,11 +22,13 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFrame, QHBoxLayout, QLa
 
 from soundboard.ui.kit import theme
 from soundboard.i18n import _, ngettext
+from soundboard.online.quality import _Shown as _ShownTable
 from soundboard.online.radio import Station
 from soundboard.ui.kit import icons
 from soundboard.ui.kit.panel import Flow as _Flow
 from soundboard.ui.kit.panel import EmptyList, RoundedFrame
 from soundboard.ui.kit.restyled import on_restyle
+from soundboard.ui.kit.steps import finish
 from soundboard.ui.kit.widgets import paint_now_playing, take_out
 
 if TYPE_CHECKING:
@@ -53,21 +56,38 @@ GENRES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("News & Talk", ("news", "talk", "sport", "information", "public radio", "politics")),
 )
 _GENRE_WORDS: dict[str, tuple[str, ...]] = dict(GENRES)
-GENRE_LABELS = {"Pop": _("Pop"), "Rock": _("Rock"), "Dance": _("Dance"),
-                "Hip-hop": _("Hip-hop"), "Jazz & Soul": _("Jazz & Soul"),
-                "Classical": _("Classical"), "Chill": _("Chill"), "Oldies": _("Oldies"),
-                "Country & Folk": _("Country & Folk"), "Latin": _("Latin"),
-                "Reggae": _("Reggae"), "News & Talk": _("News & Talk")}
+
+
+class _ShownList(Sequence):
+    """A list whose labels are translated each time it's read: kept as plain tuples,
+    they'd stay in the language this module was first imported in."""
+
+    def __init__(self, make: Callable[[], tuple]):
+        self._make = make
+
+    def __getitem__(self, i):
+        return self._make()[i]
+
+    def __len__(self):
+        return len(self._make())
+
+
+GENRE_LABELS = _ShownTable(lambda: {
+    "Pop": _("Pop"), "Rock": _("Rock"), "Dance": _("Dance"), "Hip-hop": _("Hip-hop"),
+    "Jazz & Soul": _("Jazz & Soul"), "Classical": _("Classical"), "Chill": _("Chill"),
+    "Oldies": _("Oldies"), "Country & Folk": _("Country & Folk"), "Latin": _("Latin"),
+    "Reggae": _("Reggae"), "News & Talk": _("News & Talk")})
 
 # (label, key) — None keeps the list's own order (most listened / starred / most recent)
-SORTS = ((_("Default order"), None),
-         (_("Most listened"), lambda s: -s.clicks),
-         (_("Trending"), lambda s: -s.trend),
-         (_("Most voted"), lambda s: -s.votes),
-         (_("Name A–Z"), lambda s: s.name.lower()),
-         (_("Best quality"), lambda s: -s.bitrate))
-QUALITIES = ((_("Any quality"), 0), (_("{kbps} kbps +", kbps=128), 128),
-             (_("{kbps} kbps +", kbps=192), 192), (_("{kbps} kbps +", kbps=256), 256))
+SORTS = _ShownList(lambda: ((_("Default order"), None),
+                            (_("Most listened"), lambda s: -s.clicks),
+                            (_("Trending"), lambda s: -s.trend),
+                            (_("Most voted"), lambda s: -s.votes),
+                            (_("Name A–Z"), lambda s: s.name.lower()),
+                            (_("Best quality"), lambda s: -s.bitrate)))
+QUALITIES = _ShownList(lambda: ((_("Any quality"), 0), (_("{kbps} kbps +", kbps=128), 128),
+                                (_("{kbps} kbps +", kbps=192), 192),
+                                (_("{kbps} kbps +", kbps=256), 256)))
 
 
 def in_genre(s: Station, genre: str) -> bool:
@@ -303,7 +323,21 @@ class _FilterRow(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        self.updateGeometry()   # (minimumSizeHint: laid out for its width again)
         self._again()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.updateGeometry()
+
+    def minimumSizeHint(self):
+        # hidden, it's laid out again on show: asking for the rows it had (side by side,
+        # if it was never shown, as when the Radio tab is made in a hidden window) held
+        # the whole window wider than it needs, and the player bar gave way for it
+        hint = super().minimumSizeHint()
+        if self.isVisible():
+            return hint
+        return QSize(max((self.needs(c) for c in self.combos), default=0), hint.height())
 
     @staticmethod
     def needs(c: QComboBox) -> int:
@@ -370,6 +404,7 @@ class StationList(QObject):
     def __init__(self, tab: RadioTab):
         super().__init__(tab)
         self.tab = tab
+        self.playing_item: QListWidgetItem | None = None   # only if the filters include it
 
     # ------------------------------------------------------------------ station panel
     _PANEL_STYLE = Template("""
@@ -397,8 +432,13 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
 """)
 
     def _make_station_panel(self) -> QFrame:
+        return finish(self.station_panel_steps())
+
+    def station_panel_steps(self):
+        """_make_station_panel a piece at a time (kit.steps: the tab's first open)."""
         self.tab.station_panel = panel = _StationPanel()
         panel.setObjectName("stations")
+        self._style_panel()   # first, while it's empty: its widgets come styled
         v = QVBoxLayout(panel)
         v.setContentsMargins(10, 8, 6, 4)
         v.setSpacing(8)
@@ -427,11 +467,14 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         # as wide as its words
         seg.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         v.addWidget(seg)
+        yield
 
         # genre chips
         self.tab.genre_box = QWidget()
         self.tab.genre_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         flow = _Flow(self.tab.genre_box, gap=5)
+        # in by the bar's margin, so All starts under Popular, not 3 px left of it
+        self.tab.genre_box.setContentsMargins(3, 0, 0, 0)
         self.tab._genres = QButtonGroup(self.tab)
         self.tab._genre_btns = {}
         for g in ("", *(name for name, _words in GENRES)):
@@ -445,11 +488,12 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
             self.tab._genre_btns[g] = b
             flow.addWidget(b)
         v.addWidget(self.tab.genre_box)
+        yield
 
         # country | quality | sort, then "312 of 3,000 stations"  ·  Clear filters
         self.tab.filter_box = QWidget()
         fv = QVBoxLayout(self.tab.filter_box)
-        fv.setContentsMargins(0, 0, 0, 0)
+        fv.setContentsMargins(3, 0, 0, 0)   # lined up with Popular and All too
         fv.setSpacing(8)
         self.tab.cmb_country = QComboBox()
         self.tab.cmb_country.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -469,6 +513,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         for label, _key in SORTS:
             self.tab.cmb_sort.addItem(label)
         self.tab.cmb_sort.activated.connect(lambda _i: self._show_list())
+        yield
         self.tab.filter_row = _FilterRow([self.tab.cmb_country, self.tab.cmb_quality,
                                           self.tab.cmb_sort])
         fv.addWidget(self.tab.filter_row)
@@ -489,6 +534,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         rule.setObjectName("rule")
         rule.setFixedHeight(1)
         v.addWidget(rule)
+        yield
 
         self.tab.list = EmptyList(icon="radio")   # says why it's empty, centred (_show_list)
         self.tab.list.setAccessibleName(_("Stations"))
@@ -502,7 +548,6 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         self.tab.list.itemActivated.connect(self.tab._on_activated)          # double-click / Enter
         self.tab.list.currentItemChanged.connect(self.tab._on_current)
         v.addWidget(self.tab.list, 1)
-        self._style_panel()
         return panel
 
     def _style_panel(self):
@@ -641,6 +686,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         self.tab._rows_playing = playing
         fav = self.tab._fav_ids
         self.tab.list.blockSignals(True)
+        self.playing_item = None
         self.tab.list.clear()
         for s in stations:
             it = QListWidgetItem(self._row_text(s, playing, fav))
@@ -649,6 +695,7 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
             it.setToolTip(f"<p>{html.escape(s.name)}"
                           + (f"<br>{html.escape(s.homepage)}" if s.homepage else "") + "</p>")
             if s.uuid == playing:
+                self.playing_item = it
                 f = it.font()
                 f.setBold(True)
                 it.setFont(f)
@@ -691,12 +738,15 @@ QFrame#stations QFrame#rule { background:$border; max-height:1px; border:none; }
         fav = self.tab._fav_ids
         todo = {self.tab._rows_playing, playing, *changed} - {None}
         self.tab._rows_playing = playing
+        self.playing_item = None
         for i in range(self.tab.list.count() if todo else 0):
             it = self.tab.list.item(i)
             uuid = it.data(Qt.ItemDataRole.UserRole)
             s = self.tab._stations.get(uuid) if uuid in todo else None
             if s is None:
                 continue
+            if s.uuid == playing:
+                self.playing_item = it
             text = self._row_text(s, playing, fav)
             if it.text() != text:
                 it.setText(text)

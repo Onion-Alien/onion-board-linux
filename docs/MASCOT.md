@@ -10,6 +10,7 @@ lines in the files below.
 | --- | --- |
 | `soundboard/ui/bun/bunny.py` | `draw_bunny(p, rect, prop, **pose)`: one still picture of Bun on a 100 x 120 canvas. Everything else calls this. Also `bunny_image` / `bunny_pixmap` for static pictures (with `ROOM_TOP` above him and `ROOM_SIDE` either side: an upright ear and a wide collar reach past his canvas). |
 | `soundboard/style/bunnyfit.py` | His outfit per theme (`OUTFITS`) and the pieces' drawing (`PIECES`), in layers `draw_bunny` calls between its own; his look per theme (`LOOKS`: fur, floppy ears, extras). |
+| `soundboard/ui/bun/bunposes.py` | `POSES`: Bun's still poses for pop-ups (voices, game, server, make, share_sound, share_voice, picture, combine, repair, restore, radio, running, studio, desk, boombox), each a prop in his paws (`PAWS`, drawn by `draw_pose_prop`) and face keywords. Pass one as `ModalFrame(mascot="bun:radio")`. In use: running (closeask), repair (audiorecovery), game (chatguide's Game voice chat guide), combine (splicepanel), voices (voicepicker), radio (tabhelp Radio), server (voiceaddserver), make (aivoicebrowser, a new voice), share_sound (storeshare), share_voice (storevoices), picture (voicepics and voiceservers' picture pickers), restore (resetguide's Restore points), studio / desk / boombox (librarystep's three sound library choices: in a studio between big speakers, at a desk at home, out with a boombox; whole scenes, so `pose_pixmap` draws them as one picture at a tile's height). |
 | `soundboard/ui/bun/bunnywidget.py` | `BunnyWidget`: Bun alive. Bobs, blinks, flicks ears, idle fidgets (yawn, look round, foot tap), talks with the mic level, music notes, begging bubbles, naps, the click cheer, the build act (dives into a dust cloud, rummages, hammers a speaker together; the snap when it fails), Robo-Bun's version (gadget screen, sparks, LED pulse), the Pong dare (cross face, bat). Its `pose(now)` turns the clock into `draw_bunny`'s keywords plus his squash (`sx`, `sy`), lean (`angle`) and fade (`alpha`). |
 | `soundboard/ui/setup/setupshow.py` | `SetupShow(BunnyWidget)`: the mic set-up show (toolbox, speaker parts popping on, progress dots). |
 | `soundboard/ui/bun/scribebun.py` | `ScribeBunny`: the download bar's picture, Bun writing the tune on a scroll in a 56 x 59 slot. Caches pictures of him per pose in `_bun` and the last frame drawn. |
@@ -27,7 +28,7 @@ lines in the files below.
 
 `BunnyWidget` in the setup guide (`ui/setup/setupwizard.py`, a prop per page), the chat guides
 (`ui/setup/chatguide.py`, `ui/setup/streamguide.py`), Bun mode (`ui/bun/bunmode.py`, the window as a
-floating Bun: `in_background=True` keeps him moving behind a game), the empty board (`ui/kit/padgrid.py`), the Apps tab
+floating Bun: `in_background=True` keeps him moving behind a game), the empty board (`ui/kit/padgrid.py`; `rest_after_s=30` like the Apps tab's: still after 30 s with nothing going on, until a sound, a drag or a click), the Apps tab
 (`ui/apps/appspanel.py`, sad and begging; `rest_after_s=30`: still after 30 s with nothing playing, until a sound or a click), the Radio map (`ui/radio/mapparts.py`), the YouTube search
 (`ui/sounds/ytwaiting.py`), beside the titles of Edit sound, Record a sound, Recently deleted, Free sound packs and What's new (`bunacts.ActBunny`), left of the Live controls title (`ui/sounds/speedpitch.py` `DjBunny`: his
 `bunskits.mixing` act on a loop, tapping sound pads and scratching a record), Robo-Bun on the AI voice
@@ -131,7 +132,7 @@ for an upright ear at the top of his bob gets the difference above him (`_head`)
 | `back` | after his body, before his head | hood, hazmat hood, cape collar |
 | `under` | on his head, under the headphones | beanie, frog hat, snapback, bandana, eye shade |
 | `over` | after the headphones (and nightcap) | crown, hats, horns, flowers, mint sprig, pencil, sparkler, dizzy stars |
-| `face` | after his face, before the prop in his paw | glasses, spiral eyes, laser eyes, fangs, clown nose, sweater, turtleneck, badge, bow tie, scarf, lei, glow stick, hood strings |
+| `face` | after his face, before the prop in his paw | glasses, spiral eyes, laser eyes, fangs, clown nose, sweater, turtleneck, badge, bow tie, scarf, lei, glow stick, fairy lights, hood strings |
 
 Rules the drawing keeps:
 

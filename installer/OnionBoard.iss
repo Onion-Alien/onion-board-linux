@@ -184,10 +184,19 @@ Filename: "{app}\{#AppExeName}.exe"; Parameters: "--keep-netlog"; \
 Filename: "{app}\{#AppExeName}.exe"; Parameters: "--usage-count off"; \
   StatusMsg: "Nearly done..."; \
   Tasks: not countme; Flags: runhidden waituntilterminated
-; It also passes on the last page's "Where did you hear about Onion Board?".
+; It also passes on the last page's "Where did you hear about Onion Board?", and on a new
+; install sends one "installed" count (waits at most 5 s; never for an update).
 Filename: "{app}\{#AppExeName}.exe"; Parameters: "--usage-count on{code:HeardArg}"; \
   StatusMsg: "Nearly done..."; \
   Tasks: countme; Check: not WizardSilent; Flags: runhidden waituntilterminated
+; Pre-read the startup DLLs in parallel (soundboard/core/prewarm.py) before the first
+; launch opens: lets Windows Defender scan and cache them without holding the Windows
+; loader lock across every import on first start.
+; Bound the wait outside the helper too, including time spent loading Python itself.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; WorkingDir: "{app}"; \
+  Parameters: "-NoProfile -NonInteractive -Command ""$p = Start-Process -FilePath '.\{#AppExeName}.exe' -ArgumentList '--warm-install' -WindowStyle Hidden -PassThru; if (-not $p.WaitForExit(15000)) {{ $p.Kill() }"""; \
+  StatusMsg: "Preparing first launch..."; \
+  Check: not WizardSilent or Relaunch; Flags: runhidden waituntilterminated
 ; The virtual cable is installed from CurStepChanged in [Code], so its exit code can
 ; ask for a restart.
 ; FFmpeg, live voice and Tor download from CurStepChanged in [Code] (RunExtra), so the
@@ -326,6 +335,13 @@ begin
       exit;
     end;
   end;
+end;
+
+// Windows PowerShell by its full path: a bare 'powershell.exe' is looked up through the
+// search path, which a program could get in front of.
+function PowerShellExe: String;
+begin
+  Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
 end;
 
 // A box that downloads something: may it? Interactive installs do what's ticked (Offline
@@ -493,7 +509,7 @@ begin
   Later.Width := ImportPage.SurfaceWidth;
   Later.Top := ImportTop + ScaleY(4);
   Later.ShowAccelChar := False;
-  Later.Caption := 'Rather do it later? In Onion Board: Backup > Import from another soundboard.';
+  Later.Caption := 'Rather do it later? In Onion Board: Library > Import from another soundboard.';
   Later.AdjustHeight;
 end;
 
@@ -1001,7 +1017,7 @@ begin
   if CablePrefetched or not MayDownload('vbcable') or CableInstalled then
     exit;
   CablePrefetched := True;
-  Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + CableScriptPath +
+  Exec(PowerShellExe, '-NoProfile -ExecutionPolicy Bypass -File "' + CableScriptPath +
        '" -Prefetch "' + ExpandConstant('{tmp}\cable') + '"', '', SW_HIDE, ewNoWait, Code);
 end;
 
@@ -1022,7 +1038,7 @@ begin
   if CablePrefetched then   // silent installs never saw the boxes page: no prefetch
     Args := Args + ' -From ' + PsQuote(ExpandConstant('{tmp}\cable'));
   DeleteFile(CableExitFile);
-  CableStarted := Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "& ' +
+  CableStarted := Exec(PowerShellExe, '-NoProfile -ExecutionPolicy Bypass -Command "& ' +
     PsQuote(CableScriptPath) + ' ' + Args + '; Set-Content -LiteralPath ' +
     PsQuote(CableExitFile) + ' -Value $LASTEXITCODE"', '', SW_HIDE, ewNoWait, Code);
 end;
@@ -1300,7 +1316,7 @@ begin
     '$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10 +
     '$p | ForEach-Object { Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }' + #13#10 +
     'Set-Content -LiteralPath ' + PsQuote(CountFile) + ' -Value $p.Count' + #13#10, False);
-  if Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '"',
+  if Exec(PowerShellExe, '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '"',
           '', SW_HIDE, ewWaitUntilTerminated, Code) and LoadStringFromFile(CountFile, S) then
     Result := StrToIntDef(Trim(String(S)), 0) > 0;
   if Result then
@@ -1490,7 +1506,7 @@ begin
     ' -WorkingDirectory ' + PsQuote(Dir) + ' -WindowStyle Hidden -PassThru' + #13#10 +
     '$p.WaitForExit()' + #13#10 +
     'Set-Content -LiteralPath ' + PsQuote(ExitFile) + ' -Value $p.ExitCode' + #13#10, False);
-  if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + Wrapper + '"',
+  if not Exec(PowerShellExe, '-NoProfile -ExecutionPolicy Bypass -File "' + Wrapper + '"',
               '', SW_HIDE, ewNoWait, Dummy) then
     exit;
   if ExtrasPage = nil then
@@ -1554,7 +1570,7 @@ begin
   RunExtra('Live voice-to-speech',
     'Setting up live voice-to-speech (downloads about 300 MB, can take a few minutes)...',
     ExpandConstant('{app}\{#AppExeName}.exe'), '--install-addon live-voice',
-    ExpandConstant('{app}'), 'Voice tab > Install', 20, Code);
+    ExpandConstant('{app}'), 'Voice tab > Install speech recognition', 20, Code);
 end;
 
 // The "tor" box: the app downloads Tor itself (OnionBoard.exe --get-tor, the same
@@ -1611,7 +1627,7 @@ begin
       '}' + #13#10;
   Lines := Lines + 'Set-Content -LiteralPath ' + PsQuote(CountFile) + ' -Value $p.Count' + #13#10;
   SaveStringToFile(Script, Lines, False);
-  if Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '"',
+  if Exec(PowerShellExe, '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '"',
           '', SW_HIDE, ewWaitUntilTerminated, Code) and LoadStringFromFile(CountFile, S) then
     Result := StrToIntDef(Trim(String(S)), 0);
 end;

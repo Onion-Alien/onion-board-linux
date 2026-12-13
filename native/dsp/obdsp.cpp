@@ -1,6 +1,5 @@
 // The audio maths the app runs on every block, as plain C functions for ctypes
-// (soundboard/audio/nativedsp.py). The Python versions stay: they run when this DLL
-// isn't there, and the tests hold the two to the same output.
+// (soundboard/audio/nativedsp.py). The app needs this DLL: there is no Python stand-in.
 //
 // Rules, because a bug here takes the whole app down and the audio thread calls it:
 // - no allocation, no locks, no exceptions, no state of its own: every state lives in
@@ -287,7 +286,8 @@ OB_API int ob_tf(const double *b, const double *a, int order, const void *x, voi
 OB_API int ob_cubic(const float *src, i64 len, int ch, double pos0, double step, i64 off,
                     i64 n, float g, int add, float *dst) {
     if (!src || !dst || ch < 1 || ch > 8 || len < 0 || n < 0 || len > MAX_LEN || n > MAX_LEN
-        || !(step >= 0.0) || !(pos0 >= 0.0) || !(pos0 + step * (double)n < (double)MAX_LEN))
+        || !(step >= 0.0) || !(pos0 >= 0.0) || !(pos0 + step * (double)n < (double)MAX_LEN)
+        || off < -MAX_LEN || off > MAX_LEN)
         return OB_BAD_ARGS;
     if (!n)
         return OB_OK;
@@ -316,7 +316,7 @@ OB_API int ob_cubic(const float *src, i64 len, int ch, double pos0, double step,
     return OB_OK;
 }
 
-// The drift stretch of a ring buffer (engineparts.Ring.read): m frames from the ring,
+// The drift stretch of a ring buffer (a pushed source's read): m frames from the ring,
 // read at step m / n into n frames, straight from the ring's memory. The frames it reads
 // are [last, ring[r], ring[r + 1], ...]: buf is (cap, ch), the frames after the read
 // position wrap at cap, and past the first `avail` frames the last of them repeats (as
@@ -583,8 +583,8 @@ OB_API int ob_leveler(const float *x, float *y, i64 n, int ch, int rate, double 
 }
 
 // ------------------------------------------------------------------ oversampling
-// The two windowed-sinc lowpasses of a waveshaper's oversampling (_Oversampled in
-// voicefx/builtin/parts.py). hist: the last taps - 1 samples, oldest first.
+// The two windowed-sinc lowpasses of a waveshaper's oversampling (4x up, shape, back
+// down). hist: the last taps - 1 samples, oldest first.
 
 namespace {
 const int OS_MAX_TAPS = 256, OS_MAX_FACTOR = 16, OS_PART = 256;
@@ -655,38 +655,6 @@ inline void os_down_part(const float *h, int taps, int factor, float *hist, cons
 }
 }  // namespace
 
-// x (n samples) stuffed with factor - 1 zeros and lowpassed: y gets n * factor samples.
-OB_API int ob_os_up(const float *h, int taps, int factor, float *hist, const float *x,
-                    i64 n, float *y) {
-    if (!h || !hist || !x || !y || taps < 2 || taps > OS_MAX_TAPS || factor < 1
-        || factor > OS_MAX_FACTOR || n < 0 || n > MAX_LEN)
-        return OB_BAD_ARGS;
-    Denormals d;
-    float buf[OS_MAX_TAPS + OS_PART * OS_MAX_FACTOR];
-    for (i64 at = 0; at < n;) {
-        const int c = n - at < OS_PART ? (int)(n - at) : OS_PART;
-        os_up_part(h, taps, factor, hist, x + at, c, y + at * factor, buf);
-        at += c;
-    }
-    return OB_OK;
-}
-
-// z (n * factor samples) lowpassed and kept every factor-th: y gets n samples.
-OB_API int ob_os_down(const float *h, int taps, int factor, float *hist, const float *z,
-                      i64 n, float *y) {
-    if (!h || !hist || !z || !y || taps < 2 || taps > OS_MAX_TAPS || factor < 1
-        || factor > OS_MAX_FACTOR || n < 0 || n > MAX_LEN)
-        return OB_BAD_ARGS;
-    Denormals d;
-    float buf[OS_MAX_TAPS + OS_PART * OS_MAX_FACTOR];
-    for (i64 at = 0; at < n;) {
-        const int c = n - at < OS_PART ? (int)(n - at) : OS_PART;
-        os_down_part(h, taps, factor, hist, z + at * factor, c, y + at, buf);
-        at += c;
-    }
-    return OB_OK;
-}
-
 // ------------------------------------------------------------------ echo
 // One stretch of voicefx.builtin.space.Echo, no longer than its delay and with its tone
 // filter settled: the delay line is the caller's array, `at` its oldest sample.
@@ -741,6 +709,8 @@ OB_API int ob_compressor(const float *x, float *y, i64 n, double *g, int chunk, 
             const float a = fabsf(x[at + i]);
             if (a > peak) peak = a;
         }
+        // an infinite sample would make inf * 0 (at ratio 1) and the NaN would stay in g
+        if (!(peak <= 3.40282347e38f)) peak = 3.40282347e38f;
         const float level = (float)(20.0 * log10((double)(peak + 1e-9f)));
         const float over = level - thr;
         float cut = 0;
@@ -902,32 +872,17 @@ OB_API int ob_harmonics(const double *ph, i64 n, int count, const double *old,
     return OB_OK;
 }
 
-// A gain chasing target[k] over each chunk of lengths[k] samples, from *g.
-OB_API int ob_envelope(const double *target, const i64 *lengths, i64 count, double *g, int rate,
-                       double attack, double release, double *out) {
-    if (!target || !lengths || !g || !out || count < 0 || count > MAX_LEN || rate < 1
-        || !(attack > 0.0) || !(release > 0.0))
-        return OB_BAD_ARGS;
-    double was = *g;
-    for (i64 k = 0; k < count; k++) {
-        const double t = target[k];
-        const double tau = t < was ? attack : release;
-        was = t + (was - t) * exp(-(double)lengths[k] / (rate * tau));
-        out[k] = was;
-    }
-    *g = was;
-    return OB_OK;
-}
-
 // voicefx.builtin.modulation.Flanger: xf, yf: `h` samples of history, then n to do; yf gets
 // them. delay: n fractional delays, all at least `least` (>= 1) and short of h - 1.
 // fbs: n feedback gains.
 OB_API int ob_flanger(const float *xf, float *yf, i64 h, i64 n, const double *delay,
                       const float *fbs) {
     if (!xf || !yf || !delay || !fbs || h < 2 || n < 0 || n > MAX_LEN) return OB_BAD_ARGS;
+    // every delay checked before any output is written: a bad one leaves yf as it was
+    for (i64 i = 0; i < n; i++)
+        if (!(delay[i] >= 1.0 && delay[i] < (double)(h - 1))) return OB_BAD_ARGS;
     Denormals den;
     for (i64 i = 0; i < n; i++) {
-        if (!(delay[i] >= 1.0 && delay[i] < (double)(h - 1))) return OB_BAD_ARGS;
         const double pos = (double)(h + i) - delay[i];
         const i64 k = (i64)pos;
         const float f = (float)(pos - (double)k);
@@ -939,7 +894,7 @@ OB_API int ob_flanger(const float *xf, float *yf, i64 h, i64 n, const double *de
 }
 
 // ------------------------------------------------------------------ pitch tracker
-// parts._PitchTracker.measure (YIN): the pitch of `len` samples in Hz, 0 for none, negative
+// The pitch tracker's measure (YIN): the pitch of `len` samples in Hz, 0 for none, negative
 // for a bad call. work: 3 * (len / dec + 1) doubles.
 OB_API double ob_yin(const float *h, i64 len, int dec, int tmin, int tmax, double sr, double *work) {
     if (!h || !work || dec < 1 || len < dec || len > (i64)1 << 24 || tmin < 1 || !(sr > 0.0))
@@ -991,7 +946,8 @@ OB_API double ob_yin(const float *h, i64 len, int dec, int tmin, int tmax, doubl
     if (t > 0 && t < tmax - 1) {
         const double a = cm[t - 1], b = cm[t], c = cm[t + 1];
         const double den = a - 2 * b + c;
-        if (fabs(den) > 1e-12) tt += 0.5 * (a - c) / den;
+        const double off = fabs(den) > 1e-12 ? 0.5 * (a - c) / den : 0.0;
+        if (fabs(off) <= 1.0) tt += off;   // (off a dip it points anywhere, even below 0)
     }
     return sr / tt;
 }
@@ -1115,7 +1071,7 @@ OB_API int ob_reverb_init(void *state, i64 bytes, int rate, int pre, const doubl
     memset(state, 0, (size_t)bytes);
     Reverb *r = static_cast<Reverb *>(state);
     lengths(rate, r, &need);
-    if (pre + r->most >= r->keep) {
+    if (pre >= r->keep - r->most) {   // (no sum that can wrap)
         memset(state, 0, (size_t)bytes);
         return OB_BAD_ARGS;
     }
@@ -1136,7 +1092,7 @@ OB_API int ob_reverb_run(void *state, i64 bytes, const float *x, float *y, i64 n
         || aps > APS || !(g >= 0.0 && g <= 1.0) || !(a >= 0.0 && a <= 1.0))
         return OB_BAD_ARGS;
     // the farthest tap has to stay inside the history
-    if (pre + r->most >= r->keep || r->pre + r->most >= r->keep) return OB_BAD_ARGS;
+    if (pre >= r->keep - r->most || r->pre >= r->keep - r->most) return OB_BAD_ARGS;
     if (n == 0) return OB_OK;
     Denormals den;
     float *data = r->data();
@@ -1248,7 +1204,7 @@ OB_API int ob_reverb_clear(void *state, i64 bytes, int combs, int aps) {
 
 // ------------------------------------------------------------------ Clean mic's gate
 // voicefx.cleanmic.Tidy._gate in two calls, numpy's log10 between them (it isn't the same
-// on every CPU, so it stays numpy's): every number below comes out as the Python one does.
+// on every CPU, so it stays numpy's), each number in the order Tidy reads it.
 namespace {
 
 // numpy's float32 add.reduce (pairwise, 8 at a time up to 128) of the squares.
@@ -1511,7 +1467,7 @@ OB_API int ob_wobble(float *hist, i64 h, const float *x, float *y, i64 n, double
 }
 
 // ------------------------------------------------------------------ voice effects
-// Robot (voicefx.builtin.synth), Studio polish (polish.py) and Distortion (tone.py), each
+// Robot, Studio polish and Distortion, each
 // a whole block in one call. Every float32 step rounds where the numpy it replaces stores
 // a float32 array, and every sum runs in numpy's order, so the output is the same to the
 // last bit, except where noted: tanh (fast_tanh) and the limiter's moving average.
@@ -1561,13 +1517,13 @@ T pairwise(const T *a, i64 n) {
 // np.add.reduceat's sum of one chunk: its first value, then the pairwise sum of the rest.
 inline float chunk_sum(const float *a, i64 n) { return a[0] + pairwise(a + 1, n - 1); }
 
-// One step of parts._envelope (ob_envelope): from `was` towards t over m samples.
+// One step of an envelope follower: from `was` towards t over m samples.
 inline double chase(double was, double t, i64 m, int rate, double attack, double release) {
     const double tau = t < was ? attack : release;
     return t + (was - t) * exp(-(double)m / (rate * tau));
 }
 
-// parts._spread over one chunk: sample p (1-based, s < p <= e) of the straight line from
+// The envelope spread over one chunk: sample p (1-based, s < p <= e) of the straight line from
 // g0 at s to g1 at e, in np.interp's sums.
 inline float spread_at(double g0, double g1, i64 s, i64 e, i64 p) {
     if (p == e) return (float)g1;
@@ -1577,7 +1533,7 @@ inline float spread_at(double g0, double g1, i64 s, i64 e, i64 p) {
 
 // tanh for the waveshapers: a rational fit (|error| < 3.5e-7, about -129 dB, measured
 // against the exact tanh over +-12) that vectorizes. numpy's float32 tanh is a SIMD
-// polynomial of its own, so the Python version only matches it to rounding.
+// polynomial of its own, so the two only agree to rounding.
 __attribute__((always_inline)) inline float fast_tanh(float x) {
     const float lim = 7.90531110763549805f;
     float v = x > lim ? lim : x;   // (a NaN goes straight through)
@@ -1599,7 +1555,7 @@ __attribute__((always_inline)) inline float fast_tanh(float x) {
     return fabsf(x) < 0.0004f ? x : t;
 }
 
-// parts._glide over m samples: sample j of np.linspace(old, new, m + 1, float32)[1:].
+// A glide over m samples: sample j of np.linspace(old, new, m + 1, float32)[1:].
 struct Glide {
     double old, now, step;
     i64 m;
@@ -1771,10 +1727,10 @@ OB_API int ob_vocoder(const float *x, float *y, i64 n, const float *table, i64 s
     return OB_OK;
 }
 
-// parts._Oversampled.run with a tanh bend, in one call: kind 0 is Distortion's
+// The 4x oversampled waveshaper with a tanh bend, in one call: kind 0 is Distortion's
 // tanh(z * drive) * level, kind 1 Studio polish's warmth, tanh(z d) * (0.3 / tanh(0.3 d))
 // with d = max(drive, 0.001). drive glides a0 -> a1 and level b0 -> b1 over the block's
-// n * factor samples, as parts._glide does. up, down: the two lowpasses' memories.
+// n * factor samples, as a float32 glide does. up, down: the two lowpasses' memories.
 OB_API int ob_shaper(const float *h, int taps, int factor, float *up, float *down,
                      const float *x, float *y, i64 n, int kind, double a0, double a1,
                      double b0, double b1) {
@@ -1973,7 +1929,7 @@ __attribute__((target("avx2"))) void splice_avx2(const Splice &a) { splice_body<
 }  // namespace
 
 // PitchShift._stretch's splice search: the offset k (0..seek) where the next sequence lines
-// up best with the last one's tail, the same arithmetic in double as the Python version:
+// up best with the last one's tail, in double:
 // corr[k] / sqrt(energy[k] + 1e-9), the first best (or the first NaN, as numpy's argmax).
 // cand: (seek + ovl, ch) floats; mid: (ovl, ch) floats; work: work_len doubles, at least
 // (seek + ovl + ovl) * ch + seek + 1. Returns k, or a negative error.
@@ -1998,7 +1954,7 @@ OB_API int ob_splice(const float *cand, int ch, const float *mid, int ovl, int s
     splice_plain(a);
 #endif
     // energy[k] = cs[ovl - 1 + k] - cs[k - 1] with cs the running sum of each frame's
-    // channels squared (numpy: cumsum of (cand ** 2).sum(1)), as in Python
+    // channels squared (numpy: cumsum of (cand ** 2).sum(1))
     double cs = 0.0, lo = 0.0, best = 0.0;
     int at = 0;
     i64 i = 0;
@@ -2067,6 +2023,29 @@ OB_API int ob_fir(const float *x, i64 len, int ch, const float *h, int taps, flo
         y[t] = (float)s;
     }
     for (t = hi > lo ? hi : lo; t < total; t++) edge(t);
+    return OB_OK;
+}
+
+// ob_fir's output at frames [k0, k1) only, for a reader that needs a few of them: the same
+// sum in the same order as ob_fir's main loop (so the same bits). The frames must be in its
+// main region: taps / 2 <= k0 and k1 <= len - taps / 2. ch is 2.
+OB_API int ob_fir_some(const float *x, i64 len, const float *h, int taps, i64 k0, i64 k1, float *y) {
+    const i64 half = taps / 2;
+    if (!x || !y || !h || taps < 1 || taps > FIR_MAX_TAPS || !(taps & 1) || len > MAX_LEN
+        || k0 < half || k1 > len - half || k0 > k1)
+        return OB_BAD_ARGS;
+    Denormals den;
+    for (i64 k = k0; k < k1; k++) {
+        const float *p = x + (k + half) * 2;
+        double a0 = 0.0, a1 = 0.0;
+        for (int j = 0; j < taps; j++, p -= 2) {
+            const double w = (double)h[j];
+            a0 += (double)p[0] * w;
+            a1 += (double)p[1] * w;
+        }
+        y[2 * k] = (float)a0;
+        y[2 * k + 1] = (float)a1;
+    }
     return OB_OK;
 }
 
@@ -2205,4 +2184,461 @@ OB_API int ob_buzz(i64 n, int rate, int kind, const double *p, double *state, in
         over += fabsf(y) > knee;
     }
     return over;
+}
+
+// ------------------------------------------------------------------ running min, hermite
+// audio/dsp.py's running_min and hermite, with numpy's own order of operations, so the
+// output is the same to the bit.
+
+namespace {
+
+// np.minimum: the first unless the second is smaller; a NaN in either one wins
+template <class T> inline T np_min(T a, T b) { return (a <= b || a != a) ? a : b; }
+
+// van Herk / Gil-Werman, as dsp.py had it in numpy: blocks of `size`, each window one
+// block's suffix minimum and the next block's prefix minimum. The padding numpy added
+// past the end (inf) never changes a minimum, so it's left out.
+template <class T>
+void running_min_t(const T *x, i64 n, i64 size, T *out) {
+    const i64 k = n - size + 1;
+    for (i64 start = 0; start < k; start += size) {   // suffixes, into out
+        i64 end = start + size < n ? start + size : n;
+        T acc = x[end - 1];
+        for (i64 i = end - 1; i >= start; i--) {
+            acc = i == end - 1 ? x[i] : np_min(acc, x[i]);
+            if (i < k) out[i] = acc;
+        }
+    }
+    T pre = x[0];
+    for (i64 j = 0; j < k; j++) {                       // prefixes, as they're needed
+        const i64 q = j + size - 1;
+        if (j == 0) {
+            for (i64 i = (q / size) * size; i <= q; i++)
+                pre = i % size == 0 ? x[i] : np_min(pre, x[i]);
+        } else {
+            pre = q % size == 0 ? x[q] : np_min(pre, x[q]);
+        }
+        out[j] = np_min(out[j], pre);
+    }
+}
+
+// p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3
+// - p0))), each step in numpy's type: the p's own, or the wider one once f comes in.
+template <class P, class F>
+void hermite_t(const P *p0, const P *p1, const P *p2, const P *p3, const F *f, i64 n,
+               decltype(P() + F()) *out) {
+    typedef decltype(P() + F()) R;
+    for (i64 i = 0; i < n; i++) {
+        const P a = p0[i], b = p1[i], c = p2[i], d = p3[i];
+        const F t = f[i];
+        const P lo = c - a;
+        const P mid = (P)2 * a - (P)5 * b + (P)4 * c - d;
+        const P in = (P)3 * (b - c) + d - a;
+        const F half = (F)0.5 * t;
+        const R inner = (R)mid + (R)t * (R)in;
+        out[i] = (R)b + (R)half * ((R)lo + (R)t * inner);
+    }
+}
+
+}  // namespace
+
+// out[i] = min(x[i : i + size]) for i < n - size + 1. bytes: 4 (float) or 8 (double).
+OB_API int ob_running_min(const void *x, int bytes, i64 n, i64 size, void *out) {
+    if (!x || !out || (bytes != 4 && bytes != 8) || n < 1 || n > MAX_LEN || size < 1
+        || size > n)
+        return OB_BAD_ARGS;
+    if (bytes == 4) running_min_t((const float *)x, n, size, (float *)out);
+    else running_min_t((const double *)x, n, size, (double *)out);
+    return OB_OK;
+}
+
+// Catmull-Rom between p1 and p2 at fraction f, n values. pbytes: the p's (4 or 8), fbytes:
+// f's; out has the wider of the two.
+OB_API int ob_hermite(const void *p0, const void *p1, const void *p2, const void *p3, int pbytes,
+                      const void *f, int fbytes, i64 n, void *out) {
+    if (!p0 || !p1 || !p2 || !p3 || !f || !out || (pbytes != 4 && pbytes != 8)
+        || (fbytes != 4 && fbytes != 8) || n < 0 || n > MAX_LEN)
+        return OB_BAD_ARGS;
+    // (no Denormals here: numpy keeps them, and so must this)
+    if (pbytes == 4 && fbytes == 4)
+        hermite_t((const float *)p0, (const float *)p1, (const float *)p2, (const float *)p3,
+                  (const float *)f, n, (float *)out);
+    else if (pbytes == 4)
+        hermite_t((const float *)p0, (const float *)p1, (const float *)p2, (const float *)p3,
+                  (const double *)f, n, (double *)out);
+    else if (fbytes == 4)
+        hermite_t((const double *)p0, (const double *)p1, (const double *)p2, (const double *)p3,
+                  (const float *)f, n, (double *)out);
+    else
+        hermite_t((const double *)p0, (const double *)p1, (const double *)p2, (const double *)p3,
+                  (const double *)f, n, (double *)out);
+    return OB_OK;
+}
+
+// ------------------------------------------------------------------ sound baking
+// What soundfx does to a sound with effects when it bakes them into its cache file (and
+// an Edit sound preview, a copied splice, a long sound's stream): the keep-pitch time
+// stretch, and the per-sample steps around it (int16 <-> float, gain and clip, the ramps
+// where splices meet, a splice's volume line, the effects' tail trim). Each matches the
+// numpy it replaced.
+
+namespace {
+
+// In-place complex FFT of n (a power of two) in double, unscaled: e^(-i...) forward,
+// e^(+i...) inverse. cs/sn: cos/sin(2 pi k / n) for k < n / 2.
+void bake_fft(double *re, double *im, int n, const double *cs, const double *sn, bool inv) {
+    for (int i = 1, j = 0; i < n; i++) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            double t = re[i]; re[i] = re[j]; re[j] = t;
+            t = im[i]; im[i] = im[j]; im[j] = t;
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        const int half = len >> 1, step = n / len;
+        for (int i = 0; i < n; i += len)
+            for (int k = 0; k < half; k++) {
+                const double wr = cs[k * step], wi = inv ? sn[k * step] : -sn[k * step];
+                const int a = i + k, b = a + half;
+                const double xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
+                re[b] = re[a] - xr;
+                im[b] = im[a] - xi;
+                re[a] += xr;
+                im[a] += xi;
+            }
+    }
+}
+
+// Python's float % (the sign of the divisor), as numpy's remainder gives it
+inline double py_mod(double a, double b) {
+    double m = fmod(a, b);
+    if (m != 0.0) {
+        if ((b < 0) != (m < 0)) m += b;
+    } else {
+        m = copysign(0.0, b);
+    }
+    return m;
+}
+
+const double BAKE_PI = 3.141592653589793;   // np.pi
+
+inline bool pow2(int n) { return n > 0 && (n & (n - 1)) == 0; }
+
+// np.linspace(start, stop, num, endpoint)[i], as float32
+inline float lin(double start, double stop, i64 num, bool endpoint, i64 i) {
+    const i64 div = endpoint ? num - 1 : num;
+    if (endpoint && num > 1 && i == num - 1) return (float)stop;
+    if (div <= 0) return (float)((double)i * (stop - start) + start);
+    const double step = (stop - start) / (double)div;
+    if (step == 0.0) return (float)((double)i / (double)div * (stop - start) + start);
+    return (float)((double)i * step + start);
+}
+
+}  // namespace
+
+// doubles of work memory ob_stretch_run needs for frames of n_fft
+OB_API i64 ob_stretch_work(int n_fft) {
+    if (!pow2(n_fft) || n_fft < 16 || n_fft > 65536) return OB_BAD_ARGS;
+    const i64 bins = n_fft / 2 + 1;
+    return (i64)n_fft + 2 * (i64)n_fft + 10 * bins;
+}
+
+// One chunk of soundfx.stretch's phase vocoder (identity phase locking, the phase taken
+// from L+R and shared by both channels): frames starting at st[0..k) (positions in the
+// zero-padded input; span holds its frames from st[0] on, stereo float32) are added into
+// the overlap-add (acc: stereo double, wacc: the window's sum; acc_frames long, position
+// 0 = output position c0 * hop), then what no later frame reaches is normalised into out
+// (*wrote frames, the part of output [lead, lead + out_len) it covers) and acc / wacc move
+// down by it. state (2 + 2 * bins doubles, zeros at the start) carries the last frame's
+// start, angle and phase to the next chunk; win: the float32 Hann window.
+OB_API int ob_stretch_run(const float *span, i64 span_frames, const i64 *st, int k, i64 c0,
+                          i64 n_frames, int n_fft, int hop, const float *win, double *acc,
+                          double *wacc, i64 acc_frames, double *state, double *work,
+                          i64 work_len, i64 lead, i64 out_len, float *out, i64 *wrote) {
+    if (!span || !st || !win || !acc || !wacc || !state || !work || !out || !wrote)
+        return OB_BAD_ARGS;
+    if (!pow2(n_fft) || n_fft < 16 || n_fft > 65536 || hop < 1 || k < 1 || c0 < 0 ||
+        n_frames < c0 + k || work_len < ob_stretch_work(n_fft) || span_frames < 0 ||
+        span_frames > MAX_LEN || acc_frames < (i64)k * hop + n_fft || acc_frames > MAX_LEN ||
+        lead < 0 || out_len < 0 || out_len > MAX_LEN)
+        return OB_BAD_ARGS;
+    for (int j = 0; j < k; j++)
+        if (st[j] < st[0] || (j && st[j] < st[j - 1]) || st[j] - st[0] + n_fft > span_frames)
+            return OB_BAD_ARGS;
+    Denormals dn;
+    const int n = n_fft, bins = n / 2 + 1;
+    double *cs = work, *sn = cs + n / 2, *re = sn + n / 2, *im = re + n;
+    double *ang = im + n, *magl = ang + bins, *magr = magl + bins, *mm = magr + bins;
+    double *cum = mm + bins, *phase = cum + bins, *lft = phase + bins, *rgt = lft + bins;
+    double *mr = rgt + bins, *mi = mr + bins;
+    for (int q = 0; q < n / 2; q++) {
+        cs[q] = cos(2.0 * BAKE_PI * (double)q / (double)n);
+        sn[q] = sin(2.0 * BAKE_PI * (double)q / (double)n);
+    }
+    const double two_pi = 2 * BAKE_PI;
+    bool has_prev = state[0] != 0.0;
+    double prev_start = state[1];
+    double *prev_ang = state + 2, *prev_phase = state + 2 + bins;
+    const bool first_chunk = !has_prev;
+    const double inv_n = 1.0 / (double)n;
+    for (int j = 0; j < k; j++) {
+        const float *fr = span + 2 * (st[j] - st[0]);
+        for (int i = 0; i < n; i++) {
+            re[i] = (double)(fr[2 * i] * win[i]);
+            im[i] = (double)(fr[2 * i + 1] * win[i]);
+        }
+        bake_fft(re, im, n, cs, sn, false);
+        // the two real channels' spectra, rounded to complex64 as numpy's float32 rfft
+        for (int q = 0; q < bins; q++) {
+            const int p = (n - q) % n;
+            const double zr = re[q], zi = im[q], wr = re[p], wi = -im[p];   // conj Z[n-q]
+            const float lr = (float)((zr + wr) / 2), li = (float)((zi + wi) / 2);
+            const float rr = (float)((zi - wi) / 2), ri = (float)(-(zr - wr) / 2);
+            const float midr = lr + rr, midi = li + ri;
+            ang[q] = (double)atan2f(midi, midr);
+            magl[q] = (double)hypotf(lr, li);
+            magr[q] = (double)hypotf(rr, ri);
+            mm[q] = (double)hypotf(midr, midi);
+        }
+        const double d = (double)st[j] - prev_start;   // (0 before the first frame)
+        const double dd = d > 1.0 ? d : 1.0;
+        for (int q = 0; q < bins; q++) {
+            const double omega = 2 * BAKE_PI * (double)q / (double)n;
+            double adv;
+            if (!has_prev && j == 0) {
+                adv = ang[q];                          // the first frame keeps its phase
+            } else {
+                const float pa = (float)prev_ang[q];   // the frame before's
+                double dphi = (double)((float)ang[q] - pa) - omega * d;
+                dphi = py_mod(dphi + BAKE_PI, two_pi) - BAKE_PI;
+                adv = (omega + dphi / dd) * (double)hop;
+            }
+            cum[q] = j ? cum[q] + adv : adv;
+            phase[q] = (first_chunk ? 0.0 : prev_phase[q]) + cum[q];
+        }
+        // identity phase locking: each bin follows its nearest peak's rotation
+        int last = 0;
+        for (int q = 0; q < bins; q++) {
+            const bool peak = q == 0 || q == bins - 1 || (mm[q] >= mm[q - 1] && mm[q] > mm[q + 1]);
+            if (peak) last = q;
+            lft[q] = last;
+        }
+        last = bins - 1;
+        for (int q = bins - 1; q >= 0; q--) {
+            const bool peak = q == 0 || q == bins - 1 || (mm[q] >= mm[q - 1] && mm[q] > mm[q + 1]);
+            if (peak) last = q;
+            rgt[q] = last;
+        }
+        for (int q = 0; q < bins; q++) {
+            const int l = (int)lft[q], r = (int)rgt[q];
+            const int near = (q - l) <= (r - q) ? l : r;
+            const double locked = (phase[near] + ang[q]) - ang[near];
+            mr[q] = cos(locked);
+            mi[q] = sin(locked);
+        }
+        // both channels back at once: Z = L + iR, each Hermitian
+        for (int q = 0; q < bins; q++) {
+            const double lr = magl[q] * mr[q], li = (q == 0 || q == n / 2) ? 0.0 : magl[q] * mi[q];
+            const double rr = magr[q] * mr[q], ri = (q == 0 || q == n / 2) ? 0.0 : magr[q] * mi[q];
+            re[q] = lr - ri;
+            im[q] = li + rr;
+            if (q && q < n / 2) {
+                re[n - q] = lr + ri;      // conj(L) + i conj(R)
+                im[n - q] = -li + rr;
+            }
+        }
+        bake_fft(re, im, n, cs, sn, true);
+        double *a = acc + 2 * (i64)j * hop, *w = wacc + (i64)j * hop;
+        for (int i = 0; i < n; i++) {
+            const double wv = (double)win[i];
+            a[2 * i] += re[i] * inv_n * wv;
+            a[2 * i + 1] += im[i] * inv_n * wv;
+            w[i] += wv * wv;
+        }
+        for (int q = 0; q < bins; q++) prev_ang[q] = ang[q];
+        prev_start = (double)st[j];
+        has_prev = true;
+    }
+    // the last frame's phase goes on to the next chunk
+    for (int q = 0; q < bins; q++) prev_phase[q] = phase[q];
+    state[0] = 1.0;
+    state[1] = prev_start;
+    // what's final: normalise and give it out
+    const i64 base = c0 * hop;
+    const i64 done = c0 + k < n_frames ? (i64)k * hop : (i64)k * hop + n_fft;
+    for (i64 i = 0; i < done; i++)
+        if (wacc[i] < 1e-3) wacc[i] = 1.0;
+    const i64 a = base > lead ? base : lead;
+    const i64 b = base + done < lead + out_len ? base + done : lead + out_len;
+    i64 m = 0;
+    if (a < b) {
+        m = b - a;
+        for (i64 i = 0; i < m; i++) {
+            const double wv = wacc[a - base + i];
+            out[2 * i] = (float)(acc[2 * (a - base + i)] / wv);
+            out[2 * i + 1] = (float)(acc[2 * (a - base + i) + 1] / wv);
+        }
+    }
+    *wrote = m;
+    const i64 keep = acc_frames - done;
+    memmove(acc, acc + 2 * done, (size_t)(2 * keep) * sizeof(double));
+    memset(acc + 2 * keep, 0, (size_t)(2 * done) * sizeof(double));
+    memmove(wacc, wacc + done, (size_t)keep * sizeof(double));
+    memset(wacc + keep, 0, (size_t)done * sizeof(double));
+    return OB_OK;
+}
+
+// int16 to float32: y = x * scale (mul), or as it is
+OB_API int ob_bake_i16(const int16_t *x, float *y, i64 count, float scale, int mul) {
+    if (!x || !y || count < 0 || count > MAX_LEN) return OB_BAD_ARGS;
+    for (i64 i = 0; i < count; i++) y[i] = mul ? (float)x[i] * scale : (float)x[i];
+    return OB_OK;
+}
+
+// float32 (int16's scale) to int16: clipped to its range, rounded half to even
+OB_API int ob_bake_to_i16(const float *x, int16_t *y, i64 count) {
+    if (!x || !y || count < 0 || count > MAX_LEN) return OB_BAD_ARGS;
+    for (i64 i = 0; i < count; i++) {
+        float v = x[i];
+        if (v != v) v = 0.0f;
+        v = v < -32768.0f ? -32768.0f : (v > 32767.0f ? 32767.0f : v);
+        y[i] = (int16_t)nearbyintf(v);
+    }
+    return OB_OK;
+}
+
+// In place: x * g (mode & 1), x / g (mode & 2), then clipped to [-1, 1] (mode & 4)
+OB_API int ob_bake_scale(float *x, i64 count, float g, int mode) {
+    if (!x || count < 0 || count > MAX_LEN || (mode & 3) == 3) return OB_BAD_ARGS;
+    for (i64 i = 0; i < count; i++) {
+        float v = x[i];
+        if (mode & 1) v = v * g;
+        if (mode & 2) v = v / g;
+        if (mode & 4) v = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
+        x[i] = v;
+    }
+    return OB_OK;
+}
+
+// In place, frames of ch channels times np.linspace(0, 1, len, endpoint=False)[pos + i]
+// (rising), or that ramp reversed (down)
+OB_API int ob_bake_ramp(float *x, i64 frames, int ch, i64 len, i64 pos, int down) {
+    if (!x || frames < 0 || ch < 1 || ch > 8 || len < 1 || pos < 0 || pos + frames > len)
+        return OB_BAD_ARGS;
+    for (i64 i = 0; i < frames; i++) {
+        const i64 j = down ? len - 1 - (pos + i) : pos + i;
+        const float r = lin(0.0, 1.0, len, false, j);
+        for (int c = 0; c < ch; c++) x[i * ch + c] *= r;
+    }
+    return OB_OK;
+}
+
+// In place: frames of ch channels times a volume line's level (volumeline.gain_of) at
+// i / rate seconds: points ts / lv (npts >= 2, ts rising), and the parts with a curve
+// (curved[j]) read through their table tabs[j * (tab + 1) ...] (volumeline.shape)
+OB_API int ob_bake_line(float *x, i64 frames, int ch, const double *ts, const double *lv,
+                        const double *tabs, const int *curved, int npts, int tab, double rate) {
+    if (!x || !ts || !lv || !curved || frames < 0 || frames > MAX_LEN || ch < 1 || ch > 8 ||
+        npts < 2 || tab < 1 || !(rate > 0))
+        return OB_BAD_ARGS;
+    for (int j = 0; j + 1 < npts; j++)
+        if (curved[j] && !tabs) return OB_BAD_ARGS;
+    const double end = ts[npts - 1];
+    int j = 0;
+    for (i64 i = 0; i < frames; i++) {
+        double at = (double)i / rate;
+        at = at < 0.0 ? 0.0 : (at > end ? end : at);
+        // np.searchsorted(ts, at, side="right") - 1, kept in [0, npts - 2]
+        while (j + 1 < npts - 1 && ts[j + 1] <= at) j++;
+        while (j > 0 && ts[j] > at) j--;
+        const double span = ts[j + 1] - ts[j];
+        double u = (at - ts[j]) / (span > 0 ? span : 1.0);
+        u = u < 0.0 ? 0.0 : (u > 1.0 ? 1.0 : u);
+        if (u != u) u = 0.0;   // (never cast a NaN to an index below)
+        if (curved[j]) {
+            const double *t = tabs + (i64)j * (tab + 1);
+            const double xx = u * tab;
+            i64 q = (i64)xx;
+            if (q > tab - 1) q = tab - 1;
+            u = t[q] + (t[q + 1] - t[q]) * (xx - (double)q);
+        }
+        const float env = (float)(lv[j] + (lv[j + 1] - lv[j]) * u);
+        for (int c = 0; c < ch; c++) x[i * ch + c] *= env;
+    }
+    return OB_OK;
+}
+
+// soundfx's effects tail (stereo float32): where it falls silent (below 1e-3, or to twice
+// the level of its last quarter second: a noise bed never stops), a noise bed cut there
+// faded out over 20 ms in place. Returns the frames to keep.
+OB_API i64 ob_bake_tail(float *x, i64 frames, int rate) {
+    if (!x || frames < 0 || frames > MAX_LEN || rate < 1) return OB_BAD_ARGS;
+    if (!frames) return 0;
+    const i64 q = (i64)(0.25 * rate);
+    float floor_ = 0.0f;
+    for (i64 i = (frames > q ? frames - q : 0); i < frames; i++) {
+        const float l = fabsf(x[2 * i]) > fabsf(x[2 * i + 1]) ? fabsf(x[2 * i]) : fabsf(x[2 * i + 1]);
+        if (l > floor_ || l != l) floor_ = l;
+    }
+    const double thr = 1e-3 > 2.0 * (double)floor_ ? 1e-3 : 2.0 * (double)floor_;
+    const float fthr = (float)thr;
+    i64 end = 0;
+    for (i64 i = frames - 1; i >= 0; i--) {
+        const float l = fabsf(x[2 * i]) > fabsf(x[2 * i + 1]) ? fabsf(x[2 * i]) : fabsf(x[2 * i + 1]);
+        if (l > fthr) {
+            end = i + 1;
+            break;
+        }
+    }
+    if (thr > 1e-3 && end < frames) {
+        i64 k = (i64)(0.02 * rate);
+        if (k > frames - end) k = frames - end;
+        for (i64 i = 0; i < k; i++) {
+            const float r = lin(1.0, 0.0, k, true, i);
+            x[2 * (end + i)] *= r;
+            x[2 * (end + i) + 1] *= r;
+        }
+        end += k;
+    }
+    return end;
+}
+
+// 1 when every sample is finite
+OB_API int ob_bake_finite(const float *x, i64 count) {
+    if (!x || count < 0 || count > MAX_LEN) return OB_BAD_ARGS;
+    for (i64 i = 0; i < count; i++)
+        if (!(x[i] - x[i] == 0.0f)) return 0;
+    return 1;
+}
+
+// stereo float32 to mono: (L + R) / 2, as numpy's mean over the two
+OB_API int ob_bake_mono(const float *x, float *y, i64 frames) {
+    if (!x || !y || frames < 0 || frames > MAX_LEN) return OB_BAD_ARGS;
+    for (i64 i = 0; i < frames; i++) y[i] = (x[2 * i] + x[2 * i + 1]) / 2.0f;
+    return OB_OK;
+}
+
+// A copied splice as it plays (in place, ch channels): times gain, faded in over k_in and
+// out over k_out frames (np.linspace(0, 1, k) each, the lower of the two where they
+// meet), clipped to [-1, 1]
+OB_API int ob_bake_fades(float *x, i64 frames, int ch, float gain, i64 k_in, i64 k_out) {
+    if (!x || frames < 0 || frames > MAX_LEN || ch < 1 || ch > 8 || k_in < 0 || k_out < 0 ||
+        k_in > frames || k_out > frames)
+        return OB_BAD_ARGS;
+    for (i64 i = 0; i < frames; i++) {
+        float e = 1.0f;
+        if (i < k_in) e = lin(0.0, 1.0, k_in, true, i);
+        if (i >= frames - k_out) {
+            const float f = lin(0.0, 1.0, k_out, true, frames - 1 - i);
+            e = f < e ? f : e;
+        }
+        for (int c = 0; c < ch; c++) {
+            float v = x[i * ch + c] * gain;
+            v = v * e;
+            x[i * ch + c] = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
+        }
+    }
+    return OB_OK;
 }

@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime
 import re
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 
 import shiboken6
@@ -302,6 +303,12 @@ def stylesheet(name: str | None = None) -> str:
     tk["nav_sel"] = max((stand_out(tk["bg"], (tk["accent"], tk["text"]), 1.6, tk),
                          tk["card_hi"]), key=lambda c: _contrast(c, tk["bg"]))
     tk["box_hover"] = _rgba(tk["text_hi"], 0.07)   # a hovered box in a card
+    # a voice card on a card: its own fill shows it in most themes (about 1.1:1), but
+    # where the two are the same colour (Light, Flashbang: white on white) it had no
+    # edge at all; there it takes card_hi and a resting border
+    flat = _contrast(tk["card"], tk["panel"]) < 1.03
+    tk["tile_bg"] = tk["card_hi"] if flat else tk["card"]
+    tk["tile_edge"] = tk["border"] if flat else "transparent"
     tk["accent_tint"] = _rgba(tk["accent"], 0.30)
     tk["accent_tint_hi"] = _rgba(tk["accent"], 0.42)
     # an icon's soft square (kit/modalframe.py): light enough that the accent icon on it
@@ -327,8 +334,14 @@ def stylesheet(name: str | None = None) -> str:
         css += OUTLINE_STYLE.substitute(tk)
     else:
         css += POLISH_STYLE.substitute(polish_tokens(tk, is_light(name)))
-    css += texture_style("QFrame#card, QFrame#setcard, QFrame#fxcard, QFrame#transport, "
-                         "QDialog#transport, QFrame#deck", tk)
+    bar_kind = f"{tk.get('texture', '')}_bar"
+    if bar_kind in textures.TEXTURES:
+        css += texture_style("QFrame#card, QFrame#setcard, QFrame#fxcard", tk)
+        css += texture_style("QFrame#transport, QDialog#transport, QFrame#deck",
+                             {**tk, "texture": bar_kind})
+    else:
+        css += texture_style("QFrame#card, QFrame#setcard, QFrame#fxcard, QFrame#transport, "
+                             "QDialog#transport, QFrame#deck", tk)
     return key_focus_only(css) + held_rings(css)
 
 
@@ -492,7 +505,16 @@ def _hidden_parts(app) -> list:
     return parts
 
 
-_HELD_BACK = (QEvent.Type.StyleChange, QEvent.Type.FontChange, QEvent.Type.PaletteChange)
+_HELD_BACK = frozenset((QEvent.Type.StyleChange, QEvent.Type.FontChange, QEvent.Type.PaletteChange))
+
+
+class _HoldStyle(QObject):
+    def __init__(self, later):
+        super().__init__(later)
+        self.later = later
+
+    def eventFilter(self, obj, ev):
+        return ev.type() in _HELD_BACK and obj in self.later.todo
 
 
 class _Later(QObject):
@@ -510,10 +532,9 @@ class _Later(QObject):
 
     def __init__(self):
         super().__init__()
-        self.todo: list = []    # (widget, style it, set its sheet again), parents first
-        self.hold: set = set()  # the widgets in todo: no StyleChange while restyling
-        self.tops: list = []    # the tops of what's in todo, watched for a show
-        self.holding = False
+        self.todo: OrderedDict = OrderedDict()  # parents first
+        self.tops: set = set()    # the tops of what's in todo, watched for a show
+        self.blocker = _HoldStyle(self)
         self.timer = QTimer(self)
         self.timer.setInterval(0)
         self.timer.timeout.connect(self._step)
@@ -532,73 +553,48 @@ class _Later(QObject):
         for tops, styled in ((parts, True), (closed, False)):
             for top in tops:
                 for w in (top, *top.findChildren(QWidget)):   # (each after its parent)
-                    if w in self.hold:
+                    if w in self.todo:
                         continue   # (left from a switch just before: still to do)
                     style = (styled and w.testAttribute(polished)) or w in was_styled
-                    self.hold.add(w)
                     # (Qt's restyle sets a styled widget's own sheet again: so does this)
-                    self.todo.append((w, style, w in own_set or (style and bool(w.styleSheet()))))
+                    self.todo[w] = (style, w in own_set or (style and bool(w.styleSheet())))
                     if style:
                         w.setAttribute(polished, False)   # left out of Qt's restyle
                 top.installEventFilter(self)
-                self.tops.append(top)
+                self.tops.add(top)
         if self.todo:
             self.timer.start()
 
     @contextmanager
     def holding_back(self, app):
         """While the app restyles: no StyleChange to the widgets left for later."""
-        self.holding = True
-        app.installEventFilter(self)
+        app.installEventFilter(self.blocker)
         try:
             yield
         finally:
-            app.removeEventFilter(self)
-            self.holding = False
+            app.removeEventFilter(self.blocker)
 
     def eventFilter(self, obj, ev):  # noqa: N802 - Qt API
-        try:
-            t = ev.type()
-            if t in _HELD_BACK:
-                return self.holding and obj in self.hold
-            if t == QEvent.Type.Show and obj in self.tops:
-                self._do_now(obj)
-        except RuntimeError:   # (being deleted: nothing to style)
-            pass
+        if ev.type() == QEvent.Type.Show and obj in self.tops:
+            from PySide6.QtWidgets import QWidget
+            for w in (obj, *obj.findChildren(QWidget)):
+                flags = self.todo.pop(w, None)
+                if flags is not None and shiboken6.isValid(w):
+                    _style_one(w, *flags)
         return False
-
-    def _do_now(self, top) -> None:
-        """`top` is showing: its share done now, before it paints."""
-        rest = []
-        for item in self.todo:
-            w = item[0]
-            if not shiboken6.isValid(w):
-                self.hold.discard(w)
-            elif w is top or top.isAncestorOf(w):
-                self.hold.discard(w)
-                _style_one(*item)
-            else:
-                rest.append(item)
-        self.todo = rest
 
     def _step(self) -> None:
         end = time.perf_counter() + self.SLICE_S
-        todo = self.todo
-        i = 0
-        while i < len(todo) and time.perf_counter() < end:
-            item = todo[i]
-            i += 1
-            self.hold.discard(item[0])
-            if shiboken6.isValid(item[0]):
-                _style_one(*item)
-        del todo[:i]
-        if not todo:
+        while self.todo and time.perf_counter() < end:
+            w, flags = self.todo.popitem(last=False)
+            if shiboken6.isValid(w):
+                _style_one(w, *flags)
+        if not self.todo:
             self.timer.stop()
-            self.hold.clear()
             for top in self.tops:
                 if shiboken6.isValid(top):
                     top.removeEventFilter(self)
-            self.tops = []
+            self.tops.clear()
 
 
 def _style_one(w, style: bool, sheet_again: bool) -> None:
@@ -609,7 +605,10 @@ def _style_one(w, style: bool, sheet_again: bool) -> None:
     try:
         if sheet_again:
             _own_sheets_again([w])
-        if style and not w.testAttribute(polished):
+        # (and any not styled yet: left to Qt's own polish as it shows, a window
+        # opened before kept the old sheet's font, so its buttons were sized for the
+        # old theme's words and cut the new one's off)
+        if style or not w.testAttribute(polished):
             st = w.style()
             st.unpolish(w)   # the old sheet undone (its palette and font back)
             st.polish(w)
@@ -701,7 +700,8 @@ def apply(app, name: str, live: str | None = None) -> str:
             if w.objectName() in LIVE_NAMES and w.styleSheet():
                 w.setStyleSheet(sheet)
     for w in widgets:   # hand-painted widgets read T in paintEvent
-        w.update()
+        if w.isVisible():
+            w.update()
     return name
 
 
@@ -720,5 +720,6 @@ def apply_live(app, colour: str) -> str:
             w.setStyleSheet(sheet)
     _recolour_inline(widgets, old)
     for w in widgets:   # hand-painted widgets (a live tab's wash) read T in paintEvent
-        w.update()
+        if w.isVisible():
+            w.update()
     return live_override

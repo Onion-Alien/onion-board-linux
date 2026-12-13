@@ -73,6 +73,9 @@ def latency_s(chunk_s: float) -> float:
     return LATENCY_S + 2 * (chunk_s - CHUNK_S)
 
 
+TABS = ("onion", "trained", "clip", "computer")   # the AI voices card's tabs
+
+
 def clean_settings(raw) -> dict:
     """Saved AI voice settings (the speech settings' "ai"), each field of the right
     type and range or its default, so the card always opens."""
@@ -92,6 +95,8 @@ def clean_settings(raw) -> dict:
         kept = list(dict.fromkeys(f for f in favs if isinstance(f, str) and f))
         if kept:
             out["favorites"] = kept[:100]
+    if raw.get("tab") in TABS[1:]:   # the card's tab open last time (Onion voices: none)
+        out["tab"] = raw["tab"]
     return out
 
 
@@ -353,11 +358,13 @@ def backup_effects(rate: int) -> list:
 
 def helper_env(env: dict[str, str]) -> dict[str, str]:
     """The helper's environment: ONIONBOARD_LESS_CPU=1 with Use less CPU (the lighter
-    model, when the add-on has it) and ONIONBOARD_MY_AI_VOICES, your own voices' file
-    (a copy shipped with the app doesn't have them in its voices.json)."""
+    model, when the add-on has it), ONIONBOARD_MY_AI_VOICES, your own voices' file
+    (a copy shipped with the app doesn't have them in its voices.json), and where your
+    imported voices are (aivoiceimport.helper_vars)."""
     from soundboard import voicefx
     from soundboard.speech import aivoicelist
-    env = {**env, "ONIONBOARD_MY_AI_VOICES": str(aivoicelist.path())}
+    from soundboard.speech import aivoiceimport
+    env = {**env, "ONIONBOARD_MY_AI_VOICES": str(aivoicelist.path()), **aivoiceimport.helper_vars()}
     return {**env, "ONIONBOARD_LESS_CPU": "1"} if voicefx.light() else env
 
 

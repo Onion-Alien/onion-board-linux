@@ -19,13 +19,12 @@ from soundboard.ui.kit import icons
 from soundboard.ui.settings import lite
 from soundboard.ui.window import themecover
 from soundboard.ui.window.controller import Controller
+from soundboard.ui.window.settingscontrol import free_dialog
 from soundboard.ui.window.livedot import set_tint as set_live_tint
 from soundboard.ui.bun.logowidget import glow_icon
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
-
-SPARE_AFTER_MS = 1500   # after a theme switch, the spare Edit sound is made again
 
 
 class ThemeControl(Controller):
@@ -46,7 +45,13 @@ class ThemeControl(Controller):
 
     def _apply_theme(self, name: str):
         mw = self.mw
-        mw.setctl._drop_spare_dialogs()
+        # A closed Settings is let go, not restyled or built again in the background: a
+        # rebuild here ran its page builds into whatever came next (menus and clicks
+        # froze for a few seconds after a switch). The next open builds it.
+        kept = mw.setctl._settings_kept
+        if kept is not None:
+            mw.setctl._settings_kept = None
+            QTimer.singleShot(0, kept, lambda: free_dialog(kept))
         mw.cfg.theme = theme.apply(QApplication.instance(), name)
         self.keep_limited()
         icons.retheme()
@@ -62,12 +67,11 @@ class ThemeControl(Controller):
         pp, mw._pp_icon = mw._pp_icon, None
         mw.playctl._set_pp_icon(pp or "play")
         mw._pill_long = ""   # forces _update_flow to repaint its icon
+        mw.statusctl._mini_shown = None   # ...and the mini player's
         mw.statusctl._update_status()   # the hints and flow, in this theme's status colours
         mw.rail.refresh_output()   # its status icon is a copy of the pill's: redrawn
         self._paint_logo()
-        # the next Edit opens at once: a spare made again a moment later, on its own
-        # (~250 ms, ~1 s on a slower PC), not added to this restyle's wait
-        QTimer.singleShot(SPARE_AFTER_MS, mw, mw.setctl.prebuild_editor)
+        mw.fitctl.theme_changed()
         mw._save_later()
 
     def keep_limited(self, save: bool = True):
@@ -87,6 +91,7 @@ class ThemeControl(Controller):
             mw.set_option("live_color", theme.apply_live(QApplication.instance(), colour))
             icons.retheme_live()
             mw._pill_long = ""   # forces _update_flow to repaint its icon
+            mw.statusctl._mini_shown = None   # ...and the mini player's
             mw.statusctl._update_status()
         return True
 

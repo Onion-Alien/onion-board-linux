@@ -125,19 +125,44 @@ def test_saving_makes_the_saved_voice_what_reset_goes_back_to(window, monkeypatc
     assert fx.preset == "Choir bot" and fx.rows["harmony"].chk.isChecked()
 
 
-def test_mix_in_adds_the_other_voices_effects_and_keeps_yours(window):  # noqa: F811
+def test_mix_in_adds_the_whole_voice_as_a_layer_and_keeps_yours(window):  # noqa: F811
     fx = window.voice.fx
     fx.pick("Robot")
     robot = fx.rows["robot"].state()
-    added = fx.mix_in("Demon")
-    assert added and "robot" not in added
-    assert all(fx.rows[t].chk.isChecked() and fx.rows[t].is_fresh() for t in added)
+    on = {t for t, r in fx.rows.items() if r.chk.isChecked()}
+    assert fx.mix_in("Demon") == 1
     assert fx.rows["robot"].state() == robot   # yours stays as it was
+    assert {t for t, r in fx.rows.items() if r.chk.isChecked()} == on
+    demon = fx.layers()[0]
+    assert demon["voice"] == "Demon" and demon["amount"] == 1.0
+    assert set(demon["effects"]) == set(fx.effects_of("Demon"))   # all of it, not the gaps
+    assert fx.mix_strip.isVisibleTo(fx.dlg)   # shown under the buttons
+    assert fx.spec()["effects"]["layers"]["stack"][0]["voice"] == "Demon"
+    # the same voice twice plays twice: nothing is skipped because you have it
+    assert fx.mix_in("Robot") == 1 and len(fx.layers()) == 2
     assert fx.btn_reset.isEnabled()
     settle()
+    fx.undo()
+    assert len(fx.layers()) == 1
     fx.reset_edits()
-    assert fx.preset == "Robot" and not any(fx.rows[t].chk.isChecked() for t in added)
-    assert fx.mix_in("Robot") == []   # nothing new to add
+    assert fx.preset == "Robot" and fx.layers() == []
+    assert not fx.mix_strip.isVisibleTo(fx.dlg)
+
+
+def test_mixed_in_voices_are_saved_and_come_back(window):  # noqa: F811
+    fx = window.voice.fx
+    fx.pick("Robot")
+    fx.mix_in("Demon")
+    fx.remove_layer(0)
+    assert fx.layers() == []
+    fx.mix_in("Demon")
+    fx.layers()[0]["amount"] = .4
+    fx.layers_changed()
+    name = fx.store.put("Robot demon", fx._state())
+    fx.pick("Hothead")
+    assert fx.layers() == []
+    fx.pick(name)
+    assert fx.layers()[0]["voice"] == "Demon" and fx.layers()[0]["amount"] == .4
 
 
 def test_voice_card_menu_edits_that_voice(window):  # noqa: F811
@@ -212,6 +237,44 @@ def test_ai_voice_cards_have_the_same_menu_and_a_hotkey(window, monkeypatch):  #
     assert "ai:ivy" not in window.cfg.voice_hotkeys and ai.keys == {}
 
 
+def test_custom_ai_voice_card_menu_copies_share_code(window):  # noqa: F811
+    """One of your own AI voices has Copy share code in its right-click menu; built-in
+    AI voices do not. The copied code decodes back to the same blend."""
+    from PySide6.QtGui import QGuiApplication
+    from soundboard.online import storevoices
+
+    ai = window.voice.ai
+    mine = ai.store.put({
+        "id": "my-mahvoice",
+        "name": "Mah voice",
+        "emoji": "🎙",
+        "mix": [[171, 0.5], [60, 0.5]],
+        "formant": -1.0,
+        "pitch_hz": 88,
+    })
+    assert mine is not None
+    ai.set_modules([], voices=[{"id": "duke", "name": "Duke"}, mine])
+
+    duke_pos = ai._tile["duke"].mapToGlobal(QPoint(5, 5))
+    built_texts = menu_texts(lambda: ai._card_menu("duke", duke_pos))
+    assert "Copy share code" not in built_texts
+
+    mine_pos = ai._tile[mine["id"]].mapToGlobal(QPoint(5, 5))
+    mine_texts = menu_texts(lambda: ai._card_menu(mine["id"], mine_pos))
+    assert "Copy share code" in mine_texts
+
+    code = ai.copy_code(mine["id"])
+    assert code.startswith("OB2-")
+    assert QGuiApplication.clipboard().text() == code
+    decoded, notes = storevoices.read_code(code)
+    assert not notes
+    assert decoded.kind == "ai"
+    assert decoded.name == "Mah voice"
+    assert decoded.ai["mix"] == mine["mix"]
+    assert decoded.ai["formant"] == mine["formant"]
+    assert decoded.ai["pitch_hz"] == mine["pitch_hz"]
+
+
 def test_animals_are_voices_not_effects_on_another_voice(window):  # noqa: F811
     """Nobody puts a cow on a robot: an animal's card shows only while that animal is
     the voice (its Pitch and the rest), and Randomize never adds one."""
@@ -278,3 +341,26 @@ def test_edit_voice_and_its_buttons_stay_on_the_screen(window):  # noqa: F811
     ai.dlg.close()
     ai.open_tweak()
     check(ai)
+
+
+def test_edit_voice_takes_the_new_themes_font_after_a_switch(window):  # noqa: F811
+    """Opened once, closed, then a theme with another font (Hacker's Consolas): opened
+    again, it kept the old font's sizes while drawing in the new one, so its buttons
+    cut their words off ("Test voi", "Save as a voi")."""
+    from soundboard.ui.kit import theme
+    app = QApplication.instance()
+    fx = window.voice.fx
+    theme.apply(app, "Dark")
+    settle(100)
+    fx.open_tweak()
+    settle(100)
+    fx.dlg.close()
+    theme.apply(app, "Hacker")
+    settle(100)
+    fx.open_tweak()
+    settle(200)
+    want = theme.T["font"]
+    for b in (fx.btn_test, fx.btn_mix, fx.btn_save):
+        assert b.font().family() == want
+        assert b.width() >= b.fontMetrics().horizontalAdvance(b.text()) + 20, b.text()
+    fx.dlg.close()

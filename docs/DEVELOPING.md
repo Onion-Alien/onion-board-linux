@@ -13,12 +13,34 @@ git config core.hooksPath .githooks    # secrets check, commit times in UTC (req
 git config merge.langjson.driver "python scripts/merge_json.py %O %A %B"   # catalogs merge by key (precommit sets it too)
 ```
 
-Build tools, only needed for step 4 (and for the mic effect's own tests):
+`requirements.txt` and `requirements-dev.txt` list every package with its SHA-256
+hashes, so pip only installs the exact files they name. Don't edit them by hand: change
+the pin in `requirements.in` (the app) or `requirements-dev.in` (the tools), then
+rebuild both (Dependabot does the same for its bumps):
 
 ```powershell
-winget install BrechtSanders.WinLibs.POSIX.UCRT   # MinGW-w64 g++, for the mic effect (obmic.dll)
+.venv\Scripts\pip install pip-tools
+.venv\Scripts\pip-compile --allow-unsafe --generate-hashes --strip-extras requirements.in
+.venv\Scripts\pip-compile --allow-unsafe --generate-hashes --strip-extras requirements-dev.in
+```
+
+`scripts\pinbump\requirements.in` works the same way. The GitHub Actions the workflows
+use are pinned to commit hashes, with the version in a comment; Dependabot bumps both.
+
+Build tools: g++ for the native audio (below) and step 4, Inno Setup only for step 4:
+
+```powershell
+winget install BrechtSanders.WinLibs.POSIX.UCRT   # MinGW-w64 g++: obengine.dll, obdsp.dll, obmic.dll
 winget install JRSoftware.InnoSetup    # for OnionBoardSetup.exe
 ```
+
+**Every sound plays in the native engine**, so a source run needs it built once (and again
+after a change under `native\engine\` or `native\dsp\`):
+`.venv\Scripts\python scripts\buildtools\build_engine.py` writes `build\engine\obengine.dll`.
+Without it the app still opens, says the playback engine is missing, and plays nothing.
+`.venv\Scripts\python scripts\buildtools\build_dsp.py` writes `build\dsp\obdsp.dll`, the
+audio maths every filter and effect runs on (the app needs it: there's no Python stand-in;
+the tests build it themselves when it's missing or older than its C++).
 
 *Straight into my mic* runs from source too once the effect is built:
 `.venv\Scripts\python scripts\directmic\build_directmic.py` writes `build\directmic\obmic.dll`
@@ -30,11 +52,11 @@ source run uses the QuickJS the build ships once `.venv\Scripts\python scripts\b
 has put it in `build\qjs\` (pinned release, SHA-256-checked). Without either, yt-dlp
 goes without (fewer YouTube formats).
 
-Clean mic (the Voice tab's first tab) needs RNNoise: a source run finds it once
+Clean mic (Settings → Audio) needs RNNoise: a source run finds it once
 `.venv\Scripts\python scripts\buildtools\fetch_rnnoise.py` has put `rnnoise.dll` in
 `build\rnnoise\` (built with MinGW-w64's gcc from Xiph's pinned source and model, both
 SHA-256-checked; about 30 s the first time). Without it
-the tab says Clean mic isn't in this copy, and its tests on the real library are skipped.
+its card says Clean mic isn't in this copy, and its tests on the real library are skipped.
 
 A `.venv` can't be moved or copied to another folder (its launchers hard-code the
 path). If the repo moves, delete `.venv` and recreate it. The same goes for a
@@ -92,6 +114,16 @@ callback at the device's pace but plays nothing, so no test is ever heard on
 the speakers or headphones (set `ONIONBOARD_TEST_REAL_AUDIO=1` to
 opt out).
 They're safe to run while someone is using the PC.
+Every `Engine` in the suite plays on the native playback engine (`tests/enginemix.py` reads
+its blocks with no device). The audio maths lives only in C++ (`native/`): there is no Python
+copy to compare against, so the tests check what comes out (finite, no clicks, level,
+length) and `tests/test_no_python_dsp.py` keeps Python DSP from coming back.
+
+Every `Engine` a test makes plays on the real native playback engine
+(`build\engine\obengine.dll`, with the audio maths' `build\dsp\obdsp.dll`): the first
+test run builds them when they're missing (about 25 s, `scripts\buildtools\build_engine.py`
+and `build_dsp.py`, needs MinGW-w64's g++). Its lanes never open
+a real device: a test reads what a lane mixes with `tests/enginemix.py`'s `mix()`.
 
 **The mic effect** (`native/directmic/`, `soundboard/mic/directmic.py`) has checks of its
 own. CI's `mic-effect` job runs the first three on a PR that touches the effect:
@@ -114,7 +146,7 @@ platform) runs as on Windows. CI runs the Linux tests only when asked:
 sudo apt-get install libportaudio2 libsndfile1 libegl1 libxkbcommon0 libgl1 libfontconfig1 libdbus-1-3 \
   libpulse0 libx11-xcb1 libxrandr2
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt pytest==9.1.1 pytest-xdist==3.8.0 pytest-rerunfailures==16.7 ruff==0.16.10
+.venv/bin/pip install -r requirements-dev.txt
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest
 ```
 
@@ -231,14 +263,15 @@ warns and the build falls back to the stock bootloader, so a dev build still wor
 install gcc for a clean release build),
 `scripts\buildtools\version_info.py` (the .exe's version resource),
 `scripts\directmic\build_directmic.py` (the mic effect; the build stops
-if g++ is missing), `scripts\buildtools\fetch_qjs.py` (QuickJS for YouTube, bundled in
+if g++ is missing), `scripts\buildtools\build_dsp.py` and `scripts\buildtools\build_engine.py`
+(the audio maths and the playback engine), `scripts\buildtools\fetch_qjs.py` (QuickJS for YouTube, bundled in
 `_internal\qjs\`), `scripts\buildtools\fetch_rnnoise.py` (RNNoise for Clean mic, bundled
 in `_internal\rnnoise\`), `scripts\buildtools\build_michelper.py` (the mic helper `obmichelper.exe`,
 a `--console` build whose Python archive sits beside the .exe rather than appended to
 it — both to avoid antivirus false positives; it warns, but still builds, on the stock
 bootloader), PyInstaller (bundles `installer\install-vbcable.ps1` and
-`assets\onionboard.ico` as data, both at the root of `_internal\`, and `obmic.dll` in
-`_internal\directmic\`),
+`assets\onionboard.ico` as data, both at the root of `_internal\`, `obmic.dll` in
+`_internal\directmic\`, `obdsp.dll` in `_internal\dsp\` and `obengine.dll` in `_internal\engine\`),
 `scripts\buildtools\vc_runtime.py` (overwrites any older copy of the C++ runtime, `msvcp140.dll`
 and the rest, with the newest, PySide6's own: an older one from the build PC stops the
 app at start with "The specified procedure could not be found"; it also deletes any
@@ -319,8 +352,16 @@ Get-Process OnionBoard -ErrorAction SilentlyContinue      # is it running?
 
 ## 6. Debugging a user's problem
 
-- Log: `%APPDATA%\OnionBoard\onionboard.log` (rotating, 3 × 1 MB). Set
-  `ONIONBOARD_DEBUG=1` for more detail. Module logs: `module-<id>.log` beside it.
+- Log: `%APPDATA%\OnionBoard\onionboard.log` (rotating, 3 × 1 MB). Module logs:
+  `module-<id>.log` beside it.
+- A debug run: start a source copy with `ONIONBOARD_DEBUG=1` and it also writes
+  `onionboard-debug.log` beside the normal log (3 × 20 MB): the app's own lines at DEBUG,
+  every click, key, slider press / release and tab switch, every play / stop / pause /
+  seek, and a second after each seek where the sound really is (did the audio thread take
+  it). The normal log stays as it is; without the variable nothing extra runs. An
+  installed copy ignores it unless `ONIONBOARD_DEBUG_FROZEN=1` is set too. Never set it
+  for tests, perf runs or release checks (`perf/runner.py` clears it).
+  Code: `soundboard/core/debugrun.py`.
 - Config: `%APPDATA%\OnionBoard\config.json`, with backups `config.json.1`–`.3`.
 - Decoded-audio cache: `%APPDATA%\OnionBoard\cache\` (safe to delete).
 - A source copy run from inside the temp folder (a throwaway git worktree) uses
@@ -358,9 +399,15 @@ gitleaks, ruff and pytest:
   (`scripts/pick_tests.py`: tests that import a changed module or name a changed file;
   all of them when `conftest.py`, `pyproject.toml`, the requirements, the workflow or a
   hub (`ui/window/mainwindow.py`, `engine.py`, `library.py`, `settings.py`) changes; none for
-  a change no test is about, like the changelog). A newer push cancels the unfinished run.
+  a change no test is about, like the changelog), without the slow ones: each test that
+  took a second or more in a full run, listed in `scripts/slow_tests.json`
+  (`pytest --quick` leaves them out). They're a quarter of the tests but over 90% of
+  the time, so a PR's run takes minutes instead of a quarter of an hour. Label a PR
+  `full-tests` to run them on it too. A newer push cancels the unfinished run.
+  `python scripts/pick_tests.py --refresh-times DIR...` remakes the list (and the job
+  split) from a few full runs' `times-*` reports.
 - **On main after a merge**, and when the workflow is run by hand on a branch: the
-  whole suite.
+  whole suite, slow tests included.
 - **Every night** the whole suite runs on main, and its `flaky-trend` job fails when a
   test needed a rerun that didn't the night before (the run's summary lists them).
 
@@ -412,6 +459,20 @@ publish. A tag that already has a release is left alone. To try the build withou
 releasing, run it by hand with no tag (`gh workflow run release.yml --ref <branch>`):
 it builds, runs the self-test and checks the version info, and keeps the files as the
 run's `release-files` artifact for 3 days.
+
+**Code signing** (SignPath Foundation, free for open-source projects; see the
+[code signing policy](https://onionalien.com/onionboard/code-signing/)): the workflow
+builds the app (`build.ps1 -NoInstaller`), sends Onion Board's own programs
+(`scripts/buildtools/codesign.py collect`: the exe, its named helpers, the mic helper,
+`obmic.dll`, `obdsp.dll`, `obengine.dll`) to SignPath, puts the signed ones back (`codesign.py restore`
+also redoes the helpers' `.pkg` copies and the mic helper's manifest), builds the
+installer from them (`build.ps1 -InstallerOnly`) and sends that too. Each request waits
+for an approver to approve it on signpath.io. It signs only for a tag and only once the
+`SIGNPATH_API_TOKEN` secret and the `SIGNPATH_ORGANIZATION_ID` and `SIGNPATH_PROJECT_SLUG`
+variables are set (`SIGNPATH_SIGNING_POLICY_SLUG`, default `release-signing`); SignPath's
+artifact configurations are named `app` and `installer`. Without them the same steps
+run and the release is unsigned. Remove the `SIGNPATH_PROJECT_SLUG` variable to release
+unsigned if SignPath is down.
 
 **Other scheduled workflows:** `security` (weekly CodeQL + pip-audit), `links` (weekly
 dead-link check of the README, docs and website) and `packages` (each Monday, bumps

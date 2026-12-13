@@ -2,6 +2,7 @@
 computer voices and their settings. Mixed into SpeechPanel (speechpanel.py)."""
 from __future__ import annotations
 
+import logging
 import html
 import threading
 import time
@@ -18,6 +19,8 @@ from soundboard.ui.kit.widgets import widget_at
 from soundboard.core import errors
 from soundboard.i18n import _, ngettext
 
+log = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     class _Panel(QWidget):
         # what SpeechPanel itself provides, for the type checker only
@@ -26,6 +29,12 @@ else:
     _Panel = object
 
 SAY_CLIP_MAX = 5000   # characters of copied text said at once (a whole page is minutes)
+READER_MAX = 18       # characters of the voice's name on the Say bar's Read by
+
+
+def short_name(name: str) -> str:
+    """A voice's name cut to fit the Say bar (the tooltip has all of it)."""
+    return name if len(name) <= READER_MAX else name[:READER_MAX - 1].rstrip() + "…"
 
 
 class SpeechSay(_Panel):
@@ -163,29 +172,89 @@ class SpeechSay(_Panel):
         self.ed.setText(self.history[i]["text"])
         return True
 
+    def reader_name(self) -> str:
+        """The computer voice reading typed lines, as the voice list names it."""
+        if self.cb_voice.isEnabled() or self.cb_voice.currentData():
+            return self.cb_voice.currentText()
+        return _("Windows default")   # (still loading, or speech isn't working)
+
+    def show_reader(self, *_a):
+        """The Say bar's Read by names the voice picked now."""
+        name = self.reader_name()
+        b = self.b_reader
+        b.setAccessibleName(_("Read by: {voice}", voice=name))
+        b.setToolTip(_("{voice} reads what you type (an AI voice or the voice changer, "
+                       "when one is on, changes it too). Click to pick another voice.",
+                       voice=name))
+        self._reader_texts = (_("Read by: {voice}", voice=short_name(name)),
+                              short_name(name), "")
+        self._fit_say_bar()
+
     def _fit_say_bar(self):
-        """Save as sound shows its words while the box beside it still has room for
-        "Type here"; narrower, just its + (the tooltip says the rest), so the box isn't
-        cut to its first letters."""
-        b, ed = self.b_keep, self.ed
-        word = _("Save as sound")
-        shown = b.text()
-        b.setText(word)
+        """Narrower and narrower, the box beside them keeping room for "Type here":
+        Read by loses its words, then its name (its icon stays: the tooltip says the
+        rest), then Save as sound shows just its +, so the box isn't cut to its first
+        letters."""
+        b, ed, r = self.b_keep, self.ed, self.b_reader
         lay = self.say_bar.layout()
         if lay is None:
             return
+        word = _("Save as sound")
+        texts = getattr(self, "_reader_texts", ("", "", ""))
         m = lay.contentsMargins()
-        others = sum(w.sizeHint().width() for w in (widget_at(lay, i) for i in range(lay.count()))
-                     if w is not None and w is not ed and not w.isHidden())
         gaps = lay.spacing() * max(lay.count() - 1, 0)
-        room = self.say_bar.width() - m.left() - m.right() - others - gaps
         need = ed.fontMetrics().horizontalAdvance(_("Type here")) + 64
         # ...and the box's own icons at its end (history, long text)
         need += sum(t.sizeHint().width() for t in ed.findChildren(QToolButton))
-        want = word if room >= need else ""
-        b.setText(shown)
-        if b.text() != want:   # changed only when it must (no resize loop)
-            b.setText(want)
+        # their floor is their icon alone: with their words they held the whole tab
+        # wider than the window could go, so this never got the narrower width to fit
+        # to (and while another tab shows, this bar isn't fitted: Save as sound's words
+        # held the window off the mini size there)
+        hint_b = self._hints_for(b)
+        hint_r = self._hints_for(r)
+        for btn, hint in ((r, hint_r), (b, hint_b)):
+            floor = hint("")
+            if btn.minimumWidth() != floor:
+                btn.setMinimumWidth(floor)
+        # the other buttons' widths, once (Say, Stop: their text doesn't change here)
+        rest = sum(w.sizeHint().width()
+                   for w in (widget_at(lay, i) for i in range(lay.count()))
+                   if w is not None and w not in (ed, b, r) and not w.isHidden())
+        room = self.say_bar.width() - m.left() - m.right() - rest - gaps
+        steps = [(word, t) for t in texts] + [("", texts[-1])]
+        want = steps[-1]
+        for keep, read in steps:
+            others = ((0 if b.isHidden() else hint_b(keep))
+                      + (0 if r.isHidden() else hint_r(read)))
+            if room - others >= need:
+                want = (keep, read)
+                break
+        if (b.text(), r.text()) != want:   # changed only when it must (no resize loop)
+            b.setText(want[0])
+            r.setText(want[1])
+
+    def _hints_for(self, btn):
+        """A button's width for a text, without setting it: each text is measured once
+        (its text set, then put back), so a fit that changes nothing sets no text. A
+        set text asks the bar for a new layout pass, which fitted it again: measuring
+        by setting texts every time kept it running on every pass of the event loop.
+        The widths are forgotten when the shown text's own width changes (a new theme,
+        font or size)."""
+        caches = self.__dict__.setdefault("_say_hints", {})
+        held = btn.text()
+        now = btn.sizeHint().width()
+        cache = caches.setdefault(id(btn), {})
+        if cache.get(held) != now:
+            cache.clear()
+            cache[held] = now
+
+        def hint(text: str) -> int:
+            if text not in cache:
+                btn.setText(text)
+                cache[text] = btn.sizeHint().width()
+                btn.setText(held)
+            return cache[text]
+        return hint
 
     def _save_line(self, text: str = ""):
         """Save as sound: `text` (a history row's), else the typed line, else the last
@@ -222,14 +291,15 @@ class SpeechSay(_Panel):
         self.cb_voice.blockSignals(True)
         self.cb_voice.clear()
         self.cb_voice.addItem(_("Windows default"), "")
-        for name in voices:   # custom and language voices only, never Windows' own
-            if name.startswith((customvoices.PREFIX, customvoices.piper.PREFIX)):
+        for name in voices:   # custom, clip and language voices only, never Windows' own
+            if name.startswith(customvoices.NOT_WINDOWS):
                 self.cb_voice.addItem(customvoices.label(name), name)
         found = self.cb_voice.findData(self.s["voice"])
         self._voice_standin = found < 0
         self.cb_voice.setCurrentIndex(max(0, found))
         self.cb_voice.setEnabled(bool(voices))
         self.cb_voice.blockSignals(False)
+        self.show_reader()
         # speak in the voice the list shows: a saved voice that's been uninstalled
         # shows as "Windows default", and asking for it would fail every line
         self.ctl.speaker.voice = self.cb_voice.currentData() or ""
@@ -297,14 +367,18 @@ class SpeechSay(_Panel):
             kept = path.read_bytes()
             path.unlink()
         except OSError as e:
+            log.warning("custom voice %s not removed: %s", cv.id, e)
             self._tts_error(_("Couldn't remove it: {error}", error=errors.plain(e)))
             return
         was_on = self.cb_voice.currentData() == cv.id
+        log.info("custom voice %s removed (was on: %s)", cv.id, was_on)
 
         def undo():
+            log.info("custom voice %s: remove undone", cv.id)
             try:
                 path.write_bytes(kept)
             except OSError as e:
+                log.warning("custom voice %s not put back: %s", cv.id, e)
                 self._tts_error(_("Couldn't put it back: {error}", error=errors.plain(e)))
                 return
             if was_on:

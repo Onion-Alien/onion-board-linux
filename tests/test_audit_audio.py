@@ -1,15 +1,16 @@
 """Regression tests for audio-path fixes: low-cut makeup only where the cut is,
-progress of a voice whose first output is done, the ring overrun, live effects
+progress of a voice whose first output is done, live effects
 fading out, COM init ownership, and cable fixing trying every end."""
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from soundboard.audio import appaudio, livefx
+from soundboard.audio import appaudio, nativefx
 from soundboard.mic import cableformat
 from soundboard.mic.destination import Dest
-from soundboard.audio.engine import CH, SR, Engine, Ring, Voice
+from soundboard.audio.engine import CH, SR, Engine, Voice
+from enginemix import mix
 
 
 class FakeStream:
@@ -36,48 +37,35 @@ def engine_with(*outs):
 
 # ----------------------------------------------------------------- low-cut makeup
 
-def _obs_out(dest):
-    e = engine_with("obs")
-    e.dest = dest
-    v = e.play("a", tone(1.0) * 0.4, 1.0, loop=True)
+def _cut_voice(e, **play):
+    v = e.play("a", tone(1.0) * 0.4, 1.0, loop=True, **play)
     v.cut_share = {80: 0.75}           # makeup x2 while an 80 Hz cut is on
-    out = np.zeros((480, CH), np.float32)
-    for _ in range(5):
-        e._obs(out, 480)
-    return out.copy()
+    return v
 
 
 def test_stream_output_gets_no_makeup_without_the_cut():
-    plain = _obs_out(None)
-    cut = _obs_out(Dest("t", "t", lowcut=80))
-    assert np.abs(plain).max() > 0.1
-    assert np.allclose(plain, cut)     # the stream output never runs _dest
+    e = engine_with("obs")
+    e.dest = Dest("t", "t", lowcut=80)
+    v = _cut_voice(e)
+    assert e._native_gain(v, "obs") == pytest.approx(float(v.gain))   # no _dest there
+    assert np.abs(mix(e, "obs", np.zeros((480, CH), np.float32))).max() > 0.1
 
 
 def test_hear_my_voice_preview_gets_no_makeup():
-    def run(dest):
-        e = engine_with("mon")
-        e.dest = dest
-        v = e.play("a", tone(1.0) * 0.4, 1.0, loop=True, preview=True)
-        v.cut_share = {80: 0.75}
-        out = np.zeros((480, CH), np.float32)
-        for _ in range(5):
-            e._mon_voice(out, 480)
-        return out.copy()
-    assert np.allclose(run(None), run(Dest("t", "t", lowcut=80)))
+    e = engine_with("mon")
+    e.dest = Dest("t", "t", lowcut=80)
+    v = _cut_voice(e, preview=True)
+    for mode in ("voice", "previews", "plain"):
+        e._nat_mon = mode
+        assert e._native_gain(v, "mon") == pytest.approx(float(v.gain))
 
 
 def test_sends_still_get_the_makeup():
     e = engine_with("main")
+    v = _cut_voice(e)
+    plain = e._native_gain(v, "main")
     e.dest = Dest("t", "t", lowcut=80)
-    v = e.play("a", tone(1.0) * 0.2, 1.0, loop=True)
-    v.cut_share = {80: 0.75}
-    with_makeup = np.abs(e._render("main", 480)).max()
-    v.pos["main"] = 0
-    e._render("main", 480, makeup=False)   # the gain glides to the new one over a block
-    v.pos["main"] = 0
-    without = np.abs(e._render("main", 480, makeup=False)).max()
-    assert with_makeup > 1.5 * without
+    assert e._native_gain(v, "main") > 1.5 * plain
 
 
 # ----------------------------------------------------------------- progress
@@ -96,24 +84,6 @@ def test_progress_ignores_a_done_output():
     assert 0.0 <= v.progress() <= 1.0
 
 
-# ----------------------------------------------------------------- ring overrun
-
-def _counter(start, n):
-    x = np.zeros((n, CH), np.float32)
-    x[:, 0] = np.arange(start, start + n)
-    return x
-
-
-def test_ring_overrun_keeps_the_newest_prefill_frames():
-    r = Ring(rate=SR, prefill_s=0.1, max_s=0.6)
-    assert (r.cap, r.prefill) == (57600, 4800)
-    r.write(_counter(0, 10000))
-    r.write(_counter(10000, 50000))    # overwrites unread frames
-    assert r.count == r.prefill
-    assert r.buf[r.r, 0] == 60000 - 4800
-    assert r.buf[(r.r + r.count - 1) % r.cap, 0] == 59999
-
-
 # ----------------------------------------------------------------- live fx fade-out
 
 def _tone(hz=300.0, seconds=1.0):
@@ -124,7 +94,7 @@ def _tone(hz=300.0, seconds=1.0):
 
 def test_effects_fade_out_instead_of_dropping():
     for key in ("crunch", "echo", "reverb"):
-        f = livefx.LiveFx(48000)
+        f = nativefx.BusFx(48000)
         x = _tone()
         for i in range(0, 24000, 512):
             f.process(x[i:i + 512], {key: 0.8})
@@ -141,7 +111,7 @@ def test_effects_fade_out_instead_of_dropping():
 
 
 def test_effect_fade_has_no_jump():
-    f = livefx.LiveFx(48000)
+    f = nativefx.BusFx(48000)
     x = _tone()
     ys = [f.process(x[i:i + 64], {"echo": 1.0}) for i in range(0, 24000, 64)]
     ys += [f.process(x[i:i + 64], {}) for i in range(24000, 26048, 64)]

@@ -2,8 +2,10 @@
 skipped or slowed down, and animations stop while nobody can see them."""
 import threading
 import time
+import pytest
 
 from conftest import process_events
+from test_voicepanel import panel  # noqa: F401
 from test_mainwindow import window  # noqa: F401 - the real window, offscreen
 
 from soundboard.ui.kit import appstate
@@ -121,6 +123,26 @@ def test_ui_tick_goes_over_only_the_pads_showing_a_sound(window, monkeypatch):  
     looked.clear()
     window.tickctl._tick_visuals({}, now)
     assert looked == []
+
+
+def test_chips_skip_the_board_scan_when_at_most_one_sound_plays(window, monkeypatch):  # noqa: F811
+    scans = []
+
+    class Pads(dict):
+        def __iter__(self):
+            scans.append(1)
+            return super().__iter__()
+
+    monkeypatch.setattr(window, "pads", Pads(window.pads))
+    live = (0.25, False)
+    for voices, chips in (({}, []), ({"preview": live}, []), ({"s1": live}, ["s1"])):
+        window.playctl._update_chips(voices)
+        assert list(window._chips) == chips
+    assert not scans
+
+    # Simultaneous chips keep their original pad order regardless of playback order.
+    window.playctl._update_chips({"s1": live, "s0": live})
+    assert list(window._chips) == ["s0", "s1"]
 
 
 def test_the_ui_tick_slows_down_while_nothing_moves(window, monkeypatch, qapp):  # noqa: F811
@@ -289,3 +311,119 @@ def test_mini_mic_shows_its_state_with_an_icon(window):  # noqa: F811
     window._sync_mini_mic()
     assert window.mini_mic.text() == "Mic on" and window.mini_mic.isChecked()
     assert window.mini_mic.icon().cacheKey() != off   # a struck-through mic only when muted
+
+
+def test_say_bar_layout_settles(panel):  # noqa: F811
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtTest import QTest
+
+    voice, _engine = panel
+    voice.show()
+    bar = voice.speech.say_bar
+    assert bar.isVisible()
+    QTest.qWait(200)
+
+    class Counter(QObject):
+        requests = 0
+
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Type.LayoutRequest:
+                self.requests += 1
+            return False
+
+    counter = Counter()
+    bar.installEventFilter(counter)
+    QTest.qWait(300)
+    assert counter.requests == 0
+
+
+def test_your_voice_alone_behind_another_program_ticks_at_the_quiet_pace(
+        window, monkeypatch, qapp):  # noqa: F811
+    """Talking with the board behind a game: the meters follow your voice 10 times a
+    second, not 24 (each meter repaint also repaints what's under it). A sound playing
+    there keeps the full pace, and back in front the voice does too."""
+    from PySide6.QtCore import Qt
+
+    e = window.engine
+    playing = {}
+    monkeypatch.setattr(e, "playing", lambda: dict(playing))
+    monkeypatch.setattr(window.radio, "is_active", lambda: False)
+    monkeypatch.setattr(e, "aux", ())
+    monkeypatch.setattr(e, "mic_stream", object())
+    monkeypatch.setattr(window, "isVisible", lambda: True)
+    monkeypatch.setattr(window, "isMinimized", lambda: False)
+    window._ui_live = True
+
+    def tick_talking():
+        e.level_play = 0.0
+        e.level_mic = e.level_main = 0.1   # -20 dB: someone talking
+        window.tickctl.tick()
+        return window.timer.interval()
+
+    monkeypatch.setattr(appstate, "active", lambda: True)
+    assert tick_talking() == tickcontrol.TICK_MS                 # in front: smooth
+    monkeypatch.setattr(appstate, "active", lambda: False)
+    qapp.applicationStateChanged.emit(Qt.ApplicationInactive)
+    assert window.timer.interval() == tickcontrol.TICK_QUIET_MS  # behind: at once
+    assert tick_talking() == tickcontrol.TICK_QUIET_MS
+    assert window.mic_meter.level == pytest.approx(0.1)          # (still followed)
+    window.tickctl._wake()                                       # a sound starts there
+    assert window.timer.interval() == tickcontrol.TICK_MS
+    playing["s0"] = (0.5, False)
+    assert tick_talking() == tickcontrol.TICK_MS                 # ...and plays: full pace
+    playing.clear()
+    assert tick_talking() == tickcontrol.TICK_QUIET_MS
+    monkeypatch.setattr(appstate, "active", lambda: True)        # back in front
+    qapp.applicationStateChanged.emit(Qt.ApplicationActive)
+    assert window.timer.interval() == tickcontrol.TICK_MS
+
+
+def test_a_sound_under_a_game_or_maximised_program_ticks_like_minimised(
+        window, monkeypatch, qapp):  # noqa: F811
+    """A sound playing with a full-screen game (or a maximised program) over the whole
+    window: Qt still calls the window visible, but nobody sees its meters or pads, so the
+    tick slows to the minimised pace and skips them. Once the window shows again (the
+    other program goes, or the board comes to the front), the full pace is back."""
+    from PySide6.QtCore import Qt
+
+    e = window.engine
+    playing = {"s0": (0.5, False)}
+    monkeypatch.setattr(e, "playing", lambda: dict(playing))
+    monkeypatch.setattr(window.radio, "is_active", lambda: False)
+    monkeypatch.setattr(window, "isVisible", lambda: True)
+    monkeypatch.setattr(window, "isMinimized", lambda: False)
+    under = [False]
+    monkeypatch.setattr(tickcontrol, "_covered", lambda mw: under[0])
+    visuals = []
+    real_visuals = window.tickctl._tick_visuals
+    monkeypatch.setattr(window.tickctl, "_tick_visuals",
+                        lambda *a: visuals.append(1) or real_visuals(*a))
+    window._ui_live = True
+
+    monkeypatch.setattr(appstate, "active", lambda: False)
+    qapp.applicationStateChanged.emit(Qt.ApplicationInactive)
+    window.tickctl.tick()
+    assert window.timer.interval() == tickcontrol.TICK_MS      # beside a game: smooth
+    assert visuals
+
+    under[0] = True                                            # the game goes over it
+    window.tickctl.tick()
+    assert window.timer.interval() == tickcontrol.TICK_IDLE_MS
+    assert not window._ui_live
+    assert window.out_meter.level == 0.0                       # no level left mid-fall
+    visuals.clear()
+    window.tickctl.tick()
+    assert not visuals                                         # nothing drawn under it
+
+    under[0] = False                                           # the game is gone
+    window.tickctl.tick()
+    assert window.timer.interval() == tickcontrol.TICK_MS
+    assert window._ui_live
+
+    under[0] = True
+    window.tickctl.tick()
+    assert window.timer.interval() == tickcontrol.TICK_IDLE_MS
+    monkeypatch.setattr(appstate, "active", lambda: True)      # the board clicked to front
+    qapp.applicationStateChanged.emit(Qt.ApplicationActive)
+    assert window.timer.interval() == tickcontrol.TICK_MS
+    assert window._ui_live

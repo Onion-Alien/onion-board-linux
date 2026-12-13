@@ -2,9 +2,9 @@
 `BigSwitch`, a card's main on/off."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter
-from PySide6.QtWidgets import QSizePolicy, QToolButton
+from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen
+from PySide6.QtWidgets import QMenu, QSizePolicy, QToolButton, QToolTip
 
 from soundboard.ui.kit import theme
 from soundboard import voicefx
@@ -27,21 +27,6 @@ MAX_COLS = 12     # voice cards a row, at most
 PICKED_ART = 32   # px: the picked voice's picture, under the cards
 
 
-# the Voice tab's switch over its voice cards: Simple (picture and name) or Advanced
-# (a bigger card that says what the voice does). An older version's "list" is Advanced.
-SIMPLE, ADVANCED = "simple", "advanced"
-
-
-def view_choices() -> tuple[tuple[str, str, str, str], ...]:
-    """The Simple / Advanced switch's two buttons (ViewToggle's `choices`)."""
-    return ((SIMPLE, "", _("Simple"), _("Pictures and names")),
-            (ADVANCED, "", _("Advanced"), _("Bigger cards that say what each voice does")))
-
-
-def is_advanced(view: str) -> bool:
-    return view in (ADVANCED, "list")
-
-
 # what each effect does, in a few plain words, for an Advanced card ("Meows instead of
 # words"); built when asked, in the app's language. An add-on's effect shows its name.
 def _fx_words() -> dict[str, str]:
@@ -57,6 +42,8 @@ def _fx_words() -> dict[str, str]:
             "shout": _("Blows out when you shout"), "helmet": _("In a helmet"),
             "glitch": _("Glitchy cuts"), "bitcrush": _("8-bit crunch"),
             "chorus": _("Shimmery double"), "flanger": _("Jet swirl"), "wobble": _("Wobbly"),
+            "pitch_wave": _("Swings up and down"),
+            "pitch_loud": _("Squeakier when you shout"),
             "echo": _("Echoes"), "polish": _("Studio polish")}
 
 
@@ -76,6 +63,9 @@ def _fx_phrase(etype: str, cfg: dict, words: dict[str, str]) -> list[str]:
             out.append(ngettext("{n} note higher", "{n} notes higher", st) if st > 0 else
                        ngettext("{n} note lower", "{n} notes lower", -st))
         return out
+    if etype == "pitch_hop":
+        return [_("Climbs a step every word") if float(cfg.get("mode", 0) or 0) >= 0.5
+                else _("New pitch every word")]
     if etype == "reverb":
         size = float(cfg.get("size", 0.5) or 0)
         return [_("Small room") if size < 0.35 else _("Big room") if size < 0.65
@@ -84,6 +74,11 @@ def _fx_phrase(etype: str, cfg: dict, words: dict[str, str]) -> list[str]:
         bass = float(cfg.get("bass", 0) or 0)
         return [_("Extra bass") if bass >= 2 else _("Less bass") if bass <= -2
                 else _("Tone tweaked")]
+    if etype == "pitch_slide":
+        cls = voicefx.REGISTRY.get(etype)
+        start, end = ((float(cfg.get(q.key, q.default) or 0) for q in cls.params[:2])
+                      if cls is not None else (0.0, 0.0))
+        return [_("Rises as you talk") if end > start else _("Sinks as you talk")]
     if etype in words:
         return [words[etype]]
     cls = voicefx.REGISTRY.get(etype)
@@ -114,21 +109,29 @@ VOICE_ICONS = {"Walkie-talkie": "radio", "Old telephone": "speech",
 # listed here (a new preset) lands in Funny until it's given a group.
 VOICE_GROUPS = (
     ("funny", _("Funny"), ("Chipmunk", "High voice", "Hothead", "Singing monk",
-                           "Underwater", "Drunk", "Choir", "Goblin", "Fairy",
+                           "Underwater", "Drunk", "Rollercoaster", "Running out of steam",
+                           "Helium leak", "Pitch roulette", "Staircase", "Shouty squeak",
+                           "Choir", "Goblin", "Fairy",
                            "Nightcore", "Slowed + reverb", "Cat", "Dog",
                            "Goat", "Duck", "Pig", "Sheep", "Cow", "Farm",
                            "Ear destroyer", "Critter chatter", "Fart", "Drum kit",
-                           "Whistle", "Kazoo")),
+                           "Whistle", "Kazoo",
+                           "Blade Flutter", "Peel Squeal", "Balloon Lilt", "Turnip Trader",
+                           "Prism Arpeggio", "Double Decker", "Pixel Pipers", "Rubber Reed",
+                           "Quiverglass", "Crooked Cap", "Tilted Big Top")),
     ("scary", _("Scary"), ("Demon", "Dark lord", "Ghost", "Masked caller",
-                           "Haunted radio", "Zombie", "Evil twin", "Giant")),
+                           "Haunted radio", "Zombie", "Evil twin", "Giant",
+                           "Hellwave AM", "Swarm Chorus")),
     ("scifi", _("Robots & sci-fi"), ("Robot", "Dalek", "Alien", "Talkbox", "Autotune",
                                      "Mecha", "Ship computer", "Glitch", "8-bit",
-                                     "Virtual idol", "80s robot")),
+                                     "Virtual idol", "80s robot",
+                                     "Iron Carapace", "Circuit Ferret", "Neon Ripple")),
     ("disguise", _("Disguise"), ("Deep voice", "Male voice", "Anonymous",
-                                 "Secret detective")),
+                                 "Secret detective", "Velvet Marquee")),
     ("places", _("Radio & places"), ("Walkie-talkie", "Old telephone", "Megaphone",
                                      "Stadium announcer", "Cave", "Podcast voice", "Pilot",
-                                     "Drive-thru speaker", "Old film", "Cathedral")),
+                                     "Drive-thru speaker", "Old film", "Cathedral",
+                                     "Canyon Relay", "Loose Jack", "Lobby Buzz", "Amp Scuff")),
 )
 MINE = "mine"
 # the group dropdown's pictures
@@ -137,6 +140,7 @@ GROUP_ICONS = {"funny": "laugh", "scary": "ghost", "scifi": "robot", "disguise":
 FAVS = "favs"
 ALL = ""
 STAR = 22   # px: the favorite star in a voice card's corner
+STAR_KEY = Qt.Key.Key_F   # on a focused voice card: add it to Favorites or take it out
 
 
 class BigSwitch(Switch):
@@ -210,6 +214,76 @@ def voice_group(name: str) -> str:
     return next((k for k, _t, names in VOICE_GROUPS if name in names), VOICE_GROUPS[0][0])
 
 
+class _StarSlot(QObject):
+    """Lightweight non-widget state for VoiceTile's top-right favourite star.
+
+    Keeps the QToolButton API callers and tests expect (setChecked, isChecked,
+    click, toggled, hide/show/setVisible, toolTip/accessibleName) while saving
+    168 child QToolButton widgets across the Voice tab."""
+    toggled = Signal(bool)
+
+    def __init__(self, tile: VoiceTile):
+        super().__init__(tile)
+        self._tile = tile
+        self._checked = False
+        self._visible = True
+        self._tip = ""
+        self._a11y = ""
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, on: bool):
+        on = bool(on)
+        if on == self._checked:
+            return
+        self._checked = on
+        self._tile._show_star()
+        self._tile.update()
+        self.toggled.emit(on)
+
+    def click(self):
+        if self._visible:
+            self.setChecked(not self._checked)
+
+    def setVisible(self, on: bool):
+        on = bool(on)
+        if on != self._visible:
+            self._visible = on
+            self._tile._show_star()
+
+    def hide(self):
+        self.setVisible(False)
+
+    def show(self):
+        self.setVisible(True)
+
+    def isVisible(self) -> bool:
+        return self._visible and self._tile.isVisible()
+
+    def isHidden(self) -> bool:
+        return not self._visible
+
+    def isVisibleTo(self, _ancestor) -> bool:
+        return self._visible
+
+    def geometry(self) -> QRect:
+        """Where it's painted, in the tile."""
+        return self._tile._star_rect()
+
+    def setToolTip(self, tip: str):
+        self._tip = tip
+
+    def toolTip(self) -> str:
+        return self._tip
+
+    def setAccessibleName(self, name: str):
+        self._a11y = name
+
+    def accessibleName(self) -> str:
+        return self._a11y
+
+
 class VoiceTile(QToolButton):
     """A voice card: picture over name. A name too long for the card ends in "…" (a
     saved voice's can be 32 characters), the whole name in its tip; an "&" in it
@@ -224,40 +298,69 @@ class VoiceTile(QToolButton):
         self.setMinimumWidth(TILE_MIN_W)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAccessibleName(title)
+        self.setMouseTracking(True)
         self._tip = ""          # its own tip; a cut-short name shows the whole name
         self.detailed = False   # Advanced: a line under the name saying what it does
         self.detail = ""
         self._cut = False
         self._detail_cut = False   # Advanced: its detail ends in "…" (the tip has it all)
-        self._lines = -1           # Advanced: the lines its detail took last
+        self._lines = -1           # Advanced: the detail lines its height was last measured with
         self.progress: float | None = None   # its download, 0 to 1, while it waits for it
-        # a favorite? the star in its top-right corner (always shown: never on hover only)
-        self.star = QToolButton(self)
-        self.star.setObjectName("voicestar")
-        self.star.setCheckable(True)
-        self.star.setFixedSize(STAR, STAR)
-        self.star.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.star.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.star.toggled.connect(self._show_star)
+        self._star_hover = False
+        self._star_down = False
+        # a favorite? the star in its top-right corner (painted directly on the tile)
+        self.star = _StarSlot(self)
         self.toggled.connect(self._show_star)   # on the picked (accent) card: white
         self.toggled.connect(self._show_tip)    # the lit card says a click turns it off
         self._show_star()
         self._fit_name(TILE_MIN_W)
 
+    def _star_rect(self) -> QRect:
+        return QRect(self.width() - STAR - 4, 4, STAR, STAR)
+
     def _show_star(self, *_a):
-        on, picked = self.star.isChecked(), self.isChecked()
-        # its hover circle: the hovered card itself is btn_hover, so a lighter one there
-        if self.star.property("picked") != picked:
-            self.star.setProperty("picked", picked)
-            self.star.style().unpolish(self.star)
-            self.star.style().polish(self.star)
-        icons.set_icon(self.star, "star_filled" if on else "star",
-                       "on_accent" if picked else "muted",
-                       "on_accent" if picked else "accent", size=16)
+        on = self.star.isChecked()
         tip = (_("Remove “{name}” from Favorites", name=self.title) if on
                else _("Add “{name}” to Favorites", name=self.title))
         self.star.setToolTip(tip)
         self.star.setAccessibleName(tip)
+        # the star is painted, not a widget, so the card itself says whether it's a
+        # favorite and how to change that from the keyboard
+        if self.star.isHidden():
+            self.setAccessibleDescription("")
+        elif on:
+            self.setAccessibleDescription(_("In your Favorites. Press {key} to take it out.",
+                                            key="F"))
+        else:
+            self.setAccessibleDescription(_("Press {key} to add it to your Favorites.",
+                                            key="F"))
+        self.update()
+
+    def add_star_action(self, menu: QMenu):
+        """Its Add to / Remove from Favorites in a right-click menu (none when it has
+        no star)."""
+        if self.star.isHidden():
+            return
+        tip = self.star.toolTip()
+        menu.addAction(icons.icon("star_filled" if self.star.isChecked() else "star"),
+                       tip, self.star.click)
+
+    def keyPressEvent(self, e):   # noqa: N802 - Qt
+        if (e.key() == STAR_KEY and not self.star.isHidden() and not e.isAutoRepeat()
+                and not e.modifiers() & ~Qt.KeyboardModifier.KeypadModifier):
+            self.star.click()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def contextMenuEvent(self, e):   # noqa: N802 - Qt
+        """A card with no menu of its own still offers its star (mouse or Menu key)."""
+        if self.star.isHidden():
+            super().contextMenuEvent(e)
+            return
+        m = QMenu(self)
+        self.add_star_action(m)
+        m.exec(e.globalPos())
 
     def setToolTip(self, tip: str):
         self._tip = tip
@@ -322,7 +425,7 @@ class VoiceTile(QToolButton):
     def _detailed_h(self) -> int:
         """An Advanced card's height: picture, name and the lines its detail takes now
         (a card left room for three, so most had an empty foot)."""
-        lines = len(self._detail_lines(max(self.width(), DETAIL_MIN_W)))
+        lines = self._lines = len(self._detail_lines(max(self.width(), DETAIL_MIN_W)))
         return (DETAIL_TOP + self.iconSize().height() + 4 + self.fontMetrics().height() + 2
                 + lines * QFontMetrics(self._detail_font()).lineSpacing() + DETAIL_FOOT)
 
@@ -342,6 +445,69 @@ class VoiceTile(QToolButton):
             self._paint_detailed()
         if self.progress is not None:
             self._paint_progress(self.progress)
+        if not self.star.isHidden():
+            self._paint_star()
+
+    def _paint_star(self):
+        sr = self._star_rect()
+        on, picked = self.star.isChecked(), self.isChecked()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._star_hover:
+            r = QRectF(sr)
+            if picked:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(theme.T["btn_hover"]))
+                p.drawRoundedRect(r, 11, 11)
+            else:
+                p.setPen(QPen(QColor(theme.T["border_hi"]), 1))
+                p.setBrush(QColor(theme.T["card"]))
+                p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 11, 11)
+        color = "on_accent" if picked else ("accent" if on else "muted")
+        pm = icons.pixmap("star_filled" if on else "star", 16, icons.resolve(color))
+        x = sr.left() + (sr.width() - 16) // 2
+        y = sr.top() + (sr.height() - 16) // 2
+        p.drawPixmap(x, y, pm)
+        p.end()
+
+    def mouseMoveEvent(self, e):
+        over = (not self.star.isHidden()) and self._star_rect().contains(e.position().toPoint())
+        if over != self._star_hover:
+            self._star_hover = over
+            self.update(self._star_rect())
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        if self._star_hover:
+            self._star_hover = False
+            self.update(self._star_rect())
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if (e.button() == Qt.MouseButton.LeftButton and not self.star.isHidden()
+                and self._star_rect().contains(e.position().toPoint())):
+            self._star_down = True
+            e.accept()
+            return
+        self._star_down = False
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._star_down and e.button() == Qt.MouseButton.LeftButton:
+            self._star_down = False
+            if (not self.star.isHidden()
+                    and self._star_rect().contains(e.position().toPoint())):
+                self.star.click()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def event(self, e):
+        if (e.type() == QEvent.Type.ToolTip and not self.star.isHidden()
+                and self._star_rect().contains(e.pos())):
+            QToolTip.showText(e.globalPos(), self.star.toolTip(), self)
+            return True
+        return super().event(e)
 
     def _paint_progress(self, got: float):
         """The download's bar: a track along the card's foot, filled as far as it got."""
@@ -402,14 +568,17 @@ class VoiceTile(QToolButton):
         lines = self._detail_lines(width) if self.detailed else []
         self._detail_cut = bool(lines) and " ".join(lines) != self.detail
         self.setToolTip(self._tip)
-        if self.detailed and len(lines) != self._lines:
-            self._lines = len(lines)   # a line more or less: its row's height changes
-            self.updateGeometry()
+        # its height said one line more or less than it takes now: its row's height
+        # changes. (Against the lines its last height was measured with, not the last
+        # resize's: a hidden tab's layout can measure it at a width it never gets a
+        # resize for, and the row kept that height, cutting off its last line.)
+        if (self.detailed
+                and len(self._detail_lines(max(width, DETAIL_MIN_W))) != self._lines):
+            self.updateGeometry()   # (its sizeHint measures it again)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._fit_name(self.width())
-        self.star.move(self.width() - STAR - 4, 4)
 
 
 def wrap_lines(fm: QFontMetrics, text: str, width: int, most: int) -> list[str]:

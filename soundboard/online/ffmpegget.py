@@ -60,9 +60,9 @@ CHECK_TIMEOUT_S = 60.0               # `ffmpeg -version` answers in well under a
                                      # still busy with the app's own first start
 
 # the app's own copy (step 2): a release available on both GitHub and the builder's site
-VERSION = "9.0.2"
+VERSION = "9.1"
 ZIP = f"ffmpeg-{VERSION}-essentials_build.zip"
-SHA256 = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
+SHA256 = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
 URLS = (f"https://github.com/GyanD/codexffmpeg/releases/download/{VERSION}/{ZIP}",
         f"https://www.gyan.dev/ffmpeg/builds/packages/{ZIP}")   # the builder's own site
 MAX_BYTES = 200_000_000             # the zip is 115 MB; anything far bigger isn't it
@@ -149,12 +149,23 @@ def _leftovers() -> bool:
         return False
     winget_dir = Path(local) / "Microsoft" / "WinGet"
     link = winget_dir / "Links" / "ffmpeg.exe"
-    if os.path.lexists(link) and not link.is_file():
+    try:
+        link_ok = link.is_file()
+    except OSError:
+        link_ok = False
+    if os.path.lexists(link) and not link_ok:
+        log.info("FFmpeg leftovers: dangling WinGet link %s", link)
         return True
     try:
-        return any(p.is_dir() for p in (winget_dir / "Packages").glob(PACKAGE + "*"))
+        for p in (winget_dir / "Packages").glob(PACKAGE + "*"):
+            if p.is_dir():
+                ffprobe = any(p.glob("*/bin/ffprobe.exe"))
+                log.info("FFmpeg leftovers: WinGet package folder %s without ffmpeg.exe "
+                         "(ffprobe present=%s)", p.name, ffprobe)
+                return True
     except OSError:
         return False
+    return False
 
 
 def _version(out: str) -> str:
@@ -173,7 +184,8 @@ def check() -> Health:
     global _last, _has_winget
     _has_winget = winget() is not None
     _last = h = _check()
-    log.info("FFmpeg check: %s %s %s %s", h.state, h.version, h.path, h.why)
+    log.info("FFmpeg check: %s %s %s %s%s", h.state, h.version, h.path, h.why,
+             f" [{h.fault}]" if h.fault else "")
     return h
 
 
@@ -275,6 +287,10 @@ def _os_fault(step: str, e: BaseException) -> str:
     return f"{head}err-{num}" if isinstance(num, int) else f"{head}{type(e).__name__}"
 
 
+# this PC's disk is full or refused the file: no other try or source gets past that
+LOCAL_FAULTS = frozenset({"own-err-28", "own-err-112", "own-err-5", "own-err-13"})
+
+
 def worth_retrying(e: GetError) -> bool:
     """Whether getting FFmpeg again in a minute or two may work: a dropped or blocked
     connection, a busy server, a download cut short. Not when it's switched off, the
@@ -287,7 +303,7 @@ def worth_retrying(e: GetError) -> bool:
         return False
     if last.startswith(("own-still-", "own-unpack", "own-too-big")):
         return False
-    if last in ("own-err-28", "own-err-112", "own-err-5", "own-err-13"):   # full, refused
+    if last in LOCAL_FAULTS:
         return False
     if last.startswith("own-http-"):
         code = last.removeprefix("own-http-")
@@ -449,6 +465,10 @@ def download(to: Path, progress=None, stop: threading.Event | None = None) -> No
                 log.info("ffmpeg download from %s, try %d: %s", url, n + 1, e)
                 why[url] = str(e)
                 fault = e.fault or fault
+                if e.fault and not worth_retrying(e):
+                    if e.fault in LOCAL_FAULTS:
+                        raise
+                    break   # this source gives the same answer again: the next source
     reasons = list(dict.fromkeys(why.values()))   # the same words from both: say it once
     raise GetError(" ".join(r if r.endswith((".", "!", "?")) else r + "."
                             for r in reasons), fault)

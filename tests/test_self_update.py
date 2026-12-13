@@ -474,6 +474,32 @@ def test_next_start_says_whether_the_update_worked(window, boxes):
     assert len(boxes.shown) == n
 
 
+
+def test_a_slow_installer_delete_never_holds_up_the_start(window, monkeypatch):
+    """A virus scanner can hold the old installer for 10-30 s while it's deleted:
+    the window must not wait for that."""
+    import threading
+    import time
+    from pathlib import Path
+    updates.UPDATES_DIR.mkdir(parents=True, exist_ok=True)
+    setup = updates.UPDATES_DIR / "OnionBoardSetup-9.0.0.exe"
+    setup.write_bytes(b"x")
+    release, real_unlink = threading.Event(), Path.unlink
+
+    def slow_unlink(self, *a, **k):
+        release.wait(5)
+        real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", slow_unlink)
+    t0 = time.monotonic()
+    window.updctl.after_update()
+    assert time.monotonic() - t0 < 2
+    release.set()
+    for th in threading.enumerate():
+        if th.name == "update-cleanup":
+            th.join(5)
+    assert not setup.exists()
+
 # --------------------------------------------------------------------------- urgent fixes
 
 def _urgent():
@@ -577,16 +603,19 @@ def test_answered_behind_the_loading_screen_the_add_ons_are_still_asked(window, 
                         calls.append("app") or None)
     monkeypatch.setattr(watchaddon, "check_update", lambda: watchaddon.Offer("9.9.9"))
     monkeypatch.setattr(autoupdate, "check", lambda: autoupdate.Found(
-        ai=autoupdate.aiaddon.Offer("9.9.9")))
+        ai=autoupdate.aiaddon.Offer("9.9.9"), trainer=autoupdate.aiaddon.Offer("0.9.9")))
     tab = window.triggers
     monkeypatch.setattr(tab, "auto_update", lambda o: calls.append(("watch", o.version)))
     monkeypatch.setattr(tab, "offer_update", lambda o: calls.append(("offer", o.version)))
     monkeypatch.setattr(window.voice.ai, "auto_update", lambda: calls.append("ai") or True)
+    monkeypatch.setattr(window.voice.ai.sec_trained, "auto_update",
+                        lambda o: calls.append(("trainer", o.version)) or True)
     window.cfg.update_check = window.cfg.update_auto = True
     assert window.updctl.update_at_start() is False and window.updctl.start_checked
     calls.clear()
     window.updctl.check_at_start()
-    assert process_events(qapp, lambda: ("watch", "9.9.9") in calls and "ai" in calls)
+    assert process_events(qapp, lambda: ("watch", "9.9.9") in calls and "ai" in calls
+                          and ("trainer", "0.9.9") in calls)
     assert "app" not in calls and ("offer", "9.9.9") not in calls
 
     calls.clear()                          # updates unticked: nothing is asked at all

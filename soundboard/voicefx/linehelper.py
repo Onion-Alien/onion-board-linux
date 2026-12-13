@@ -1,9 +1,11 @@
 """The computer voice's lines through the voice changer, in a helper process.
 
-VoiceChain.render is Python and numpy from start to end, on a thread in the app: while
-it runs it fights the audio callbacks for the GIL, and on a slower PC with a lot playing
-others heard the mic drop out and the line took seconds to start. In its own process it
-shares nothing with them.
+VoiceChain.render was Python and numpy from start to end, on a thread in the app: while
+it ran it fought the audio callbacks for the GIL, and on a slower PC with a lot playing
+others heard the mic drop out and the line took seconds to start. It now runs the whole
+voice in one C++ call that lets go of the GIL (voicefx.native.render), but a line with an
+add-on's effect still runs that effect in Python, and setting a voice up is Python too: in
+its own process it shares nothing with the audio callbacks.
 
     app ── ("line", effects, mono, rate, light) ──> helper: VoiceChain.render
         <── ("ok", rendered) | ("err", text)
@@ -42,7 +44,8 @@ def can_render(effects: dict) -> bool:
     app. An add-on's isn't loaded there, the backdrop plays the app's own loops, and an
     effect with a `prepare` fetches or loads what it plays."""
     from soundboard import voicefx
-    for etype in effects:
+    from soundboard.voicefx import layers
+    for etype, _cfg in layers.all_effects(effects):
         cls = voicefx.REGISTRY.get(etype)
         if (cls is None or etype == "backdrop"
                 or not cls.__module__.startswith("soundboard.voicefx.builtin")
@@ -161,6 +164,14 @@ class LineHelper:
                 pass
         if proc is not None:
             _kill(proc)
+
+    def release_idle(self):
+        """Drop the off-process renderer between lines. The next line can restart it."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self._drop()
+            finally:
+                self._lock.release()
 
     def close(self):
         """The helper goes too. Doesn't wait for a line that's with it."""

@@ -14,6 +14,11 @@ VB-Cable — so all rate conversion is done here with soxr instead):
   obs  (output, optional) = sounds + radio / programs (when live) [+ mic] -> a device
        OBS captures: what others get, without the voice chat shaping, as its own track
 
+Every one of those mixes is made by the native playback engine (native/engine/obengine.cpp,
+soundboard.audio.enginenative): one lane per output on the same device. The Python streams
+keep running, silent, as the clocks Python keeps each sound's place by; nothing is mixed
+in Python.
+
 Sounds are stored at SR and resampled (cached) to each output's rate. Every
 playing Voice keeps its own position per output, so the two output devices
 run on independent clocks without drift or glitches.
@@ -23,8 +28,9 @@ their data at a fractional rate (like a tape), and a pitch shifter on the sounds
 bus corrects the pitch back (`sound_keep_pitch`) and adds `sound_pitch`. The
 app's own playback (test recording, cue beeps, the setup tune, previews) is
 `fixed`: played at speed 1 and mixed in after the pitch shifter. The live
-effects (`sound_fx`: bass, reverb, echo… soundboard.audio.livefx) come after the pitch.
-Per-sound effects are baked in ahead of time instead (soundboard.audio.soundfx).
+effects (`sound_fx`: bass, reverb, echo…, the C++ twins of soundboard.audio.liveknobs)
+come after the pitch. Per-sound effects are baked in ahead of time instead
+(soundboard.audio.soundfx).
 """
 from __future__ import annotations
 
@@ -40,12 +46,13 @@ from typing import Any
 
 import numpy as np
 
-from soundboard.mic import destination, directmic
-from soundboard.audio import livefx, mapped
+from soundboard.core import debugrun, pollthread
+from soundboard.mic import directmic
+from soundboard.audio import liveknobs, mapped
 from soundboard.audio.howl import HowlGuard
-from soundboard.audio.eq import EQ
-from soundboard.audio.sendfx import Limiter, VoiceLeveler
+from soundboard.audio.sendfx import VoiceLeveler
 from soundboard.audio.enginedevices import EngineDevices
+from soundboard.audio.enginenative import EngineNative, NativeCopy
 from soundboard.audio.enginetakes import EngineTakes
 from soundboard.audio.soundcache import SoundCache
 # moved with the cache, still imported from here elsewhere
@@ -57,34 +64,30 @@ from soundboard.audio.engineparts import (
     DeviceWorker,
     START_FADE_S,
     _hard_start,
-    Ring,
-    DirectFifo,
-    StreamResampler,
     peak,
-    LivePitch,
     AuxSource,
     Voice,
 )
 # not used here any more, still imported from here elsewhere
 from soundboard.audio.engineparts import (  # noqa: F401
-    STALL_S, RETRY_S, BUFFER, _holding_devices, close_quietly, FIXED_SIDS, LOOP_XF_S, AA_DB,
+    STALL_S, RETRY_S, _holding_devices, close_quietly, FIXED_SIDS, LOOP_XF_S, AA_DB,
     soft_limit,
     _AA_CACHE,
+    loud_boost, I16_SCALE, frames_of, loop_xf,
 )
+from soundboard.audio.sendfx import Ducker, Limiter, SafetyLimiter, SmartMono  # noqa: F401
 
 # its parts; all they have is reached through this module too (engine.find_device,
-# engine.CableTap, ...): see _Parts
-from soundboard.audio import devicelist, enginebus, enginerender
+# engine.find_device, ...): see _Parts
+from soundboard.audio import devicelist, enginebus, nativeengine
 from soundboard.audio.devicelist import *  # noqa: F403
-from soundboard.audio.enginerender import *  # noqa: F403
 from soundboard.audio.enginebus import *  # noqa: F403
-from soundboard.audio.devicelist import CableTap
 from soundboard.audio.enginebus import EngineBus
-from soundboard.audio.enginerender import EngineRender
 
 log = logging.getLogger(__name__)
 
 SWAP_FADE_S = 0.04   # swap(): the crossfade from a playing sound to it with new effects
+SEEK_LOOK_S = 1.0    # a debug run: how long after a seek it looks where the sound really is
 # a sound on disk longer than this is never copied at another device's rate: it plays
 # read at that rate (Voice.step). A 2-hour song's copy took 17 s, 1.2 GB of RAM and
 # held the GIL for seconds at a time (the app froze, the audio cut out)
@@ -92,10 +95,11 @@ NO_COPY_S = 20 * 60
 CALM_S = 3.0      # nothing played this long, mic quiet: the effect's cushion goes
 CALM_MIC = 0.02   # the clean mic's peak under this counts as quiet (no word cut)
 READ_AHEAD_EVERY_S = 1.0               # how often the minutes ahead of a long sound are asked for
+AHEAD_PARK_S = 30.0                    # parked, it looks this often whether its engine is gone
 
 # --------------------------------------------------------------------------- engine
 
-class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
+class Engine(EngineBus, EngineTakes, EngineDevices, EngineNative, SoundCache):
     def __init__(self):
         # `voices` is an immutable tuple that is *replaced* (never mutated) under
         # `lock`. The audio callbacks read the current tuple without locking, so they
@@ -105,7 +109,9 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self.voices: tuple[Voice, ...] = ()
         self._init_cache()
         self._ahead_lock = threading.Lock()
-        self._ahead_on = False   # the read-ahead thread is running (_read_ahead)
+        self._ahead_on = False   # the read-ahead thread is running (_read_ahead)...
+        self._ahead_idle = False  # ...parked: nothing on disk plays
+        self._ahead_wake = threading.Event()   # wakes it (_follow)
 
         self.latency = "low"      # sounddevice latency: 'low' or 'high' (safer)
         self.block_s = 0.0        # every stream's block (set_block); 0: the driver's own
@@ -119,6 +125,8 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self._cb_err_seen = dict.fromkeys(keys, 0)   # cb_errors at the last check_streams
         self.stalls = 0                                       # streams reopened by the watchdog
         self.cb_gap_max = dict.fromkeys(keys, 0.0)   # longest wait between callbacks (_note_gaps)
+        self._stall_mark: dict[str, float] = {}   # _last_cb right after a stall's reopen
+        self._lane_down: dict[str, float] = {}    # since when its native lane has stopped
         self._fresh: set[str] = set()   # outputs opened that haven't called back yet
         self._gaps_noted = time.monotonic()          # ...since then
         self._direct_seen = 0.0    # check_direct last ran (monotonic)
@@ -141,8 +149,6 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self.eq_gains: list[float] | None = None   # None = EQ off
         self.eq_target = "voice"                   # 'voice' | 'sounds' | 'all'
         self.dest = None                           # destination.Dest shaping the sounds bus
-        self._dests: dict[str, destination.Processor] = {}
-        self._eqs: dict[tuple[str, str], EQ] = {}
         self.mic_check = False    # headphones also get your mic (= exactly what others hear)
         self.mon_voice_only = False   # ...but only your (changed) voice: the Voice tab's
         # Test voice: your changed voice in your headphones only, your mic silent for others
@@ -160,15 +166,11 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self.limiter_on = True    # hold the send device's peaks at sendfx.CEILING_DB
         self._send: dict[tuple[str, str], Any] = {}   # (out, kind) -> its sendfx stage
         self._quiet: dict[str, int] = {}   # out -> frames of silence on its sounds bus
-        self._idle_n: dict[str, int] = {}  # out -> frames its sounds bus skipped (_bus_idle)
-        self._glides: dict = {}   # (out, what) -> the volume its last block ended at (_vol)
         self.sound_speed = 1.0        # live playback speed of every sound (0.25..4)
         self.sound_pitch = 0.0        # live pitch of every sound, semitones
         self.sound_keep_pitch = True  # speed changes leave the pitch alone
-        self.sound_fx: dict = {}      # live effects on every sound (livefx), {} = none
-        self.sound_live: dict[str, tuple] = {}   # sid -> its own livefx.Stage (set_sound_live)
-        self._spitch: dict[str, LivePitch] = {}
-        self._sfx: dict = {}          # out or (out, bus) -> livefx.LiveFx
+        self.sound_fx: dict = {}      # live effects on every sound (liveknobs), {} = none
+        self.sound_live: dict[str, tuple] = {}   # sid -> its own liveknobs.Stage (set_sound_live)
         self._fx_gen: dict[str, int] = {}   # bus -> flushes asked for (stop_all, stop_radio)
         # the same live pitch / effects on the radio and on the Apps tab's programs
         # (one setting for all of them): no speed, they're live streams
@@ -176,13 +178,11 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self.radio_fx: dict = {}
         self.apps_pitch = 0.0
         self.apps_fx: dict = {}
-        self._lpitch: dict[tuple[str, str], LivePitch] = {}
         # a voice setup from Live controls (soundboard.mic.livesetup): its voice changer
         # live on the sounds (one chain per output), the whole setup where the radio and
         # each captured program come in (one StreamVoice each)
         self.sound_voice: dict = {}   # a VoiceChain spec, {} = none
         self._sound_voice_gen = 0
-        self._svoice: dict[str, Any] = {}   # out -> (VoiceChain, gen it was set up for)
         self.radio_voice: Any = None   # livesetup.StreamVoice, or None
         self._apps_setup: tuple = (None, None, None, None)   # (setup, AI module, on_event, lang)
         self._aux_voice: dict = {}   # aux key -> livesetup.StreamVoice
@@ -196,10 +196,9 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self.direct_lead_s = directmic.LEAD_S
         self._cushioned = False   # the mic effect reads CUSHION_S behind (cushion)
         self._calm_since = 0.0    # since when nothing plays and the mic is quiet
-        self.fifo_direct = DirectFifo()
         # Setup -> Devices -> Also play on: a copy of what others hear into each of these
         # (set_copy_devices). A new tuple each change: the audio thread reads it once.
-        self.copies: tuple[CableTap, ...] = ()
+        self.copies: tuple[NativeCopy, ...] = ()
         self.copy_names: tuple[str, ...] = ()
         self._copy_try: dict[str, float] = {}
         # cable / copy devices already logged as failing to open: retried every RETRY_S,
@@ -218,29 +217,12 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self._touched_lock = threading.Lock()
         self._shut = False   # shutdown() ran: the watchdog never reopens a device again
 
-        # the mic's clock is its own device's: drift tracking switches itself on if it
-        # turns out to wander from the output's (see Ring.auto_drift)
-        self.ring_main = Ring(auto_drift=True)
-        self.ring_mon = Ring(auto_drift=True)
-        self.ring_obs = Ring(auto_drift=True)
-        self._rs_main = StreamResampler(SR, SR)
-        self._rs_mon = StreamResampler(SR, SR)
-        self._rs_obs = StreamResampler(SR, SR)
-
         # internet radio (Radio tab): decoded by Qt Multimedia on the system clock,
-        # which isn't the output devices' clock (up to ~1.5% apart), so these rings
-        # track drift instead of glitching every few seconds. It arrives in bursty
-        # chunks from the UI thread, so it gets a bigger cushion than the mic, and the
-        # cushion grows when it runs dry. Its own volume and switches.
+        # which isn't the output devices' clock (up to ~1.5% apart): the native lanes'
+        # radio rings track drift and grow their cushion. Its own volume and switches.
         self.radio_vol = 1.0
         self.radio_live = False       # radio -> others
         self.radio_monitor = True     # radio -> your headphones
-        self.ring_rmain = Ring(prefill_s=0.1, max_s=0.6, track_drift=True, grow_to_s=0.3)
-        self.ring_rmon = Ring(prefill_s=0.1, max_s=0.6, track_drift=True, grow_to_s=0.3)
-        self.ring_robs = Ring(prefill_s=0.1, max_s=0.6, track_drift=True, grow_to_s=0.3)
-        self._rs_rmain = StreamResampler(SR, SR)
-        self._rs_rmon = StreamResampler(SR, SR)
-        self._rs_robs = StreamResampler(SR, SR)
         self._radio_heard = 0.0
         self.aux: tuple[AuxSource, ...] = ()   # captured programs (Apps tab), see AuxSource
 
@@ -259,18 +241,15 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         self._rec_buf: list[np.ndarray] | None = None
         self._rec_frames_left = 0
         self._rec_done: tuple[list | np.ndarray, int] | None = None   # see rec_done
-        self._mic_pow = [0.0, 0.0]   # each mic channel's recent power (_mic_channels)
-        self._mic_dead: int | None = None   # the mic channel found dead, if one is
-        self._mon_fed = False        # the mic wrote to ring_mon last block (mic check)
-        self._mon_path = (False, False, False, False)   # what _mon played last block (see there)
-        self._mon_ramp = False       # _mon's send stage starts from silence next block
-        # Hear what they hear: the headphones play the send mix itself, as _main made it,
-        # instead of mixing it all over again (_mon_sent). Two devices, two clocks: the
-        # ring bridges them like the mic's, with the same cushion
-        self.ring_sent = Ring(auto_drift=True)
-        self._rs_sent = StreamResampler(SR, SR)
-        self._sent_want = False      # _mon reads ring_sent: _main fills it
-        self._obs_fed = False        # ...and to ring_obs (your voice on the stream output)
+        # each mic channel's recent power and the channel found dead, if one is (the mic's
+        # way in: nativeengine.mic_in, kept here between blocks)
+        self._mic_pow = np.zeros(2, np.float64)
+        self._mic_dead_a = np.full(1, -1, np.int32)
+        self._mon_fed = False        # the mic fed the headphones' lane last block (mic check)
+        # Hear what they hear: the headphones play the send mix itself, as the send lane
+        # made it (its RING_SENT), instead of mixing it all over again
+        self._sent_want = False      # the headphones' lane reads it (or is about to)
+        self._sent_since = 0.0       # since when it's wanted
         self._mic_rec: list[np.ndarray] | None = None          # mic during a test (see _mic)
         # Record a sound: the mic's blocks while set to a list (start_mic_take); the UI
         # thread moves them to disk as they come. Separate from the test's _mic_rec
@@ -283,20 +262,17 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         # a copy of every block sent to the send device while set to a list (the voice chat
         # check compares it with what Discord plays back); None = off
         self.main_tap: list[np.ndarray] | None = None
+        self._native_init()   # the native playback engine (enginenative)
+        if not self._can_play():
+            log.error("no native playback engine (%s): sounds, the radio and programs "
+                      "won't play", nativeengine.failed())
+
+    def _can_play(self) -> bool:
+        """A sound can be heard: the native engine plays them all."""
+        return self.native is not None
 
     # ----------------------------------------------------------------- direct mic
     # (called on the direct-mic stream every block: opening it is in enginedevices.py)
-    def _direct_voice_delay(self) -> float:
-        """Frames (at the send rate) the newest frame of the send mix is behind the newest
-        clean mic, in your voice: what the resampler holds back, what waits in the fifo,
-        the limiter's lookahead. (The mic effect fills in for a late block with the mic
-        from the same moment; a voice changer's own delay doesn't count: the effect
-        doesn't fill in with your real voice then, see _direct_mic_gain.)"""
-        d = self._rs_main.held() + self.fifo_direct.count
-        if self.limiter_on:
-            d += self._stage("main", Limiter).la
-        return d
-
     def _direct_batch_ok(self) -> bool:
         """The mic effect's feed may take the clean mic a few blocks at a time
         (micring.BATCH_S): only while your voice goes nowhere else live. Mic check and
@@ -310,7 +286,7 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         s = self.main_stream
         return s if self.main_direct and isinstance(s, directmic.DirectMicStream) else None
 
-    def _mic_direct(self, x: np.ndarray, rate: int):
+    def _mic_direct(self, x: np.ndarray, rate: int) -> np.ndarray | None:
         """A block of the clean mic, from the mic effect (its stream's thread). Guarded
         like the device mic's callback (_cb_mic): a failing block is counted and logged
         once, and the feed goes on."""
@@ -318,11 +294,11 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
             if rate != self.rates["mic"]:
                 log.info("mic rate %d -> %d (the mic effect's)", self.rates["mic"], rate)
                 self.rates["mic"] = rate
-                self._reconfigure_mic_resamplers()
             self._last_cb["mic"] = time.monotonic()
-            self._mic(x, direct=True)
+            return self._mic(x, direct=True)
         except Exception as e:  # noqa: BLE001
             self._guard("mic", e)
+            return None
 
     def _mic_direct_stopped(self):
         """The mic effect's clean mic stopped (its stream's thread, under its lock):
@@ -332,13 +308,6 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         if rate != self.rates["mic"]:
             log.info("mic rate %d -> %d (the mic's own)", self.rates["mic"], rate)
             self.rates["mic"] = rate
-            self._reconfigure_mic_resamplers()
-
-    def _reconfigure_mic_resamplers(self):
-        r = self.rates
-        self._rs_main = StreamResampler(r["mic"], r["main"])
-        self._rs_mon = StreamResampler(r["mic"], r["mon"])
-        self._rs_obs = StreamResampler(r["mic"], r["obs"])
 
     # ----------------------------------------------------------------- radio input
     def feed_radio(self, x: np.ndarray):
@@ -354,12 +323,8 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
             tap.append(np.array(x, np.float32))   # (a copy: the decoder may reuse x)
         if lvl > 0.003:
             self._radio_heard = time.monotonic()
-        if self.main_stream is not None:
-            self.ring_rmain.write(self._rs_rmain(x))
-        if self.mon_stream is not None:
-            self.ring_rmon.write(self._rs_rmon(x))
-        if self.obs_stream is not None:
-            self.ring_robs.write(self._rs_robs(x))
+        self._native_radio(x, (self.main_stream is not None, self.mon_stream is not None,
+                               self.obs_stream is not None))
 
     def radio_on_air(self) -> bool:
         """True while the radio is audibly going out to others (drives auto push-to-talk)."""
@@ -369,10 +334,12 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
     # ----------------------------------------------------------------- cushion
     def cushion(self, on: bool = True):
         """Straight into the mic: while something plays, the effect reads CUSHION_S
-        behind the board instead of LEAD_S. The board renders on Python threads, which
-        wait whenever the UI thread is in one long Qt call (a window or tab shown the
-        first time, an add-on installed: 60-200 ms), and with only LEAD_S queued the
-        sound skipped each time. The effect plays your plain mic while it falls back."""
+        behind the board instead of LEAD_S. The native mic pump mixes the blocks, but what
+        Python still hands it (your voice's effects when not all of them run in C++, the
+        radio and captured programs) comes from Python threads, which wait whenever the UI
+        thread is in one long Qt call (a window or tab shown the first time, an add-on
+        installed: 60-200 ms); with only LEAD_S queued those gaps were heard. The effect
+        plays your plain mic while it falls back."""
         s = self.direct_stream()
         if s is None or on == self._cushioned:
             return
@@ -409,6 +376,7 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
     def remove_aux(self, key):
         with self.lock:
             self.aux = tuple(a for a in self.aux if a.key != key)
+        self._native_aux_gone(key)
         sv = self._aux_voice.pop(key, None)
         if sv is not None:
             sv.shutdown()
@@ -442,26 +410,15 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
             sv = self._aux_voice[key] = StreamVoice(on_event)
         sv.set_setup(setup, module, lang)
 
-    def _sound_voice_fx(self, out: str, x: np.ndarray) -> np.ndarray:
-        """The Live controls setup's voice changer on `out`'s sounds."""
-        spec, gen = self.sound_voice, self._sound_voice_gen
-        got = self._svoice.get(out)
-        if got is None or got[1] != gen:
-            chain = got[0] if got is not None else None
-            if chain is None:
-                from soundboard import voicefx
-                chain = voicefx.VoiceChain()
-            chain.configure(spec)
-            self._svoice[out] = got = (chain, gen)
-        return got[0].process(x, self.rates[out])
-
     def feed_aux(self, src: AuxSource, x: np.ndarray):
         """Push a chunk ((n, 2) float32 at SR) of a captured program's audio."""
         sv = self._aux_voice.get(src.key)
         if sv is not None:
             x = sv.process(x, SR)
-        src.feed(x, self.main_stream is not None, self.mon_stream is not None,
-                 self.obs_stream is not None)
+        outs = (self.main_stream is not None, self.mon_stream is not None,
+                self.obs_stream is not None)
+        x = src.feed(x, *outs)
+        self._native_aux(src, x, outs)
 
     def aux_on_air(self) -> bool:
         """True while any captured program is audibly going out to others."""
@@ -472,7 +429,7 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
              preview=False, src_rate: int = SR, start: float = 0.0,
              fade_in: float = 0.0, fade_out: float = 0.0,
              only: str | tuple[str, ...] | None = None,
-             line: Sequence | None = None) -> Voice | None:
+             line: Sequence | None = None, mon_gain: float | None = None) -> Voice | None:
         """mode: 'restart' (stop previous instance), 'overlap', 'toggle' (stop if playing),
         'solo' (stop every other sound, then restart this one).
         fade_in / fade_out (seconds): a rise from silence at the start; a fall to silence
@@ -492,20 +449,26 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
             # previews are for your ears only; with no headphone device open they must
             # not fall through to the send device (everyone in the call would hear them)
             outs = {"mon"} if "mon" in outs else set()
-        if not outs:
-            return None
+        if not outs or not self._can_play():
+            log.debug("play %s: not played (outputs %s)", sid, sorted(outs))
+            return None   # (no native engine: nothing would be heard; said at start)
         with self.lock:
             existing = [v for v in self.voices if v.sid == sid and not v.stopping]
             if mode in ("restart", "toggle", "solo"):
                 for v in existing:
                     v.stopping = True
+                    self._native_stop(v)
                 if mode == "toggle" and existing:
+                    log.debug("play %s (toggle): stopped %d playing", sid, len(existing))
                     return None
-            if mode == "solo":   # other pads only: not previews, cues, TTS or checks
+            if mode == "solo":   # other pads only: not previews, cues, TTS or checks,
+                # and not a loop: that's a background (rain, a tavern) the one-shots
+                # play over; its own press or Stop ends it
                 for v in self.voices:
                     if (v.sid != sid and not v.preview and not v.sid.startswith("__")
-                            and not is_fixed(v.sid)):
+                            and not is_fixed(v.sid) and not v.loop):
                         v.stopping = True
+                        self._native_stop(v)
         rates_used = {o: self.rates[o] for o in outs}
         # this runs on the UI thread (or a hotkey's): resampling a song for a 44.1 kHz
         # device takes up to a second, so a copy that isn't ready yet is made on a
@@ -514,23 +477,34 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         for o in outs:
             d = self._cached(sid, data, rates_used[o], src_rate)
             if d is None:
-                if not (mapped.is_mapped(data) and len(data) > NO_COPY_S * src_rate):
+                if not (mapped.is_stream(data) or not self.copy_plays(rates_used[o])
+                        or (mapped.is_mapped(data) and len(data) > NO_COPY_S * src_rate)):
                     self._resample_soon(sid, data, rates_used[o], src_rate)
                 d, step[o] = data, src_rate / rates_used[o]
             per_out[o] = d
-        for d in {id(d): d for d in per_out.values()}.values():
-            mapped.warm(d, int(start * len(d)))   # a long sound on disk: read it in first
+        # what the lanes play it from: one of those, or a 48 kHz copy of its own
+        nat_src = self._native_source(sid, data, src_rate, per_out)
+        warm = {id(d): d for d in per_out.values()}
+        if nat_src is not None:
+            warm.setdefault(id(nat_src[0]), nat_src[0])
+        # a long sound on disk: its first second is read in first, on a worker (a slow
+        # disk froze the window here); past a short wait it starts once that's in
+        warming = mapped.warm_soon([(d, int(start * len(d))) for d in warm.values()])
         line = tuple(tuple(p) for p in line) if line and not loop else None
         if fade_in <= 0 and (start > 0 or _hard_start(data)):
             fade_in = START_FADE_S   # starts mid-waveform: a tiny rise instead of a pop
         v = Voice(sid, per_out, gain, loop, preview=preview, rates=rates_used, line=line,
+                  mon_gain=mon_gain,
                   fade_in=max(0.0, float(fade_in)), fade_out=max(0.0, float(fade_out)),
                   fixed=is_fixed(sid), cut_share=self.cut_shares(sid, data, src_rate),
                   step=step, live=None if preview else self.sound_live.get(sid))
+        v.warm = warming
         if start > 0:
             v.seek(start)
             for o in v.data:     # not shared yet: apply it now, so progress() is right
                 v._apply_seek(o)
+        if nat_src is not None and self._native_fits(v, *nat_src):
+            self._native_start(v, nat_src[0], start, nat_src[1])
         with self.lock:
             # an output closed or reopened at another rate while we resampled: its
             # data is useless, and a voice waiting on it would never finish
@@ -539,49 +513,80 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
                 if o not in live or self.rates[o] != rates_used[o]:
                     v.done.add(o)
             if v.finished:
+                self._native_stop(v, 0.0)
+                log.debug("play %s: its outputs closed meanwhile", sid)
                 return None
             self.voices = self.voices + (v,)
+        if debugrun.ON:
+            log.debug("play %s: voice %x mode=%s loop=%s preview=%s start=%.4f frames=%d "
+                      "rate=%d outs=%s native=%s warming=%s", sid, id(v), mode, loop, preview,
+                      start, len(data), src_rate, sorted(v.data), v.nat, warming is not None)
         if "main" in v.data:
             self.cushion(True)
-        if any(mapped.is_mapped(d) for d in v.data.values()):
+        if any(mapped.on_disk(d) for d, _ in self._ahead_items(v)):
             self._follow()
         return v
 
     def _follow(self):
-        """Start the read-ahead thread if it isn't running."""
+        """Wake the read-ahead thread, starting it the first time. It's kept, parked
+        while nothing on disk plays: a press runs on the UI or hotkey thread, and
+        Thread.start waits there until the new thread runs (core.pollthread)."""
         with self._ahead_lock:
+            self._ahead_wake.set()
             if self._ahead_on:
                 return
             self._ahead_on = True
-        threading.Thread(target=Engine._read_ahead, args=(weakref.ref(self),),
-                         daemon=True, name="read-ahead").start()
+        ref, wake = weakref.ref(self), self._ahead_wake
+        pollthread.start(lambda: Engine._read_ahead(ref, wake), "read-ahead")
 
     @staticmethod
-    def _read_ahead(ref: weakref.ref):
+    def _read_ahead(ref: weakref.ref, wake: threading.Event):
         """While sounds on disk play, keep the next mapped.AHEAD_S of each asked for
         (play and seek warm only that much, so a long song's later minutes would
         otherwise be read by the audio thread itself: a cut-out on a slow drive).
+        A long sound read from its file (sounds.stream) is told where each voice
+        plays it instead: its decoder keeps the seconds ahead of there decoded.
+        Parked on `wake` while none play; ends with the engine (gone or shut down).
         Holds neither the engine nor any audio between rounds."""
         asked: dict[tuple[int, int], tuple[int, int]] = {}   # (voice, data) -> frames asked for
+        told: dict[tuple[int, int], weakref.ref] = {}   # (voice, stream) -> the stream told
         span = int(mapped.AHEAD_S * SR)
         while True:
             eng = ref()
             if eng is None:
                 return
+            eng.native_places()   # (where the lanes have them now)
             with eng._ahead_lock:
-                live = [v for v in eng.voices if not v.finished and not eng._shut
-                        and any(mapped.is_mapped(d) for d in v.data.values())]
-                if not live:
-                    eng._ahead_on = False
+                if eng._shut:
+                    eng._ahead_on = eng._ahead_idle = False
+                    Engine._untell(told, set())
                     return
+                live = [v for v in eng.voices if not v.finished
+                        and any(mapped.on_disk(d) for d, _ in Engine._ahead_items(v))]
+                eng._ahead_idle = not live
+                if not live:
+                    wake.clear()   # (a press's _follow sets it again, under this lock)
+            if not live:
+                asked.clear()
+                Engine._untell(told, set())
+                eng = live = None
+                wake.wait(AHEAD_PARK_S)   # woken by a press, or a look whether it's gone
+                continue
             keys = set()
             for v in live:
-                for o, d in list(v.data.items()):
+                for d, at in Engine._ahead_items(v):
                     key = (id(v), id(d))
-                    if key in keys or not len(d) or not mapped.is_mapped(d):
+                    if key in keys or not len(d):
+                        continue
+                    if mapped.is_stream(d):
+                        keys.add(key)
+                        told[key] = weakref.ref(d)
+                        d.want(id(v), int(at) % len(d), v.loop)
+                        continue
+                    if not mapped.is_mapped(d):
                         continue
                     keys.add(key)
-                    p = int(v.pos.get(o, 0)) % len(d)
+                    p = int(at) % len(d)
                     lo, hi = asked.get(key, (-1, -1))
                     if not (lo <= p and hi - p > span // 2):   # behind, past half, or a seek
                         mapped.prefetch(d, p, wrap=v.loop)
@@ -589,24 +594,52 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
                     # the next few seconds read in here, every round: Windows may have
                     # taken back what the prefetch read (mapped.touch)
                     mapped.touch(d, p, wrap=v.loop)
-            asked = {k: asked[k] for k in keys}
+            asked = {k: asked[k] for k in keys if k in asked}
+            Engine._untell(told, keys)
             eng = live = v = d = None   # (let go of them while it sleeps)
             try:
                 time.sleep(READ_AHEAD_EVERY_S)
             except OSError:   # Windows' high-resolution timer can fail: a coarser wait
                 threading.Event().wait(READ_AHEAD_EVERY_S)
 
+    @staticmethod
+    def _ahead_items(v) -> list:
+        """(array, frame) for each array `v` is played from: its outputs', and the lanes'
+        own when that's another (a 48 kHz sound on disk while every output runs at
+        another rate), at the same share of the way through."""
+        items = [(d, v.pos.get(o, 0)) for o, d in list(v.data.items())]
+        src = v.nat_src
+        if src is not None and items and not any(d is src for d, _ in items):
+            d0, p0 = items[0]
+            items.append((src, p0 / len(d0) * len(src) if len(d0) else 0))
+        return items
+
+    @staticmethod
+    def _untell(told: dict, keep: set):
+        """Streams told about a voice that's gone: forget it (their decoder stops
+        reading ahead for it)."""
+        for key in [k for k in told if k not in keep]:
+            d = told.pop(key)()
+            if d is not None:
+                d.done(key[0])
+
     def stop(self, sid: str):
         with self.lock:
+            n = 0
             for v in self.voices:
                 if v.sid == sid:
                     v.stopping = True
+                    self._native_stop(v)
+                    n += 1
+        log.debug("stop %s: %d voice(s)", sid, n)
 
-    def swap(self, sid: str, data: np.ndarray, at=None) -> bool:
+    def swap(self, sid: str, data: np.ndarray, at=None, loop: bool | None = None) -> bool:
         """The sound playing as `sid` goes on with `data` (it with other effects) from
         the same share of the way through, on the same outputs, paused or not: a quick
         crossfade, not a restart. `at(frac)`: where in `data` to go on from instead,
-        for how far through the old one is (a trim moved). False: it isn't playing."""
+        for how far through the old one is (a trim moved). `loop`: it loops from now
+        on (True) or ends at its end (False); None keeps what it did. False: it isn't
+        playing."""
         with self.lock:
             v = self._current(sid)
             if v is None or v.preview:
@@ -614,20 +647,23 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
             frac, paused, outs = v.progress(), v.paused, tuple(v.data)
             if at is not None:
                 frac = at(frac)
-            gain, loop, fade_out, line = v.gain, v.loop, v.fade_out, v.line
+            gain, fade_out, line = v.gain, v.fade_out, v.line
+            loop = v.loop if loop is None else loop
             for old in self.voices:
                 if old.sid == sid and not old.stopping:
                     old.fade_out = SWAP_FADE_S   # not the sound's own (long) fade-out
         new = self.play(sid, data, gain, loop=loop, only=outs, start=min(frac, 0.999),
-                        fade_in=SWAP_FADE_S, fade_out=fade_out, line=line)
+                        fade_in=SWAP_FADE_S, fade_out=fade_out, line=line, mon_gain=v.mon_gain)
         if new is None:
             return False
         with self.lock:
             new.paused = paused
+            if paused:
+                self._native_pause(new, True)
         return True
 
     def set_sound_live(self, sid: str, stage: tuple | None, now: bool = True):
-        """`sid` plays with its own live stage (livefx.Stage: Edit sound's speed, pitch,
+        """`sid` plays with its own live stage (liveknobs.Stage: Edit sound's speed, pitch,
         Live controls stages and boost, heard at once instead of baked in first), None
         for none. It's kept for its next press too. `now`: the copies playing take it
         at once (one taken off fades out: NO_STAGE); else only the next ones, so a
@@ -642,26 +678,43 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
             for v in self.voices:
                 if v.sid == sid and not v.preview and not v.stopping:
                     v.live = stage if stage is not None else (
-                        livefx.NO_STAGE if v.live is not None else None)
+                        liveknobs.NO_STAGE if v.live is not None else None)
 
     def stop_all(self):
         """Stop everything now: the panic button skips the sounds' own fade-outs, and
-        the live echo / reverb tails fade out at once too (livefx FADE)."""
+        the live echo / reverb tails fade out at once too (liveknobs FADE)."""
+        log.debug("stop all: %d voice(s)", len(self.voices))
         with self.lock:
             for v in self.voices:
                 v.fade_out = 0.0
                 v.stopping = True
+            if self.native is not None:
+                self.native.stop_all(0.0)
             self._flush_fx("sounds")
+
+    def ring_counts(self) -> dict[str, tuple[int, int]]:
+        """(times it ran dry, times it skipped ahead) of the native lanes' radio rings (the
+        send device's and the headphones') and the send lane's mic ring, for the log."""
+        nat = self.native
+        out = {"radio": (0, 0), "mic": (0, 0)}
+        if nat is None:
+            return out
+        dry = skip = 0
+        for o in ("main", "mon"):
+            d, s, _ = nat.ring_stats(nativeengine.LANES[o], nativeengine.RING_RADIO)
+            dry, skip = dry + d, skip + s
+        out["radio"] = (dry, skip)
+        out["mic"] = nat.ring_stats(nativeengine.LANES["main"], nativeengine.RING_MIC)[:2]
+        return out
 
     def stop_radio(self):
         """The radio stopped: what's still queued for it fades out over a few ms
         instead of playing on, and so do its live effects' tails."""
-        for ring in (self.ring_rmain, self.ring_rmon, self.ring_robs):
-            ring.fade_out()
+        self._native_radio_end()
         self._flush_fx("radio")
 
     def _flush_fx(self, bus: str):
-        # a count the audio thread compares (_fx): it alone touches the LiveFx
+        # a count the audio thread compares (_fx): it alone touches the BusFx
         self._fx_gen[bus] = self._fx_gen.get(bus, 0) + 1
 
     def _current(self, sid: str) -> Voice | None:
@@ -670,20 +723,61 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
 
     def set_paused(self, sid: str, paused: bool):
         with self.lock:
+            n = 0
             for v in self.voices:
                 if v.sid == sid and not v.stopping:
                     v.paused = paused
+                    self._native_pause(v, paused)
+                    n += 1
+        log.debug("%s %s: %d voice(s)", "pause" if paused else "resume", sid, n)
 
     def seek(self, sid: str, frac: float) -> bool:
         with self.lock:
             v = self._current(sid)
         if v is None:
+            if debugrun.ON:
+                log.debug("seek %s to %.4f: no voice playing it (playing: %s)", sid, frac,
+                          [(x.sid, x.stopping, x.finished) for x in self.voices])
             return False
         for d in {id(d): d for d in v.data.values()}.values():
-            mapped.warm(d, int(frac * len(d)))   # before the audio thread jumps there
+            if mapped.is_stream(d) and len(d):   # its decoder goes there now, not at the
+                d.want(id(v), min(int(frac * len(d)), len(d) - 1), v.loop)   # next look
+        # before the audio thread jumps there, on a worker (see play): past a short
+        # wait it holds silent until that's in
+        warming = mapped.warm_soon([(d, int(frac * len(d)))
+                                    for d in {id(d): d for d in v.data.values()}.values()])
+        dropped = self._native_dropped(v) if debugrun.ON else None
         with self.lock:
+            if warming is not None:
+                v.warm = warming
+            was = v.progress() if dropped is not None else 0.0
             v.seek(frac)
+            lanes = self._native_seek(v, frac)
+        if dropped is not None:
+            log.debug("seek %s to %.4f: voice %x was at %.4f, frames %s, warming %s, "
+                      "native lanes (handle, took it) %s, paused %s", sid, frac, id(v), was,
+                      {o: len(d) for o, d in v.data.items()}, warming is not None, lanes,
+                      v.paused)
+            debugrun.later(SEEK_LOOK_S, self._seek_look, v, frac, dropped)
         return True
+
+    def _seek_look(self, v: Voice, frac: float, dropped: dict):
+        """(a debug run, SEEK_LOOK_S after a seek) Where the voice really is: did the
+        audio thread take the seek (Voice.seek_took), is it still pending (seek_to), held
+        while its sound is read in (warm), or did a native lane drop the command?"""
+        w = v.warm
+        outs = {}
+        for o, d in list(v.data.items()):
+            n = len(d)
+            p = v.pos.get(o, 0)
+            outs[o] = (f"at {p / n if n else 0.0:.4f}", f"pending {v.seek_to.get(o)}",
+                       f"took {(v.seek_took or {}).get(o)}", "done" if o in v.done else "live")
+        log.debug("seek look %x (asked %.4f %.0f s ago): progress %.4f, per output %s, "
+                  "warm %s, native %s wait=%s, lane drops %s -> %s, paused %s stopping %s "
+                  "finished %s", id(v), frac, SEEK_LOOK_S, v.progress(), outs,
+                  "none" if w is None else ("done" if w.done else "still reading"),
+                  dict(v.nat), v.nat_wait, dropped, self._native_dropped(v), v.paused,
+                  v.stopping, v.finished)
 
     def state(self, sid: str) -> tuple[float, bool] | None:
         """(progress 0..1, paused) of the newest live voice for sid, or None."""
@@ -700,18 +794,34 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
             resume = (bool(live) and all(v.paused for v in live)) if on is None else not on
             for v in live:
                 v.paused = not resume
+                self._native_pause(v, not resume)
+            log.debug("%s all: %d voice(s)", "resume" if resume else "pause", len(live))
             return bool(live) and not resume
 
-    def set_gain(self, sid: str, gain: float):
+    def set_gain(self, sid: str, gain: float, *, mon_gain: float | None = None):
         with self.lock:
             for v in self.voices:
                 if v.sid == sid:
                     v.gain = gain
+                    if mon_gain is not None:
+                        v.mon_gain = mon_gain
+                    self._native_regain(v)
+
+    def set_line(self, sid: str, line: Sequence | None):
+        """The playing copies of `sid` follow this volume line (SoundMeta.volume_line;
+        None or []: the plain fades) from where they are: Edit sound's line, heard while
+        it's dragged. A loop keeps its fades, as play() does."""
+        line = tuple(tuple(p) for p in line) if line else None
+        with self.lock:
+            for v in self.voices:
+                if v.sid == sid and not v.preview and not v.loop:
+                    v.line = line
 
     def playing(self) -> dict[str, tuple[float, bool]]:
         """sid -> (progress 0..1, paused) of the newest voice for that sound."""
         res = {}
         self._sweep()   # the UI polls this: a finished preview's audio goes here
+        self.native_places()   # (where the lanes have the sounds now)
         with self.lock:
             self.voices = tuple(v for v in self.voices if not v.finished)
             for v in self.voices:
@@ -724,7 +834,7 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
         with self.lock:
             # a stopped sound still fading out is still being heard
             return any(not v.silent and not v.preview and not v.paused
-                       and not (v.stopping and not any(v.gate.values()))
+                       and not (v.stopping and not v.nat and not any(v.gate.values()))
                        for v in self.voices)
 
     def quiet(self) -> bool:
@@ -740,7 +850,7 @@ class Engine(EngineBus, EngineRender, EngineTakes, EngineDevices, SoundCache):
 # what a part has is read here (engine.<name>, the private names too), and a name set
 # here (a test's monkeypatch) is set in every part that has the same thing, so it
 # reaches the code that uses it wherever that code now lives.
-_PARTS = (devicelist, enginerender, enginebus)
+_PARTS = (devicelist, enginebus)
 _UNSET = object()
 
 

@@ -91,7 +91,7 @@ def test_tab_help_is_a_dismissible_mascot_popup(window, qapp, monkeypatch, page)
         assert box.subtitle.text() == subtitle and box.body.isHidden()
         assert [p.title.text() for p in box.points] == [t for _i, t, _x in points]
         dpr = box.devicePixelRatioF()
-        expected = mascot_pixmap("owl" if page == "triggers" else "bun", MASCOT, dpr)
+        expected = mascot_pixmap("owl" if page == "triggers" else "bun:radio", MASCOT, dpr)
         assert box.mascot.pixmap().toImage() == expected.toImage()
         checked.append(True)
         return 0
@@ -212,7 +212,9 @@ def test_every_live_controls_popup_gets_the_themes_background(window, qapp):  # 
     window.resize(1200, 800)
     window.show()
     qapp.processEvents()
-    for b in (window.speed_btn, window.radio.fx_btn, window.apps.fx_btn):
+    # (the Sounds tab's isn't a pop-up: it folds out on the page, the panel's colours)
+    assert window.speed_btn.inline
+    for b in (window.radio.fx_btn, window.apps.fx_btn):
         b._open()
         qapp.processEvents()
         assert b.pop.testAttribute(Qt.WidgetAttribute.WA_StyledBackground), b
@@ -254,3 +256,15 @@ def test_closing_during_a_download_asks_on_the_card(window, monkeypatch, modal_a
     window.closeEvent(ev)
     assert not ev.isAccepted() and modal_answers.seen[0][:2] == ("confirm", "Download running")
     monkeypatch.setattr(window.linkbar, "downloading", lambda: False)   # (the test's end closes it)
+
+
+def test_both_pick_a_picture_popups_show_bun_with_a_picture(qapp):
+    from soundboard.ui.kit.modalframe import ModalFrame, MASCOT, mascot_pixmap
+    from soundboard.ui.voice import voicepics, voiceservers
+
+    for dlg in (voicepics.PicturePicker(None), voiceservers.PicturePicker(None, "")):
+        label = dlg.findChild(ModalFrame).mascot
+        dpr = label.devicePixelRatioF()
+        expected = mascot_pixmap("bun:picture", MASCOT, dpr)
+        assert label.pixmap().toImage() == expected.toImage(), type(dlg).__module__
+        dlg.close()

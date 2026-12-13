@@ -1,15 +1,19 @@
 """urllib for soundboard.online.net: urlopen() over connect(), each response counted in
-the activity list, TLS, redirects that may not lead home, and capped reads."""
+the activity list, TLS, redirects that may not lead home, capped reads, and a few idle
+connections kept for the next GET to the same site (_Pool)."""
 from __future__ import annotations
 
 import hashlib
 import http.client
+import select
 import ssl
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -27,8 +31,10 @@ class _Counted:
     why the connection mustn't carry on (the setting changed, or its switch went off)
     and makes every read raise ProxyError from then on."""
 
-    def __init__(self, fp, entry: netlog.Entry, stale: Callable[[], str] | None = None):
+    def __init__(self, fp, entry: netlog.Entry, stale: Callable[[], str] | None = None,
+                 close_entry: bool = True):
         self._fp, self._entry, self._stale = fp, entry, stale
+        self._close_entry = close_entry   # False: the (kept) connection closes it
 
     def _guard(self):
         why = self._stale() if self._stale is not None else ""
@@ -67,18 +73,47 @@ class _Counted:
 
     def close(self):
         self._fp.close()
-        self._entry.closed()
+        if self._close_entry:
+            self._entry.closed()
 
     def __getattr__(self, name):
         return getattr(self._fp, name)
 
 
 class _Response(http.client.HTTPResponse):
+    """`done(clean)` (a kept connection's) runs once the response is closed: clean when
+    it was read to its very end and the connection may carry the next request."""
+    _ended = False   # a chunked body's last chunk and trailer were read
+
     def __init__(self, sock, *a, entry: netlog.Entry | None = None,
-                 stale: Callable[[], str] | None = None, **kw):
+                 stale: Callable[[], str] | None = None,
+                 done: Callable[[bool], None] | None = None, **kw):
         super().__init__(sock, *a, **kw)
+        self._done = done
         if entry is not None:   # (a file-like wrapper, as http.client reads it)
-            self.fp = _Counted(self.fp, entry, stale)   # pyright: ignore[reportAttributeAccessIssue]
+            self.fp = _Counted(self.fp, entry, stale,   # pyright: ignore[reportAttributeAccessIssue]
+                               close_entry=done is None)
+
+    def _read_and_discard_trailer(self):
+        # http.client's, noting whether the body really ended (not cut off)
+        while True:
+            line = self.fp.readline(http.client._MAXLINE + 1)   # pyright: ignore[reportAttributeAccessIssue, reportOptionalMemberAccess]
+            if len(line) > http.client._MAXLINE:   # pyright: ignore[reportAttributeAccessIssue]
+                raise http.client.LineTooLong("trailer line")
+            if line in (b"\r\n", b"\n"):
+                self._ended = True
+                break
+            if not line:
+                break
+
+    def _close_conn(self):
+        clean = not self.will_close and (self.length == 0 or self._ended)
+        try:
+            super()._close_conn()   # pyright: ignore[reportAttributeAccessIssue]
+        finally:
+            done, self._done = self._done, None
+            if done is not None:
+                done(clean)
 
 
 # _Logged is mixed into HTTP(S)Connection: type checked as one
@@ -93,6 +128,9 @@ class _Logged(_LoggedBase):
     asking = ("", "")  # the request line: put before the (lazy) connect
     gen = -1           # the Connection setting's generation() it connected under
     feature = ""
+    pool_key: tuple | None = None   # set: kept for the next GET when its answer ends clean
+    out = False        # a kept connection's response is still being read
+    asked = 0          # requests sent on it
 
     def __init__(self, *a, feature: str = "", direct: bool = False, **kw):
         super().__init__(*a, **kw)
@@ -119,6 +157,7 @@ class _Logged(_LoggedBase):
 
     def putrequest(self, method, url, *a, **kw):
         self.asking = (method, url)
+        self.asked += 1
         if self.entry is not None:
             self.entry.request(method, url)
         return super().putrequest(method, url, *a, **kw)
@@ -137,10 +176,12 @@ class _Logged(_LoggedBase):
 
     def getresponse(self):
         entry = self.entry
+        done = self._released if self.pool_key is not None else None
         def make(sock, *a, **kw):
-            return _Response(sock, *a, entry=entry, stale=self._stale, **kw)
+            return _Response(sock, *a, entry=entry, stale=self._stale, done=done, **kw)
         # a factory, not the class: http.client only calls it
         self.response_class = make   # pyright: ignore[reportAttributeAccessIssue]
+        self.out = done is not None
         r = super().getresponse()
         self.answered = True
         if entry is not None:
@@ -149,8 +190,20 @@ class _Logged(_LoggedBase):
 
     def close(self):
         super().close()
-        if self.entry is not None and not self.answered:
-            self.entry.closed()   # no response will close it
+        if self.entry is not None and (not self.answered
+                                       or self.pool_key is not None and not self.out):
+            self.entry.closed()   # no response will close it (a kept one never does)
+
+    def _released(self, clean: bool):
+        """A kept connection's response closed: back to the pool when it ended clean
+        and nothing says stop, else closed."""
+        self.out = False
+        key = self.pool_key
+        if (clean and key is not None and self.sock is not None
+                and self.asked < netlog.MAX_REQUESTS and not self._stale()):
+            _pool.put(key, self)
+        else:
+            self.close()
 
 
 class _HTTPConnection(_Logged, http.client.HTTPConnection):
@@ -161,11 +214,44 @@ class _HTTPConnection(_Logged, http.client.HTTPConnection):
 
 class _HTTPSConnection(_Logged, http.client.HTTPSConnection):
     def connect(self):
+        ctx = self._context   # pyright: ignore[reportAttributeAccessIssue]
+        try:
+            self._handshake(ctx)
+        except ssl.SSLCertVerificationError as exc:
+            if sys.platform != "win32" or self._stale():
+                raise
+            if exc.verify_code == 20 and ctx in _shared:
+                # A fresh Windows adds a root the first time its own networking
+                # needs one; the shared context read the store up to TLS_KEEP_S ago,
+                # so it can lack a root Windows has since added (a language's voice
+                # failed "secure connection" until the app was restarted). Read the
+                # store again, once, and try again with Windows' own roots.
+                fresh = _tls_context(renew=True)
+                if fresh is not ctx:
+                    self._context = fresh   # pyright: ignore[reportAttributeAccessIssue]
+                    try:
+                        self._handshake(fresh)
+                        return
+                    except ssl.SSLCertVerificationError as again:
+                        if self._stale():
+                            raise
+                        exc = again
+            # Windows' intermediate cache can contain an expired copy of the CA
+            # the server just sent (10), or a fresh Windows hasn't fetched the
+            # site's root yet (20: Windows adds roots the first time its own
+            # networking needs one; OpenSSL only reads the store). Try the server's
+            # chain against the bundled public roots before sending HTTP.
+            # Only the named public services may use the bundled public roots.
+            if (exc.verify_code not in _ROOTS_RETRY.get(self.feature, ())
+                    or self.host not in _public_hosts(self.feature)):
+                raise exc from None
+            self._handshake(_community_tls_context())
+
+    def _handshake(self, ctx: ssl.SSLContext):
         sock, entry = self._dial()
         self.sock = sock
         self._opened(entry)
         try:
-            ctx = self._context   # pyright: ignore[reportAttributeAccessIssue]  # http.client's
             self.sock = ctx.wrap_socket(sock, server_hostname=self.host)
         except BaseException as e:
             sock.close()
@@ -197,13 +283,173 @@ def _tls_text(sock: ssl.SSLSocket) -> str:
     return out
 
 
+POOL_IDLE_S = 20.0     # an idle kept connection is closed after this long
+POOL_PER_SITE = 2      # idle connections kept per site (and feature, and route)
+POOL_MAX = 8           # idle connections kept in all
+_POOLED = ("GET", "HEAD")   # only these reuse a connection (safe to send again)
+# a kept connection the site closed meanwhile: the request is sent again on a new one
+_GONE = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+         http.client.RemoteDisconnected)
+
+
+class _Pool:
+    """Idle connections kept for the next GET to the same site: no new TCP, TLS and
+    (through Tor or a proxy) route set-up for each request of a run (store pages, a
+    pack's links). Keyed by the site, feature, route choice, TLS settings and the
+    Connection setting's generation, so a kept one never carries a request another
+    way than a new one would; one whose switch went off, whose setting changed, or
+    that the site closed or sent anything on meanwhile is closed, never used."""
+
+    def __init__(self):
+        self._idle: dict[tuple, list[tuple[_Logged, float]]] = {}
+        self._lock = threading.Lock()
+        self._timer: threading.Timer | None = None
+
+    def take(self, key: tuple) -> _Logged | None:
+        while True:
+            with self._lock:
+                kept = self._idle.get(key)
+                if not kept:
+                    return None
+                conn, at = kept.pop()
+                if not kept:
+                    del self._idle[key]
+            if (0 <= time.monotonic() - at < POOL_IDLE_S and _usable(conn)
+                    and not conn._stale()):
+                return conn
+            conn.close()
+
+    def put(self, key: tuple, conn: _Logged):
+        drop: list[_Logged] = []
+        with self._lock:
+            kept = self._idle.setdefault(key, [])
+            kept.append((conn, time.monotonic()))
+            if len(kept) > POOL_PER_SITE:
+                drop.append(kept.pop(0)[0])
+            while sum(map(len, self._idle.values())) > POOL_MAX:
+                oldest = min(self._idle, key=lambda k: self._idle[k][0][1])
+                drop.append(self._idle[oldest].pop(0)[0])
+                if not self._idle[oldest]:
+                    del self._idle[oldest]
+            if self._timer is None:
+                self._timer = threading.Timer(POOL_IDLE_S, self._sweep)
+                self._timer.daemon = True
+                self._timer.start()
+        for c in drop:
+            c.close()
+
+    def _sweep(self):
+        """Close what's been idle POOL_IDLE_S (or went stale), so no connection is left
+        open, and in the activity list, long after the last request."""
+        now = time.monotonic()
+        drop: list[_Logged] = []
+        with self._lock:
+            self._timer = None
+            for key in list(self._idle):
+                keep = []
+                for conn, at in self._idle[key]:
+                    if 0 <= now - at < POOL_IDLE_S and not conn._stale():
+                        keep.append((conn, at))
+                    else:
+                        drop.append(conn)
+                if keep:
+                    self._idle[key] = keep
+                else:
+                    del self._idle[key]
+            if self._idle:
+                self._timer = threading.Timer(POOL_IDLE_S / 2, self._sweep)
+                self._timer.daemon = True
+                self._timer.start()
+        for c in drop:
+            c.close()
+
+    def clear(self):
+        with self._lock:
+            conns = [c for kept in self._idle.values() for c, _at in kept]
+            self._idle.clear()
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+        for c in conns:
+            c.close()
+
+
+_pool = _Pool()
+
+
+def _usable(conn: _Logged) -> bool:
+    """An idle connection is still open and quiet: nothing to read on it (the site
+    closing it, or cut off by _drop_live, reads as readable)."""
+    sock = conn.sock
+    if sock is None:
+        return False
+    try:
+        if isinstance(sock, ssl.SSLSocket) and sock.pending():
+            return False
+        readable, _w, _x = select.select([sock], [], [], 0)
+        return not readable
+    except (OSError, ValueError):
+        return False
+
+
+def _open_kept(handler: urllib.request.AbstractHTTPHandler, http_class, req, **kw):
+    """urllib's do_open for a GET / HEAD, on a kept connection to the same site when
+    there's one (sent again on a new connection if the site closed it meanwhile), and
+    without "Connection: close", so the connection can be kept for the next one."""
+    method = req.get_method()
+    if method not in _POOLED or req.data is not None or req._tunnel_host:
+        return handler.do_open(http_class, req, **kw)
+    host = req.host
+    if not host:
+        raise urllib.error.URLError("no host given")
+    key = (http_class, host, kw.get("feature"), kw.get("direct"), id(kw.get("context")),
+           netconfig._generation)
+    headers = dict(req.unredirected_hdrs)
+    headers.update({k: v for k, v in req.headers.items() if k not in headers})
+    headers = {name.title(): val for name, val in headers.items()}
+    while True:
+        conn = _pool.take(key)
+        kept = conn is not None
+        if conn is None:
+            conn = http_class(host, timeout=req.timeout, **kw)
+            conn.pool_key = key
+        else:
+            conn.timeout = req.timeout
+            assert conn.sock is not None   # _usable checked
+            conn.sock.settimeout(_timeout(req.timeout))
+        # (as urllib's: a sending error comes as URLError, the answer's as it is; only
+        # a kept connection is tried again, on a new one)
+        try:
+            try:
+                conn.request(method, req.selector, None, headers)
+            except OSError as err:   # e.g. a timeout
+                if kept and isinstance(err, _GONE):
+                    conn.close()
+                    continue
+                raise urllib.error.URLError(err) from err
+            try:
+                r = conn.getresponse()
+            except _GONE:
+                if kept:
+                    conn.close()
+                    continue
+                raise
+        except BaseException:
+            conn.close()
+            raise
+        r.url = req.get_full_url()
+        r.msg = r.reason   # pyright: ignore[reportAttributeAccessIssue]  (as urllib's: clients read the reason there)
+        return r
+
+
 class _HTTPHandler(urllib.request.HTTPHandler):
     def __init__(self, feature: str, direct: bool = False):
         super().__init__()
         self.feature, self.direct = feature, direct
 
     def http_open(self, req):
-        return self.do_open(_HTTPConnection, req, feature=self.feature, direct=self.direct)
+        return _open_kept(self, _HTTPConnection, req, feature=self.feature,
+                          direct=self.direct)
 
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
@@ -212,17 +458,59 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         self.feature, self.direct = feature, direct
 
     def https_open(self, req):
-        return self.do_open(_HTTPSConnection, req,
-                            context=self._context,   # pyright: ignore[reportAttributeAccessIssue]
-                            feature=self.feature, direct=self.direct)
+        return _open_kept(self, _HTTPSConnection, req,
+                          context=self._context,   # pyright: ignore[reportAttributeAccessIssue]
+                          feature=self.feature, direct=self.direct)
 
 
 TLS_KEEP_S = 3600   # the shared TLS context is made again after this long
+TLS_RENEW_S = 30    # and after a "root not found", if it's at least this old
 _tls: tuple[ssl.SSLContext | None, float] = (None, 0.0)   # (context, made at)
+_shared: weakref.WeakSet[ssl.SSLContext] = weakref.WeakSet()   # every one made
 _tls_lock = threading.Lock()
 
 
-def _tls_context() -> ssl.SSLContext:
+# Which certificate errors a feature's public services retry with the bundled roots:
+# 10 an expired intermediate Windows cached, 20 a root Windows hasn't fetched yet.
+_ROOTS_RETRY: dict[str, tuple[int, ...]] = {
+    "sound_store": (10,), "usage_stats": (10,), "voice_servers": (20,)}
+
+
+def _public_hosts(feature: str) -> set[str]:
+    """The hosts of `feature`'s own public services (never a user-typed server)."""
+    if feature == "sound_store":
+        from soundboard.online import store
+        urls = [store.BASE]
+    elif feature == "usage_stats":
+        from soundboard.core import usage
+        urls = [usage.ENDPOINT]
+    elif feature == "voice_servers":
+        from soundboard.online import aichat   # the AI services Create a voice asks
+        urls = [s.url for s in aichat.SERVICES]
+    else:
+        urls = []
+    return {urllib.parse.urlsplit(u).hostname or "" for u in urls}
+
+
+def _community_tls_context() -> ssl.SSLContext:
+    import certifi
+    # Some Windows installations trust the service through an intermediate
+    # without its public root installed. Include the bundled Mozilla roots.
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    # Match ssl.load_default_certs' server-auth purpose filter, omitting the
+    # intermediate ("CA") store. The peer must still chain to a trusted root.
+    purpose = ssl.Purpose.SERVER_AUTH.oid
+    roots = b"".join(cert for cert, encoding, trust in ssl.enum_certificates("ROOT")
+                     if encoding == "x509_asn" and
+                     (trust is True or isinstance(trust, set) and purpose in trust))
+    if roots:
+        ctx.load_verify_locations(cadata=roots)
+    ctx.set_alpn_protocols(["http/1.1"])
+    ctx.post_handshake_auth = True
+    return ctx
+
+
+def _tls_context(renew: bool = False) -> ssl.SSLContext:
     """The TLS settings stock urllib uses (http.client._create_https_context): ALPN
     http/1.1 and post-handshake auth on top of the defaults. Without them the
     handshake looks different, and Cloudflare (in front of Myinstants) answered every
@@ -230,16 +518,20 @@ def _tls_context() -> ssl.SSLContext:
 
     One context for every request, made again after TLS_KEEP_S (so a certificate
     Windows adds is picked up): making one reads Windows' certificate store, ~20 ms of
-    CPU on a fast PC, and it was made for every request (ten downloads, a search)."""
+    CPU on a fast PC, and it was made for every request (ten downloads, a search).
+    `renew`: a handshake found no root for the site, so make it again now if it's
+    TLS_RENEW_S old (Windows may have added that root since)."""
     global _tls
     with _tls_lock:
         ctx, at = _tls
         now = time.monotonic()
-        if ctx is None or not 0 <= now - at < TLS_KEEP_S:
+        if (ctx is None or not 0 <= now - at < TLS_KEEP_S
+                or renew and now - at >= TLS_RENEW_S):
             ctx = ssl.create_default_context()
             ctx.set_alpn_protocols(["http/1.1"])
             ctx.post_handshake_auth = True
             _tls = (ctx, now)
+            _shared.add(ctx)
         return ctx
 
 

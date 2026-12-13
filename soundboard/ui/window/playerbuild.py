@@ -4,6 +4,7 @@ A mixin WindowBuilder inherits, so every `self.` lookup is the same as before; i
 once, on the UI thread, while the window is made."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSize, Qt
@@ -24,16 +25,17 @@ from PySide6.QtWidgets import (
 
 from soundboard.core import usage
 from soundboard.i18n import _
-from soundboard.ui.kit import icons
-from soundboard.ui.apps.appspanel import ElidedLabel
+from soundboard.ui.kit import icons, theme
+from soundboard.ui.apps.approw import ElidedLabel
 from soundboard.ui.window.buncontrol import BUN_TIP
 from soundboard.ui.window.downloadbar import DownloadBar
+from soundboard.ui.window.volpresets import VolumePresetsButton
+from soundboard.ui.window.responsive import touch
 from soundboard.ui.kit.iconrow import CapIcon
 from soundboard.ui.kit.panel import (
     BAR_H,
     VolumeControl,
     steady_number,
-    steady_text,
     vsep,
 )
 from soundboard.ui.kit.playbutton import PlayButton
@@ -43,6 +45,7 @@ from soundboard.ui.kit.widgets import (
     SeekSlider,
     widget_at,
 )
+from soundboard.ui.kit.seek import TIME_WIDEST
 from soundboard.ui.kit.wheelguard import no_wheel
 
 if TYPE_CHECKING:
@@ -78,6 +81,51 @@ class CutPill(QPushButton):
 
     def paintEvent(self, _e):
         QStylePainter(self).drawControl(QStyle.ControlElement.CE_PushButton, self.shown())
+
+
+class _SteadyTitle(QWidget):
+    """My mic's title with the volume pop-up's ▾ right after its words, and the room
+    for its widest words (`words`: My mic or your name, Mic muted) kept after the ▾:
+    muting moved nothing beside it (a change of width fitted the whole window again,
+    and ticking Others hear it could move the rail and the box under the mouse), and
+    the ▾ isn't left apart from short words. The ▾'s own room only while it shows (a
+    narrow window hides it first, for its width)."""
+
+    def __init__(self, label: QLabel, *words: Callable[[], str]):
+        super().__init__()
+        self.label, self.words = label, words
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)   # (High Contrast outlines the ▾: 2 px touched the words)
+
+    def hold(self, w: QWidget):
+        lay = self.layout()
+        assert isinstance(lay, QHBoxLayout)
+        lay.addWidget(w)
+        if w is not self.label:
+            lay.addStretch(1)
+
+    def _steady(self) -> int:
+        lbl, lay = self.label, self.layout()
+        if lbl.isHidden() or lay is None:
+            return 0   # (the strip's titles gone, or the name box in its place)
+        fm = lbl.fontMetrics()
+        pad = lbl.sizeHint().width() - fm.horizontalAdvance(lbl.text())   # (its padding)
+        width = max(fm.horizontalAdvance(word()) for word in self.words) + pad
+        for i in range(1, lay.count()):
+            item = lay.itemAt(i)
+            w = item.widget() if item is not None else None
+            if w is not None and not w.isHidden():
+                width += lay.spacing() + w.sizeHint().width()
+        return width
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(max(hint.width(), self._steady()), hint.height())
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return QSize(max(hint.width(), self._steady()), hint.height())
 
 
 class PlayerBuild:
@@ -168,7 +216,7 @@ class PlayerBuild:
         bottom.addWidget(mw.mini_seek, 1)
         mw.mini_time = QLabel(mw.np_time.text())
         mw.mini_time.setObjectName("muted")
-        steady_number(mw.mini_time, "00:00 / 00:00")
+        steady_number(mw.mini_time, TIME_WIDEST)
         bottom.addWidget(mw.mini_time)
         cv.addLayout(bottom)
         connection = mw._mini_connection = QHBoxLayout()
@@ -224,6 +272,10 @@ class PlayerBuild:
         # labelled inline (a title row over each box made the strip twice as tall)
         f = QFrame()
         f.setObjectName("deck")
+        theme.vary_texture(f)
+        if (getattr(mw, "transport", None) is not None
+                and f.property("texshift") == mw.transport.property("texshift")):
+            theme.vary_texture(f)
         f.setMinimumHeight(BAR_H)
         h = mw._mixer_layout = QHBoxLayout(f)
         h.setContentsMargins(12, 6, 12, 6)
@@ -269,11 +321,16 @@ class PlayerBuild:
             h.addWidget(deck)
             return lbl, row
 
-        mw.mic_lbl, row = group("mic", _("My mic"),
-                                  _("Your real microphone, and how loud your voice is for others"))
-        # (as wide as its other word: a change of width fitted the whole window again, and
-        # ticking Others hear it could move the rail and the box under the mouse)
-        steady_text(mw.mic_lbl, lambda: _("My mic"), lambda: _("Mic muted"))
+        mic_tip = _("Your real microphone, and how loud your voice is for others")
+        mw.mic_lbl, row = group("mic", _("My mic"), mic_tip)
+        mw.mic_lbl.setToolTip(mic_tip + "\n" + _("Double-click to rename it."))
+        # its words and the volume pop-up's ▾ right after them, as wide as the wider of
+        # its name (yours once renamed: TitleRename) and Mic muted (_SteadyTitle)
+        mic_title = _SteadyTitle(mw.mic_lbl, lambda: (
+            mw.mic_presets.rename.shown() if getattr(mw, "mic_presets", None) is not None
+            and mw.mic_presets.rename is not None else _("My mic")), lambda: _("Mic muted"))
+        row.replaceWidget(mw.mic_lbl, mic_title)
+        mic_title.hold(mw.mic_lbl)
         mw.mic_icon = widget_at(row, 0)   # its CapIcon: struck through while muted (_sync_mini_mic)
         assert mw.mic_icon is not None
         mw.chk_mic = QCheckBox(_("Others hear it"))
@@ -282,10 +339,19 @@ class PlayerBuild:
         mw.chk_mic.setChecked(c.mic_enabled)
         mw.chk_mic.toggled.connect(mw.routectl.on_mic_toggle)
         mw.chk_mic.clicked.connect(mw.routectl._warn_mute_does_nothing)   # clicks only
-        row.addWidget(mw.chk_mic)
         mw.vol_mic = VolumeControl(c.mic_vol, meter=True,
                                      tip=_("How loud your voice is for others. The dot shows "
                                            "activity when you talk"))
+        # the volume pop-up (Quiet / Normal / Max, an exact %), as Sounds for others':
+        # its ▾ on the title, which (with its icon) opens it too
+        mw.mic_presets = VolumePresetsButton(mw.vol_mic, _("My mic"), left=mw.mic_icon,
+                                             above=mw.mixer)
+        mw.mic_presets.attach_title(
+            mw.mic_lbl, c.mic_vol_name, lambda n: self._mic_renamed(n),
+            icons=(mw.mic_icon,),
+            instead=lambda: "" if mw.cfg.mic_enabled else _("Mic muted"))
+        mic_title.hold(mw.mic_presets)
+        row.addWidget(mw.chk_mic)
         mic_meter = mw.vol_mic.meter
         assert mic_meter is not None   # meter=True
         mw.mic_meter = mic_meter
@@ -316,10 +382,10 @@ class PlayerBuild:
         # Only the seek slider trims itself; matching must not resize this row.
         mw._bar_edges = EdgeMatch(mw.seek, mw._name_seek.set_pad_right,
                                   mw.out_meter)
-        mw.btn_check = QPushButton(_("Hear what they hear"))
+        mw.btn_check = QPushButton(_("Hear mic output"))
         mw.btn_check.setObjectName("miccheck")
         # its name by hand: a narrow window blanks the words (on_mic_check keeps it)
-        mw.btn_check.setAccessibleName(_("Hear what they hear"))
+        mw.btn_check.setAccessibleName(mw.btn_check.text())
         mw.btn_check.setProperty("short_text", _("Listen"))   # a narrow window's word
         mw.btn_check.setCheckable(True)
         mw.btn_check.setToolTip(_("Plays your mic into your headphones on top of the sounds, "
@@ -334,10 +400,15 @@ class PlayerBuild:
                                  _("Only what YOU hear. Doesn't change anything for others."))
         mw.vol_mon = VolumeControl(c.mon_vol, tip=_("Only what YOU hear, doesn't change "
                                                       "anything for others"))
+        hp_icon = widget_at(row, 0)
+        assert hp_icon is not None
+        mw.hp_presets = VolumePresetsButton(mw.vol_mon, _("My headphones"), above=mw.mixer)
+        mw.hp_presets.attach_title(mw.hp_lbl, icons=(hp_icon,))
+        row.addWidget(mw.hp_presets)
         row.addWidget(mw.vol_mon, 1)
         row.addStretch(0)
         for vol in (mw.vol_mic, mw.vol_mon):   # no gap between the slider and its %
-            vol.slider.setMinimumWidth(61)   # (what steady_text's room for Mic muted costs)
+            vol.slider.setMinimumWidth(61)   # (what _SteadyTitle's room for Mic muted costs)
             lay = vol.layout()
             assert lay is not None   # made in VolumeControl.__init__
             vol.setMaximumWidth(lay.maximumSize().width())
@@ -345,6 +416,14 @@ class PlayerBuild:
         for box, key in ((mw.vol_mic, "mic_vol"), (mw.vol_mon, "mon_vol")):
             box.changed.connect(lambda v, key=key: mw.set_option(key, v))
         return f
+
+    def _mic_renamed(self, name: str):
+        """My mic renamed (double-click): kept and shown, on its tab too
+        (_sync_mini_mic)."""
+        mw = self.mw
+        mw.set_option("mic_vol_name", name)
+        mw._sync_mini_mic()
+        touch(mw.mic_lbl)   # (_SteadyTitle: as wide as the new name)
 
     def _paint_mini_bun(self):
         """The mini player's Bun button, in this theme's colours."""

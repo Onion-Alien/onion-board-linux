@@ -27,6 +27,7 @@ from soundboard.ui.kit import icons, theme
 from soundboard.ui.kit.panellabels import hint_label, section_label
 from soundboard.ui.kit.pixels import snap_to_pixels
 from soundboard.ui.kit.wheelguard import no_wheel
+from soundboard.ui.kit.layouts import take_out
 from soundboard.ui.kit.widgets import CrispSlider, EqCurve, Meter
 
 
@@ -38,6 +39,9 @@ class _LevelDot(Meter):
         self.setFixedSize(6, 6)
         self.setAccessibleName(_("Audio activity"))
         self.setToolTip(_("Audio activity: green is signal, amber is loud, red is near clipping"))
+
+    def _look(self, frac, col):
+        return col if frac > 0 else ""   # (lit or not, and its colour: not how far)
 
     def paintEvent(self, e):
         frac, color = self._bar()
@@ -61,6 +65,33 @@ class _Pct(QSpinBox):
     def __init__(self):
         super().__init__()
         self.setKeyboardTracking(False)
+        # a value between whole numbers (0.5 %, from the volume pop-up's box), shown as
+        # it is while the box holds the whole number nearest it: None = the box's own
+        self.exact: float | None = None
+        self._wheel = 0   # a touchpad's part-notches, kept until they add up to one
+        # (its wheelEvent: the wheel over the box changes it, not the page)
+        self.setProperty("noWheel", True)
+
+    def wheelEvent(self, e):
+        """The wheel over the box: 1 % a notch, up = louder (the page scrolls only
+        when the mouse isn't on it)."""
+        if not self.isEnabled():
+            e.ignore()
+            return
+        self._wheel += e.angleDelta().y()
+        notches = int(self._wheel / 120)
+        if notches:
+            self._wheel -= notches * 120
+            self.stepBy(notches)
+            self.lineEdit().deselect()   # (Qt selects the number on a step: a blue box)
+        e.accept()
+
+    def textFromValue(self, v: int) -> str:
+        if self.exact is not None and round(self.exact) == v:
+            text = self.locale().toString(self.exact, "f", 2)
+            dot = self.locale().decimalPoint()
+            return text.rstrip("0").rstrip(dot) if dot in text else text
+        return super().textFromValue(v)
 
     def _typed(self, text: str) -> str:
         return text.removesuffix(self.suffix()).strip()
@@ -121,17 +152,32 @@ class VolumeControl(QWidget):
             self.slider.setToolTip(tip)
         h.addWidget(self.slider, 1)
         h.addWidget(self.spin)
-        no_wheel(self.slider, self.spin)
+        no_wheel(self.slider)   # (the % box takes the wheel itself: _Pct.wheelEvent)
 
-        pct0 = int(round(value * 100))
-        self.slider.setValue(min(pct0, slider_max))
-        self.spin.setValue(pct0)
-        self._paint(pct0)
+        self.set_value(value, emit=False)
         self.slider.valueChanged.connect(self._from_slider)
         self.spin.valueChanged.connect(self._from_spin)
 
     def value(self) -> float:
+        if self.spin.exact is not None:
+            return self.spin.exact / 100
         return self.spin.value() / 100
+
+    def set_value(self, gain: float, emit: bool = True):
+        """Set it from elsewhere (the volume pop-up): `gain` 1.0 = 100 %, between whole
+        percents too (0.005 = 0.5 %, shown as it is). `emit`: tell `changed`."""
+        pct = round(min(max(gain, 0.0), self.spin.maximum() / 100) * 100, 2)
+        whole = int(round(pct))
+        self.spin.exact = None if pct == whole else pct
+        for w, v in ((self.slider, min(whole, self.slider_max)), (self.spin, whole)):
+            w.blockSignals(True)
+            w.setValue(v)
+            w.blockSignals(False)
+        # (the same whole number as before: the box wouldn't redraw its words)
+        self.spin.lineEdit().setText(self.spin.textFromValue(whole) + self.spin.suffix())
+        self._paint(whole)
+        if emit:
+            self.changed.emit(pct / 100)
 
     def _paint(self, pct):
         col = ("" if pct <= 100 else f"color:{theme.status('warn' if pct <= 300 else 'error')};")
@@ -140,6 +186,7 @@ class VolumeControl(QWidget):
             self.spin.setStyleSheet(sheet)
 
     def _from_slider(self, pct):
+        self.spin.exact = None
         self.spin.blockSignals(True)
         self.spin.setValue(pct)
         self.spin.blockSignals(False)
@@ -147,11 +194,15 @@ class VolumeControl(QWidget):
         self.changed.emit(pct / 100)
 
     def _from_spin(self, pct):
+        self.spin.exact = None
         self.slider.blockSignals(True)
         self.slider.setValue(min(pct, self.slider_max))
         self.slider.blockSignals(False)
         self._paint(pct)
         self.changed.emit(pct / 100)
+
+
+EQ_SLIDER_H, EQ_SLIDER_SLIM_H = 96, 72   # px: the band sliders (set_slim: the short ones)
 
 
 class EqPanel(QWidget):
@@ -186,8 +237,9 @@ class EqPanel(QWidget):
         row.addWidget(self.cb_target)
         row.addStretch(1)
         pv.addLayout(row)
+        self._on_row = row
         self.body = QWidget()   # everything under the on/off row (folds away: `fold`)
-        bv = QVBoxLayout(self.body)
+        bv = self._body_lay = QVBoxLayout(self.body)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(8)
         pv.addWidget(self.body)
@@ -215,7 +267,7 @@ class EqPanel(QWidget):
             val.setObjectName("eqlabel")
             s = QSlider(Qt.Orientation.Vertical)
             s.setRange(-EQ_MAX_DB * 2, EQ_MAX_DB * 2)   # half-dB steps
-            s.setFixedHeight(96)
+            s.setFixedHeight(EQ_SLIDER_H)
             s.setAccessibleName(_("{lab} Hz", lab=lab))   # its label is under it
             f = QLabel(lab)
             f.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -239,6 +291,20 @@ class EqPanel(QWidget):
             lambda _i: self._on_preset(self.cb_preset.currentData()))
         self.curve.reset.connect(self._reset)
         self._refresh(emit=False)
+
+    def set_slim(self, on: bool):
+        """Shorter (Edit sound's Advanced, under the waveform): the preset beside EQ on,
+        and shorter band sliders."""
+        bv = self._body_lay
+        for lay in (bv, self._on_row):
+            if (i := lay.indexOf(self.cb_preset)) >= 0:
+                take_out(lay, i)
+        if on:
+            self._on_row.insertWidget(self._on_row.count() - 1, self.cb_preset)
+        else:
+            bv.insertWidget(0, self.cb_preset)
+        for s in self.sliders:
+            s.setFixedHeight(EQ_SLIDER_SLIM_H if on else EQ_SLIDER_H)
 
     # ---- state
     def gains(self) -> list[float]:

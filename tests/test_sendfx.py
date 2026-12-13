@@ -9,6 +9,7 @@ from soundboard.sim import codecsim
 from soundboard.audio import sendfx
 from soundboard.audio.sendfx import Ducker, Limiter, SmartMono
 from tests.test_engine import engine_with
+from enginemix import mix
 
 SR = 48000
 BLOCK = 480
@@ -27,11 +28,6 @@ def rms(x):
 
 
 # ---------------------------------------------------------------- limiter
-
-def test_forward_min():
-    x = np.array([5, 4, 3, 9, 1, 2, 8, 7, 6], float)
-    assert list(sendfx._forward_min(x, 2)[:7]) == [3, 3, 1, 1, 1, 2, 6]
-
 
 @pytest.mark.parametrize("n", [480, 441, 64, 1024])
 def test_limiter_holds_the_ceiling_whatever_the_block_size(n):
@@ -150,7 +146,7 @@ def test_engine_sends_mono_and_limited():
     out = np.zeros((BLOCK, 2), np.float32)
     got = []
     for _ in range(80):
-        e._main(out, BLOCK)
+        mix(e, "main", out, BLOCK)
         got.append(out.copy())
     y = np.concatenate(got)
     assert np.array_equal(y[:, 0], y[:, 1])
@@ -161,20 +157,19 @@ def test_engine_sends_mono_and_limited():
 def test_engine_ducks_sounds_under_the_mic():
     e = engine_with("main", send_stage=True)
     e.duck_db = -20.0
-    e.ring_main.prefill = 0
     e.play("a", np.full((SR * 2, 2), 0.1, np.float32), 1.0, loop=True)
     out = np.zeros((BLOCK, 2), np.float32)
     for _ in range(40):                                   # silent mic: full level
-        e.ring_main.write(np.zeros((BLOCK, 2), np.float32))
-        e._main(out, BLOCK)
+        e._mic(np.zeros((BLOCK, 2), np.float32))
+        mix(e, "main", out, BLOCK)
     before = rms(out)
     for i in range(40):                                   # talking
-        e.ring_main.write(_talk(0.05, seed=i))
-        e._main(out, BLOCK)
+        e._mic(_talk(0.05, seed=i))
+        mix(e, "main", out, BLOCK)
     e.mic_vol = 0.0     # measure the sounds alone on the last block
     for i in (98, 99):  # (the mic fades out over the first)
-        e.ring_main.write(_talk(0.05, seed=i))
-        e._main(out, BLOCK)
+        e._mic(_talk(0.05, seed=i))
+        mix(e, "main", out, BLOCK)
     assert db(rms(out[-200:]) / before) < -15   # past the limiter's delay: sounds alone
 
 
@@ -233,23 +228,6 @@ def test_leveler_catches_a_shout_at_once():
     assert np.abs(y[BLOCK * 2:]).max() <= 10 ** (lv.PEAK_DB / 20) + 1e-4
 
 
-def test_engine_levels_the_voice_it_sends():
-    e = engine_with("main", send_stage=True)
-    e.main_stream = object()
-    e.ring_main.prefill = 0
-    e.rates["mic"] = SR
-    e.voice_level = True
-    x = _speech(4, -36)
-    sent = []
-    out = np.zeros((BLOCK, 2), np.float32)
-    for i in range(0, len(x), BLOCK):
-        e._mic(x[i:i + BLOCK])
-        e._main(out, BLOCK)
-        sent.append(out.copy())
-    y = np.concatenate(sent)
-    assert _talk_db(y[SR * 2:]) > -36 + 10       # turned up (off, it stays where it was)
-
-
 # ------------------------------------------------- per-block shortcuts (same samples)
 
 def _talk_blocks(seed=4, n=300):
@@ -299,11 +277,3 @@ def test_ducker_moves_the_same_whether_its_gain_is_used_or_not():
             mix = np.ones((BLOCK, 2), np.float32) * 0.3
             assert np.array_equal(mix * ga, mix * old)
     assert held > 10   # (it did hold down while talking)
-
-
-def test_mean_square_is_numpys_mean():
-    rng = np.random.default_rng(9)
-    for shape in ((480, 2), (441, 1), (7, 2), (1, 1)):
-        for _ in range(200):
-            x = (rng.standard_normal(shape) * rng.uniform(1e-5, 2)).astype(np.float32)
-            assert sendfx._mean_square(x) == float(np.mean(np.square(x, dtype=np.float64)))

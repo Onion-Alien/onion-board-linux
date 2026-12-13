@@ -53,6 +53,8 @@ def chain_spec(effects: dict) -> dict:
 class AiVoiceFx(VoiceFxPanel):
     """Edit voice for the AI voice that's picked (`bind`). `effects_changed(id,
     effects)`: that voice's own effects (only_on), after each change."""
+    COMPARE_ORIGINAL = False
+    EDIT_BACKGROUND = False
     effects_changed = Signal(str, dict)
     save_asked = Signal()        # Save as a voice: the Voice tab makes it one of your AI voices
     picture_asked = Signal(str)  # its picture clicked (one of your AI voices): the id
@@ -91,7 +93,7 @@ class AiVoiceFx(VoiceFxPanel):
         bv.addLayout(head)
         bv.addWidget(pitch_box)
         pitch_box.show()
-        self.hero_box.insertWidget(0, box)
+        self.advanced_editor.set_base(box)   # above the library, in both modes
 
     def bind(self, vid: str, name: str, pic: QIcon | None, effects: dict):
         """Show this AI voice's own effects: Reset goes back to the voice with none."""
@@ -152,6 +154,7 @@ class AiVoiceFx(VoiceFxPanel):
         edited = self.edited_since_start()
         self.dlg_name.setText(_("{voice}, changed", voice=self._name) if edited
                               else self._name)
+        self.dlg.setWindowTitle(_("Edit voice: {name}", name=self._name))
         if self._pic is not None:
             self.dlg_pic.setPixmap(self._pic.pixmap(DLG_ART, DLG_ART))
         self.dlg_pic.set_editable(avl.is_mine({"id": self._vid}))

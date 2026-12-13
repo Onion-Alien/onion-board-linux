@@ -16,21 +16,25 @@ No virtual cable, no fiddly setup: Bun the bunny sets it up for you.
 [![Discord](https://img.shields.io/badge/Discord-join%20us-5865f2?logo=discord&logoColor=white)](https://discord.gg/FhKGaWCWHM)
 [![GitHub stars](https://img.shields.io/github/stars/Onion-Alien/onion-board?style=flat&label=stars&color=6b8e23)](https://github.com/Onion-Alien/onion-board/stargazers)
 <img src="https://hits.sh/github.com/Onion-Alien/onion-board.svg?view=total&label=total%20visits&color=6b8e23" alt="total visits">
-<img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FOnion-Alien%2Fonion-board%2Fbadges%2Finstalls.json" alt="app installs">
+<img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FOnion-Alien%2Fonion-board%2Fbadges%2Finstalls.json" alt="installer downloads">
 <img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FOnion-Alien%2Fonion-board%2Fbadges%2Fpacks.json" alt="sound pack downloads">
 
-## [⬇️ Download for Windows](https://github.com/Onion-Alien/onion-board/releases/latest/download/OnionBoardSetup.exe)
+The download badges count GitHub release downloads, refreshed daily: installers and full sound packs.
+They do not count unique users or completed installs; in-app updates and pack previews are excluded.
+The optional anonymous usage count is separate.
+
+## [⬇️ Download for Windows](../../releases/latest/download/OnionBoardSetup.exe)
 
 🐧 **Linux** (preview): [download the AppImage](../../releases/latest/download/OnionBoard-x86_64.AppImage)
 (64-bit PC, any distribution from Ubuntu 22.04 on; see *On Linux* under [Questions](#questions))
 
 <!-- release -->
-Version **2.9.5** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
-[VirusTotal: 67 of 67 clean](https://www.virustotal.com/gui/file/42652b216edd9f3450bdfd73cc4b0231cb9cf1f86cd9a1fc86657b49bae93c2e) ·
+Version **2.12.0** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
+[VirusTotal: 66 of 66 clean](https://www.virustotal.com/gui/file/10dbdaec12909dc9b67fc858c6821196aa025e61c79dceab586beea56dbcb632) ·
 [what's new](CHANGELOG.md)
 <!-- /release -->
 
-Code signing: free certificate from SignPath Foundation (applied for; until then, Windows may warn) ·
+Code signing: not signed yet. Free signing through SignPath Foundation is coming; until then, Windows may warn ·
 [code signing policy](https://onionalien.com/onionboard/code-signing/)
 
 **[Website](https://onionalien.com/onionboard/)** · **[Discord](https://discord.gg/FhKGaWCWHM)** · **[Report a problem](../../issues/new/choose)**
@@ -39,7 +43,7 @@ If it helps you, a star helps other people find it. ⭐
 
 <br>
 
-![Onion Board's sound pads](site/screenshots/sounds.png?v=961bc464)
+![Onion Board's sound pads](site/screenshots/sounds.png?v=3fce880d)
 
 <sub>Works with **Discord** · **your games** · **Zoom** · **Google Meet** · **OBS** · **Voicemeeter** · **Stream Deck** · **MIDI pads**</sub>
 
@@ -53,11 +57,11 @@ If it helps you, a star helps other people find it. ⭐
 | ⌨️ **Hotkeys that work in-game**<br>Plus an in-game overlay, MIDI pads and a [Stream Deck plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin). Open your game and the board switches to its sounds. | 📦 **Bring your board over**<br>Coming from Soundpad, Resanance, Soundux or EXP Soundboard? Sounds, names and hotkeys come with you in one click. |
 | 🎛️ **Effects on any sound**<br>Trim, speed, pitch, bass boost, reverse. One-click *Deep fried*, *Nightcore*, *Slowed + reverb*. | 🤖 **Voice changer and text-to-speech**<br>Change your voice live, or type and a computer voice says it, in 30 languages. Optional AI voices: 12 characters, or blend your own. |
 | ✅ **Checks Discord for you**<br>Spots the Discord settings that would cut your sounds out and shows how to fix them. | 🧹 **Clean mic**<br>Takes fans, keyboards and room noise out of your voice before your sounds are mixed in, so they come through whole. |
-| 📱 **Your pads on your phone**<br>With the free [Onion Pocket](https://github.com/Onion-Alien/onion-pocket) add-on: scan a QR code, tap a pad, it plays on your PC. | 📻 **And more**<br>Instant replay (the last 30 seconds as a pad), recording with your mic, screen triggers, world radio, sharing a program's sound, a clean OBS output, 32 themes, 32 languages. |
+| 📱 **Your pads on your phone**<br>With the free [Onion Pocket](https://github.com/Onion-Alien/onion-pocket) add-on: scan a QR code, tap a pad, it plays on your PC. | 📻 **And more**<br>Instant replay (the last 30 seconds as a pad), recording with your mic, screen triggers, world radio, sharing a program's sound, a clean OBS output, 35 themes, 33 languages. |
 
 <div align="center">
 
-**32** languages &nbsp;·&nbsp; **31** themes &nbsp;·&nbsp; **12** AI voices &nbsp;·&nbsp; **0** ads, accounts or cables &nbsp;·&nbsp; **$0** forever
+**33** languages &nbsp;·&nbsp; **35** themes &nbsp;·&nbsp; **12** AI voices &nbsp;·&nbsp; **0** ads, accounts or cables &nbsp;·&nbsp; **$0** forever
 
 <sub>The full list is in [docs/FEATURES.md](docs/FEATURES.md).</sub>
 
@@ -67,9 +71,9 @@ If it helps you, a star helps other people find it. ⭐
 
 | | |
 |:---:|:---:|
-| ![Clean mic, voice changer and text-to-speech](site/screenshots/voice.png?v=138601ea) | ![Screen triggers](site/screenshots/triggers.png?v=96f4c464) |
+| ![Clean mic, voice changer and text-to-speech](site/screenshots/voice.png?v=5a8bb1ae) | ![Screen triggers](site/screenshots/triggers.png?v=7fc2da9c) |
 | **Voice** · clean the noise out of your mic, change your voice live, or type and a computer voice says it | **Triggers** · a sound the moment "YOU DIED" shows up in your game |
-| ![Send a program's sound](site/screenshots/apps.png?v=b80d8587) | ![Setup at a glance](site/screenshots/setup.png?v=5336ef62) |
+| ![Send a program's sound](site/screenshots/apps.png?v=d3b792cb) | ![Setup at a glance](site/screenshots/setup.png?v=39a83f78) |
 | **Apps** · send one program's sound (music, a video) to your friends | **Setup** · one look tells you whether others can hear you |
 
 ## Get started in about a minute
@@ -84,7 +88,7 @@ Then drag sounds onto the window, and right-click a pad to give it a hotkey.
 > [!TIP]
 > **In Discord** (*User Settings → Voice & Video*): set *Input Profile* to **Custom**, *Noise Suppression*
 > to **None** and turn *Echo Cancellation* off. Onion Board reads these and warns you if one is in the way.
-> For less background noise, switch on **Clean mic** on the *Voice* tab instead: it cleans your voice before
+> For less background noise, keep **Clean mic** on (*Settings → Audio*, on by default): it cleans your voice before
 > your sounds are added, so they aren't touched.
 
 <details>
@@ -101,7 +105,7 @@ the release).
 <details>
 <summary><b>Other ways to send your sounds</b> (virtual cable, Voicemeeter, OBS, nobody)</summary>
 
-Pick it in Bun's step 3, or later under *Setup → Your mic*:
+Pick it in Bun's step 2, or later under *Setup → Your mic → How your sounds get in*:
 
 - **A virtual cable**, the backup if your mic won't take it: installs the free VB-Cable. In Discord or
   your game, set your microphone to `CABLE Output` (and Discord's *Input Profile* to **Studio**).
@@ -109,7 +113,7 @@ Pick it in Bun's step 3, or later under *Setup → Your mic*:
   installed. In OBS add it as an *Audio Output Capture*.
 - **Nobody**: only you hear your sounds. Nothing to change in Discord or your game.
 
-Streamers: *Also play on → + Add a device* sends a copy to more than one place.
+Streamers: *Setup → Speakers and headphones → Also play on → Add a device* sends a copy to more than one place.
 </details>
 
 ## Questions
@@ -142,11 +146,12 @@ yet. Your sounds and settings live in `~/.local/share/OnionBoard/`.
 <details>
 <summary><b>My friends hear nothing</b></summary>
 
-- The pill at the top should have a tick (✓), not a warning sign. Straight into your mic, it reads
-  *In your mic — Discord / games hear your sounds*, and Discord or the game must use that same mic.
+- Your mic's status (the side menu, and the *Setup* tab) should say **Connected**, not a warning.
+  Straight into your mic, it reads *In your mic: Discord / games hear your sounds*, and Discord or
+  the game must use that same mic.
   With the cable, their microphone must be `CABLE Output`.
 - They hear sounds but not you? Tick **Others hear it** under *My mic*.
-- *Hear what they hear* at the bottom plays what others get.
+- *Hear mic output* at the bottom plays your mic the way others get it.
 - Still stuck? Ask in the [Discord](https://discord.gg/FhKGaWCWHM), or [open an issue](../../issues/new/choose)
   and attach `%APPDATA%\OnionBoard\onionboard.log` (skim it first: it has your device names).
 </details>
@@ -181,7 +186,7 @@ it lists what's left and takes it all off when you say so.
 <details>
 <summary><b>How does Onion Pocket (the phone remote) stay safe?</b></summary>
 
-It's off until you switch it on (*Settings → Remote → Get Onion Pocket*), only phones on your own Wi-Fi
+It's off until you switch it on (the *Pocket* tab → *Get Onion Pocket*), only phones on your own Wi-Fi
 can reach it, each with its own key from the QR code, and *Forget phones* locks them all out again.
 A phone can play pads, run the radio and the voice changer, mute you and switch your mic on or off,
 but it can never hear your mic or read your files. Nothing to install on the phone: it opens in its browser.
@@ -211,7 +216,7 @@ YouTube, SoundCloud, Myinstants, Discord, VB-Audio or any other service it menti
 
 **Copyright and takedowns:** if a sound in the Community tab (or anything else here) is yours and shouldn't
 be, email **onionboard.contact@proton.me** with the sound's name and why, and it comes down. Anyone
-can also press *Report* on a sound in the Community tab.
+can also pick *Report this sound* on a sound in the Community tab.
 
 **Like it?** A ⭐ or telling a friend helps a lot.
 

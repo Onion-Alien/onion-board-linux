@@ -10,19 +10,20 @@ from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QApplication, QMainWindow, QPushButton,
                                QSystemTrayIcon)
 from PySide6.QtWidgets import QMenu  # noqa: F401  (tests swap menus in here)
+from shiboken6 import isValid as qt_valid
 
 from soundboard.ui.kit import theme
 from soundboard.online import ytworker
-from soundboard.audio.engine import SR, Engine
+from soundboard.audio.engine import Engine
 from soundboard.audio.engineparts import LITE_BLOCK_S
 from soundboard.core import exitwatch
-from soundboard.audio import appaudio
+from soundboard.audio import appaudio, nativeengine
 from soundboard.mic import directmic, voicesdk
 from soundboard.core import achievements, autostart, reset, trash
 from soundboard.sounds import library
 from soundboard import voicefx
 from soundboard.control import remote
-from soundboard.online import ffmpegget, net, netlog, tor
+from soundboard.online import ffmpegget, net, netlog
 from soundboard.mic import profiles
 from soundboard.online import quality
 from soundboard.core import usage
@@ -37,6 +38,7 @@ from soundboard.ui.window.ffmpegcontrol import FfmpegControl
 from soundboard.ui.window import invitecontrol
 from soundboard.ui.window.netcontrol import NetControl
 from soundboard.ui.window.soundscontrol import SoundsControl
+from soundboard.ui.window.cachecontrol import CacheControl
 from soundboard.ui.window.windowbuild import (WindowBuilder, version_text)  # noqa: F401  (settings imports it here)
 from soundboard.ui.window.fitcontrol import FitControl
 from soundboard.ui.window.transportcontrol import TransportControl
@@ -49,6 +51,7 @@ from soundboard.ui.window.languagecontrol import LanguageControl
 from soundboard.ui.window.tipcontrol import TipControl
 from soundboard.ui.window.hotkeycontrol import HotkeyControl
 from soundboard.ui.window.aboutcontrol import AboutControl
+from soundboard.ui.window.enjoycontrol import EnjoyControl
 from soundboard.ui.window.themecontrol import ThemeControl
 from soundboard.ui.window.settingscontrol import SettingsControl
 from soundboard.ui.window.tabcontrol import TAB_INDEX, TabControl
@@ -59,6 +62,7 @@ from soundboard.ui.window.devicecontrol import DeviceControl
 from soundboard.ui.window.editcontrol import EditControl
 from soundboard.ui.window.addonnotice import AddonNotice
 from soundboard.ui.window.removecontrol import RemoveControl
+from soundboard.ui.window.movecontrol import MoveControl
 from soundboard.ui.window.padcontrol import PadControl
 from soundboard.ui.window.remoteaccess import RemoteAccess
 from soundboard.ui.window.buncontrol import BunControl
@@ -68,7 +72,7 @@ from soundboard.ui.window.importcontrol import ImportControl
 from soundboard.ui.window.updatecontrol import UpdateControl
 from soundboard.ui.window.hearcheck import HearCheck
 from soundboard.ui.window.windowlife import WindowLife
-from soundboard.ui.window.windowoptions import WindowOptions
+from soundboard.ui.window.windowoptions import QUIET_SAVE_MS, WindowOptions
 from soundboard.ui.window.windowtabs import WindowTabs
 from soundboard.ui.window.windowtoasts import (TOAST_EXPAND, _TONE_SPAN,  # noqa: F401  (moved)
                                               WindowToasts)
@@ -78,7 +82,6 @@ from soundboard.ui.kit.plaintext import plain_tip
 from soundboard.ui.settings import lite
 from soundboard.ui.window import livesize, responsive
 from soundboard.ui.window import sidebar  # noqa: F401  (tests read it here)
-from soundboard.ui.bun import splash
 from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
 from soundboard.ui.window import konami, mouseback
 from soundboard.ui.window.newsounds import NewSounds
@@ -122,6 +125,7 @@ class Bridge(QObject):
     render_progress = Signal(str, int, float)  # id, which render (gen), how far 0..1
     ffmpeg = Signal(object, object)            # ffmpegget.Health, after a fix: "" or its error
     ffmpeg_progress = Signal(int)              # percent of FFmpeg downloaded (-1: not known)
+    slept = Signal(str)                        # id: a long sound left asleep (cachecontrol)
 
 
 START_W, START_H = 1180, 720   # the window's first size, on a screen with room for it
@@ -170,9 +174,13 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
     TOP_BARS = ("urgent_bar", "setup_bar", "ff_bar", "addon_bar")
 
     def __init__(self):
+        from soundboard.ui.bun import splash
+        from soundboard.ui.window.resourcemonitor import ResourceControl
+        from soundboard.online import tor
         super().__init__()
         self.netctl = NetControl(self)
         self.soundctl = SoundsControl(self)
+        self.cachectl = CacheControl(self)
         self.builder = WindowBuilder(self)
         self.fitctl = FitControl(self)
         self.liveresize = livesize.LiveResize(self)   # an edge dragged: a still picture
@@ -186,6 +194,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.addonctl = AddonNotice(self)
         self.hkctl = HotkeyControl(self)
         self.aboutctl = AboutControl(self)
+        self.resourcectl = ResourceControl(self)
+        self.enjoyctl = EnjoyControl(self)   # *Enjoying Onion Board?* (enjoycontrol.py)
         self.themectl = ThemeControl(self)
         self.setctl = SettingsControl(self)
         self.tabctl = TabControl(self)
@@ -195,6 +205,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.devctl = DeviceControl(self)
         self.editctl = EditControl(self)
         self.rmctl = RemoveControl(self)
+        self.movectl = MoveControl(self)
         self.padctl = PadControl(self)
         self.remctl = RemoteAccess(self)
         self.bunctl = BunControl(self)
@@ -211,6 +222,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.setWindowTitle(self.title)
         self.setAcceptDrops(True)   # files dropped outside the pad grid: see dropEvent
         self.cfg = Config.load()
+        library.files.ORGANIZE_BY_SOURCE = self.cfg.organize_by_source
+        library.files.OWN_FOLDERS = set(self.cfg.own_folders)
         # left off last time: ON starts from no picked voice, not one from an old run
         self.cfg.voice_fx = voicefxpanel.at_start(self.cfg.voice_fx)
         self.achievepops = AchievementPops(self)   # first: attach() can earn some
@@ -240,6 +253,10 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
             self.cfg.live_color = theme.live_override
             app.commitDataRequest.connect(self._on_session_end)   # log-off / installer
         self.engine = Engine()
+        # what changes your mic before it goes out (Clean mic, then the voices): the
+        # window's, so Clean mic cleans with the Voice tab switched off too
+        self.voice_chain = voicefx.VoiceChain()
+        self.engine.voice_chain = self.voice_chain
         self.audio: dict[str, np.ndarray] = {}
         self.pads: dict[str, Pad] = {}
         self._meta: dict[str, SoundMeta] = {}   # id -> meta, rebuilt when the list changes
@@ -268,6 +285,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.bridge = Bridge()
         self.bridge.loaded.connect(self.soundctl.on_loaded)
         self.bridge.loaded.connect(self.editctl._on_loaded)   # after: the pad is ready
+        self.bridge.loaded.connect(self.cachectl.on_loaded)
+        self.bridge.slept.connect(self.cachectl.on_slept)
         self.bridge.render_progress.connect(self.editctl._on_progress)
         self.bridge.imported.connect(self.impctl.on_imported)
         self.bridge.preview.connect(self.playctl._on_fx_preview)
@@ -311,6 +330,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(self._save_now)
+        self._quiet_save = QTimer(self, singleShot=True, interval=QUIET_SAVE_MS)
+        self._quiet_save.timeout.connect(self._save_now)
         # written on a background thread: a slow disk froze the window for seconds
         self._saver = library.Saver(self.cfg, done=self.config_saved.emit)
         self.config_saved.connect(self._on_saved)
@@ -345,6 +366,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         splash.pump()
         self.load_triggers()   # behind the loading screen, not on the tab's first click
         splash.pump()
+        self.movectl.start()   # a move left half-way last time carries on
         self.impctl._watch_sounds_folder()
         self.hkctl._fit_overlay_key()
         self.hkctl.register_hotkeys()
@@ -356,7 +378,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         from soundboard.control.twitchlink import TwitchLink
         self.twitch = TwitchLink(self)
         self.twitch.apply()
-        self.pocket_card.refresh()   # its own card on Setup, if it's installed
+        self.remctl._pocket_card()   # its card on Setup (if it's installed) and its tab
         a11y.label_tree(self, force=True)   # names for the icon-only buttons
 
         self.timer = QTimer(self)
@@ -383,6 +405,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if self.voice_watch is not None:
             self._voice_timer.start(VOICE_POLL_MS)
         self.addonctl.start()   # an add-on install the app closed in the middle of
+        self.enjoyctl.start()   # *Enjoying Onion Board?*, once, when it's due (enjoy.py)
         # the check started behind the loading screen (app.py); its answer, and a
         # download if one is needed, once the window is up
         QTimer.singleShot(FF_CHECK_MS, self, self.check_ffmpeg)
@@ -396,6 +419,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if sys.platform == "win32":
             self._default_timer.start(DEFAULT_POLL_MS)
         self.fitctl._init_fit()
+        self.resourcectl.schedule()
         self.resize(*start_size(QApplication.primaryScreen()))
         if self.cfg.window_maximized:   # shows maximised, as it was when it closed
             self.setWindowState(Qt.WindowState.WindowMaximized)
@@ -405,6 +429,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self._pending_note: str | None = None
         if self.cfg.load_note:   # settings came from a backup or the defaults: say so
             QTimer.singleShot(1200, self._show_load_note)
+        if nativeengine.failed():   # the audio engine's DLL didn't load: nothing plays
+            QTimer.singleShot(1500, self, self._tell_engine_failed)
         QTimer.singleShot(TLS_WARM_MS, self, self._warm_tls)
         QTimer.singleShot(TLS_WARM_MS, self, self._precompile_addons)
 
@@ -419,19 +445,22 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
 
     def _warm_tls(self, tries: int = 0):
         """Qt sets up its TLS (reads Windows' certificates) on the first https request,
-        on the UI thread and holding Python's lock: ~17 ms, long enough to skip a sound
-        playing as the Radio tab or a web search's pictures first load. Done here, soon
-        after the start and while nothing plays (no network: nothing is sent)."""
+        which can stall on Windows' certificate store. Warm it up on a background thread
+        soon after startup while nothing plays (no network: nothing is sent)."""
         if self._shut_down:
             return
         if self.engine.any_playing() and tries < 20:
             QTimer.singleShot(TLS_WARM_MS, self, lambda: self._warm_tls(tries + 1))
             return
-        try:
-            from PySide6.QtNetwork import QSslConfiguration
-            QSslConfiguration.defaultConfiguration()
-        except Exception:  # noqa: BLE001 - a later request sets it up as before
-            log.debug("warming up TLS failed", exc_info=True)
+
+        def _warm():
+            try:
+                from PySide6.QtNetwork import QSslConfiguration
+                QSslConfiguration.defaultConfiguration()
+            except Exception:  # noqa: BLE001 - a later request sets it up as before
+                log.debug("warming up TLS failed", exc_info=True)
+
+        worker.run(_warm, name="warm-tls")
 
     _show_bun = False       # the set-up running is the first one: Bun's show explains it
 
@@ -449,6 +478,14 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.tell(_("Settings were restored"), note, "warn", 0, key="load-note",
                   action=(_("Open folder"),
                           lambda: busy.open_folder(library.CONFIG_PATH.parent, window=self)))
+
+    def _tell_engine_failed(self):
+        """The native audio engine wouldn't load (a damaged or blocked install): the app
+        opens, but no sound plays; a card that stays until it's closed."""
+        self.tell(_("The audio engine didn't start"),
+                  _("Your sounds can't play until it does. Reinstalling Onion Board "
+                    "usually fixes this."), "warn", 0,
+                  key="engine-failed")
 
     # ------------------------------------------------------------------ UI build
     def _on_download_started(self, url: str, title: str, kind: str, secs: float = 0.0):
@@ -522,8 +559,13 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.mini_mic.setAccessibleName(_("My mic"))   # a toggle: "checked" says the state
         self.mini_mic.setAccessibleDescription(self.mini_mic.text())
         if hasattr(self, "mic_lbl"):   # the bottom strip says it the same way
-            title = _("My mic") if on else _("Mic muted")
-            self.mic_lbl.setText(title)   # (steady_text: the same width, nothing to fit again)
+            rename = getattr(getattr(self, "mic_presets", None), "rename", None)
+            if rename is not None:   # its own name, or Mic muted (TitleRename.instead)
+                rename.show_name()
+                title = self.mic_lbl.property("full_text")
+            else:
+                title = _("My mic") if on else _("Mic muted")
+                self.mic_lbl.setText(title)   # (steady_text: the same width, no refit)
             icons.set_label_icon(self.mic_icon, "mic" if on else "mic_off", "muted")
             tab = self._deck_tabs[0]
             tab.setToolTip(title)
@@ -631,7 +673,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
     # ------------------------------------------------------------------ language
     # ------------------------------------------------------------------ tips
     # Settings pages showing state from outside the config (downloads, add-ons, Tor,
-    # updates, the remote's add-ons): built afresh in a kept Settings when shown again
+    # updates, the remote's add-ons): refreshed in a kept Settings when shown again
     SETTINGS_LIVE_PAGES = ("data", "connection", "help", "updates", "remote", "about",
                            "achievements")
     # config that changes without Settings showing it (counts, tips, the tab shown, the
@@ -643,10 +685,11 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
                            "update_checked", "update_auto_tried", "whats_new_seen", "load_note",
                            "speech",
                            "app_setup", "settings_advanced", "edit_advanced",
-                           "achievements",   # (a page built afresh: SETTINGS_LIVE_PAGES)
-                           "voice_fx", "voice_view", "voice_clip_height",
+                           "achievements",   # (its tiles refresh on show and before search)
+                           "voice_fx", "voice_clip_height",
                            "voice_clips_expanded", "discord_talk",
-                           "sound_vol", "mic_vol", "mon_vol", "monitor_sounds",
+                           "sound_vol", "sound_vol_name", "mic_vol", "mic_vol_name", "mon_vol",
+                           "monitor_sounds",
                            "pad_width", "pad_sort", "pad_view", "list_rows",
                            "subcategory", "subcategories",
                            "app_view", "app_card_width", "app_clip_group", "app_clip_height",
@@ -670,6 +713,25 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         v = m.volume if volume is None else volume
         return v * (m.level_gain if self.cfg.level_volumes else 1.0)
 
+    def _pad_relay(self):
+        """What every pad's clicks, keys and menu reach the window through."""
+        r = getattr(self, "_pad_signals", None)
+        if r is None:
+            from soundboard.ui.kit.pad import PadSignals   # (here: the imports are busy)
+            r = self._pad_signals = PadSignals(self)
+            r.activated.connect(self.playctl.clicked)
+            r.space.connect(self.playctl.space_pad)
+            r.chosen.connect(self.playctl.select)
+            r.pick.connect(self.selection.on_pick)
+            r.step.connect(self.grid.focus_step)
+            r.menu.connect(self.padctl.pad_menu)
+            r.nudge.connect(self.padctl.nudge_volume)
+            r.rename.connect(self.soundctl.rename_sound)
+            r.edit.connect(self.editctl.edit)
+            r.stop_render.connect(self.editctl.stop_render)
+            r.seen.connect(self.newctl.seen)
+        return r
+
     def _rebuild_pads(self):
         """Sync the pad widgets with cfg.sounds: keep the ones that still exist, create
         the new ones, drop the removed ones."""
@@ -689,22 +751,12 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
             p = self.pads.get(m.id)
             if p is None:
                 p = Pad(m, self.cfg.pad_width)
-                p.activated.connect(self.playctl.clicked)
-                p.space.connect(self.playctl.space_pad)
-                p.chosen.connect(self.playctl.select)
-                p.pick.connect(self.selection.on_pick)
-                p.step.connect(self.grid.focus_step)
-                p.menu.connect(self.padctl.pad_menu)
-                p.nudge.connect(self.padctl.nudge_volume)
-                p.rename.connect(self.soundctl.rename_sound)
-                p.edit.connect(self.editctl.edit)
-                p.stop_render.connect(self.editctl.stop_render)
-                p.seen.connect(self.newctl.seen)
+                p.relay = self._pad_relay()   # (wired once for every pad, not per pad)
                 self.pads[m.id] = p
                 r = self.editctl.rendering(m.id)
                 if r is not None:   # (a new pad for a sound whose effects are rendering)
                     p.state, p.render_frac, p.can_stop = "rendering", r.frac, r.old_fx is not None
-            p.state = "ready" if m.id in self.audio else p.state
+            p.state = "ready" if self.cachectl.playable(m.id) else p.state
             p.selected = m.id == self.current
             ordered.append(p)
         self.newctl.pads_rebuilt()   # (sounds not seen before glow)
@@ -833,9 +885,16 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
             self.hide()
             if not self._tray_told:
                 self._tray_told = True
-                self.tray.showMessage(_("Onion Board is still running"),
-                                      _("Your hotkeys keep working. Right-click this icon "
-                                        "to quit."), QSystemTrayIcon.MessageIcon.Information, 5000)
+
+                def _tell_tray():   # (next turn: the tray may be gone or hidden by then)
+                    tray = self.tray
+                    if (tray is not None and qt_valid(tray) and tray.isVisible()
+                            and not self._shut_down):
+                        tray.showMessage(
+                            _("Onion Board is still running"),
+                            _("Your hotkeys keep working. Right-click this icon to quit."),
+                            QSystemTrayIcon.MessageIcon.Information, 5000)
+                QTimer.singleShot(0, self, _tell_tray)
             return
         if self.tray is not None:
             self.tray.hide()
@@ -848,20 +907,23 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         when Windows ends the session while the window is hidden in the tray. Each
         step runs even if an earlier one failed, so a held push-to-talk key is always
         let go and settings are always saved."""
+        from soundboard.online import tor
         if self._shut_down:
             return
         self._shut_down = True
-        exitwatch.quitting()   # a run that dies from here on died closing (exitwatch.py)
-        # the steps below block the window by design (some wait a little each): gone
-        # from the screen at once, and a slow quit isn't a freeze (exitwatch covers a
-        # quit that never ends)
-        self.hide()
+        # the steps below block the window by design (some wait a little each, and
+        # exitwatch.quitting writes to disk): stop hangwatch first so a slow quit
+        # isn't saved as a never-ended freeze (exitwatch covers a quit that never ends)
         hangwatch = getattr(QApplication.instance(), "hangwatch", None)
         if hangwatch is not None:
             hangwatch.stop()
+        exitwatch.quitting()   # a run that dies from here on died closing (exitwatch.py)
+        self.hide()
         if self.bunctl.bun_mode is not None:   # (cfg.bun["on"] stays: it starts as Bun next time)
             self.bunctl.bun_mode.close()
-        for step in (self.rmctl._finish_removals, self.rmctl._wait_bin, self.timer.stop,
+        for step in (self.movectl.shut_down,   # first: a move stops where it is
+                     self.rmctl._finish_removals, self.rmctl._wait_bin, self.timer.stop,
+                     self.resourcectl.stop,
                      self._voice_timer.stop, self.devctl._default_poll.stop,
                      self.alertctl._discord_poll.stop, self.alertctl._raw_poll.stop,
                      self.micctl.sonar_poll.stop,
@@ -881,20 +943,30 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
                      self.thumbbar.close,
                      netlog.flush,   # what's still open, once the rest closed
                      self._mark_stopped):   # last: this run ended cleanly (usage.py)
+            step_name = _shutdown_step_name(step)
+            exitwatch.quitting_step(step_name)
             try:
                 step()
             except Exception:  # noqa: BLE001 - keep shutting the rest down
-                log.exception("shutdown step %s failed", getattr(step, "__name__", step))
+                log.exception("shutdown step %s failed", step_name)
         e = self.engine
+        rings = e.ring_counts()
         log.info("closed cleanly (drop-outs %s, callback errors %s, stalls %d, "
-                 "radio gaps %d / skips %d, cushion %d ms, mic into cable gaps %d / "
-                 "skips %d%s)",
-                 e.xruns, e.cb_errors, e.stalls,
-                 e.ring_rmon.underruns + e.ring_rmain.underruns,
-                 e.ring_rmon.overflows + e.ring_rmain.overflows,
-                 e.ring_rmon.prefill * 1000 // max(e.rates.get("mon", SR), 1),
-                 e.ring_main.underruns, e.ring_main.overflows,
-                 ", drift tracked" if e.ring_main.track_drift else "")
+                 "radio gaps %d / skips %d, mic into cable gaps %d / skips %d)",
+                 e.xruns, e.cb_errors, e.stalls, *rings["radio"], *rings["mic"])
+
+
+def _shutdown_step_name(step) -> str:
+    """Short safe name for a MainWindow.shutdown step, e.g. `tor.shutdown` or
+    `Engine.shutdown`, for logs and exitwatch."""
+    name = getattr(step, "__name__", "")
+    owner = getattr(step, "__self__", None)
+    if owner is not None:
+        prefix = type(owner).__name__
+    else:
+        mod = getattr(step, "__module__", "")
+        prefix = mod.rsplit(".", 1)[-1] if mod else ""
+    return f"{prefix}.{name}" if prefix and name else (name or "step")
 
 
 if __import__("sys").platform != "win32":   # Linux: the sound server's devices, the cable

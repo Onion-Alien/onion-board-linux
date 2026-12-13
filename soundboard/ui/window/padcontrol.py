@@ -12,14 +12,16 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QActionGroup, QCursor, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
     QMenu,
+    QPushButton,
     QSlider,
+    QVBoxLayout,
     QToolTip,
     QWidget,
     QWidgetAction,
@@ -29,7 +31,6 @@ from soundboard.sounds import library, sourceinfo, thumbs
 from soundboard.i18n import _, ngettext
 from soundboard.sounds.library import SoundMeta
 from soundboard.ui.kit.hotkeypick import pretty_key
-from soundboard.ui.apps import clipeditor
 from soundboard.ui.window import responsive
 from soundboard.ui.sounds import sourcedialog
 from soundboard.ui.sounds.padbatch import fill_category_items
@@ -64,21 +65,22 @@ class PadControl(Controller):
         b.setToolTip(_("Sort the pads: my order, A–Z, newest, most played"))
 
     def _fill_view_menu(self, menu: QMenu):
-        mw = self.mw
-        menu.clear()
-        tips = {"custom": _("As you dragged them"), "name": _("By name"),
-                "newest": _("The sounds added last first"),
-                "plays": _("The sounds you play most first (counted from now on)")}
-        group = QActionGroup(menu)
-        sort_icons = {"custom": "sort", "name": "rename", "newest": "history",
-                      "plays": "star"}
-        for key, name in self._sort_names().items():
-            a = menu.addAction(name, lambda k=key: self.set_pad_sort(k))
-            icons.set_icon(a, sort_icons[key], checked_color="accent")
-            a.setCheckable(True)
-            a.setChecked(mw.cfg.pad_sort == key)
-            a.setToolTip(tips[key])
-            group.addAction(a)
+        if menu.isEmpty():
+            tips = {"custom": _("As you dragged them"), "name": _("By name"),
+                    "newest": _("The sounds added last first"),
+                    "plays": _("The sounds you play most first (counted from now on)")}
+            group = QActionGroup(menu)
+            sort_icons = {"custom": "sort", "name": "rename", "newest": "history",
+                          "plays": "star"}
+            for key, name in self._sort_names().items():
+                a = menu.addAction(name, lambda k=key: self.set_pad_sort(k))
+                icons.set_icon(a, sort_icons[key], checked_color="accent")
+                a.setCheckable(True)
+                a.setData(key)
+                a.setToolTip(tips[key])
+                group.addAction(a)
+        for a in menu.actions():
+            a.setChecked(a.data() == self.mw.cfg.pad_sort)
 
     def set_pad_sort(self, how: str):
         mw = self.mw
@@ -110,14 +112,15 @@ class PadControl(Controller):
         mw.btn_rows.setText(self._row_names().get(mw.cfg.list_rows, ""))
 
     def _fill_rows_menu(self, menu: QMenu):
-        mw = self.mw
-        menu.clear()
-        group = QActionGroup(menu)
-        for key, name in self._row_names().items():
-            a = menu.addAction(name, lambda k=key: self.set_list_rows(k))
-            a.setCheckable(True)
-            a.setChecked(mw.cfg.list_rows == key)
-            group.addAction(a)
+        if menu.isEmpty():
+            group = QActionGroup(menu)
+            for key, name in self._row_names().items():
+                a = menu.addAction(name, lambda k=key: self.set_list_rows(k))
+                a.setCheckable(True)
+                a.setData(key)
+                group.addAction(a)
+        for a in menu.actions():
+            a.setChecked(a.data() == self.mw.cfg.list_rows)
 
     def set_list_rows(self, size: str):
         mw = self.mw
@@ -144,37 +147,112 @@ class PadControl(Controller):
         self._show_size_picker()
         mw.selection.sync()
 
-    def _volume_action(self, menu: QMenu, m: SoundMeta) -> QWidgetAction:
+    def _volume_action(self, menu: QMenu, m: SoundMeta, headphones=False) -> QWidgetAction:
         """A pad menu's volume slider: changes it as it's dragged (a playing sound too)."""
         mw = self.mw
         w = QWidget()
-        h = QHBoxLayout(w)
-        h.setContentsMargins(10, 4, 10, 4)
+        box = QVBoxLayout(w)
+        box.setContentsMargins(14, 6, 14, 8)
+        box.setSpacing(4)
+        h = QHBoxLayout()
+        box.addLayout(h)
         h.setSpacing(8)
-        h.addWidget(icon_label("volume", _("This sound's volume (Ctrl+wheel on the pad "
-                                            "changes it too)")))
+        title = _("You") if headphones else _("Others")
+        tip = title if headphones else _("This sound's volume (Ctrl+wheel on the pad "
+                                         "changes it too)")
+        h.addWidget(icon_label("headphones" if headphones else "mic", tip))
+        label = QLabel(title)
+        label.setToolTip(tip)
+        h.addWidget(label, 1)
         sl = QSlider(Qt.Orientation.Horizontal)
         sl.setRange(0, 200)
         sl.setSingleStep(5)
         sl.setPageStep(10)
-        sl.setValue(round(m.volume * 100))
-        sl.setFixedWidth(120)
-        sl.setAccessibleName(_("Volume"))
+        sl.setValue(round((m.headphone_volume if headphones else m.volume) * 100))
+        sl.setMinimumWidth(190)
+        sl.setAccessibleName(title)
         val = QLabel(f"{sl.value()}%")
         val.setObjectName("muted")
         steady_number(val, "200%")
 
         def moved(v: int):
             val.setText(f"{v}%")
-            m.volume = v / 100
-            mw.engine.set_gain(m.id, mw.gain_for(m))
+            if headphones:
+                m.headphone_volume = v / 100
+                gain = mw.gain_for(m, m.headphone_volume)
+                mw.engine.set_gain(m.id, mw.gain_for(m), mon_gain=gain)
+                mw.engine.set_gain(m.id + ":pad:preview", gain)
+            else:
+                m.volume = v / 100
+                mw.engine.set_gain(m.id, mw.gain_for(m))
         sl.valueChanged.connect(moved)
-        h.addWidget(sl)
+        box.addWidget(sl)
         h.addWidget(val)
         a = QWidgetAction(menu)
-        a.setText(_("Volume"))   # what a screen reader says for the row
+        a.setText(title)   # what a screen reader says for the row
         a.setDefaultWidget(w)
         return a
+
+    def _audio_menu(self, menu: QMenu, m: SoundMeta):
+        """Keep the preview button and both live sliders open together."""
+        audio = menu.addMenu(icons.icon("headphones"), _("Audio"))
+        self._fill_audio(audio, m)
+
+    def open_audio(self, sid: str, anchor: QWidget):
+        """Reopen a preview's controls without needing to hover over its pad menu."""
+        m = self.mw.meta(sid)
+        if m is None:
+            return
+        audio = QMenu(self.mw)
+        self._fill_audio(audio, m)
+        before = m.volume, m.headphone_volume
+
+        def closed():
+            if (m.volume, m.headphone_volume) != before:
+                self.mw._save_now()
+            audio.deleteLater()
+
+        audio.aboutToHide.connect(closed)
+        pos = anchor.mapToGlobal(anchor.rect().topLeft())
+        pos.setY(pos.y() - audio.sizeHint().height())
+        audio.popup(pos)
+
+    def _fill_audio(self, audio: QMenu, m: SoundMeta):
+        action = QWidgetAction(audio)
+        panel = QWidget()
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(10, 6, 10, 6)
+        button = QPushButton()
+        button.setObjectName("primary")
+        button.setToolTip(_("Preview (only you hear it)"))
+        box.addWidget(button)
+        action.setDefaultWidget(panel)
+        audio.addAction(action)
+        audio.addAction(self._volume_action(audio, m))
+        audio.addAction(self._volume_action(audio, m, headphones=True))
+        player = self.mw.playctl
+        timer = QTimer(panel)
+        timer.setInterval(150)
+
+        def sync():
+            listening = player.previewing_pad(m.id)
+            title = _("Stop listening") if listening else _("Preview privately")
+            if button.text() != title:
+                button.setText(title)
+                action.setText(title)
+                icons.set_icon(button, "stop" if listening else "headphones", "on_accent")
+
+        def toggle():
+            player.preview_pad(m.id, stop=player.previewing_pad(m.id))
+            sync()
+
+        button.clicked.connect(toggle)
+        action.triggered.connect(toggle)
+        timer.timeout.connect(sync)
+        audio.aboutToShow.connect(sync)
+        audio.aboutToShow.connect(timer.start)
+        audio.aboutToHide.connect(timer.stop)
+        sync()
 
     def nudge_volume(self, sid: str, steps: int):
         """Ctrl+wheel on a pad: its volume in 5 % steps (0-200 %, as in Edit)."""
@@ -209,8 +287,8 @@ class PadControl(Controller):
             return a
         a_stop = add(("stop",), _("Stop")) if mw.engine.state(sid) else None
         a_next = add(("play",), _("Play next"), _("Plays it after the sounds playing now"))
-        vol_before = m.volume
-        menu.addAction(self._volume_action(menu, m))
+        vol_before = m.volume, m.headphone_volume
+        self._audio_menu(menu, m)
         menu.addSeparator()
         a_edit = add(("edit",), _("Edit"), _("Name, colour, picture, volume, hotkey, "
                                               "timing and effects"))
@@ -237,11 +315,18 @@ class PadControl(Controller):
         cat_subs.update({cats.addAction(icons.icon("plus"),
                                         _("New subcategory in {cat}", cat=c)): c
                          for c in mw.cfg.categories if c in m.tags and c not in cat_menus})
-        move_acts = {}
+        move_acts, copy_acts = {}, {}
         if targets := [c for c in mw.cfg.categories if c != mw.cfg.category]:
-            mv = cats.addMenu(icons.icon("folder"), _("Move to category"))
-            for c in targets:
-                move_acts[mv.addAction(icons.icon("tag"), c.replace("&", "&&"))] = c
+            for title, icon, acts, to in (
+                    (_("Move to category"), "folder", move_acts, targets),
+                    # a copy only goes where it isn't yet
+                    (_("Copy to category"), "copy", copy_acts,
+                     [c for c in targets if c not in m.tags])):
+                if not to:
+                    continue
+                sub = cats.addMenu(icons.icon(icon), title)
+                for c in to:
+                    acts[sub.addAction(icons.icon("tag"), c.replace("&", "&&"))] = c
         menu.addSeparator()
         a_dup = add(("copy",), _("Duplicate"), _("A second pad with the same sound, to give "
                                                  "its own effects or hotkey"))
@@ -257,8 +342,7 @@ class PadControl(Controller):
                              sm)
             # the Store tab can take its link (only the link: whoever adds it downloads it)
             from soundboard.online import net, store
-            from soundboard.ui.store.storetab import StoreTab
-            if (isinstance(mw.store, StoreTab) and not net.offline()
+            if (mw.tabctl.tab_on("store") and not net.offline()
                     and store.link_ok(src["link"])):
                 a_src_share = add(("store",), _("Share to the store"),
                                   _("Share this link in the Community tab"), sm)
@@ -266,14 +350,16 @@ class PadControl(Controller):
         a_del = add(("trash", "danger_text"), _("Remove"), _("Goes to Recently deleted"))
         act = menu.exec(pos)
         menu.deleteLater()   # its actions stay valid until this returns
-        if m.volume != vol_before:
+        if (m.volume, m.headphone_volume) != vol_before:
             mw._save_now()
         if act is None:
             return
         if act in cat_acts:
             mw.catctl.toggle_tag(sid, cat_acts[act])
         elif act in move_acts:
-            mw.catctl.move_to_category([sid], move_acts[act])
+            mw.catctl.move_to_category([sid], move_acts[act], undo=True, everywhere=True)
+        elif act in copy_acts:
+            mw.catctl.move_to_category([sid], copy_acts[act], copy=True)
         elif act in cat_subs:
             mw.catctl.new_subcategory(cat_subs[act], sid)
         elif act == a_newcat:
@@ -285,7 +371,7 @@ class PadControl(Controller):
         elif act is not None and act == a_src_copy:
             sourcedialog.copy_link(src, mw)
         elif act is not None and act == a_src_share:
-            mw.store.share(src["link"], m.name)
+            mw.tabctl.load_tab("store").share(src["link"], m.name)
         elif act is not None and act == a_src_info:
             d = sourcedialog.SourceDialog(m, mw)
             d.forgotten.connect(mw._save_now)
@@ -327,6 +413,7 @@ class PadControl(Controller):
         """Ctrl+V on the Sounds tab: a clip copied in the Apps tab's editor (or its
         Saved clips) is added as a sound; a copied picture goes on the picked pads,
         or else on the selected one."""
+        from soundboard.ui.apps import clipeditor
         mw = self.mw
         clip = clipeditor.pasted_clip()
         if clip is not None:

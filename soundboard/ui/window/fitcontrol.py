@@ -7,10 +7,11 @@ thread."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, QSize, QTimer
-from PySide6.QtWidgets import QBoxLayout, QSizePolicy, QWidgetItem
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSize, QTimer
+from PySide6.QtWidgets import QBoxLayout, QSizePolicy, QWidget, QWidgetItem
 
 from soundboard.core import achievements
 from soundboard.ui.window import responsive
@@ -51,6 +52,67 @@ class _ContentWatch(QObject):
         if e.type() == QEvent.Type.LayoutRequest:
             self._changed()
         return False
+
+
+class _BeforePaint(QObject):
+    """Calls `fn` once, back in the event loop but before the window paints: when the
+    window's paint comes (its UpdateRequest), or from a posted event if no paint does.
+    (A zero timer or a queued call ran after the paint Qt had already lined up.)"""
+
+    _TYPE = QEvent.Type(QEvent.registerEventType())
+
+    def __init__(self, window: QObject, fn):
+        super().__init__(window)
+        self._fn = fn
+        self._asked = False
+        window.installEventFilter(self)
+
+    def ask(self):
+        if not self._asked:
+            self._asked = True
+            QCoreApplication.postEvent(self, QEvent(self._TYPE))
+
+    def _run(self):
+        if not self._asked:
+            return
+        self._asked = False
+        try:
+            self._fn()
+        except Exception:  # noqa: BLE001 - nothing may raise out of a Qt override
+            log.exception("fitting the window before it paints failed")
+
+    def eventFilter(self, obj, e):   # noqa: N802 - Qt
+        if self._asked and e.type() == QEvent.Type.UpdateRequest:
+            self._run()
+        return False
+
+    def customEvent(self, e):   # noqa: N802 - Qt
+        if e.type() == self._TYPE:
+            self._run()
+
+
+def _in_turn(*groups: tuple[QWidget, ...]) -> list[Callable[[bool], None]]:
+    """One fitter step per group of widgets, each hiding its own group and every group
+    before it: while a later step is on, the earlier ones stay hidden even when the
+    fitter gives their steps back. Only a group whose state changes is shown or hidden:
+    a part another step hides too (the volume's ▾) stays as that step left it."""
+    on = [False] * len(groups)
+    was = [False] * len(groups)
+
+    def step(k: int):
+        def apply(tight: bool):
+            on[k] = tight
+            changed = []
+            for i, ws in enumerate(groups):
+                gone = any(on[i:])
+                if gone != was[i]:
+                    was[i] = gone
+                    for w in ws:
+                        w.setVisible(not gone)
+                    changed += ws
+            responsive.touch(*changed)
+        return apply
+    return [step(k) for k in range(len(groups))]
 
 
 class FitControl(Controller):
@@ -121,18 +183,41 @@ class FitControl(Controller):
                                                    r.touch(mw.pad_view_toggle))), cross=False)
         # the label and the dropdown go together: a lone "Clean" said nothing (the full
         # picker is on the Setup tab)
+        # the volume pop-up's ▾ is the first thing to go (the title opens the pop-up too):
+        # later, freeing its 24 px put back the steps before it on every border drag
+        f.add(9, "w", mw.vol_presets.set_compact, cross=False)
+
+        def compact_mixer(compact: bool):
+            mw.mic_presets.set_compact(compact)
+            mw.hp_presets.set_compact(compact)
+
+        f.add(9, "w", compact_mixer, cross=False)
         # the ear button shrinks to its icon first: the level bar is the live part
         fit_check, fit_mixer = r.icon_only(mw.btn_check), self._fit_mixer
-        self._strip_steps = [(12, "w", fit_check), (52, "w", fit_mixer)]   # (strip_changed)
+        self._strip_steps = [(9, "w", compact_mixer), (12, "w", fit_check),
+                             (52, "w", fit_mixer)]   # (strip_changed)
         f.add(12, "w", fit_check, cross=False)
+        # "Sounds for others" turns into the speaker icon (its tooltip says the rest)
+        # before the sound's name beside the slider is cut: at about 1000 px the name
+        # read "Pick a sou…" while the words took 120 px
+        f.add(13, "w", r.label_icon(mw._transport_vol[1], "volume"), cross=False)
         f.add(14, "w", mw._show_np_time, cross=False)   # also hidden while it's blank
-        f.add(45, "w", r.hide(mw.speed_btn), cross=False)
-        f.add(30, "w", r.hide(mw.chk_monitor), cross=False)
+        # the player bar's parts, in the order they go: Hear it myself, the volume for
+        # others (the most room: the seek line gets it back before any button goes),
+        # Repeat, the speed, the name last. Each takes the ones before it along, so
+        # nothing comes back at a smaller width: the name's room brought Repeat and the
+        # speed back for a moment, and they flipped on and off as the window narrowed
+        player = _in_turn((mw.chk_monitor,), mw._transport_vol, (mw.btn_repeat, mw.btn_overlap),
+                          (mw.speed_btn,), (mw.np_name,))
+        for priority, step in zip((30, 35, 40, 45, 50), player):
+            f.add(priority, "w", step, cross=False)
+        # Overlap drops its word first of all (a square like Repeat beside it, its
+        # tooltip says the rest), and goes with Repeat later: kept until the volume had
+        # gone, its word took the room "Sounds for others" and the sound's name needed
+        f.add(8, "w", self._overlap_step(), cross=False)
         # the levels strip never drops a group: one is shown whole and the other two
         # become icons that bring theirs up (_fit_mixer)
         f.add(52, "w", fit_mixer, cross=False)
-        f.add(40, "w", r.hide(*mw._transport_vol), cross=False)
-        f.add(50, "w", r.hide(mw.np_name), cross=False)
         f.add(60, "w", bar_step(60, r.icon_only(mw.btn_add)), cross=False)
         f.add(62, "w", bar_step(62, lambda tight: None), cross=False)   # the box: SEARCH_TIGHT_W
         # very narrow: the search button (and its site menu) goes; Enter still searches
@@ -151,8 +236,6 @@ class FitControl(Controller):
         self._tab_steps = {k: getattr(mw, k).fit_steps() for k in ("voice", "triggers")}
         for steps in self._tab_steps.values():
             f.extend(steps)
-        # (the tab showing now: it can be switched off, VoiceOff, or made again)
-        f.before_measure.append(lambda: bool(getattr(mw.voice, "place_bars", bool)()))
         # height: the whole mixer strip
         f.add(5, "h", mw.rail.compact)   # the rail's buttons closer together, first
         f.add(40, "h", lambda tight: r.hide(mw.mixer)(
@@ -163,12 +246,51 @@ class FitControl(Controller):
         mw.setMinimumSize(responsive.MIN_SIZE)
         self._settled: set[tuple] = set()   # states tried with nothing back (_settle)
         self._settle_now = False            # ...the next look tries, whatever it finds
+        self._clicked_at: tuple | None = None   # the state a click back in last tried
         self._most: QSize | None = None     # (_note_need)
         self._most_at: tuple | None = None
         self._settle_timer = QTimer(mw, singleShot=True)
         self._settle_timer.timeout.connect(self._settle)
+        self._voice_fit = _BeforePaint(mw, self._fit_voice)
         mw._full.installEventFilter(_ContentWatch(mw, self._queue_settle))
         self._fit_ready = True
+
+    def voice_room_changed(self):
+        """Measure a voice change once its switches, labels and bars have all updated.
+
+        A picked bar's Show event arrives before its name and buttons are populated.
+        Fitting inside that event measured the unfinished row, moved it into its card,
+        and kept that placement until a later toggle or tab switch.
+
+        Before the paint Qt has queued for the change, not after it (a zero timer): one
+        voice going on or off painted the whole Voice tab twice, the half-done layout and
+        then the fitted one, the window's longest freeze when switching a voice.
+        """
+        if (not self._fit_ready or getattr(self, "_fitting_voice", False)
+                or getattr(self, "_refitting", False)):
+            return
+        self._voice_fit.ask()
+
+    def _fit_voice(self):
+        mw = self.mw
+        if (mw._shut_down or mw.tabs.currentWidget() is not mw.voice
+                or mw.setctl.settings_open() or not hasattr(mw.voice, "_barred")):
+            return   # (the Voice tab switched off has no bars)
+        self._fitting_voice = True
+        try:
+            with responsive.settled(mw):
+                responsive.settle_layouts()
+                # A voice came or went: retry the bars at this size, so a taller state
+                # that has gone doesn't keep them in their cards. Not on a plain hop
+                # back to the tab: that moved every bar out and back (a freeze on a
+                # slower PC).
+                bars = tuple(k for k, p in mw.voice._barred() if not p.picked.isHidden())
+                if bars != getattr(self, "_voice_bars", None):
+                    self._voice_bars = bars
+                    self._fit.retry(self._tab_steps.get("voice", []))
+                self._refit()
+        finally:
+            self._fitting_voice = False
 
     def search_button_changed(self):
         """The search button came or went (Offline mode): the toolbar's steps are tried
@@ -177,6 +299,15 @@ class FitControl(Controller):
         if not hasattr(self, "_fit"):
             return   # (before _init_fit: the first fit sizes it all)
         self._fit.retry(self._bar_steps)
+        self._refit()
+
+    def theme_changed(self):
+        """A new theme can bring a wider or narrower font (Amber Terminal's is wider):
+        what gave way is tried again and the window fitted to it. With no resize to come,
+        the levels strip kept the old font's fit and cut "Others hear it" short."""
+        if not self._fit_ready:
+            return   # (before _init_fit: the first fit sizes it all)
+        self._fit.retry_all()
         self._refit()
 
     def strip_changed(self):
@@ -196,6 +327,9 @@ class FitControl(Controller):
         if fit is None or fit.live == dragging:
             return
         fit.live = dragging
+        grid = getattr(self.mw, "grid", None)
+        if grid is not None:
+            grid.hold(dragging)
         if not dragging:
             fit.retry_all()
             self._refit()
@@ -211,6 +345,20 @@ class FitControl(Controller):
         if (abs(new.width() - old.width()) >= JUMP_PX
                 or abs(new.height() - old.height()) >= JUMP_PX):
             fit.retry_all()
+
+    def _overlap_step(self) -> Callable[[bool], None]:
+        """The player's Overlap: its icon alone, as square as Repeat beside it."""
+        b = self.mw.btn_overlap
+        words = responsive.icon_only(b)
+
+        def apply(tight: bool):
+            words(tight)
+            if tight:
+                b.setFixedWidth(b.height())
+            else:
+                b.setMinimumWidth(0)
+                b.setMaximumWidth(16777215)   # (QWIDGETSIZE_MAX)
+        return apply
 
     def _cat_bar_step(self, compact: bool):
         """The fitter's say on the category bar: it hides it when the window is short."""
@@ -266,7 +414,15 @@ class FitControl(Controller):
                                    or size.height() < MINI_SIZE.height())
 
     def window_activated(self):
-        """Back in the window: one try for anything nothing else told us about."""
+        """Back in the window: one try for anything nothing else told us about. Not
+        again at the same size, tab and parts given way: in a window too small for
+        everything (some part always given way) every click back in, from a game too,
+        fitted the whole window again for nothing, up to 200 ms on a slower PC under
+        load."""
+        key = self._settle_key()
+        if key == self._clicked_at:
+            return
+        self._clicked_at = key
         self._settled.clear()
         self._settle_now = True
         self._queue_settle()
@@ -449,8 +605,8 @@ class FitControl(Controller):
                 toastmod.relayout(mw)   # icons on the pads, or none without them
 
     def _fit_rail_small(self):
-        """A small window's rail keeps what's used all the time: More tabs and Help and
-        community wait until it's bigger again."""
+        """A small window's rail keeps what's used all the time: More tabs waits until
+        it's bigger again (Help and community stays, beside Settings)."""
         mw = self.mw
         small = mw.width() < RAIL_SMALL.width() or mw.height() < RAIL_SMALL.height()
         if small != mw.rail.small:
@@ -507,18 +663,18 @@ class FitControl(Controller):
         mw = self.mw
         if mw.isMaximized() or mw.isFullScreen():
             mw.showNormal()
+        from soundboard.ui.kit import fit
         from soundboard.ui.window.buncontrol import FULL_FROM_BUN
-        room = mw.screen().availableGeometry() if mw.screen() else None
+        room = fit.screen_room(mw)
         g = mw.frameGeometry()
         want = FULL_FROM_BUN.expandedTo(self._fit.fit(mw._pages.size())
                                         if hasattr(self, "_fit") else MINI_SIZE)
-        if room is not None:
-            want = want.boundedTo(QSize(room.width() - 40, room.height() - 40))
+        want = want.boundedTo(QSize(room.width() - 40, room.height() - 40))
         mw.resize(want.expandedTo(mw.size()))
-        if room is not None:   # kept on the screen it grew on
-            x = min(max(g.x(), room.left()), room.right() - mw.frameGeometry().width())
-            y = min(max(g.y(), room.top()), room.bottom() - mw.frameGeometry().height())
-            mw.move(max(x, room.left()), max(y, room.top()))
+        # kept on the screen it grew on
+        x = min(max(g.x(), room.left()), room.right() - mw.frameGeometry().width())
+        y = min(max(g.y(), room.top()), room.bottom() - mw.frameGeometry().height())
+        mw.move(max(x, room.left()), max(y, room.top()))
         self._refit()
 
     def is_mini(self) -> bool:
@@ -638,8 +794,8 @@ class FitControl(Controller):
 
     def _fit_mixer(self, tight: bool):
         """The levels strip's responsive step. Only when the strip itself is too wide
-        (not for whatever else is): one group whole, the other two as icons; still too
-        wide, the % boxes go (the sliders still say it). "Others hear it" keeps its
+        (not for whatever else is): compact titles, then two groups, then one with
+        tabs for the others. "Others hear it" keeps its
         words: an empty box beside a mic icon said nothing, and it's the switch a warning
         sends you to. With the Voice only chip the % boxes go first: it's only a little over
         at normal window sizes, and that keeps all three groups."""
@@ -648,7 +804,16 @@ class FitControl(Controller):
         def percents(show: bool):
             mw.vol_mic.spin.setVisible(show)
             mw.vol_mon.spin.setVisible(show)
-        stages = [lambda: self._mixer_one_at_a_time(True), lambda: percents(False)]
+        # Keep the three controls together before replacing any with a tab. The
+        # meter is useful at a glance; it doesn't need the whole strip's width.
+        side = mw._body_lay.contentsMargins()
+        room = mw._pages.width() - mw.rail.minimumWidth() - side.left() - side.right()
+        mw.out_meter.setMaximumWidth(max(60, room // 4) if tight else 16777215)
+        pair = (0, 1) if mw._mixer_focus != 2 else (1, 2)
+        stages = [lambda: self._mixer_groups((0, 1, 2), titles=False),
+                  lambda: percents(False),
+                  lambda: self._mixer_groups(pair, titles=False),
+                  lambda: self._mixer_one_at_a_time(True)]
         if not mw.voice_only.isHidden():
             stages[:0] = [lambda: percents(False), lambda: percents(True)]
         self._mixer_one_at_a_time(False)
@@ -676,16 +841,27 @@ class FitControl(Controller):
 
     def _mixer_one_at_a_time(self, on: bool):
         """Too narrow for the three groups: show one whole, the others as icons."""
+        self._mixer_groups((self.mw._mixer_focus,) if on else (0, 1, 2), titles=not on)
+
+    def _mixer_groups(self, shown: tuple[int, ...], *, titles: bool):
+        """Keep the mic and output together until only one group can fit."""
         mw = self.mw
-        mw._mixer_one = on
+        mw._mixer_one = len(shown) == 1
         for i, (deck, tab, title) in enumerate(zip(
                 (g[-1] for g in mw._decks), mw._deck_tabs, mw._deck_titles)):
-            whole = not on or i == mw._mixer_focus
+            whole = i in shown
             deck.setVisible(whole)
             tab.setVisible(not whole)
-            title.setVisible(not on)   # the icon beside it (and its tooltip) says which
+            title.setVisible(titles)   # the icon beside it (and its tooltip) says which
             # the shown group takes the room (what others hear, with all three)
-            mw._mixer_layout.setStretchFactor(deck, int(i == (mw._mixer_focus if on else 1)))
+            mw._mixer_layout.setStretchFactor(deck, int(i == 1 if titles else whole))
+        # My mic's ▾ goes with its title's words (the title's icon still opens it): a ▾
+        # beside a lone icon said nothing
+        mw.mic_presets.set_titled(titles)
+        mw.hp_presets.set_titled(titles)
+        box = mw.mic_lbl.parentWidget()   # (its words and ▾ together: playerbuild)
+        if box is not None and box is not mw._decks[0][-1]:
+            box.setVisible(titles)   # (empty, it still took the row's spacing)
 
     _have_pocket = False    # Onion Pocket is installed (_place_pocket)
     _show_discord = False   # Discord's card is up (place_discord)

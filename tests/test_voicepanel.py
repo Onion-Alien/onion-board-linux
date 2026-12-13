@@ -997,9 +997,8 @@ def test_my_own_mix_is_kept_across_restarts(qapp, monkeypatch):
         p.deleteLater()
 
 
-def test_voices_simple_or_advanced(qapp, monkeypatch):
-    """Advanced: a bigger card with what the voice does under its name, the star kept;
-    Simple: back to picture and name. An older version's "list" is Advanced."""
+def test_voice_cards_say_what_each_voice_does(qapp, monkeypatch):
+    """Every card is the big kind: what the voice does under its name, the star kept."""
     monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: [])
     from PySide6.QtWidgets import QWidget
 
@@ -1016,17 +1015,10 @@ def test_voices_simple_or_advanced(qapp, monkeypatch):
     assert tile.detail == dot.join(("6 notes lower", "Monster growl", "Crunchy", "Big hall"))
     assert fx._tile["Cat"].detail == dot.join(("Meows instead of words", "Small room"))
     assert fx._tile["Walkie-talkie"].detail == "Radio sound"   # (its compressor: unnamed)
-    fx.view_toggle.buttons["advanced"].click()
-    qapp.processEvents()
-    assert fx.view_toggle.view() == "advanced" and tile.detailed
-    assert tile.height() > card_h and tile.width() >= DETAIL_MIN_W
+    assert tile.detailed and card_h > 0 and tile.width() >= DETAIL_MIN_W
     assert tile.star.geometry().right() <= tile.width()
+    assert not hasattr(fx, "view_toggle")   # no Simple / Advanced switch any more
     tile.grab()   # paints its lines without trouble
-    fx.set_view("simple")
-    qapp.processEvents()
-    assert not tile.detailed and fx.view_toggle.view() == "simple"
-    fx.set_view("list")
-    assert tile.detailed and fx.view_toggle.view() == "advanced"
 
 
 def test_voice_tiles_reflow_in_a_narrow_window(qapp, monkeypatch):
@@ -1139,12 +1131,11 @@ def test_random_voice_opens_fine_tune_with_what_it_set_lit_up(panel):
     assert not any(r.is_fresh() for r in p.fx.rows.values())
 
 
-def test_make_your_own_voice_is_the_last_tile_and_voices_have_pictures(panel):
+def test_voice_creation_tiles_come_first_and_voices_have_pictures(panel):
     from soundboard.ui.voice import art
     p, _ = panel
     order = _grid_order(p.fx)
-    # your own mix's + card, then the die, after the last card
-    assert order[-2:] == ["Make your own voice", "Random voice"]
+    assert order[1:4] == ["Make your own voice", "Random voice", "Describe a voice"]
     rt = p.fx.random_tile
     assert not rt.isCheckable() and rt not in p.fx.tiles.buttons() and not rt.star.isVisibleTo(rt)
     assert p.fx.btn_random.window() is p.fx.dlg     # Randomize lives in Edit voice
@@ -1444,7 +1435,21 @@ def test_effects_that_never_delay_the_voice_arent_built_to_ask(panel, monkeypatc
     p.fx.pick("Autotune")               # no mic yet: only the delay readout builds any
     assert p.fx.effects_delay() > 0 and "pitch" in built
     assert "robot" not in built         # its latency() is the base one: always 0
-    assert all(voicefx.REGISTRY[t].latency is not voicefx.Effect.latency for t in built)
+    assert set(built) <= voicefx.native.DELAYS
+
+
+def test_only_the_effects_said_to_delay_the_voice_do():
+    """The readout skips every built-in effect outside native.DELAYS: their C++ twins
+    must really say 0, at the defaults and turned all the way up."""
+    for t in voicefx.native.SLOTS:
+        cls = voicefx.REGISTRY.get(t)
+        if cls is None or t in voicefx.native.DELAYS:
+            continue
+        for pick in (lambda q: q.default, lambda q: q.hi):
+            assert cls(48000, {q.key: pick(q) for q in cls.params}).latency() == 0, t
+    deep = voicefx.REGISTRY["pitch"]
+    assert deep(48000, {**{q.key: q.default for q in deep.params}, "semitones": -5}
+                ).latency() > 0
 
 
 def test_resizing_within_one_column_count_does_no_layout_passes(panel, monkeypatch):
@@ -1889,7 +1894,7 @@ def test_languages_tab_hides_when_speech_recognition_cant_hear_the_app(qapp, mon
     p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}}, {"tab": "speak"})
     try:
         assert not p._tabs["speak"].isVisibleTo(p) and p.current_tab() == "fx"
-        assert p._tabs["fx"].isVisibleTo(p) and p._tabs["clean"].isVisibleTo(p)
+        assert p._tabs["fx"].isVisibleTo(p) and p._tabs["ai"].isVisibleTo(p)
     finally:
         p.shutdown()
         p.deleteLater()
@@ -1926,14 +1931,13 @@ def test_make_it_yours_remembers_its_size(panel, qapp):
     seen = []
     p.fx.changed.connect(seen.append)
     p.fx.open_tweak()
-    p.fx.dlg.resize(520, 480)
+    p.fx.dlg.resize(640, 480)
     qapp.processEvents()
-    assert p.fx._fx_cols == 1                         # narrow: one effect a row
     p.fx.dlg.close()
-    assert seen[-1]["panel_size"] == [520, 480]
+    assert seen[-1]["panel_size"] == [640, 480]
     again = VoiceFxPanel(voicefx.clean_spec(seen[-1]))
     again.open_tweak()
-    assert (again.dlg.width(), again.dlg.height()) == (520, 480)
+    assert (again.dlg.width(), again.dlg.height()) == (640, 480)
     again.dlg.close()
     again.deleteLater()
 
@@ -2034,48 +2038,6 @@ def test_effect_cards_fold_and_stay_folded(qapp, monkeypatch):
     finally:
         p.shutdown()
         p.deleteLater()
-
-
-def test_effect_columns_stack_without_holes(panel, qapp):
-    """Two columns a tab, each card under the shorter one: no hole beside a short card,
-    and the columns end close together, after a voice pick and after folding."""
-    fx = panel[0].fx
-    fx.open_tweak()
-    fx.dlg.resize(800, 700)
-
-    def check():
-        for _ in range(3):
-            qapp.processEvents()
-        assert fx._fx_cols == 2
-        for title in ("Character", "Room"):
-            fx.more.setCurrentWidget(fx._pages[title][0])
-            for _ in range(3):
-                qapp.processEvents()
-            cols = [[col.itemAt(i).widget() for i in range(col.count() - 1)]
-                    for col in fx._pages[title][2]]
-            assert sorted(len(c) for c in cols)[0] >= 2
-            bottoms = []
-            for col in cols:
-                for a, b in zip(col, col[1:]):
-                    assert b.y() - (a.y() + a.height()) == 10      # just the spacing
-                bottoms.append(col[-1].y() + col[-1].height())
-            tallest = max(c.height() for col in cols for c in col)
-            assert abs(bottoms[0] - bottoms[1]) <= tallest          # no long empty run
-
-    check()
-    fx.pick("Robot")
-    for t in ("radio", "helmet", "tone"):
-        fx.rows[t].chk.setChecked(True)
-    check()
-    for t in ("compressor", "distortion", "shout", "chorus", "echo"):
-        fx.rows[t].arrow.click()
-    check()
-    fx.dlg.resize(500, 700)                                   # one column
-    for _ in range(3):
-        qapp.processEvents()
-    assert fx._fx_cols == 1
-    assert all(cols[1].count() == 1 for _s, _r, cols in fx._pages.values())
-    fx.dlg.close()
 
 
 def test_edit_voice_has_a_tab_a_group_that_counts_whats_on(panel, qapp):
@@ -2199,10 +2161,10 @@ def test_status_bar_off_label_cannot_open_a_card(panel, monkeypatch):
     assert isinstance(label, QLabel)
     assert label.focusPolicy() == Qt.NoFocus
     assert label.cursor().shape() == Qt.ArrowCursor
-    p.show_tab("clean")
+    p.show_tab("mixes")
     QTest.mouseClick(label, Qt.LeftButton)
     p._open_card("none")
-    assert not opened and p.current_tab() == "clean"
+    assert not opened and p.current_tab() == "mixes"
     monkeypatch.setattr(p.ai, "is_on", lambda: True)
     monkeypatch.setattr(p.ai, "status", lambda: "starting")
     p._update_bar()
@@ -2216,12 +2178,12 @@ def test_status_bar_chip_click_turns_that_one_off_and_on_again(panel):
     p, _ = panel
     p.fx.pick("Robot")
     assert p.bar.texts() == [] and bar(p, "fx") == "on"
-    p.show_tab("clean")
+    p.show_tab("mixes")
     pause = p._bar_ctl["fx"][0]
     QTest.mouseClick(pause, Qt.LeftButton)   # its bar's pause
     assert not p.fx.btn_power.isChecked()
     assert bar(p, "fx") == "paused" and "back on" in pause.toolTip()
-    assert p.current_tab() == "clean"                  # a click doesn't jump tabs
+    assert p.current_tab() == "mixes"                  # a click doesn't jump tabs
     QTest.mouseClick(pause, Qt.LeftButton)              # ...and back on, the same voice
     assert p.fx.btn_power.isChecked() and p.fx.preset == "Robot"
     assert bar(p, "fx") == "on" and "Pause" in pause.toolTip()
@@ -2329,6 +2291,58 @@ def test_say_bar_has_no_volume_of_its_own(qapp, monkeypatch):
         p.deleteLater()
 
 
+def test_save_as_sound_words_dont_hold_the_say_bar_wide(qapp, monkeypatch):
+    """Narrow, Save as sound shows just its +: its words may not set the bar's floor.
+    While another tab showed, the Say bar wasn't fitted, and the words held the window
+    off the mini size (the Setup tab turned into the mini player at 450 px)."""
+    from soundboard.ui.voice.voicepanel import VoicePanel
+    monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: ["Microsoft Zira Desktop"])
+    p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}},
+                   {"voice": "Microsoft Zira Desktop"})
+    try:
+        s = p.speech
+        s._fit_say_bar()
+        b = s.b_keep
+        b.setText("")
+        floor = s.say_bar.minimumSizeHint().width()
+        b.setText(b.accessibleName())   # "Save as sound", as on a wide window
+        assert s.say_bar.minimumSizeHint().width() == floor
+        assert b.minimumWidth() < b.sizeHint().width()
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+def test_say_bar_fit_settles_when_nothing_changes(qapp, monkeypatch):
+    """Fitting the Say bar sets no text when the fit is the same: setting one asks for a
+    new layout pass, and the bar fitted itself again on every pass of the event loop."""
+    import time
+    from soundboard.ui.voice import speechsay
+    from soundboard.ui.voice.voicepanel import VoicePanel
+    monkeypatch.setattr(tts.SapiTTS, "warm_up", lambda self: ["Microsoft Zira Desktop"])
+    calls = []
+    real = speechsay.SpeechSay._fit_say_bar
+    monkeypatch.setattr(speechsay.SpeechSay, "_fit_say_bar",
+                        lambda self: (calls.append(1), real(self)))
+    p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}},
+                   {"voice": "Microsoft Zira Desktop"})
+    try:
+        p.show_tab("speak")
+        p.resize(1200, 700)
+        p.show()
+        process_events(qapp, lambda: False, 0.3)
+        calls.clear()
+        end = time.perf_counter() + 0.5
+        while time.perf_counter() < end:
+            qapp.processEvents()
+        assert len(calls) <= 1
+        p.resize(600, 700)   # still fits to a new width
+        process_events(qapp, lambda: False, 0.2)
+        assert p.speech.b_keep.text() == "" and p.speech.b_reader.text() == ""
+    finally:
+        p.shutdown()
+        p.deleteLater()
+
+
 def test_voice_reload_and_install_keep_focus(panel, qapp, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -2368,7 +2382,7 @@ def test_speech_install_and_cancel_keep_focus(panel, qapp, monkeypatch):
     s = p.speech
     assert process_events(qapp, lambda: not s.installs._loading())
     from types import SimpleNamespace
-    s.module = SimpleNamespace(installed=True, broken=False, id="live")   # Update: it's in
+    s.module = SimpleNamespace(installed=True, broken=False, id="live", version="1.0")
     s.installs._refresh_module()
     p.show_tab("speak")
     p.show()
@@ -2648,6 +2662,30 @@ def test_a_setup_goes_to_a_friend_as_a_code_and_comes_back(panel, monkeypatch,
     assert not p.fx.store.voices                 # (a setup, not a saved voice)
 
 
+def test_import_and_export_code_beside_the_voice_tabs(panel, monkeypatch, modal_answers):
+    """Import code is always there; Export code once a voice is on, and what it copies
+    comes back as a voice with Import code."""
+    from PySide6.QtGui import QGuiApplication
+
+    from soundboard.ui.kit import busy
+    p, _ = panel
+    said = []
+    monkeypatch.setattr(busy, "toast", lambda *a, **k: said.append(a[1]))
+    assert not p.btn_import_code.isHidden() and p.btn_export_code.isHidden()
+    assert p.export_code() == "" and "Turn on a voice first" in said[-1]
+    p.fx.pick("Robot")
+    assert not p.btn_export_code.isHidden()
+    p.btn_export_code.click()
+    code = QGuiApplication.clipboard().text()
+    assert code.startswith("OB1-") and "Robot" in said[-1]   # one voice: a voice code
+    _ask(monkeypatch, modal_answers, code)
+    modal_answers.add("confirm", True)
+    p.btn_import_code.click()
+    assert list(p.fx.store.voices) == ["Robot (shared)"]
+    p.fx.btn_power.setChecked(False)
+    assert p.btn_export_code.isHidden()
+
+
 def test_a_shared_setup_never_turns_on_your_own_voice_of_the_same_name(panel, monkeypatch,
                                                                        modal_answers):
     p, _ = panel
@@ -2710,16 +2748,8 @@ def test_ai_voices_card_has_the_voice_changers_switch_bar_and_view(panel, qapp, 
     p.ai.b_start.blockSignals(True)
     p.ai.b_start.setChecked(False)
     p.ai.b_start.blockSignals(False)
-    # Advanced, switched on either card, is every card's (and saved once)
-    saved = []
-    p.fx.view_toggle.changed.connect(saved.append)
-    p.ai.view_toggle.buttons["advanced"].click()
+    # every tab's cards are the big kind
     assert p.fx._detailed and p.ai._detailed and p.speech._detailed
-    assert saved == ["advanced"]
-    p.fx.view_toggle.buttons["simple"].click()
-    assert not p.fx._detailed and not p.ai._detailed and p.ai.view_toggle.view() == "simple"
-    p.set_view("advanced")
-    assert p.fx._detailed and p.ai._detailed
 
 
 def test_clicking_the_lit_voice_again_turns_the_voice_changer_off(panel):
@@ -2942,3 +2972,33 @@ def test_remove_speech_recognition_while_a_language_is_on_says_why(panel, monkey
     monkeypatch.setattr(type(s.ctl), "live", property(lambda self: False))
     s.installs._remove()
     assert len(modal_answers.seen) == 1               # off: it asks as before
+
+
+
+def test_chorus_voices_slider_reaches_chain_and_round_trips(panel):
+    p, eng = panel
+    row = p.fx.rows["chorus"]
+    row.chk.setChecked(True)
+    slider = next(s for s in row.sliders if s.q.key == "voices")
+    assert slider.q.step == 1 and slider.value() == 2
+    slider.slider.setValue(slider.slider.maximum())
+    assert row.state()["voices"] == 8
+    spec = p.fx.spec()
+    assert spec["effects"]["chorus"]["voices"] == 8
+    row.load({"on": True, "voices": 3})
+    assert slider.value() == 3
+
+
+def test_harmony_extra_voice_sliders_follow_the_voice_count(panel):
+    p, eng = panel
+    row = p.fx.rows["harmony"]
+    row.chk.setChecked(True)
+    by = {s.q.key: s for s in row.sliders}
+    assert by["third"].isHidden() and by["fourth"].isHidden()
+    by["voices"].slider.setValue(by["voices"].slider.maximum())
+    assert not by["third"].isHidden() and not by["fourth"].isHidden()
+    assert p.fx.spec()["effects"]["harmony"]["voices"] == 4
+    row.load({"on": True, "voices": 3})
+    assert not by["third"].isHidden() and by["fourth"].isHidden()
+    row.load({"on": True})
+    assert by["third"].isHidden() and by["fourth"].isHidden()

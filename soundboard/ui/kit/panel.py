@@ -55,6 +55,7 @@ def bar(margins=(10, 5, 12, 6)) -> tuple[QFrame, QHBoxLayout]:
     A theme's 1 px top edge plus 5 + 6 around a CONTROL_H row makes BAR_H."""
     f = QFrame()
     f.setObjectName("transport")
+    theme.vary_texture(f)
     f.setMinimumHeight(BAR_H)
     h = QHBoxLayout(f)
     h.setContentsMargins(*margins)
@@ -121,11 +122,15 @@ class _HeadingAlignment(QObject):
         self.align()
 
     def eventFilter(self, watched, event):
-        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange,
-                            QEvent.Type.Show, QEvent.Type.Resize):
-            if not self.pending:
-                self.pending = True
-                QTimer.singleShot(0, self.align)
+        kind = event.type()
+        if kind == QEvent.Type.Resize:
+            changed = event.size().height() != event.oldSize().height()
+        else:
+            changed = kind == QEvent.Type.Show or (watched is self.title and kind in (
+                QEvent.Type.FontChange, QEvent.Type.StyleChange))
+        if changed and not self.pending:
+            self.pending = True
+            QTimer.singleShot(0, self, self.align)
         return False
 
     def align(self):
@@ -134,7 +139,9 @@ class _HeadingAlignment(QObject):
             return
         fm = self.title.fontMetrics()
         centre = fm.ascent() - (fm.capHeight() + 1) / 2
-        tops = {w: round(centre - (max(w.minimumHeight(), w.sizeHint().height()) - 1) / 2)
+        # (a part's height as laid out: a fixed-size button is never its taller hint)
+        tops = {w: round(centre - (min(max(w.minimumHeight(), w.sizeHint().height()),
+                                       w.maximumHeight()) - 1) / 2)
                 for w in self.boxes if w is not self.title}
         lead = max([0, *(-top for top in tops.values())])
         tops[self.title] = 0
@@ -486,7 +493,8 @@ def paint_once_settled(w: QWidget):
         # page → scroll area are laid out again, one level per pass
         for _pass in range(6):
             QApplication.sendPostedEvents()
-        top.setUpdatesEnabled(True)
+        if qt_valid(top):   # (a delete waiting among them may have been carried out)
+            top.setUpdatesEnabled(True)
     QTimer.singleShot(0, top, done)   # after the other toggled slots fill it
 
 

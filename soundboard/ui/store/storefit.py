@@ -4,36 +4,20 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLayout, QLineEdit, QPushButton,
-                               QScrollArea, QStyle, QStyleOptionComboBox, QStylePainter, QWidget)
+                               QScrollArea, QWidget)
 
 from soundboard.online import store
 from soundboard.i18n import _
 from soundboard.ui.store.storerow import SoundRow
+from soundboard.ui.kit.layouts import take_out
 
-CARD_MIN_W = 300              # a card's narrowest: as many across as fit at this width
+CARD_MIN_W = 400              # a voice card's narrowest (room for its words): as many across as fit
 CARD_GAP = 8                  # between the cards
+LINE_GAP = 4                  # between a list's lines (the sounds)
 LIST_GAP = 8                  # between the cards and the scroll bar (DESIGN.md, *Breathing room*)
 ONE_ROW = 720                 # a narrower tab puts the toolbar on two rows
-
-
-class CutCombo(QComboBox):
-    """The category dropdown: squeezed below its words (a narrow tab), its choice ends
-    in "…" instead of a letter cut in half."""
-
-    def paintEvent(self, e):
-        p = QStylePainter(self)
-        opt = QStyleOptionComboBox()
-        self.initStyleOption(opt)
-        p.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
-        room = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, opt,
-                                           QStyle.SubControl.SC_ComboBoxEditField, self).width()
-        if not opt.currentIcon.isNull():
-            room -= opt.iconSize.width() + 4   # (the style's gap after the icon)
-        opt.currentText = self.fontMetrics().elidedText(opt.currentText,
-                                                        Qt.TextElideMode.ElideRight, room)
-        p.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, opt)
 
 
 # what the mixin gets from StoreTab, for the type checker only: at run time
@@ -152,7 +136,7 @@ class StoreFit(_Base):
         self._one_row = one
         for bar in self._bars:
             while bar.count():
-                bar.takeAt(0)   # (the widgets stay the card's; the stretch goes)
+                take_out(bar)   # (the widgets stay the card's; the stretch goes)
         first, second = self._bars[0], self._bars[0 if one else 1]
         first.addWidget(self.modes_box)
         if not one:
@@ -179,7 +163,9 @@ class StoreFit(_Base):
         full, small = self._card_needs()
         compact = w < full
         least = max(CARD_MIN_W, small if compact else full)
-        cols = max(1, (w + CARD_GAP) // (least + CARD_GAP))
+        lines = self._rows[0].line   # sounds: a plain list, one a row
+        cols = 1 if lines else max(1, (w + CARD_GAP) // (least + CARD_GAP))
+        self._grid.setVerticalSpacing(LINE_GAP if lines and not compact else CARD_GAP)
         if force or cols != self._cols:
             self._cols = cols
             for r in self._rows:
@@ -188,8 +174,13 @@ class StoreFit(_Base):
                 self._grid.addWidget(r, i // cols, i % cols)
             for c in range(max(cols, self._grid.columnCount())):
                 self._grid.setColumnStretch(c, 1 if c < cols else 0)
+        with_len = lines and any(r.sound.secs for r in self._rows)
         for r in self._rows:
+            if r.info is not None:   # (no line has a length: no column kept empty for it)
+                r.info.set_with_len(with_len)
             r.compact(compact)
+            if r.info is not None:   # (then its facts, and a narrow line's votes, fit it)
+                r._meta_w()
 
     def _card_needs(self) -> tuple[int, int]:
         """(with words, pictures only): the widest card's smallest width, each card as wide
@@ -212,8 +203,8 @@ class StoreFit(_Base):
         r.compact(True)
         small = self._needs(r)
         r.compact(False)
-        for word in (_("Play"), _("Pause"), _("Resume"), _("Stop")):
-            r.btn_play.setText(word)
+        for word in ("",) if r.line else (_("Play"), _("Pause"), _("Resume"), _("Stop")):
+            r.btn_play.setText(word)   # (a line's Play never has words)
             full = max(full, self._needs(r))
         r.btn_play.setText(text)
         r.btn_stop.setHidden(hid)

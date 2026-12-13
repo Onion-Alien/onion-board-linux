@@ -22,8 +22,8 @@ for new installs and only runs in the installed app (never from source).
   its own code logged a warning or an error (never the line's text); and when a run of the
   app started and how long it ran, roughly. Never your sounds, file names, searches, links, mic names, error messages or anything
   you typed. The full list: [SECURITY.md, *The anonymous usage count*](../SECURITY.md#the-anonymous-usage-count-count-me-in).
-- **When:** once a day, on closing the app, and
-  once when you uninstall it.
+- **When:** once at the end of a new install (one `installed`, with the same random ID),
+  once a day, on closing the app, and once when you uninstall it.
 - **Where:** this project's own server, on Cloudflare
   (`onion-board-count.onion-alien.workers.dev`), over HTTPS. It doesn't keep your IP address.
   It's used only to fix errors and see which features need work.
@@ -48,10 +48,11 @@ that thing needs:
 | You | It talks to |
 |---|---|
 | search for sounds or paste a link | YouTube, SoundCloud, Myinstants or the link's own site |
-| open the Store, vote or share a sound | this project's store server (with a random store ID; the server keeps only salted hashes) |
+| open the Community tab, vote or share a sound | this project's store server (with a random store ID; the server keeps only salted hashes) |
 | open *Free sound packs* | GitHub (this project's pack list and downloads); for a links pack, Myinstants (its sounds, straight from there) |
 | play the radio | the radio directory and the station you picked |
 | get Tor, add-ons, AI voices, translation models, Onion Watch or Onion Pocket | their download sites (GitHub, the Tor Project, PyPI, the model's site) |
+| press *Report a problem* in Resource Monitor | GitHub's bug form in your browser. The resource snapshot goes on your clipboard so you can choose what to paste and submit |
 | connect Twitch | Twitch |
 | press a help, feedback or report button | your own web browser opens the page; nothing is sent unless you send it there |
 
@@ -90,6 +91,7 @@ asks for permission first where it needs admin:
 | Discord's voice clean-up switched off, so sounds get through (and a copy of the voice settings it replaced, kept on your PC for up to 14 days) | you press Discord's set-up button | put back when the app closes, and on uninstall |
 | A firewall rule for Onion Pocket (phones on your Wi-Fi) | you turn it on; Windows asks | yes (Windows asks once more) |
 | A Windows text-to-speech voice | you press *Install the … voice*; Windows asks | no: it's part of Windows |
+| An AI service's API key in Windows Credential Manager under OnionBoard/AI | it works once in Voice → AI | no, remove it in Windows Credential Manager |
 
 How the mic effect works, and what each step writes: [SECURITY.md, *What Straight into
 my mic changes on your PC*](../SECURITY.md#what-straight-into-my-mic-changes-on-your-pc).

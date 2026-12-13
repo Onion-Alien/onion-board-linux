@@ -158,6 +158,27 @@ def test_view_menu_lists_only_the_orders(window):
     assert checked == ["My order"]
 
 
+@pytest.mark.parametrize("button,setting,value,label", [
+    ("btn_view", "pad_sort", "plays", "Most played"),
+    ("btn_rows", "list_rows", "large", "Large"),
+])
+def test_reopening_pad_menu_reuses_actions_and_tracks_settings(window, button, setting,
+                                                              value, label):
+    from PySide6.QtGui import QActionGroup
+
+    menu = getattr(window, button).menu()
+    menu.aboutToShow.emit()
+    actions = menu.actions()
+    setattr(window.cfg, setting, value)
+    for _i in range(4):
+        menu.aboutToShow.emit()
+    assert len(menu.findChildren(QActionGroup)) == 1
+    assert menu.actions() == actions
+    assert [a.text() for a in actions if a.isChecked()] == [label]
+    actions[0].trigger()
+    assert getattr(window.cfg, setting) != value
+
+
 def test_cards_or_list_switch_by_the_order_button(window):
     """Two icons beside the order button: cards or a list, the one in use lit."""
     w = window
@@ -224,13 +245,6 @@ def test_a_newer_view_loads_as_cards():
     for key in ("pad_view", "app_view"):
         assert library.clean_setting(key, "gallery") == "grid"
         assert library.clean_setting(key, "list") == "list"
-
-
-def test_the_voice_tabs_old_cards_or_list_load_as_simple_or_advanced():
-    clean = library.clean_setting
-    assert clean("voice_view", "grid") == "simple" and clean("voice_view", "list") == "advanced"
-    assert clean("voice_view", "advanced") == "advanced"
-    assert clean("voice_view", "gallery") == "simple" and clean("voice_view", 3) == "simple"
 
 
 def test_a_newer_row_size_loads_as_medium():

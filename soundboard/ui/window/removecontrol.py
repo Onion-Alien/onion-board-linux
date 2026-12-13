@@ -7,7 +7,6 @@ the UI thread."""
 from __future__ import annotations
 
 import html
-import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,7 +14,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog
 
-from soundboard.core import achievements, backup, trash
+from soundboard.core import achievements, trash
 from soundboard.sounds import library
 from soundboard.i18n import _, ngettext
 from soundboard.sounds.library import SoundMeta
@@ -37,7 +36,7 @@ class RemoveControl(Controller):
     def __init__(self, mw: MainWindow):
         super().__init__(mw)
         self._removed: list[tuple[SoundMeta, int, np.ndarray | None]] = []   # undo-able
-        self._bin_thread: threading.Thread | None = None   # the newest _finish_removals work
+        self._bin_thread: worker.Job | None = None   # the newest _finish_removals work
 
     def ask_remove(self, sids: list[str]) -> bool:
         """Remove from the menu / picked pads: ask first. They go to Recently deleted."""
@@ -90,6 +89,7 @@ class RemoveControl(Controller):
         for m in gone:
             mw.engine.stop(m.id)
             mw.engine.stop(f"{m.id}:preview")
+            mw.playctl.preview_pad(m.id, stop=True)
             mw.playctl.drop_pending(m.id)   # off Up next (its count and list) too
             index = mw.cfg.sounds.index(m)
             mw.cfg.sounds.remove(m)
@@ -114,7 +114,7 @@ class RemoveControl(Controller):
         t = mw.toast(html.escape(text), "", UNDO_S * 1000, key=UNDO_KEY,
                        action=(_("Undo"), self.undo_remove), on_close=self._finish_removals)
         if t is not None:
-            t.card.action.setToolTip(_("Put the sound back, exactly as it was. Later: Backup "
+            t.card.action.setToolTip(_("Put the sound back, exactly as it was. Later: Library "
                                        "→ Recently deleted sounds"))
 
     def undo_remove(self):
@@ -170,6 +170,7 @@ class RemoveControl(Controller):
         (soundboard.core.trash), where they can still be brought back for a while."""
         # let go of their audio first: Windows won't delete a mapped cache file
         # (soundboard.audio.mapped) while an array still points into it
+        from soundboard.core import backup
         mw = self.mw
         done, self._removed = [(m, i) for m, i, _d in self._removed], []
         toastmod.close(mw, UNDO_KEY)   # (its on_close comes back here: nothing left)

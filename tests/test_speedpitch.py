@@ -3,6 +3,34 @@ changes: each setStyleSheet re-polishes the widget (the button: its whole popup)
 import pytest
 
 
+@pytest.mark.parametrize("what", ["sounds", "apps", "radio"])
+def test_live_popup_only_shows_speed_heading_for_sounds(qapp, what):
+    from PySide6.QtWidgets import QLabel
+
+    from soundboard.ui.kit import theme
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+
+    theme.apply(qapp, "Dark")
+    with theme.styled_after(qapp):
+        button = SpeedPitchButton(what)
+    try:
+        for name in (None, "Light", "Dark"):
+            if name:
+                theme.apply(qapp, name)
+            button._open()
+            qapp.processEvents()
+            assert button._mine_lab.font().weight() >= 600
+            assert button._setups_lab.font().weight() >= 600
+            visible = [w.text() for w in button.pop.findChildren(QLabel)
+                       if w.isVisible()]
+            assert visible.count("Pitch") == 1
+            assert ("Speed & pitch" in visible) == button.has_speed
+            button.pop.hide()
+    finally:
+        button.pop.close()
+        button.deleteLater()
+
+
 @pytest.mark.parametrize("what", ["sounds", "radio", "apps"])
 def test_live_reset_has_a_large_target_and_clears_controls(qapp, what):
     from PySide6.QtCore import QPoint, Qt
@@ -91,12 +119,11 @@ def test_live_stream_button_has_no_speed(qapp):
     assert got[-1] == (1.0, 3) and b.text() == "+3 st"
     b.set_fx({"reverb": 0.5})
     assert b.text() == "+3 st · FX"
-    b.set_redline(True)
-    assert not b.red_box.isHidden()        # Redline's meter shows the pitch here
-    assert b.meter.pitch and b.meter.speed == 3
+    b.set_redline(True)                    # a stream's Redline: the pitch only
+    assert b.pitch.q.hi == 36
     b.pitch.set_value(30)
     b._edited()
-    assert b.meter.speed == 30 and b.meter._hot(30) and not b.meter._hot(12)
+    assert got[-1] == (1.0, 30)
     b.reset()
     assert b.text() == "Effects"
 
@@ -146,10 +173,6 @@ def test_live_controls_pop_up_beside_the_button_and_click_away(qapp, what):
 
 
 def test_redline_starts_at_eight_times(qapp):
-    import math
-
-    from PySide6.QtGui import QColor
-
     from soundboard.ui.sounds.speedpitch import RED, SpeedPitchButton
 
     button = SpeedPitchButton()
@@ -161,26 +184,11 @@ def test_redline_starts_at_eight_times(qapp):
     button.set_values(10, 0, True)
     assert button.speed.value() == 10
 
-    # Check the drawn arc too: 8.5x is already red, rather than an orange
-    # warning band that delays the red zone until 9x.
-    meter = button.meter
-    meter.resize(340, 132)
-    meter.set_value(1)
-    picture = meter.grab().toImage()
-    radius = min(meter.width() / 2 - 12, meter.height() * 0.62)
-    angle = math.radians(meter._angle(8.5))
-    pixel = picture.pixelColor(round(meter.width() / 2 + radius * math.cos(angle)),
-                               round(radius + 10 - radius * math.sin(angle)))
-    red = QColor(RED)
-    assert abs(pixel.red() - red.red()) < 10
-    assert abs(pixel.green() - red.green()) < 10
-    assert abs(pixel.blue() - red.blue()) < 10
-
 
 def test_no_change_sits_mid_slider_on_lopsided_ranges(qapp):
     """1x speed and +0 dB bass sit in the middle like 0 st pitch does, though
     their ranges are lopsided (0.25x to 2x, -12 to +18 dB)."""
-    from soundboard.audio import livefx
+    from soundboard.audio import liveknobs
     from soundboard.ui.sounds.speedpitch import SpeedPitchButton
     b = SpeedPitchButton()
     for s in (b.speed, b.pitch, b.fx["bass"], b.fx["treble"]):
@@ -199,7 +207,7 @@ def test_no_change_sits_mid_slider_on_lopsided_ranges(qapp):
     b.speed.set_value(1.0)
     assert b.speed.slider.value() * 2 == b.speed.slider.maximum()
     assert b.fx["muffle"].slider.value() == 0      # 0 to 100 %: starts at the left
-    assert livefx.MUFFLE.default == livefx.MUFFLE.lo
+    assert liveknobs.MUFFLE.default == liveknobs.MUFFLE.lo
 
 
 def test_the_values_can_be_typed(qapp):
@@ -220,6 +228,25 @@ def test_the_values_can_be_typed(qapp):
     assert b.fx["reverb"].value() == 0.4
     b.speed.val.setValue(1.5)
     assert b.speed.value() == 1.5
+
+
+def test_live_value_editors_have_room_for_their_numbers(qapp):
+    from soundboard.ui.kit import theme
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+
+    theme.apply(qapp, "Dark")
+    button = SpeedPitchButton()
+    try:
+        button._open()
+        for name in ("Dark", "Light"):
+            theme.apply(qapp, name)
+            qapp.processEvents()
+            for slider in (button.speed, button.pitch, *button.fx.values()):
+                box = slider.val
+                assert box.lineEdit().width() >= box.width() - 12
+    finally:
+        button.pop.close()
+        button.deleteLater()
 
 
 def test_a_typed_value_survives_enter(qapp):
@@ -281,16 +308,38 @@ def test_a_typed_value_past_the_range_is_capped(qapp):
 
 def test_a_lit_preset_clicked_again_puts_the_knobs_back(qapp):
     """Clicked again, a lit preset turned every knob off, a tweak made before it too."""
-    from soundboard.audio import livefx
+    from soundboard.audio import liveknobs
     from soundboard.ui.sounds.speedpitch import SpeedPitchButton
     b = SpeedPitchButton()
     b.set_fx({"reverb": 0.3})
-    name = next(n for n, a in livefx.PRESETS.items() if "reverb" not in a)
+    name = next(n for n, a in liveknobs.PRESETS.items() if "reverb" not in a)
     b.fx_presets[name].click()
-    assert b.fx_values() == livefx.clean(livefx.PRESETS[name])
+    assert b.fx_values() == liveknobs.clean(liveknobs.PRESETS[name])
     assert b.fx_presets[name].isChecked()
     b.fx_presets[name].click()
     assert b.fx_values() == {"reverb": 0.3}
+
+
+def test_switching_preset_puts_the_old_ones_speed_back(qapp):
+    """Slowed + reverb, then Bass boosted: the 0.8x stayed on. Picking another preset
+    takes the old one's place; clicked off, it all goes back to before both."""
+    from soundboard.audio import liveknobs
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+    b = SpeedPitchButton()
+    b.set_values(1.0, 0.0, True)
+    b.fx_presets["Slowed + reverb"].click()
+    assert abs(b.values()[0] - 0.8) < 1e-3
+    for name in ("Bass boosted", "Underwater"):
+        b.fx_presets[name].click()
+        assert b.values() == (1.0, 0.0, True), name
+        assert b.fx_values() == liveknobs.clean(liveknobs.PRESETS[name])
+        assert b.fx_presets[name].isChecked()
+        assert not b.fx_presets["Slowed + reverb"].isChecked()
+    b.fx_presets["Nightcore"].click()                   # one with its own speed
+    assert abs(b.values()[0] - 1.3) < 1e-3
+    b.fx_presets["Nightcore"].click()                   # off: back to before all of them
+    assert b.values() == (1.0, 0.0, True)
+    assert b.fx_values() == {}
 
 
 def test_my_setups_label_lines_up_with_its_chips(qapp):
@@ -332,10 +381,11 @@ def test_live_controls_count_opening_and_what_changed_by_name(qapp, what, monkey
 
 
 def test_every_live_preset_and_effect_has_a_count_name():
-    from soundboard.audio import livefx
+    from soundboard.audio import liveknobs
     from soundboard.core import usage
-    assert {usage.live_preset_tag(n) for n in livefx.PRESETS} == set(usage.LIVE_PRESETS) - {"other"}
-    assert {f"fx-{q.key}" for q in livefx.PARAMS} <= set(usage.LIVE_CONTROLS)
+    tags = {usage.live_preset_tag(n) for n in liveknobs.PRESETS}
+    assert tags == set(usage.LIVE_PRESETS) - {"other"}
+    assert {f"fx-{q.key}" for q in liveknobs.PARAMS} <= set(usage.LIVE_CONTROLS)
 
 
 def test_live_header_buttons_fit_their_words_on_the_screen_they_open_on(qapp):
@@ -406,3 +456,22 @@ def test_the_pitch_the_speed_adds_is_said_under_pitch(qapp):
     stream = SpeedPitchButton("radio")
     assert stream.pitch_note.isHidden()
     stream.deleteLater()
+
+
+def test_redline_is_a_tick_box_that_moves_nothing(qapp):
+    """Redline only widens the ranges: nothing shows or hides under it, so the card
+    keeps its height (a rev meter that came up with it moved everything)."""
+    from PySide6.QtWidgets import QCheckBox
+
+    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
+    b = SpeedPitchButton("sounds", inline=True)
+    b.pop.resize(900, 700)
+    b.pop.show()
+    qapp.processEvents()
+    assert isinstance(b.redline, QCheckBox)
+    before = b.pop.sizeHint().height()
+    b.redline.click()
+    qapp.processEvents()
+    assert b.redline.isChecked() and b.speed.q.hi == 10
+    assert b.pop.sizeHint().height() == before
+    b.pop.hide()

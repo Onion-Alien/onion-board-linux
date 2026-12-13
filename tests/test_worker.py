@@ -110,3 +110,42 @@ def test_start_answers_a_raise_and_needs_an_error_value(qapp):
     assert got == [(None, "no room")]
     with pytest.raises(TypeError):
         worker.start(lambda: 1, o.done)
+
+
+def test_run_never_waits_for_the_thread_to_get_going(qapp, monkeypatch):
+    """The window froze 10-30 s in worker.run (the mic helper check, and 30 more): it
+    started a Thread, and Thread.start waits with no limit for the new thread to run,
+    long on a PC that's swapping. run hands the work over; its Job still joins."""
+    import threading
+    import time
+
+    def stuck(self):
+        time.sleep(3)
+        raise AssertionError("Thread.start was used")
+    monkeypatch.setattr(threading.Thread, "start", stuck)
+    o = _Owner()
+    got = _answers(o)
+    gate = threading.Event()
+    t0 = time.monotonic()
+    job = worker.run(lambda: gate.wait(5) and (3, ""), o.done, "t-run",
+                     error=(None, "x"), owner=o)
+    assert time.monotonic() - t0 < 0.5
+    assert job.is_alive()
+    gate.set()
+    job.join(5)
+    assert not job.is_alive()
+    assert process_events(qapp, lambda: got)
+    assert got == [(3, "")]
+
+
+def test_an_error_said_to_the_user_is_a_warning(qapp, caplog):
+    """A download that failed offline, or a file that isn't a backup, isn't a bug."""
+    from soundboard.core.backup import BackupError
+    from soundboard.core.updates import UpdateError
+    for kind in (BackupError, UpdateError):
+        def boom(kind=kind):
+            raise kind("It isn't a backup.")
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=worker.__name__):
+            worker.call(boom, None, "t")
+        assert [r.levelno for r in caplog.records] == [logging.WARNING]

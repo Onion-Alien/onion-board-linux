@@ -94,3 +94,68 @@ def test_no_notice_while_hotkeys_are_off(window):  # noqa: F811
 def test_elevated_reads_this_process():
     assert adminfront.elevated() in (True, False)
     assert adminfront.exe_name(os.getpid()).lower().startswith("python")
+
+
+def test_a_window_handle_above_31_bits(monkeypatch):
+    """ctypes refused it (ArgumentError), so the watcher stopped looking."""
+    import ctypes
+    import sys
+
+    import pytest
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    real = ctypes.WinDLL
+
+    def dll(name, **kw):
+        u = real(name, **kw)
+        if name == "user32":
+            u.GetForegroundWindow = lambda: 0xFFFFFFFF80010203
+            u.GetForegroundWindow.restype = None
+        return u
+    monkeypatch.setattr(ctypes, "WinDLL", dll)
+    monkeypatch.setattr(adminfront, "_user32", None)   # set up again, from the dll above
+    assert adminfront.front_pid() == 0          # no such window: no process, no exception
+    tips = real_tips()
+    tips._user32 = None
+    assert tips.fullscreen_in_front() is False
+
+
+def real_tips():
+    """A copy of soundboard.core.tips of its own: the tests' conftest swaps the real
+    fullscreen_in_front out for the whole run."""
+    import importlib.util
+
+    from soundboard.core import tips
+    spec = importlib.util.spec_from_file_location("tips_for_real", tips.__file__)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_looking_at_the_front_window_keeps_nothing():
+    """The watcher looks every EVERY_S for as long as the app runs, the board left idle
+    too. Each look made its own ctypes struct class, and ctypes kept a pointer type for
+    each one for good: ~1,000 Python objects a minute, ~10 MB an hour."""
+    import ctypes
+    import gc
+    import sys
+
+    import pytest
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    tips = real_tips()
+
+    def look(n):
+        for _ in range(n):
+            adminfront.front_pid()
+            tips.fullscreen_in_front()
+
+    look(5)   # set up once
+    gc.collect()
+    cache = getattr(ctypes, "_pointer_type_cache", {})
+    objects, pointers = len(gc.get_objects()), len(cache)
+    look(300)   # ten minutes' worth
+    gc.collect()
+    assert len(cache) == pointers
+    assert len(gc.get_objects()) - objects < 50

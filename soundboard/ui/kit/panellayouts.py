@@ -16,12 +16,15 @@ def keep_focus_off(stack: QTabWidget | QStackedWidget):
     first button on the new page (an ⓘ, a combo), ringed as if tabbed to though nobody
     pressed a key. The new page itself takes it instead, as a click on the rail leaves
     it: no ring, and Tab still starts at its first control."""
-    old = stack.currentWidget()
+    old = stack.currentWidget() if qt_valid(stack) else None
     fw = QApplication.focusWidget()
-    moving = old is not None and fw is not None and (fw is old or old.isAncestorOf(fw))
+    moving = (old is not None and qt_valid(old) and fw is not None and qt_valid(fw)
+              and (fw is old or old.isAncestorOf(fw)))
     yield
+    if not qt_valid(stack):
+        return
     page = stack.currentWidget()
-    if moving and page is not None and page is not old:
+    if moving and page is not None and qt_valid(page) and page is not old:
         page.setFocus(Qt.FocusReason.OtherFocusReason)
 
 
@@ -54,13 +57,19 @@ class Flow(QLayout):
 
     def __init__(self, parent=None, gap: int = 6):
         super().__init__(parent)
+        self._height_at: tuple[int, int] | None = None
         self._items, self._gap = [], gap
         self._widgets: list = []   # each item's widget (None for a spacer), in step
         self.setContentsMargins(0, 0, 0, 0)
 
     def addItem(self, item):
+        self._height_at = None
         self._items.append(item)
         self._widgets.append(item.widget())
+
+    def invalidate(self):
+        self._height_at = None
+        super().invalidate()
 
     def _alive(self) -> list:
         """Its items, with any whose Qt side is already gone made again for their widget
@@ -95,6 +104,7 @@ class Flow(QLayout):
         items = self._alive()
         if not 0 <= i < len(items):
             return None
+        self._height_at = None
         self._widgets.pop(i)
         return items.pop(i)
 
@@ -105,7 +115,9 @@ class Flow(QLayout):
         return True
 
     def heightForWidth(self, w):
-        return self._place(QRect(0, 0, w, 0), move=False)
+        if self._height_at is None or self._height_at[0] != w:
+            self._height_at = (w, self._place(QRect(0, 0, w, 0), move=False))
+        return self._height_at[1]
 
     def setGeometry(self, rect):
         super().setGeometry(rect)

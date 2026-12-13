@@ -13,15 +13,13 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QMenu
 
-from soundboard.online import net, tor
-from soundboard.sounds import packs
+from soundboard.online import net
 from soundboard.control import remote
 from soundboard.i18n import _
 from soundboard.ui.kit import busy
 from soundboard.ui.settings import lite
 from soundboard.ui.window import onaircard
 from soundboard.ui.window.controller import Controller
-from soundboard.ui.radio.radiopanel import RadioTab
 from soundboard.ui.window.tabcontrol import TAB_INDEX
 from soundboard.ui.kit.widgets import fit_placeholder
 
@@ -29,11 +27,11 @@ if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
 
 
-VOICE_TAB = "voice:"   # a card line's page that's a Voice tab ("voice:clean"), not Settings
+VOICE_TAB = "voice:"   # a card line's page that's a Voice tab ("voice:fx"), not Settings
 # the Voice tabs a click on their card line switches off and on, and the voices that are
-# (VoiceSwitch's keys; Clean mic isn't a voice): Languages is the computer voice and the
-# translating both. Add-ons isn't one: its line opens its tab
-VOICE_SWITCHES = {"clean": (), "fx": ("fx",), "ai": ("ai",), "speak": ("speak", "lang")}
+# (VoiceSwitch's keys): Languages is the computer voice and the translating both. Add-ons
+# isn't one: its line opens its tab
+VOICE_SWITCHES = {"fx": ("fx",), "ai": ("ai",), "speak": ("speak", "lang")}
 
 
 class NetControl(Controller):
@@ -51,6 +49,7 @@ class NetControl(Controller):
         mw.statusctl._update_flow()   # the cable's install button (_cable_follow_switch)
         self._search_follow_switch()
         self._offline_follow()
+        mw.grid.show_offer()   # an empty board's Get free sounds (Offline mode)
         if hasattr(mw.fitctl, "_fit"):   # buttons came or went: what fits is measured again
             mw.fitctl._refit()
 
@@ -59,6 +58,7 @@ class NetControl(Controller):
         (needs_online) out of the tab bar and + More tabs; back when it's off."""
         mw = self.mw
         self._net_follow()
+        mw.clean_mic.follow_offline()   # (Strong's download: not offered offline)
         for key in ("radio", "triggers", "store"):
             i = TAB_INDEX[key]
             shown = mw.tabctl.tab_shown(key)
@@ -70,8 +70,13 @@ class NetControl(Controller):
     def _follow_packs(self):
         """The Library menu opening: in Offline mode, Free sound packs only with a pack
         already here to add (every other one is a download)."""
-        self.mw._packs_act.setVisible(
-            not net.offline() or any(p.downloaded() for p in packs.built_in()))
+        self.mw._packs_act.setVisible(self.packs_reachable())
+
+    @staticmethod
+    def packs_reachable() -> bool:
+        """Free sound packs has something to add: online, or a pack already here."""
+        from soundboard.sounds import packs
+        return not net.offline() or any(p.downloaded() for p in packs.built_in())
 
     def _search_follow_switch(self):
         """Finding sounds online switched off: no Search button, and the search box
@@ -108,24 +113,27 @@ class NetControl(Controller):
         mw.btn_install.setEnabled(allowed)
         mw.btn_install.setToolTip("" if allowed else net.off_message("setup_downloads"))
 
-    def _radio_follow_switch(self):
+    def _radio_follow_switch(self, now: bool = False):
         """Radio switched off: the tab becomes the "off" panel (a playing station
-        stops); switched back on, the tab is built again."""
+        stops); switched back on, the tab is built again when it's next opened (or
+        `now`: its first open, TabControl.load_tab)."""
         mw = self.mw
         on = net.allowed("radio") and mw.tabctl.tab_on("radio")
-        if on == isinstance(mw.radio, RadioTab):
+        kind = type(mw.radio).__name__
+        if on == (kind == "RadioTab" or (kind == "TabLoading" and not now)):
             return
         old, playing = mw.radio, mw.radio.is_active()
         old.shutdown()
         if hasattr(mw.fitctl, "_fit"):   # undone while the old tab's widgets still exist
             mw.fitctl._fit.remove(mw._radio_steps)
-        mw.radio = mw._make_radio()
+        mw.radio = mw._make_radio(now=now)
         mw.radio_page.removeWidget(old)
         old.deleteLater()
         if hasattr(mw.fitctl, "_fit"):
             mw._radio_steps = mw.radio.fit_steps()
             mw.fitctl._fit.extend(mw._radio_steps)
-            mw.fitctl._refit()
+            if not now or mw.isVisible():   # (hidden, a fit measures nothing real)
+                mw.fitctl._refit()
         mw.tabctl._radio_live(False)
         if playing:
             mw.toast(html.escape(_("Radio was switched off, so the station stopped.")))
@@ -140,8 +148,8 @@ class NetControl(Controller):
                 *(line for line in (self._lite_line(),) if line)]
 
     def _voice_lines(self) -> list[onaircard.Line]:
-        """A line for each Voice tab that's on (Clean mic, the voice changer, an AI voice,
-        another language): they change your mic on every tab, so the card says so
+        """A line for each Voice tab that's on (the voice changer, an AI voice, another
+        language): they change your mic on every tab, so the card says so
         wherever you are, in green. One switched off from here (or paused on the Voice
         tab) stays, in red, to switch back on with a click, until the app closes."""
         voice = getattr(self.mw, "voice", None)
@@ -158,8 +166,7 @@ class NetControl(Controller):
                 tip = (_("Click to turn it off. Right-click to open it.")
                        if key in VOICE_SWITCHES else _("Click to change it."))
                 tone = "ok"
-            elif (voice.clean_paused() if key == "clean"
-                  else paused & set(VOICE_SWITCHES.get(key, ()))):
+            elif paused & set(VOICE_SWITCHES.get(key, ())):
                 tip, tone = _("Off. Click to turn it back on. Right-click to open it."), "error"
             else:
                 continue
@@ -172,19 +179,16 @@ class NetControl(Controller):
         back as it was: as its bar's pause on the Voice tab (VoiceSwitch.toggle_one), its
         bar kept, dimmed."""
         voice = self.mw.voice
-        if key == "clean":
-            voice.toggle_one("clean")
-        else:
-            keys = VOICE_SWITCHES[key]
-            on = [k for k in keys if k in voice.on_keys()]
-            for k in on or [k for k in keys if k in voice.paused_keys()]:
-                voice.toggle_one(k)
+        keys = VOICE_SWITCHES[key]
+        on = [k for k in keys if k in voice.on_keys()]
+        for k in on or [k for k in keys if k in voice.paused_keys()]:
+            voice.toggle_one(k)
         self._net_follow()
 
     def remove_voice(self, key: str):
         """A Voice tab's line's Remove: off, and its line goes (as the Voice tab's close
         button: the Voices switch won't bring it back either), paused or not."""
-        for k in VOICE_SWITCHES[key] or (key,):   # (Clean mic: its own)
+        for k in VOICE_SWITCHES[key]:
             self.mw.voice.forget_one(k)
         self._net_follow()
 
@@ -216,6 +220,7 @@ class NetControl(Controller):
 
     def _network_line(self) -> onaircard.Line | None:
         """Offline mode, a proxy or Tor (and how far Tor got), or None when direct."""
+        from soundboard.online import tor
         if net.offline():
             return onaircard.Line("offline", _("Offline"), "",
                                 _("Offline mode is on: nothing goes online, and what needs "
@@ -295,6 +300,7 @@ class NetControl(Controller):
 
     def _on_tor(self):
         """Something is waiting for Tor: say so (once), and when it's ready or failed."""
+        from soundboard.online import tor
         mw = self.mw
         self._net_follow()
         t = tor.manager()

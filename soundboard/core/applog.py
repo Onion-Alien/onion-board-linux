@@ -15,7 +15,8 @@ wants to send one (`recent()`). Only an error that closes the app shows its dial
 or the app would just vanish. The report itself is never sent automatically: the
 dialog copies it and opens the issue page, and the user decides what to post.
 
-Set ONIONBOARD_DEBUG=1 to log at DEBUG level.
+A debug run (ONIONBOARD_DEBUG=1, debugrun.py) adds its own, bigger log beside this one;
+this one stays at INFO either way.
 """
 from __future__ import annotations
 
@@ -92,16 +93,17 @@ def setup(app_dir: Path, keep_log: bool | None = None) -> Path:
     path, written or not."""
     app_dir.mkdir(parents=True, exist_ok=True)
     path = app_dir / LOG_NAME
-    level = logging.DEBUG if os.environ.get("ONIONBOARD_DEBUG") else logging.INFO
     root = logging.getLogger()
-    root.setLevel(level)
+    root.setLevel(logging.INFO)
     for h in list(root.handlers):
         root.removeHandler(h)
         h.close()
     _state["log_path"] = path
     root.addHandler(_handler(path, wanted(app_dir) if keep_log is None else keep_log))
     if sys.stderr is not None:   # a console is attached (python.exe): mirror there too
-        root.addHandler(logging.StreamHandler(sys.stderr))
+        mirror = logging.StreamHandler(sys.stderr)
+        mirror.setLevel(logging.INFO)   # (a debug run's DEBUG lines go to its own log)
+        root.addHandler(mirror)
     return path
 
 
@@ -113,10 +115,10 @@ class _Background(logging.handlers.QueueHandler):
 
     FLUSH_S = 2.0   # flush() waits at most this long for the writer to catch up
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, max_bytes: int = 1_000_000, backups: int = 2):
         super().__init__(queue.Queue())
         self.file = logging.handlers.RotatingFileHandler(
-            path, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+            path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8")
         self.file.setFormatter(logging.Formatter("%(message)s"))   # already formatted
         self.listener = logging.handlers.QueueListener(self.queue, self.file)
         self.listener.start()
@@ -142,6 +144,7 @@ class _Background(logging.handlers.QueueHandler):
 def _handler(path: Path, keep_log: bool) -> logging.Handler:
     h = _Background(path) if keep_log else _Memory()
     h.setFormatter(logging.Formatter(FORMAT))
+    h.setLevel(logging.INFO)   # (a debug run's DEBUG lines go to its own log)
     return h
 
 
@@ -164,7 +167,7 @@ def keep(on: bool) -> None:
         return
     root = logging.getLogger()
     old = next(h for h in root.handlers
-               if isinstance(h, (_Memory, _Background)))
+               if isinstance(h, (_Memory, _Background)) and not getattr(h, "debug_run", False))
     new = _handler(Path(path), on)
     if not on:
         assert isinstance(new, _Memory)
@@ -219,7 +222,13 @@ def install_hooks(log_path: Path, version: str):
               QtMsgType.QtWarningMsg: logging.WARNING, QtMsgType.QtCriticalMsg: logging.ERROR,
               QtMsgType.QtFatalMsg: logging.CRITICAL}
 
-    def qt_handler(kind, _ctx, msg):
+    def qt_handler(kind, ctx, msg):
+        if kind == QtMsgType.QtFatalMsg and _state["log_path"] is not None:
+            # Qt ends the app as this returns (__fastfail on Windows), before the log
+            # writer's thread gets to the line below: the next start reads this instead
+            from soundboard.core import exitwatch
+            exitwatch.note_qt_fatal(Path(_state["log_path"]).parent, scrub(str(msg)),
+                                    str(getattr(ctx, "category", "") or ""))
         qlog.log(levels.get(kind, logging.WARNING), "%s", msg)
 
     qInstallMessageHandler(qt_handler)
@@ -442,17 +451,31 @@ def scrub(text: str) -> str:
     return text
 
 
+_short_paths: dict[str, str] = {}   # path -> its 8.3 form ("" for none), once Windows answered
+
+
 def _short_path(path: str) -> str:
-    """The 8.3 short form of path, or "" if it has none (or isn't there)."""
-    if sys.platform != "win32":
+    """The 8.3 short form of path, or "" if it has none (or isn't there). Remembered
+    once Windows gives an answer, so scrubbing every log line doesn't ask the disk each
+    time; a failed ask (the folder not there yet) is asked again next time. UNC paths
+    are skipped: asking a network share can hang."""
+    if sys.platform != "win32" or not path or path.startswith("\\\\"):
         return ""
+    if path in _short_paths:
+        return _short_paths[path]
     try:
         import ctypes
         buf = ctypes.create_unicode_buffer(1024)
-        n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
+        n = ctypes.WinDLL("kernel32").GetShortPathNameW(
+            ctypes.c_wchar_p(path), buf, ctypes.c_uint32(len(buf)))
     except (AttributeError, OSError):
         return ""
-    return buf.value if 0 < n < len(buf) and buf.value.lower() != path.lower() else ""
+    if not 0 < n < len(buf):
+        return ""
+    short = buf.value if buf.value.lower() != path.lower() else ""
+    if len(_short_paths) < 16:
+        _short_paths[path] = short
+    return short
 
 
 def _scrub_short_home(text: str, home: str) -> str:
@@ -536,15 +559,22 @@ def _save(rep: Report) -> Path | None:
         folder = Path(_state["log_path"]).parent / REPORTS_DIR
         folder.mkdir(parents=True, exist_ok=True)
         stem = f"crash-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        # written whole under another name, then renamed: the usage count reads every
+        # crash-*.txt, and one it found empty or half-written (read meanwhile, or the app
+        # ended mid-write) was counted as a blank error/<version>
+        part = folder / f".{stem}-{threading.get_ident()}.part"
+        part.write_text(rep.text, encoding="utf-8")
         for i in range(100):   # two reports in the same second must both be kept
             path = folder / (f"{stem}-{i}.txt" if i else f"{stem}.txt")
+            if path.exists():
+                continue
             try:
-                with open(path, "x", encoding="utf-8") as f:
-                    f.write(rep.text)
+                os.rename(part, path)   # Windows: never over another report
                 break
             except FileExistsError:
                 continue
         else:
+            part.unlink(missing_ok=True)
             return None
         for old in sorted(folder.glob("crash-*.txt"))[:-KEEP_REPORTS]:
             old.unlink(missing_ok=True)
@@ -581,8 +611,13 @@ def note_freeze_end(path: Path | None, seconds: float):
         new = text.replace(f"Lasted:   {FREEZE_NOT_ENDED}", f"Lasted:   {seconds:.0f} s", 1)
         if new == text:
             return
-        path.write_text(new, encoding="utf-8")
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        # a new copy with the old time, swapped in at once: written in place, a copy
+        # ended between emptying the file and putting the old time back left an empty
+        # report with a new time, counted again as a blank error/<version>
+        part = path.with_name(f".{path.stem}.part")
+        part.write_text(new, encoding="utf-8")
+        os.utime(part, ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.replace(part, path)
     except OSError:
         log.debug("couldn't note how long the freeze lasted", exc_info=True)
 

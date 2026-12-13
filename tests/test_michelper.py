@@ -77,8 +77,15 @@ ADMIN_DIGEST = {3: "89146326524eb7d36f3526e5f7b561046e846aa1ef2afccecba4c37132f4
                45: "b7a076f73f79e3e6c2288b401e3b06239a7629450fca619b47befc54274aa819",
                46: "9952162577324898734533e226dcbb50efd5991ee73a63f1e8c5c65ba605bd91",
                47: "fcc6d5cb7abb666dad0a59ed5a66c0ce49bf50140ad4050697e14d7db86f4ea9",
+               48: "e67079113cb19889da81f94f1820d71a8d81d32131ee828e14783cd7cd936894",
+               49: "edcadb17ab0e64ed5b55253b79d50115e96bac5f3ac06eae1627fb3cc845cef0",
+               50: "2ea89985071cf4516bb005da2f6829dd21c33881f9295d74cc5ea22aed1c9ead",
+               51: "b2fc52acaf4a5f6f25140cb3f90449ecd69ecbbb92f1e52b0b48d1247415e9e1",
+               52: "98676b09269ab3a687b03c7cca8e56b8873c7ba96d6e06a8fa7beef3e75605f6",
+               53: "79f1176525327c2b67f6b076cadc5803e8733f4235500e594f8f7d845fe45f4e",
+               54: "e0f31e4dcecf7e59a46766298fa116e05d4e8a23dbc8e08590239c4f7abd8880",
                # (the Linux port: micadmin imports winreg only where there is one)
-               48: "efdf2da5c645d2db00887c0195e8e9c5666813f161d1e4110f7099604e771ce4"}
+               55: "68a963a60f4f9d2e7c5aac2f57727a370e85667fa59bf953efd40aaccf52402b"}
 
 
 def _queue():

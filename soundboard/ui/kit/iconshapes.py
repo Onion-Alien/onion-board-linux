@@ -152,6 +152,24 @@ def _play(p, fill):
     fill(path)
 
 
+def _play_line(p, fill):
+    """Play drawn as an outline (a narrow Store line's soft Play square)."""
+    path = QPainterPath()
+    path.moveTo(7, 5)
+    path.lineTo(7, 19)
+    path.lineTo(19, 12)
+    path.closeSubpath()
+    p.drawPath(path)
+
+
+def _list_plus(p, fill):
+    """Play next as a list with a plus: lines, the middle one short, and a plus by it."""
+    for y, end in ((6, 16), (12, 11), (18, 16)):
+        p.drawLine(QPointF(3, y), QPointF(end, y))
+    p.drawLine(QPointF(18, 9), QPointF(18, 15))
+    p.drawLine(QPointF(15, 12), QPointF(21, 12))
+
+
 def _pause(p, fill):
     for x in (6.4, 13.6):
         path = QPainterPath()
@@ -236,6 +254,21 @@ def _history(p, fill):
     p.drawLine(QPointF(12, 12), QPointF(15, 14))
 
 
+def _clock(p, fill):
+    """How long something plays: a clock face at ten past four."""
+    p.drawEllipse(QRectF(4, 4, 16, 16))
+    p.drawLine(QPointF(12, 7.5), QPointF(12, 12))
+    p.drawLine(QPointF(12, 12), QPointF(15.2, 13.8))
+
+
+def _person(p, fill):
+    """Somebody using the app: a head and shoulders."""
+    p.drawEllipse(QRectF(8.2, 3.5, 7.6, 7.6))
+    path = QPainterPath(QPointF(4.5, 20.5))
+    path.cubicTo(4.5, 12.5, 19.5, 12.5, 19.5, 20.5)
+    p.drawPath(path)
+
+
 def _leaf(p, fill):
     path = QPainterPath(QPointF(5, 19))
     path.cubicTo(QPointF(4, 9), QPointF(11, 4), QPointF(20, 4))
@@ -310,6 +343,34 @@ def _nav_arrow(direction):
         p.drawPolyline([QPointF(12 + 1 * s, 5), QPointF(12 + 7 * s, 12),
                         QPointF(12 + 1 * s, 19)])
     return draw
+
+
+def _repeat(p, fill):
+    """A media player's repeat: two halves of a loop, each with its arrow."""
+    top = QPainterPath(QPointF(4, 13))
+    top.lineTo(4, 10)
+    top.quadTo(4, 7, 7, 7)
+    top.lineTo(20, 7)
+    p.drawPath(top)
+    p.drawLine(QPointF(17, 4), QPointF(20, 7))
+    p.drawLine(QPointF(20, 7), QPointF(17, 10))
+    bottom = QPainterPath(QPointF(20, 11))
+    bottom.lineTo(20, 14)
+    bottom.quadTo(20, 17, 17, 17)
+    bottom.lineTo(4, 17)
+    p.drawPath(bottom)
+    p.drawLine(QPointF(7, 14), QPointF(4, 17))
+    p.drawLine(QPointF(4, 17), QPointF(7, 20))
+
+
+def _layers(p, fill):
+    """Overlap: two sheets stacked, the top one whole and the one under it peeking out."""
+    top = QPainterPath(QPointF(12, 4))
+    for x, y in ((20, 8.5), (12, 13), (4, 8.5), (12, 4)):
+        top.lineTo(x, y)
+    p.drawPath(top)
+    p.drawPolyline([QPointF(4, 13), QPointF(12, 17.5), QPointF(20, 13)])
+    p.drawPolyline([QPointF(4, 17), QPointF(12, 21.5), QPointF(20, 17)])
 
 
 def _reload(p, fill):
@@ -1038,21 +1099,24 @@ SHAPES = {
     "bun": _bun,
     "youtube": _youtube, "ytmusic": _ytmusic, "soundcloud": _soundcloud,
     "tiktok": _tiktok, "myinstants": _myinstants, "twitch": _twitch,
-    "shuffle": _shuffle, "star": _star,
+    "shuffle": _shuffle, "repeat": _repeat, "layers": _layers, "star": _star,
     "star_filled": lambda p, fill: _star(p, fill, True), "like": _like, "copy": _copy,
     "dislike": _dislike,
     "upload": _upload, "flag": _flag, "store": _store, "chat": _chat,
     "sort": _sort, "list": _list, "rename": _rename, "tag": _tag, "search": _search,
     "sounds": _grid, "browser": _globe, "offline": _offline, "tor": _tor, "phone": _phone,
+    "pocket": _phone,   # the Pocket tab (tabcontrol.TAB_KEYS names the tabs' icons)
     "voice": _mask, "setup": _sliders,
     "sliders": _sliders, "wave": _wave, "scissors": _scissors, "music": _music, "puzzle": _puzzle,
     "mic": _mic, "mic_off": _mic_off, "headphones": _headphones, "volume": _volume,
     "volume_off": _volume_off, "ear": _ear,
     "play": _play, "pause": _pause, "stop": _stop, "stop_all": _stop_all, "record": _record,
+    "play_line": _play_line, "list_plus": _list_plus,
     "plus": _plus, "minus": _minus, "close": _close,
     "download": _download,
     "expand": _expand,
     "settings": _gear, "history": _history, "leaf": _leaf, "live": _live, "archive": _archive,
+    "clock": _clock, "person": _person,
     "live_off": _live_off,
     "back": _arrow("back"), "forward": _arrow("forward"),
     "panel_close": _panel("left", "left"), "panel_open": _panel("left", "right"),

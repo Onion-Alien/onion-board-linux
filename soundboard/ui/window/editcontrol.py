@@ -23,19 +23,20 @@ from shiboken6 import isValid as qt_valid
 
 from soundboard.audio.engine import SR
 from soundboard.core import errors, usage
-from soundboard.audio import livefx, renderworker, soundfx
+from soundboard.audio import liveknobs, renderworker, soundfx
 from soundboard import voicefx
-from soundboard.sounds import library, videos
+from soundboard.sounds import library, stream, videos
+from soundboard.win import systools
 from soundboard.i18n import _
 from soundboard.sounds.library import SoundMeta, cache_keep, duplicate, load_sound, prune_cache
 from soundboard.ui.kit import modalframe, worker
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.kit.crashdialog import free_dialog, rehome_crash_reports
-from soundboard.ui.sounds.dialogs import EditDialog
 from soundboard.ui.sounds.editplayer import EditPlayer
 from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
 
 if TYPE_CHECKING:
+    from soundboard.ui.sounds.dialogs import EditDialog
     from soundboard.ui.window.mainwindow import MainWindow
 
 log = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ class Render:
     old_fx: dict | None        # what Stop puts back (None: nothing to go back to)
     old_data: Any = None       # the audio that goes with old_fx, when it was loaded
     keep: bool = False         # the sound plays on meanwhile; the new audio takes over
+    save_copy: bool = False
     frac: float = 0.0          # how far, 0..1
     t0: float = field(default_factory=time.monotonic)
 
@@ -70,7 +72,10 @@ class Render:
 
 def render_fx(m: SoundMeta, cancel, progress) -> Any:
     """The sound's audio with its effects (call off the UI thread): a slow render in
-    its own process (renderworker), else here. Raises library.Cancelled when cancel()."""
+    its own process (renderworker), else here. Raises library.Cancelled when cancel().
+    A long sound whose changes a stream makes as it plays (sounds.stream) needs none."""
+    if stream.can_stream(m):
+        return load_sound(m)
     data = None
     key = soundfx.key(m.fx)
     if (renderworker.enabled and renderworker.worth_it(m.fx, m.duration)
@@ -106,6 +111,7 @@ class Live:
 
 class EditControl(Controller):
     """The Edit sound windows of one MainWindow (``mw``)."""
+    copy_written = Signal(str, str)
     live_ready = Signal(str, int, object)       # id, which change (gen), its audio|None
     live_progress = Signal(str, int, float)     # id, which change (gen), how far 0..1
 
@@ -121,6 +127,7 @@ class EditControl(Controller):
         self._play_timer = QTimer(self)   # the trim's playhead, while a window is open
         self._play_timer.setInterval(PLAYHEAD_MS)
         self._play_timer.timeout.connect(self._show_playing)
+        self.copy_written.connect(self._copy_written)
         self.live_ready.connect(self._live_ready)
         self.live_progress.connect(self._live_progress)
         self._editors: dict[str, EditDialog] = {}
@@ -160,6 +167,7 @@ class EditControl(Controller):
         else:
             d = self._new_editor(m, tab)
         self._editors[sid] = d
+        mw.cachectl.wake(sid)   # asleep (Release RAM): in before Preview is pressed
         self._layer_to(d)
         d._remember()   # (Undo's first step has Live controls as they are now)
         if d.player is not None:
@@ -226,8 +234,9 @@ class EditControl(Controller):
                 self._save_edits(m, d)
         finally:
             self._live_back(sid)   # not saved: what plays goes back to the saved effects
-            if m is not None:      # ...and its volume (Save set the new one already)
+            if m is not None:      # ...and its volume and line (Save set the new ones)
                 mw.engine.set_gain(sid, mw.gain_for(m))
+                mw.engine.set_line(sid, m.volume_line)
             if mw.setctl._spare_editor is None and d not in self._editors.values():
                 rehome_crash_reports(d)
                 mw.setctl._spare_editor = d
@@ -243,7 +252,7 @@ class EditControl(Controller):
         if live is not None:   # its live stage stays on it until the render swaps in
             mw.engine.set_sound_live(m.id, None, now=False)
         old_key, old_hotkey = soundfx.key(m.fx), m.hotkey
-        old_fx = m.fx
+        old_fx, old_loop = m.fx, m.loop
         d.apply(m)
         if m.hotkey != old_hotkey:
             if mw.hkctl.keeps_stop_key(m.hotkey):
@@ -252,13 +261,20 @@ class EditControl(Controller):
                 mw.hkctl.everyday_note(m.hotkey)
         mw.hkctl._clear_dupe_hotkey(m)
         mw.engine.set_gain(m.id, mw.gain_for(m))
+        if m.loop != old_loop:
+            self._loop_now(m)
         new_key = soundfx.key(m.fx)
+        copy = mw.cfg.save_edits_on_disk and bool(new_key) and new_key != old_key
         now = mw.audio.get(m.id)
         if (live is not None and live.base == new_key and live.stage is None
                 and now is not None):
             m.duration = len(now) / SR   # made already: it plays on as it is
+            if copy:
+                self._write_copy(m, now)
         elif new_key != old_key:
             self._rerender(m, old_fx, live.saved if live else None, keep=True)
+            if copy:
+                self._renders[m.id].save_copy = True
         elif live is not None and (live.base != live.saved_key or live.stage is not None):
             self._live_put(m.id, live, live.saved, live.saved_key)
         mw._save_now()
@@ -266,6 +282,19 @@ class EditControl(Controller):
         if p is not None:
             p.update()
         mw.searchctl.apply_filter(mw.search.text())
+
+    def _loop_now(self, m: SoundMeta):
+        """Loop until stopped ticked or unticked and saved while the sound plays: it
+        loops (or ends at its end) from now on, not only from its next press. The web
+        search's copy of the same song (Add and Play both pressed) too: it is the one
+        the player has."""
+        mw = self.mw
+        for sid in (m.id, LINK_ID):
+            if sid == LINK_ID and mw.searchctl._pad_for_link(mw.searchctl._link_url) != m.id:
+                continue
+            data = mw.audio.get(sid)
+            if data is not None and sid in mw.engine.playing():
+                mw.engine.swap(sid, data, loop=m.loop or mw.playctl.repeats(sid))
 
     def _save_open(self, d: EditDialog) -> bool:
         """Save with new effects that take a while to render (an AI voice, a long
@@ -277,14 +306,27 @@ class EditControl(Controller):
             return False
         fx = d.effects.fx()
         key = soundfx.key(fx)
+        if key and key != soundfx.key(m.fx) and not mw.cfg.asked_save_edits:
+            mw.set_option("asked_save_edits", True)
+            on = modalframe.confirm(
+                d, _("Save edited copies on disk?"),
+                _("Save trims and effects as a new WAV next to the original. "
+                  "The original stays unchanged.") + "\n\n" +
+                _("This applies to all sounds. Change it in Settings → Storage."),
+                _("Yes"), cancel=_("No"))
+            mw.set_option("save_edits_on_disk", on)
+            if self._editors.get(m.id) is not d:
+                return True
         if (key == soundfx.key(m.fx) or not key or not renderworker.worth_it(fx, m.duration)
-                or library.cache_path(m.id, key).is_file()):
-            return False
+                or library.cache_path(m.id, key).is_file()
+                or (stream.plan_fx(fx) is not None and stream.long_enough(m))):
+            return False   # (a long sound's stream makes those as it plays: no render)
         self._save_edits(m, d)
         mw.hkctl.register_hotkeys()
         return self.rendering(m.id) is not None
 
     def _new_editor(self, m: SoundMeta, tab: str) -> EditDialog:
+        from soundboard.ui.sounds.dialogs import EditDialog
         mw = self.mw
         d = EditDialog(m, mw.hotkeys, mw.playctl.preview, mw, tab=tab,
                        others=lambda: list(mw._meta.values()), pick_voice=self.pick_voice,
@@ -304,6 +346,7 @@ class EditControl(Controller):
         d.effects.layer_preset.connect(mw.speed_btn.click_preset)
         d.splice_saved.connect(lambda fx, name, d=d: self._save_splice(d, fx, name))
         d.vol.valueChanged.connect(lambda _v, d=d: self._vol_edited(d))
+        d.volume_line_changed.connect(lambda d=d: self._line_edited(d))
         p = EditPlayer(mw, d)
         mw.vol_sound.changed.connect(p.set_volume)   # (freed with it: bound slots)
         mw.chk_monitor.toggled.connect(p.set_monitor)
@@ -357,6 +400,10 @@ class EditControl(Controller):
                                                  for f in soundvoice.MODEL_FILES)
             cat.ai_favs = list(getattr(ai, "_favs", []))
             cat.star_ai = ai.set_favorite
+        from soundboard.ui.voice.clipvoicesection import add_to_catalog
+        add_to_catalog(cat)   # your clip voices, when that add-on is set up
+        from soundboard.ui.voice.aivoiceimport import add_rvc_to_catalog
+        add_rvc_to_catalog(cat)   # your imported RVC voices (sounds only)
         from soundboard.mic import voicesetups
         cat.setups = [(n, voicesetups.sound_voice(s)) for n, s in self._setups().setups.items()
                       if voicesetups.sound_voice(s)]   # (a language alone: not for sounds yet)
@@ -373,11 +420,15 @@ class EditControl(Controller):
             self._setup_store = voicesetups.Store()
         return self._setup_store
 
-    def pick_voice(self, voice: dict, parent=None) -> dict | None:
+    def pick_voice(self, voice: dict, parent=None, sound_name: str = "") -> dict | None:
         """Edit sound → Effects → Voice: the picker on `voice`; the new voice, or None."""
+        from soundboard.ui.sounds.dialogs import EditDialog
         from soundboard.ui.sounds.voicepicker import VoicePicker
+        if not sound_name and isinstance(parent, EditDialog):
+            sound_name = parent.name.text().strip() or parent.meta.name
         d = VoicePicker(self.voice_catalog(), voice,
-                        lambda name, v: self._setups().put(name, v), parent)
+                        lambda name, v: self._setups().put(name, v), parent,
+                        sound_name=sound_name)
         try:
             return d.voice if d.exec() else None
         finally:
@@ -445,12 +496,12 @@ class EditControl(Controller):
         e = mw.engine
         speed, pitch, own = base
         amounts = dict(e.sound_fx)
-        for q in livefx.PARAMS:
+        for q in liveknobs.PARAMS:
             amounts[q.key] = min(max(amounts.get(q.key, 0.0) + own.get(q.key, 0.0), q.lo),
                                  q.hi)
         sp = mw.speed_btn
         sp.load(e.sound_speed * speed, e.sound_pitch + pitch, e.sound_keep_pitch,
-                livefx.clean(amounts))
+                liveknobs.clean(amounts))
         sp.set_target(m.name if sid is not None and m is not None else None)
 
     def _playing_fx(self, sid: str, m: SoundMeta) -> dict:
@@ -473,10 +524,10 @@ class EditControl(Controller):
         """Live controls' effects, less what the playing pad has of its own."""
         own = self._pad_base[2]
         layer = dict(amounts)
-        for q in livefx.PARAMS:
+        for q in liveknobs.PARAMS:
             layer[q.key] = min(max(amounts.get(q.key, 0.0) - own.get(q.key, 0.0), q.lo),
                                q.hi)
-        self.mw.engine.sound_fx = livefx.clean(layer)
+        self.mw.engine.sound_fx = liveknobs.clean(layer)
         self._layer_to_editors()
 
     def _layer_from_edit(self, speed: float, pitch: float, keep: bool | None, knobs: dict):
@@ -485,9 +536,9 @@ class EditControl(Controller):
         sp = self.mw.speed_btn
         own_speed, own_pitch, own = self._pad_base
         amounts = {q.key: min(max(knobs.get(q.key, 0.0) + own.get(q.key, 0.0), q.lo), q.hi)
-                   for q in livefx.PARAMS}
+                   for q in liveknobs.PARAMS}
         sp.edit_set(speed * own_speed, pitch + own_pitch,
-                    sp.keep.isChecked() if keep is None else keep, livefx.clean(amounts))
+                    sp.keep.isChecked() if keep is None else keep, liveknobs.clean(amounts))
 
     def _layer_to(self, d: EditDialog):
         """Edit sound shows Live controls' speed, pitch and knobs on top of the
@@ -608,7 +659,10 @@ class EditControl(Controller):
                        "warn")
             return
         if sys.platform == "win32":
-            subprocess.Popen(["explorer", "/select,", str(path)])
+            # by its full path (in the Windows folder, not System32), never a stray
+            # explorer.exe in the current folder or on PATH
+            subprocess.Popen([str(systools.system32().parent / "explorer.exe"),
+                              "/select,", str(path)])
         else:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
@@ -734,6 +788,11 @@ class EditControl(Controller):
         m = mw.meta(d.meta.id)
         if self._editors.get(d.meta.id) is d and m is not None:
             mw.engine.set_gain(m.id, mw.gain_for(m, volume=d.vol.value() / 100))
+
+    def _line_edited(self, d: EditDialog):
+        """Its volume line: a playing sound follows it at once (Cancel puts it back)."""
+        if self._editors.get(d.meta.id) is d and self.mw.meta(d.meta.id) is not None:
+            self.mw.engine.set_line(d.meta.id, d.volume_line)
 
     def _live_now(self):
         due, self._live_due = self._live_due, set()
@@ -1027,6 +1086,21 @@ class EditControl(Controller):
         else:
             d.show_render(r.frac, self.render_words(sid), r.old_fx is not None)
 
+    def _write_copy(self, m: SoundMeta, data):
+        source = Path(m.file)
+
+        def write():
+            return str(library.files.save_edited_copy(source, data)), ""
+
+        worker.run(write, self.copy_written, "save-edit", owner=self,
+                   error=lambda e: ("", errors.plain(e)))
+
+    def _copy_written(self, path: str, error: str):
+        if path:
+            self.mw.toast(_("Saved “{name}”.", name=html.escape(path)), "ok")
+        else:
+            self.mw.toast(_("Couldn't save the clip: {error}", error=html.escape(error)), "warn")
+
     def _on_loaded(self, sid: str, data, err: str):
         """A sound (re)loaded: a render that was in flight for it is over."""
         r = self._renders.pop(sid, None)
@@ -1047,6 +1121,8 @@ class EditControl(Controller):
                 d.reject()   # saved already: closing it now keeps everything
             else:
                 d.show_render(None, _("Couldn't apply the effects: {why}", why=err or "?"))
+        if r.save_copy and data is not None and m is not None:
+            self._write_copy(m, data)
         if data is not None and m is not None and time.monotonic() - r.t0 >= DONE_TOAST_S:
             mw.toast(_("✓ “{name}” is ready to play", name=html.escape(m.name)), "ok")
 

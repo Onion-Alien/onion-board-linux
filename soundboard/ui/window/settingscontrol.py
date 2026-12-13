@@ -8,23 +8,23 @@ the UI thread."""
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 from shiboken6 import isValid as qt_valid
 
 from soundboard.control import remote
-from soundboard.ui.settings.settings import SettingsDialog
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.kit import fit
 from soundboard.ui.kit.crashdialog import free_dialog as _free_dialog, rehome_crash_reports
 from soundboard.ui.setup.cardhome import give_back
-from soundboard.ui.sounds.dialogs import EditDialog
-from soundboard.ui.sounds.speedpitch import SpeedPitchButton
-from soundboard.ui.triggers.triggerstab import TriggersTab
+from soundboard.ui.settings import lite
 
 if TYPE_CHECKING:
+    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.ui.sounds.dialogs import EditDialog
+    from soundboard.ui.triggers.triggerstab import TriggersTab
     from soundboard.ui.window.mainwindow import MainWindow
 
 log = logging.getLogger(__name__)
@@ -99,6 +99,7 @@ class SettingsControl(Controller):
             else:
                 if dlg is not None and qt_valid(dlg):
                     free_dialog(dlg)
+                from soundboard.ui.settings.settings import SettingsDialog
                 dlg = SettingsDialog(mw, page or "audio", lazy=True)
                 dlg.finished.connect(lambda _r, d=dlg: self._settings_closed(d))
             self._settings_dlg = dlg
@@ -107,6 +108,7 @@ class SettingsControl(Controller):
         mw.fitctl._fit_body_top()
         self._opening_settings = True   # (_refit: not closed again for being too small)
         try:
+            mw.transctl._show_transport(refit=False)
             self._board_counts(False)
             if mw.fitctl.is_mini():
                 self._grow_for_settings()
@@ -114,7 +116,6 @@ class SettingsControl(Controller):
             self._opening_settings = False
         mw.rail.select_foot(mw.gear)
         mw.newctl.follow()   # (Sounds out of sight, or back)
-        mw.transctl._show_transport()
         # (Escape is for it now; fresh, not the back arrow: the mini player's swap
         # handed the focus on to it, ringed)
         if fresh or not _holds_focus(dlg):
@@ -141,7 +142,8 @@ class SettingsControl(Controller):
         """Settings asked for from the mini player: the window grows to the smallest
         size that shows them (SETTINGS_ROOM, or what the window needs), on the screen."""
         mw = self.mw
-        screen = mw.screen().availableGeometry() if mw.screen() else None
+        from soundboard.ui.kit import fit
+        screen = fit.screen_room(mw)
         for _try in range(4):
             size = mw._pages.size()
             need = mw.fitctl._fit.fit(size).expandedTo(SETTINGS_ROOM)
@@ -150,9 +152,7 @@ class SettingsControl(Controller):
                 break
             grow = need.expandedTo(size) - size
             w, h = mw.width() + grow.width(), mw.height() + grow.height()
-            if screen is not None:
-                w, h = min(w, screen.width()), min(h, screen.height())
-            mw.resize(w, h)
+            mw.resize(min(w, screen.width()), min(h, screen.height()))
             mw.fitctl._refit()
 
     def settings_open(self) -> bool:
@@ -173,10 +173,10 @@ class SettingsControl(Controller):
         mw._content.setCurrentWidget(mw._tabs_area)
         mw._content.removeWidget(dlg)
         mw.fitctl._fit_body_top()
+        mw.transctl._show_transport(refit=False)
         self._board_counts(True)
         mw.rail.select_foot(None)
         mw.newctl.follow()   # (Sounds out of sight, or back)
-        mw.transctl._show_transport()
         if had_focus:   # (not left on a page that's gone)
             mw._focus_sounds_page(mw.tabs.currentIndex())
             if not _holds_focus(mw._tabs_area):
@@ -193,7 +193,8 @@ class SettingsControl(Controller):
             QTimer.singleShot(0, lambda: free_dialog(dlg))
             # built again while nothing's going on, or every later open built Settings
             # from scratch (80-140 ms, seconds on a busy PC)
-            QTimer.singleShot(REBUILD_MS, self._prebuild_settings)
+            # (its first page only, as at start: the rest are built when clicked)
+            QTimer.singleShot(REBUILD_MS, lambda: self._prebuild_settings(warm_pages=False))
         mw.hkctl.register_hotkeys()   # in case a capture was cancelled
 
     @staticmethod
@@ -212,13 +213,19 @@ class SettingsControl(Controller):
         for key, cb in (("~mic", mw.cb_mic), ("~mon", mw.cb_mon), ("~route", mw.cb_route)):
             state[key] = (
                 [cb.itemData(i) for i in range(cb.count())], cb.currentIndex())
+        # the remote add-ons (Add-ons' Onion Pocket row): got or removed on its tab
+        state["~remote"] = [(i.id, i.version, id(a)) for i, a in
+                            getattr(getattr(mw, "remctl", None), "remote_addons", [])]
         return repr(sorted(state.items()))
 
-    def preload_dialogs(self):
+    def preload_dialogs(self, warm_pages: bool = True):
         """Behind the loading screen: Settings (its first page) and an Edit sound are
         built now, so even the first click of the cog or Edit opens at once (each took
-        100-300 ms to build); Settings' other pages follow one at a time once it's up."""
-        self._prebuild_settings()
+        100-300 ms to build); Settings' other pages follow one at a time once it's up.
+        Lite mode: neither (each is built on its first open, and nothing waits in RAM)."""
+        if lite.on():
+            return
+        self._prebuild_settings(warm_pages=warm_pages)
         remote.answer_waiting()   # a Stream Deck press meanwhile: between the two
         self.prebuild_editor()
 
@@ -235,13 +242,15 @@ class SettingsControl(Controller):
         _polish(d)
         self._spare_editor = d
 
-    def _prebuild_settings(self):
+    def _prebuild_settings(self, warm_pages: bool = True):
         """A closed Settings made ahead (its first page now, the rest one at a time),
-        unless one is up or kept already, or the window is going."""
+        unless one is up or kept already, or the window is going. Lite mode: never
+        (built on its first open)."""
         mw = self.mw
-        if (self._settings_dlg is not None or self._settings_kept is not None
+        if (lite.on() or self._settings_dlg is not None or self._settings_kept is not None
                 or getattr(mw, "_quitting", False) or not qt_valid(mw)):
             return
+        from soundboard.ui.settings.settings import SettingsDialog
         dlg = SettingsDialog(mw, "audio", lazy=True, count=False)   # counted when opened
         dlg.hide()
         dlg.finished.connect(lambda _r, d=dlg: self._settings_closed(d))
@@ -249,7 +258,15 @@ class SettingsControl(Controller):
         self._settings_kept, self._settings_kept_print = dlg, self._settings_print()
         self._preload_pages = [i for i, k in enumerate(dlg._page_keys)
                                if i in dlg._unbuilt and k not in mw.SETTINGS_LIVE_PAGES]
-        QTimer.singleShot(1500, self._preload_next_page)
+        if warm_pages:
+            self.start_page_preload()
+
+    def start_page_preload(self):
+        """Warm the other Settings pages after startup. Starting this delay while
+        the loading screen is still up lets its event pumps build more pages on a
+        slow start, before the initial window and first-use warm-ups are ready."""
+        if getattr(self, "_preload_pages", []):
+            QTimer.singleShot(1500, self._preload_next_page)
 
     def warm_settings(self):
         """Still behind the loading screen, the window up: the kept Settings goes in
@@ -277,8 +294,11 @@ class SettingsControl(Controller):
         builds the editor beside it (~100-300 ms). Shown once here, with drawing off and
         the tab's signals quiet (nothing saved or counted), then the tab picked before."""
         mw = self.mw
-        t = mw.triggers
-        if (not isinstance(t, TriggersTab) or t.panel is None or not mw.isVisible()
+        # (the tab's code is imported only once it's made: no isinstance)
+        if type(mw.triggers).__name__ != "TriggersTab":
+            return
+        t = cast("TriggersTab", mw.triggers)
+        if (t.panel is None or not mw.isVisible()
                 or self.settings_open() or mw.tabs.currentWidget() is t):
             return
         before = mw.tabs.currentIndex()
@@ -300,14 +320,19 @@ class SettingsControl(Controller):
         that doesn't need the window up, while the sounds load (wait_for_sounds: that
         time is free); returns whether one ran. Otherwise every step left, the window up.
         Nothing is shown, so nothing a first show starts runs: no stations or store
-        list loaded, no count sent, no sound played."""
+        list loaded, no count sent, no sound played. Lite mode: only what exists
+        anyway (Edit voice, Radio, Voice, the Store); the Live controls pop-ups, the
+        About menu and a toast wait for their first open, as they'd stay in RAM."""
         mw = self.mw
         if getattr(mw, "_quitting", False) or not qt_valid(mw):
             return False
         if self._warms is None:
-            self._warms = [*self._edit_voice_steps(), *self._live_controls_steps(),
-                           (True, self._warm_small), (False, self._warm_tabs),
-                           (False, self._warm_editor)]
+            if lite.on():
+                self._warms = [*self._edit_voice_steps(), (False, self._warm_tabs)]
+            else:
+                self._warms = [*self._edit_voice_steps(), *self._live_controls_steps(),
+                               (True, self._warm_small), (False, self._warm_tabs),
+                               (False, self._warm_editor)]
         if not early and (not mw.isVisible() or self.settings_open()):
             return False
         ran = False
@@ -368,6 +393,7 @@ class SettingsControl(Controller):
     def _live_controls_steps(self):
         """Live controls' pop-up on Sounds, Radio and Apps, one step each: laid out as it
         opens and drawn while hidden (never opened: opening it counts it)."""
+        from soundboard.ui.sounds.speedpitch import SpeedPitchButton
         mw = self.mw
         steps = []
         btns = [b for b in (mw.speed_btn, getattr(mw.radio, "fx_btn", None),
@@ -376,7 +402,7 @@ class SettingsControl(Controller):
         for btn in btns:
             def warm_live_controls(btn=btn):
                 pop = btn.pop
-                if pop.isVisible():
+                if pop.isVisible() or btn.inline:   # (inline: a page's part, laid out there)
                     return
                 btn._fit_head()
                 pop.create()   # (its own window: never winId(), see fit.resize_on_screen)
@@ -405,16 +431,20 @@ class SettingsControl(Controller):
         """One more of the kept Settings' pages built (~20-60 ms each), while it's closed."""
         mw = self.mw
         dlg, pages = self._settings_kept, getattr(self, "_preload_pages", [])
-        if dlg is None or not qt_valid(dlg) or not pages:
+        if dlg is None or not qt_valid(dlg) or getattr(mw, "_quitting", False) or not pages:
             return
-        dlg._build_page(pages.pop(0))
-        _polish(dlg, mw._content.size())
-        QTimer.singleShot(60, self._preload_next_page)
+        if (mw.fitctl._fit.live or mw.grid._held is not None
+                or QApplication.mouseButtons() != Qt.MouseButton.NoButton
+                or mw.transctl.scrolling()):
+            QTimer.singleShot(250, mw, self._preload_next_page)
+            return
+        idx = pages.pop(0)
+        dlg._build_page(idx)
+        _polish(dlg._tab_area(idx))
+        QTimer.singleShot(150, mw, self._preload_next_page)
 
     def _drop_spare_dialogs(self):
-        """The kept Edit sound and Settings go before a new theme (restyling them would
-        be wasted): the Edit sound is built again in it (prebuild_editor), Settings the
-        next time it opens."""
+        """Free closed dialogs when the resource monitor asks for memory back."""
         for attr in ("_spare_editor", "_settings_kept"):
             d = getattr(self, attr, None)
             setattr(self, attr, None)

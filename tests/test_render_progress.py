@@ -48,6 +48,7 @@ class SlowRender:
 
 
 def _ready(qapp, w, sid="s0"):
+    w.cfg.asked_save_edits = True
     assert process_events(qapp, lambda: sid in w.audio, 10)
     return w.meta(sid)
 
@@ -235,7 +236,8 @@ def test_a_slow_render_runs_in_its_own_process_and_stops_when_asked(app_dir, mon
     began = []
     with pytest.raises(library.Cancelled):
         renderworker.render(m2, lambda: bool(began), began.append)
-    assert began and not [p for p in library.CACHE_DIR.glob("rw3.*") if p.name != "rw3.npy"]
+    assert began and not [p for p in library.CACHE_DIR.glob("rw3.*")
+                          if p.name not in ("rw3.npy", "rw3.wave.npy")]
 
 
 def test_the_app_renders_a_voice_in_the_helper_not_on_its_own_threads(qapp, window,  # noqa: F811

@@ -15,8 +15,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import contextmanager
 
-from PySide6.QtCore import QCoreApplication, QEvent, QSize
-from PySide6.QtWidgets import QBoxLayout, QLayout, QPushButton, QWidget
+from PySide6.QtCore import QCoreApplication, QEvent, QSize, Qt
+from shiboken6 import isValid as qt_valid
+from PySide6.QtWidgets import QBoxLayout, QLabel, QLayout, QPushButton, QWidget
 
 from soundboard.ui.kit import icons
 
@@ -41,6 +42,29 @@ def hold_updates(widget: QWidget):
             if layout is not None:
                 layout.activate()
             widget.setUpdatesEnabled(True)
+
+
+def _visible_layouts(root: QWidget, hidden: list | None = None) -> list[QLayout]:
+    """The layouts of root and what of it is shown. `hidden` gets the own layout of each
+    hidden part (a tab out of sight): not measured, but what it asks for still counts
+    when a fit is kept (Fitter._start_from_kept)."""
+    layouts = []
+    direct = Qt.FindChildOption.FindDirectChildrenOnly
+    pending = [root]
+    while pending:
+        widget = pending.pop()
+        layout = widget.layout()
+        if layout is not None:
+            layouts.append(layout)
+            layouts.extend(layout.findChildren(QLayout))
+        for child in widget.findChildren(QWidget, options=direct):
+            if child.isWindow():
+                continue
+            if not child.isHidden():
+                pending.append(child)
+            elif hidden is not None and child.layout() is not None:
+                hidden.append(child.layout())
+    return layouts
 
 
 def settle_layouts(rounds: int = 4):
@@ -117,6 +141,24 @@ def icon_only(button: QPushButton) -> Callable[[bool], None]:
     return apply
 
 
+def label_icon(label: QLabel, name: str) -> Callable[[bool], None]:
+    """A label's words become an icon; its tooltip and accessible name still say them.
+    The words it gets back are its "full_text" property when it has one (a title the
+    user renamed meanwhile), else the ones it had."""
+    full = label.text()
+    if not label.accessibleName():
+        label.setAccessibleName(full)
+
+    def apply(compact: bool):
+        if compact:
+            icons.set_label_icon(label, name)
+        else:
+            icons.clear_label_icon(label)
+            label.setText(label.property("full_text") or full)
+        touch(label)
+    return apply
+
+
 def stack(layout: QBoxLayout) -> Callable[[bool], None]:
     """Side-by-side columns become one column."""
     def apply(compact: bool):
@@ -154,6 +196,7 @@ class Fitter:
         # while fit() runs: the root's layouts (found once, not on every measure) and
         # the last need() (good until a step is applied or undone)
         self._layouts: list[QLayout] | None = None
+        self._hidden: list[QLayout] = []   # hidden parts' own layouts (_visible_layouts)
         self._known: QSize | None = None
         # the window's edge is being dragged (FitControl.live): need() trusts the sizes
         # Qt has cached, a step's touch() having dropped those it changed. Walking and
@@ -272,8 +315,9 @@ class Fitter:
             return QSize(self._known)
         if not self.live:
             for lay in (self._layouts if self._layouts is not None
-                        else self.root.findChildren(QLayout)):
-                lay.invalidate()
+                        else _visible_layouts(self.root)):
+                if qt_valid(lay):
+                    lay.invalidate()
         need = self.root.minimumSizeHint()
         if self._layouts is not None:
             self._known = QSize(need)
@@ -317,7 +361,9 @@ class Fitter:
             return None
         self.need()   # (every layout measured afresh)
         asked = []
-        for lay in self._layouts or ():
+        for lay in (*(self._layouts or ()), *self._hidden):
+            if not qt_valid(lay):
+                continue
             least = lay.minimumSize()
             asked += (least.width(), least.height())
         now = (size.width(), size.height(), self.changes)
@@ -337,7 +383,8 @@ class Fitter:
         # found once for the whole fit, not on each need(): with a few hundred pads the
         # search through every widget took longer than the measuring (a step only
         # shows, hides or retitles things, so the layouts stay the same meanwhile)
-        self._layouts = [] if self.live else self.root.findChildren(QLayout)
+        self._hidden = []
+        self._layouts = [] if self.live else _visible_layouts(self.root, self._hidden)
         self._known = None
         with hold_updates(self.root):
             keep_as = self._start_from_kept(size)
@@ -414,6 +461,7 @@ class Fitter:
             return need
         finally:
             self._layouts = self._known = None
+            self._hidden = []
 
     def compact_count(self) -> int:
         return len(self._at)

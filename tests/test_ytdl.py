@@ -360,6 +360,24 @@ def test_a_copy_older_than_the_bundled_one_is_dropped(listed):
     assert ytdl.active_version() == ("2026.8.19", False)
 
 
+def test_a_copy_windows_wont_let_us_look_at_falls_back_to_the_built_in_one(
+        listed, monkeypatch):
+    # "Access is denied" (WinError 5) on the downloaded copy's folder, from a virus
+    # scanner or changed rights: is_dir raises on Python 3.13, which ended searches
+    listed["latest"] = "2099.1.1"
+    ytdl.update()
+    assert ytdl.active_version() == ("2099.1.1", True)
+    real = Path.is_dir
+
+    def denied(self):
+        if self.name == "yt_dlp" and ytdl.root() in self.parents:
+            raise PermissionError(13, "Access is denied")
+        return real(self)
+    monkeypatch.setattr(Path, "is_dir", denied)
+    assert ytdl.active_version() == ("2026.8.19", False)
+    assert ytdl._finder.find_spec("yt_dlp") is None   # the bundled copy is imported
+
+
 def test_auto_update_only_when_enabled_and_due(listed):
     ytdl.auto_update(False)
     assert listed["fetched"] == []
@@ -1506,7 +1524,7 @@ def test_a_pasted_playlist_lists_its_videos_instead_of_failing(monkeypatch):
     entries[4] = dict(entries[5])                      # the same one twice
     entries[6] = dict(entries[6], title="[Deleted video]", duration=None)
 
-    def extract(target, opts, keep=False):
+    def extract(target, opts, keep=False, **_):
         asked.append(opts)
         return {"_type": "playlist", "title": "Road trip [Official Audio]",
                 "playlist_count": 120, "entries": entries}
@@ -1525,7 +1543,7 @@ def test_a_soundcloud_set_is_looked_up_track_by_track(monkeypatch):
     """SoundCloud's quick list has no track names: each track is looked up instead."""
     asked = []
 
-    def extract(target, opts, keep=False):
+    def extract(target, opts, keep=False, **_):
         asked.append(opts)
         return {"_type": "playlist", "title": "Set", "entries": [
             {"extractor_key": "Soundcloud", "id": "1", "title": "City ports",
@@ -1539,22 +1557,100 @@ def test_a_soundcloud_set_is_looked_up_track_by_track(monkeypatch):
 
 
 def test_a_video_link_still_looks_up_one_video(monkeypatch):
-    monkeypatch.setattr(ytdl, "_extract", lambda target, opts, keep=False: {
+    monkeypatch.setattr(ytdl, "_extract", lambda target, opts, keep=False, **_: {
         "id": "abc", "title": "One song (Official Video)", "duration": 9})
     r = ytdl.lookup_all("https://www.youtube.com/watch?v=abc&list=PLx", direct=True)
     assert not isinstance(r, ytdl.Playlist) and r.title == "One song" and r.seconds == 9
 
 
 def test_an_empty_playlist_or_a_failed_one_says_why(monkeypatch):
-    monkeypatch.setattr(ytdl, "_extract", lambda target, opts, keep=False: {
+    monkeypatch.setattr(ytdl, "_extract", lambda target, opts, keep=False, **_: {
         "_type": "playlist", "title": "Gone", "entries": [None, None]})
     with pytest.raises(ytdl.DownloadError, match="empty"):
         ytdl.lookup_all("https://www.youtube.com/playlist?list=PLx", direct=True)
 
-    def extract(target, opts, keep=False):
+    def extract(target, opts, keep=False, **_):
         if opts.get("ignoreerrors"):
             return None   # yt-dlp hid the error
         raise ytdl.FetchError("That video isn't available any more.")
     monkeypatch.setattr(ytdl, "_extract", extract)
     with pytest.raises(ytdl.FetchError, match="available"):
         ytdl.lookup_all("https://www.youtube.com/playlist?list=PLx", direct=True)
+
+
+def test_looking_up_a_dead_share_link_says_the_video_is_gone(monkeypatch):
+    """A link pasted into search is looked up, not downloaded: a share link of a deleted
+    video says so there too, and counts as gone in any language."""
+    from soundboard.core import errors
+    fake_yt_dlp(monkeypatch, {}, fail="ERROR: Unsupported URL: https://www.tiktok.com/")
+    with pytest.raises(ytdl.FetchError) as e:
+        ytdl.lookup("https://vm.tiktok.com/ZMabc/")
+    assert str(e.value) == "That video isn't available any more."
+    assert errors.download_reason(e.value) == "gone"
+
+
+def test_a_search_that_timed_out_is_tried_once_more(monkeypatch):
+    """A timed-out handshake usually passes by itself: the search tries again once
+    before showing an error, as a download does. Only once, and not for an error a
+    second try can't change."""
+    monkeypatch.setattr(ytdl, "RETRY_PAUSE_S", 0)
+    fails = ["ERROR: [youtube:search] x: _ssl.c:983: The handshake operation timed out"]
+    calls = []
+    seen = fake_yt_dlp(monkeypatch, {"_type": "playlist", "entries": [
+        {"id": "HEXWRTEbj1I", "title": "What Is Love", "duration": 241}]})
+    fake = sys.modules["yt_dlp"].YoutubeDL
+    ok = fake.extract_info
+
+    def extract_info(self, url, download=True):
+        calls.append(url)
+        if fails:
+            raise Exception(fails.pop())
+        return ok(self, url, download)
+    monkeypatch.setattr(fake, "extract_info", extract_info)
+    assert [r.id for r in ytdl.search("what is love", 5)] == ["HEXWRTEbj1I"]
+    assert len(calls) == 2 and seen["query"] == "ytsearch5:what is love"
+
+    calls.clear()
+    fails[:] = ["ERROR: [youtube:search] x: timed out"] * 2
+    with pytest.raises(ytdl.FetchError, match="timed out"):
+        ytdl.search("what is love", 5)
+    assert len(calls) == 2
+    calls.clear()
+    fails[:] = ["ERROR: [youtube] abc: Private video"]
+    with pytest.raises(ytdl.FetchError):
+        ytdl.search("what is love", 5)
+    assert len(calls) == 1
+
+
+def test_a_direct_download_cancelled_part_way_leaves_nothing(monkeypatch, tmp_path):
+    class Long(_Resp):
+        headers = {"Content-Length": "400000"}
+    monkeypatch.setattr(ytdl.net, "urlopen", lambda *a, **k: Long(b"ID3" + b"\0" * 399997))
+    monkeypatch.setattr(ytdl.tempfile, "tempdir", str(tmp_path))
+
+    def progress(_f):
+        raise ytdl.Cancelled
+    with pytest.raises(ytdl.Cancelled):
+        ytdl._download_direct("https://www.myinstants.com/media/sounds/vine-boom.mp3",
+                              None, progress)
+    assert not list(tmp_path.glob("sb-ytdl-*"))
+
+
+def test_a_cancelled_download_deletes_its_folder_though_yt_dlp_still_holds_its_file(
+        monkeypatch, tmp_path):
+    """yt-dlp keeps its .part file open in a reference cycle (its HLS downloader does):
+    Windows refuses to delete it while the cancel is being handled. The folder goes
+    once that's over, instead of staying till the next launch."""
+    import contextlib
+    from soundboard.online import ytfetch
+    monkeypatch.setattr(ytdl.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(ytfetch, "_ydl", contextlib.nullcontext)
+
+    def run(_yt_dlp, _url, dest, *_a):
+        ctx = {"dest_stream": open(dest / "293.m4a.part", "ab")}  # noqa: SIM115
+        ctx["hook"] = lambda: ctx   # the cycle: only the collector frees it
+        raise ytdl.Cancelled
+    monkeypatch.setattr(ytfetch, "_run", run)
+    with pytest.raises(ytdl.Cancelled):
+        ytfetch._download("https://soundcloud.com/a/b", None, None)
+    assert not list(tmp_path.glob("sb-ytdl-*"))

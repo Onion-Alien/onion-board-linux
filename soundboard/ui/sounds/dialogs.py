@@ -1,6 +1,8 @@
-"""Per-sound Edit dialog: the Sound tab (name, volume, hotkey…), the Trim & speed tab
-(trim, speed, pitch, boost, reverse), the Effects tab (preset, voice and every voice
-effect, modules' included) and the EQ tab."""
+"""Per-sound Edit dialog. Simple is one page: the pad (picture, name, colour), its trim,
+how it plays, its speed and its effects. Advanced (editadvanced.py) pins the waveform
+over one section at a time: Speed & loudness, Fades, Effects, Equalizer and Splices.
+Both show the same widgets, so they're one draft; the footer (Preview, Cancel, Save ▾)
+is shared."""
 from __future__ import annotations
 
 import json
@@ -12,15 +14,14 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from shiboken6 import isValid as qt_valid
 from PySide6.QtGui import QFont, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
-                               QDialog, QDialogButtonBox, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QLineEdit,
+                               QBoxLayout, QDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QProgressBar,
-                               QPushButton, QScrollArea, QSlider, QVBoxLayout,
-                               QWidget)
+                               QPushButton, QScrollArea, QSizePolicy, QSlider,
+                               QVBoxLayout, QWidget)
 
 from soundboard.core import achievements, usage
-from soundboard.audio import livefx, mypresets, soundfx, volumeline
-from soundboard.ui.kit import theme
+from soundboard.audio import liveknobs, mypresets, soundfx, volumeline
 from soundboard import voicefx
 from soundboard.sounds import thumbs
 from soundboard.audio.eq import PRESETS as EQ_PRESETS
@@ -28,11 +29,10 @@ from soundboard.sounds.library import (MAX_COOLDOWN_S, MAX_DELAY_S, PAD_COLORS,
                                        SoundMeta, original_length, original_peaks)
 from soundboard.ui.bun import bunacts
 from soundboard.ui.kit import busy, fit, icons
-from soundboard.ui.kit.panel import (EqPanel, hint_label, icon_button, reset_button,
-                                     section_label)
+from soundboard.ui.kit.panel import (EqPanel, hint_label, icon_button, section_label)
 from soundboard.ui.kit.layouts import take_out
-from soundboard.ui.kit.modalframe import MASCOT
-from soundboard.ui.sounds.editadvanced import EDITOR_ROOM, AdvancedView, ModeSwitch
+from soundboard.ui.kit.panellayouts import Flow
+from soundboard.ui.sounds.editadvanced import AdvancedView, ModeSwitch
 from soundboard.ui.sounds.editsummary import Summary
 from soundboard.ui.sounds.soundpanel import SoundPanel, name_of, popup_slider, preset_name
 from soundboard.ui.sounds.trim import TrimPanel, line_tip
@@ -43,16 +43,17 @@ from soundboard.i18n import _, ngettext
 from soundboard.ui.kit import modalframe
 from soundboard.online import net
 from soundboard.ui.sounds.tabhelp import TabHelpPopup  # noqa: F401
-from soundboard.ui.sounds.editdialogparts import PIC_H, PIC_W  # noqa: F401
+from soundboard.ui.sounds.editdialogparts import PIC_H, PIC_W, THUMB  # noqa: F401
 from soundboard.ui.sounds.editdialogparts import EditDialogParts
 
 log = logging.getLogger(__name__)
 HISTORY_MS = 400      # changes this close together are one Undo step (a drag)
 HISTORY_STEPS = 200   # Undo goes this far back
 ADV_W, ADV_H = 1320, 880       # the Advanced window, when the screen has room
-BUN_GAP = 12   # px above and below Bun in Advanced's editor card (_fit_bun)
-BUN_ROOM = 10  # px more across: his corner's a little wider, him in its middle
 ADV_MIN_W, ADV_MIN_H = 720, 600
+COL_GAP = 32   # px between Advanced's two columns of sliders
+SIMPLE_W, SIMPLE_H = 690, 850     # Simple, when the screen has room
+SIMPLE_MIN_W = 440                # its rows wrap down to this
 
 CUSTOM = "Custom"   # the preset box's item data when no preset matches
 MINE = "mine:"      # before your own presets' names in the preset box's item data
@@ -71,7 +72,7 @@ VOLUME_QUICK = (50, 100, 150, 200)
 def _page() -> tuple[QWidget, QVBoxLayout]:
     w = QWidget()
     v = QVBoxLayout(w)
-    v.setContentsMargins(0, 14, 8, 0)   # room under the dialog's tab bar
+    v.setContentsMargins(0, 4, 8, 0)   # (Advanced's sections: the panel has the room)
     v.setSpacing(8)
     return w, v
 
@@ -81,26 +82,34 @@ NO_LAYER: tuple = (1.0, 0.0, None, {})   # Live controls at rest: (speed, pitch,
 
 def _rebased(part: dict, old: tuple, new: tuple) -> dict:
     """A splice's own settings, made under Live controls `old`, sounding the same under
-    `new`. Only what it has of its own moves: what it doesn't, it never had."""
+    `new`: the main track moved Live controls, and the splice keeps the levels it had
+    (a plain one too: it was hearing `old`, so it keeps hearing that)."""
     out = dict(part)
-    speed = float(part.get("speed", 1.0))
+    speed = float(part.get("speed", 1.0)) * old[0] / new[0]
     if abs(speed - 1) >= 1e-3:
-        out["speed"] = speed * old[0] / new[0]
-        if abs(out["speed"] - 1) < 1e-3:   # (it was only making up for theirs)
-            del out["speed"]
-            out.pop("tape", None)
-    pitch = float(part.get("pitch", 0.0))
+        out["speed"] = speed
+        if old[2] is not None and abs(old[0] - 1) >= 1e-3:   # heard with theirs' Keep pitch
+            out["tape"] = not old[2]
+    else:   # (it was only making up for theirs)
+        out.pop("speed", None)
+        out.pop("tape", None)
+    pitch = float(part.get("pitch", 0.0)) + old[1] - new[1]
     if abs(pitch) >= 1e-3:
-        out["pitch"] = pitch + old[1] - new[1]
+        out["pitch"] = pitch
+    else:
+        out.pop("pitch", None)
     stages = part.get("live") or []
-    if stages:
-        vol = 1.0
-        for st in stages:
-            vol *= st.get(livefx.VOLUME.key, livefx.VOLUME.default) / 100
-        stage = {k: v + old[3].get(k, 0.0) - new[3].get(k, 0.0)
-                 for k, v in soundfx.live_merged(stages).items()}
-        stage = livefx.clean({**stage, livefx.VOLUME.key: vol * 100})
-        out["live"] = [stage] if stage else []
+    vol = 1.0
+    for st in stages:
+        vol *= st.get(liveknobs.VOLUME.key, liveknobs.VOLUME.default) / 100
+    own = soundfx.live_merged(stages)
+    keys = set(own) | set(old[3]) | set(new[3])
+    stage = {k: own.get(k, 0.0) + old[3].get(k, 0.0) - new[3].get(k, 0.0) for k in keys}
+    stage = liveknobs.clean({**stage, liveknobs.VOLUME.key: vol * 100})
+    if stage:
+        out["live"] = [stage]
+    else:
+        out.pop("live", None)
     return out
 
 
@@ -148,26 +157,20 @@ class EffectsPanel(QObject):
         self.fx_page, v = _page()
         self.eq_page, ev = _page()
 
-        # Preset, Voice and Live controls: their names in one column, so the boxes
-        # after them start level whatever the language
-        top = QGridLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setHorizontalSpacing(8)
-        top.setVerticalSpacing(8)
-        top.setColumnStretch(1, 1)
-        v.addLayout(top)
-        prow = QHBoxLayout()
-        top.addWidget(QLabel(_("Preset")), 0, 0)
-        top.addLayout(prow, 0, 1)
+        # Preset and voice share a compact toolbar, wrapping as groups when narrow.
+        tools = QWidget()
+        top = Flow(tools, gap=12)
+        v.addWidget(tools)
+        presets = QWidget()
+        prow = QHBoxLayout(presets)
+        prow.setContentsMargins(0, 0, 0, 0)
+        prow.addWidget(QLabel(_("Preset")))
+        top.addWidget(presets)
         self.preset = QComboBox()
         self.mine: dict[str, dict] = {}   # your own presets (audio/mypresets.py)
         self._fill_presets()
         no_wheel(self.preset)
         prow.addWidget(self.preset)
-        reset = reset_button(_("Back to the original sound (the trim stays)"))
-        reset.clicked.connect(lambda: self.preset.setCurrentIndex(0))   # the first preset
-        prow.addWidget(reset)
-        # Reset's slim look beside it: what's on now, kept as a preset of your own
         self.save_preset = QPushButton(_("Save as preset"))
         self.save_preset.setObjectName("reset")
         self.save_preset.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -196,11 +199,13 @@ class EffectsPanel(QObject):
         urow.addStretch(1)
         self.undo_row.hide()
         self._deleted: tuple[str, str, int, dict] | None = None   # (kind, name, at, it)
-        top.addWidget(self.undo_row, 1, 1)
+        v.addWidget(self.undo_row)
 
-        vrow = QHBoxLayout()
-        top.addWidget(QLabel(_("Voice")), 2, 0)
-        top.addLayout(vrow, 2, 1)
+        voices = QWidget()
+        vrow = QHBoxLayout(voices)
+        vrow.setContentsMargins(0, 0, 0, 0)
+        vrow.addWidget(QLabel(_("Voice")))
+        top.addWidget(voices)
         self.voice = QPushButton()
         self.voice.setToolTip(_("Says this sound in a voice from the Voice tab, the way your "
                                 "mic sounds with it: a voice changer voice, an AI voice or "
@@ -239,14 +244,31 @@ class EffectsPanel(QObject):
         name_of(self.boost).setFixedWidth(name_w)
         self.speed_slot = self._slot(self.speed, p.speed_quick)
         self.volume_slot = self._slot(self.volume, p.volume_quick)
-        self.knob_slot = self._slot(*self.knobs.values())
-        self._before_preset: tuple[str, dict, tuple[float, float, bool]] | None = None
+        # the knobs in a grid: one column in Simple's card, two in Advanced's wide panel
+        self.knob_slot = QWidget()
+        self._knob_grid = QGridLayout(self.knob_slot)
+        self._knob_grid.setContentsMargins(0, 0, 0, 0)
+        self._knob_grid.setHorizontalSpacing(COL_GAP)
+        self._knob_grid.setVerticalSpacing(8)
+        self._two_cols = None
+        # the preset clicked last, and what it goes back to (liveknobs.before_preset)
+        self._before_preset: tuple[str, tuple[dict, tuple[float, float, bool]]] | None = None
 
-        # (Advanced's column, titled Speed & loudness: no headings inside, so it fits
-        # whole on a 1280 x 800 screen)
-        tv.setContentsMargins(0, 14, 8, 0)   # (its first row level with the others')
-        tv.addWidget(self.speed_slot)
-        tv.addWidget(self.pitch)
+        # (Advanced's Speed & loudness: the speed and pitch in one column, the loudness
+        # in the other, side by side when there's room (set_two_cols): full-width
+        # sliders were too long to aim)
+        self.trim_cols = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.trim_cols.setSpacing(COL_GAP)
+        tv.addLayout(self.trim_cols)
+        tv.addStretch(1)
+        speed_col, loud_col = QWidget(), QWidget()
+        self.speed_col, self.loud_col = QVBoxLayout(speed_col), QVBoxLayout(loud_col)
+        for col_w, col in ((speed_col, self.speed_col), (loud_col, self.loud_col)):
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(8)
+            self.trim_cols.addWidget(col_w, 1, Qt.AlignmentFlag.AlignTop)
+        self.speed_col.addWidget(self.speed_slot)
+        self.speed_col.addWidget(self.pitch)
         # "+4.5 st from the speed" beside Keep pitch, not on a line of its own under
         # Pitch (kept empty while hidden, it left a hole in the column)
         keep_row = QHBoxLayout()
@@ -255,58 +277,32 @@ class EffectsPanel(QObject):
         keep_row.addWidget(self.pitch_note, 1)
         self.pitch_note.setContentsMargins(0, 0, 0, 0)
         self.pitch_note.setWordWrap(True)
-        tv.addLayout(keep_row)
-        tv.addSpacing(8)
-        tv.addWidget(self.volume_slot)
-        tv.addWidget(self.boost)
+        self.speed_col.addLayout(keep_row)
+        self.loud_col.addWidget(self.volume_slot)
+        self.loud_col.addWidget(self.boost)
         self.boost_hint = hint_label("")
-        tv.addWidget(self.boost_hint)
+        self.loud_col.addWidget(self.boost_hint)
         self.reverse = QCheckBox(_("Play backwards"))
-        tv.addWidget(self.reverse)
-        tv.addStretch(1)
+        self.loud_col.addWidget(self.reverse)
+        self.set_two_cols(False)
 
         v.addWidget(self.knob_slot)
         v.addWidget(p.preset_box)
         v.addWidget(p.fx_note)
 
-        self.eq = EqPanel(False, "sounds", "Flat (off)", [0.0] * 7)
-        self.eq.lbl_for.hide()
-        self.eq.cb_target.hide()
-        ev.addWidget(self.eq)
-        ev.addStretch(1)
-
-        self.rows: dict[str, EffectRow] = {}
-        for etype, cls in voicefx.REGISTRY.items():
-            if etype == "pitch":   # the Pitch slider on Trim & speed does this, better
-                continue
-            if etype == "backdrop":   # sounds behind your voice: the mic's, not a sound's
-                continue
-            row = EffectRow(cls, {})
-            row.changed.connect(self._edited)
-            self.rows[etype] = row
-        # in Edit voice's groups, so the long list reads in parts; add-ons' last
-        grouped = {t for _t, types in GROUPS for t in types}
-        self.groups: list[tuple[QLabel, list[EffectRow]]] = []   # (heading, its rows)
-        for title, types in (*GROUPS,
-                             (ADDON_GROUP, [t for t in self.rows if t not in grouped])):
-            rows = [self.rows[t] for t in types if t in self.rows]
-            if rows:
-                head = section_label(title)
-                v.addWidget(head)
-                self.groups.append((head, rows))
-            for row in rows:
-                v.addWidget(row)
+        self._cards_layout = QVBoxLayout()
+        v.addLayout(self._cards_layout)
+        self._eq_layout = ev
+        self._eq: EqPanel | None = None
+        self._rows: dict[str, EffectRow] = {}
+        self.groups: list[tuple[QLabel, list[EffectRow]]] = []
         self.addon_hint = hint_label(_("Effects from add-on modules show up here too."))
         v.addWidget(self.addon_hint)
-        # Advanced: right after the effects that are on, a button to add one more
-        self.add_effect = QPushButton(_("Add effect"))
+        # Advanced puts this next to Reset effects above the scroll area.
+        self.add_effect = QPushButton(_("Add effect"), self.fx_page)
         icons.set_icon(self.add_effect, "plus", size=14)
         self.add_effect.setToolTip(_("Pick an effect to turn on"))
         self.add_effect.hide()
-        arow = QHBoxLayout()
-        arow.addWidget(self.add_effect)
-        arow.addStretch(1)
-        v.addLayout(arow)
         v.addStretch(1)
 
         self.load(fx or {})
@@ -316,12 +312,71 @@ class EffectsPanel(QObject):
         p.preset_clicked.connect(self._fx_preset_clicked)
         self.boost.changed.connect(self._edited)
         self.reverse.toggled.connect(self._edited)
-        self.eq.changed.connect(lambda *__: self._edited())
         self.preset.currentIndexChanged.connect(
             lambda __: self._on_preset(self.preset.currentData()))
         # (a click, on the one that's showing too)
         self.preset.activated.connect(lambda __: self._preset_picked(self.preset.currentData()))
         self._matching_preset()
+
+    def ensure_advanced_pages(self):
+        if self._eq is not None:
+            return
+        v, ev = self._cards_layout, self._eq_layout
+        self._eq = EqPanel(False, "sounds", "Flat (off)", [0.0] * 7)
+        self._eq.lbl_for.hide()
+        self._eq.cb_target.hide()
+        ev.addWidget(self._eq)
+        ev.addStretch(1)
+
+        for etype, cls in voicefx.REGISTRY.items():
+            if etype == "pitch":   # the Pitch slider on Trim & speed does this, better
+                continue
+            if etype == "backdrop":   # sounds behind your voice: the mic's, not a sound's
+                continue
+            row = EffectRow(cls, {})
+            row.changed.connect(lambda t=etype: self._effect_edited(t))
+            self._rows[etype] = row
+        # in Edit voice's groups, so the long list reads in parts; add-ons' last
+        grouped = {t for _t, types in GROUPS for t in types}
+        for title, types in (*GROUPS,
+                             (ADDON_GROUP, [t for t in self._rows if t not in grouped])):
+            rows = [self._rows[t] for t in types if t in self._rows]
+            if rows:
+                head = section_label(title)
+                v.addWidget(head)
+                self.groups.append((head, rows))
+            for row in rows:
+                v.addWidget(row)
+        self._load_advanced()
+        self._eq.changed.connect(self._eq_edited)
+
+    @property
+    def rows(self):
+        self.ensure_advanced_pages()
+        return self._rows
+
+    @property
+    def eq(self) -> EqPanel:
+        self.ensure_advanced_pages()
+        assert self._eq is not None
+        return self._eq
+
+    def set_two_cols(self, on: bool):
+        """Speed & loudness and the knobs in two columns (Advanced, wide) or one."""
+        if on == self._two_cols:
+            return
+        self._two_cols = on
+        self.trim_cols.setDirection(QBoxLayout.Direction.LeftToRight if on
+                                    else QBoxLayout.Direction.TopToBottom)
+        knobs = list(self.knobs.values())
+        g = self._knob_grid
+        for k in knobs:
+            g.removeWidget(k)
+        rows = (len(knobs) + 1) // 2 if on else len(knobs)
+        for i, k in enumerate(knobs):
+            g.addWidget(k, i % rows, i // rows)
+        for c in range(2):
+            g.setColumnStretch(c, 1 if (on or c == 0) else 0)
 
     @staticmethod
     def _slot(*widgets: QWidget) -> QWidget:
@@ -377,6 +432,7 @@ class EffectsPanel(QObject):
         # the window reused: the last sound's deleted preset is gone for good, and the
         # list has the presets saved since (in another Edit window too)
         self._deleted = None
+        self._before_preset = None   # (the last sound's)
         self.undo_row.hide()
         self._fill_presets()
         self.load(meta.fx or {})
@@ -411,6 +467,10 @@ class EffectsPanel(QObject):
 
     def turn_on(self, etype: str, on: bool = True):
         """Add effect's tile: switch `etype` on (open, in view) or off."""
+        if not on and self._eq is None:
+            self._effects.pop(etype, None)
+            self._edited()
+            return
         row = self.rows.get(etype)
         if row is None:
             return
@@ -423,11 +483,16 @@ class EffectsPanel(QObject):
 
     def eq_off(self):
         """The equalizer flat and off (the summary's ×)."""
-        self.eq.set_gains([0.0] * len(self.eq.gains()), "Flat (off)")
-        self._edited()
+        self._gains = [0.0] * len(self._gains)
+        if self._eq is not None:
+            self._eq.set_gains(self._gains, "Flat (off)")
+        else:
+            self._edited()
 
     def on_count(self) -> int:
-        return sum(r.chk.isChecked() for r in self.rows.values())
+        if self._eq is None:
+            return sum(bool(cfg.get("on")) for cfg in self._effects.values())
+        return sum(r.chk.isChecked() for r in self._rows.values())
 
     def load(self, fx: dict):
         """Show settings `fx` (the trim too); a splice picked keeps showing its own."""
@@ -450,8 +515,7 @@ class EffectsPanel(QObject):
     def _show_knobs(self, f: dict):
         """The speed, pitch, boost, Play backwards, equalizer, effects and knobs as in
         (cleaned) settings `f`, without `changed`."""
-        widgets = (self.speed, self.pitch, self.boost, self.keep, self.reverse, self.eq,
-                   *self.rows.values())
+        widgets = (self.speed, self.pitch, self.boost, self.keep, self.reverse)
         for w in widgets:
             w.blockSignals(True)
         ls, lp, lkeep, _lk = self._layer
@@ -463,11 +527,9 @@ class EffectsPanel(QObject):
         self._shown = (f["speed"], f["pitch"], f["tape"],
                        self.speed.value(), self.pitch.value(), keep)
         self.reverse.setChecked(f["reverse"])
-        self.eq.set_gains(f["eq"], next((n for n, g in EQ_PRESETS.items() if g == f["eq"]),
-                                        CUSTOM))
-        for etype, row in self.rows.items():
-            cfg = f["effects"].get(etype)
-            row.load(cfg if cfg and cfg.get("on") else {"on": False})
+        self._gains = list(f["eq"])
+        self._effects = dict(f["effects"])
+        self._load_advanced()
         for w in widgets:
             w.blockSignals(False)
         self._live = f["live"]
@@ -475,16 +537,38 @@ class EffectsPanel(QObject):
         self._boost_hint()
         self._pitch_note()
 
+    def _load_advanced(self):
+        eq = self._eq
+        if eq is None:
+            return
+        blocked = eq.blockSignals(True)
+        eq.set_gains(self._gains, next((n for n, g in EQ_PRESETS.items() if g == self._gains),
+                                        CUSTOM))
+        eq.blockSignals(blocked)
+        for etype, row in self._rows.items():
+            cfg = self._effects.get(etype)
+            row.load(cfg if cfg and cfg.get("on") else {"on": False})
+
+    def _eq_edited(self, gains, on, _target, _preset):
+        self._gains = list(gains) if on else [0.0] * len(gains)
+        self._edited()
+
+    def _effect_edited(self, etype: str):
+        row = self._rows[etype]
+        if row.chk.isChecked():
+            self._effects[etype] = row.state()
+        else:
+            self._effects.pop(etype, None)
+        self._edited()
+
     def _knobs(self) -> dict:
         """What the speed, pitch, boost, equalizer, effects and knobs say now (soundfx's
         PART_FX: what a splice can have of its own)."""
-        gains, on, _t, _p = self.eq.state()
         speed, pitch, tape = self._own_tuning()
         return {"speed": round(speed, 3), "pitch": round(pitch, 2),
                 "tape": tape, "gain_db": round(self.boost.value(), 2),
                 "reverse": self.reverse.isChecked(),
-                "eq": gains if on else [0.0] * len(gains),
-                "effects": {t: r.state() for t, r in self.rows.items() if r.chk.isChecked()},
+                "eq": list(self._gains), "effects": dict(self._effects),
                 "live": self._live}
 
     # ------------------------------------------------------------------ a splice's own
@@ -560,16 +644,15 @@ class EffectsPanel(QObject):
         own added to theirs (Nightcore there reads 1.30x and Bass +3 here too)."""
         tuning = abs(speed - 1) >= 1e-3 or abs(pitch) >= 1e-3
         layer = (float(speed), float(pitch), bool(keep) if tuning else None,
-                 livefx.clean({k: v for k, v in (knobs or {}).items()
-                               if k != livefx.VOLUME.key}))
+                 liveknobs.clean({k: v for k, v in (knobs or {}).items()
+                               if k != liveknobs.VOLUME.key}))
         if layer == self._layer:
             return
         own = self._knobs()   # read with the old layer
         old, self._layer = self._layer, layer
         if self._moving_layer:   # the splices sound as they did: theirs are their own
             wave = self.trim.wave
-            wave.parts = [soundfx.clean_part(_rebased(p, old, layer)) if p else p
-                          for p in wave.parts]
+            wave.parts = [soundfx.clean_part(_rebased(p, old, layer)) for p in wave.parts]
         if self.part is None:
             self._show_knobs(soundfx.clean(own))
         else:
@@ -647,10 +730,10 @@ class EffectsPanel(QObject):
     def _with_layer(self, amounts: dict, sign: int) -> dict:
         """Knob `amounts` with Live controls' added (sign 1) or taken off (-1)."""
         out = dict(amounts)
-        for q in livefx.PARAMS:
+        for q in liveknobs.PARAMS:
             v = out.get(q.key, 0.0) + sign * self._layer[3].get(q.key, 0.0)
             out[q.key] = min(max(v, q.lo), q.hi)
-        return livefx.clean(out)
+        return liveknobs.clean(out)
 
     def _show_live(self):
         """The sound's Live controls stages on the knobs (merged into one set), with
@@ -678,14 +761,14 @@ class EffectsPanel(QObject):
         shown = self.knob_values()
         if self.part is None and layer:
             own = soundfx.live_merged(self._live)
-            layer = livefx.clean({k: shown.get(k, 0.0) - own.get(k, 0.0) for k in layer})
+            layer = liveknobs.clean({k: shown.get(k, 0.0) - own.get(k, 0.0) for k in layer})
         vol = 1.0
         for st in self._live:
-            vol *= st.get(livefx.VOLUME.key, livefx.VOLUME.default) / 100
+            vol *= st.get(liveknobs.VOLUME.key, liveknobs.VOLUME.default) / 100
         own = {}
-        for q in livefx.PARAMS:
+        for q in liveknobs.PARAMS:
             own[q.key] = min(max(shown.get(q.key, 0.0) - layer.get(q.key, 0.0), q.lo), q.hi)
-        stage = livefx.clean({**own, livefx.VOLUME.key: vol * 100})
+        stage = liveknobs.clean({**own, liveknobs.VOLUME.key: vol * 100})
         self._live = [stage] if stage else []
         if layer != self._layer[3]:
             self._move_layer(ls, lp, lkeep, layer)
@@ -695,12 +778,12 @@ class EffectsPanel(QObject):
     def _fx_preset_on(self, name: str) -> bool:
         """The knobs (and the speed and pitch, if it sets them) are the preset's, as
         Live controls lights it."""
-        p = livefx.PRESETS[name]
-        want = livefx.clean(p)
-        want.pop(livefx.VOLUME.key, None)
+        p = liveknobs.PRESETS[name]
+        want = liveknobs.clean(p)
+        want.pop(liveknobs.VOLUME.key, None)
         if self.knob_values() != want:
             return False
-        t = livefx.tuning(p)
+        t = liveknobs.tuning(p)
         return t is None or (abs(self.speed.value() - t[0]) < 1e-3
                              and abs(self.pitch.value() - t[1]) < 1e-3
                              and self.keep.isChecked() == t[2])
@@ -746,9 +829,16 @@ class EffectsPanel(QObject):
 
     def _fx_preset_clicked(self, name: str, on: bool):
         """Live controls' preset: sets its knobs, and its speed and pitch when it has
-        them; clicked again (lit), back to how they were before it. On the main track
-        while Live controls are on, it's clicked there (_tuning_moved says why)."""
+        them; clicked again (lit), back to how they were before it. Picked while another
+        is on, it takes that one's place. On the main track while Live controls are on,
+        it's clicked there (_tuning_moved says why), unless the sound has some of its
+        own under them: both together would never be the preset, so theirs go off."""
         usage.used("edit-preset")
+        own_speed, own_pitch, _tape = self._own_tuning()
+        if (self.part is None and self._layer != NO_LAYER
+                and (self.own_knobs() or abs(own_speed - 1) >= 1e-3
+                     or abs(own_pitch) >= 1e-3)):
+            self._layer_off()
         if self.part is None and self._layer != NO_LAYER:
             self._moving_layer = True
             try:
@@ -757,21 +847,24 @@ class EffectsPanel(QObject):
                 self._moving_layer = False
             self._edited()
             return
-        p = livefx.PRESETS[name]
-        t = livefx.tuning(p)
+        p = liveknobs.PRESETS[name]
+        t = liveknobs.tuning(p)
         if on:
-            self._before_preset = (name, self.knob_values(),
-                                   (self.speed.value(), self.pitch.value(),
-                                    self.keep.isChecked()))
-            knobs = p
-            if t is not None:
-                self._set_tuning(*t)
-        else:
             was = self._before_preset
-            knobs, (speed, pitch, keep) = ((was[1], was[2]) if was and was[0] == name
-                                           else ({}, (1.0, 0.0, self.keep.isChecked())))
+            if was is None:   # (one the sound was saved with)
+                was = next(((n, ({}, (1.0, 0.0, True))) for n in liveknobs.PRESETS
+                            if self._fx_preset_on(n)), None)
+            before = liveknobs.before_preset(p, self.knob_values(), self.panel.values(),
+                                          (liveknobs.PRESETS[was[0]], was[1]) if was else None)
+            self._before_preset = (name, before)
+            knobs = p
+            self._set_tuning(*(t if t is not None else before[1]))
+        else:
+            was, self._before_preset = self._before_preset, None
+            knobs, before_tuning = (was[1] if was and was[0] == name
+                                    else ({}, (1.0, 0.0, True)))
             if t is not None:
-                self._set_tuning(speed, pitch, bool(keep))
+                self._set_tuning(*before_tuning)
         self.panel.set_knobs(knobs)
         self._knobs_edited()
 
@@ -931,6 +1024,7 @@ class EffectsPanel(QObject):
     def reset_all(self):
         """Every effect off, the voice too (the trim stays), and Live controls' over this
         sound, the splices' own too. A splice picked: just its own."""
+        self._before_preset = None
         self._layer_off()
         if self.part is not None:
             self._show_knobs(soundfx.neutral())
@@ -944,6 +1038,7 @@ class EffectsPanel(QObject):
 
     def _on_preset(self, name: str):
         usage.used("edit-preset")
+        self._before_preset = None
         p = soundfx.PRESETS.get(name) or (self.mine.get(name[len(MINE):])
                                           if name.startswith(MINE) else None)
         if p and self.part is not None:   # on the picked splice only, and just that heard
@@ -1004,64 +1099,118 @@ class EditDialog(EditDialogParts, QDialog):
         self.adv_scroll: QScrollArea | None = None   # around it: a screen too small for it
         self._simple_size: QSize | None = None
 
-        # cards: how the pad looks, how it plays, its trim, speed and effects, and its
-        # timings (folded). Labels share one column width across the cards so the
-        # fields line up down the page.
+        # Simple, top to bottom: how the pad looks (picture, name, colour), its trim,
+        # how it plays (the rare options folded), then its speed and effects. Every
+        # card fills the page's width; long translations wrap their rows (Flow).
         basics = QWidget()
         page = self._page = QVBoxLayout(basics)
         page.setContentsMargins(2, 2, 8, 2)   # (room for the scroll bar)
         page.setSpacing(10)
-        self._head = QHBoxLayout()   # the summary (once there are effects), the switch
+        self._head = QHBoxLayout()   # Bun, "Edit sound" and what's on, the switch
         self._head.setSpacing(8)
         page.addLayout(self._head)
-        labels = [_("Name"), _("Colour"), _("Picture"), _("Volume"), _("Hotkey"),
-                  _("On press")]
-        label_w = max(self.fontMetrics().horizontalAdvance(t) for t in labels) + 12
 
-        def card(title: str):
+        def card(title: str = "") -> QVBoxLayout:
             c = QFrame()
+            c.setProperty("soundEditor", True)
             c.setObjectName("setcard")   # (its buttons and boxes keep their fill)
-            g = QGridLayout(c)
-            g.setContentsMargins(14, 10, 14, 12)
-            g.setHorizontalSpacing(12)
-            g.setVerticalSpacing(10)
-            g.setColumnMinimumWidth(0, label_w)
-            g.setColumnStretch(1, 1)
-            g.addWidget(section_label(title), 0, 0, 1, 2)
+            v = QVBoxLayout(c)
+            v.setContentsMargins(14, 12, 14, 14)
+            v.setSpacing(8)
+            if title:
+                v.addWidget(section_label(title))
             page.addWidget(c)
-            return g
+            return v
 
-        def row(g, text, field):
-            r = g.rowCount()
-            lbl = QLabel(text)
-            lbl.setObjectName("muted")
-            g.addWidget(lbl, r, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            if isinstance(field, QWidget):
-                g.addWidget(field, r, 1)
-                lbl.setBuddy(field)
-            else:
-                g.addLayout(field, r, 1)
+        def labelled(text: str, *fields: QWidget) -> QWidget:
+            """A label and its fields as one piece of a Flow row (they wrap together)."""
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(8)
+            if text:
+                lbl = QLabel(text)
+                lbl.setObjectName("muted")
+                lbl.setBuddy(fields[0])
+                h.addWidget(lbl)
+            for f in fields:
+                h.addWidget(f)
+            return w
 
-        g = card(_("Look"))
+        # ---- the pad: its picture beside its name, colours and where it came from
+        look = card()
+        g = self._look = QGridLayout()
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setHorizontalSpacing(14)
+        g.setVerticalSpacing(6)
+        g.setColumnStretch(1, 1)
+        look.addLayout(g)
+        self.picture: QImage | str | None = None   # None: as it is, "": removed
+        self._pic_gen = 0
+        self.pic_view = QLabel()   # the picture as it'll be on Save (or the pad's colour)
+        self.pic_view.setFixedSize(THUMB, THUMB)
+        self.pic_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pic_view.setAccessibleName(_("Picture"))
+        g.addWidget(self.pic_view, 0, 0, 4, 1, Qt.AlignmentFlag.AlignTop)
+        name_lbl = QLabel(_("Name"))
+        name_lbl.setObjectName("muted")
+        g.addWidget(name_lbl, 0, 1)
         self.name = QLineEdit(meta.name)
         f = self.name.font()
         f.setPointSizeF(f.pointSizeF() + 1.5)
         f.setWeight(QFont.Weight.DemiBold)
         self.name.setFont(f)
-        row(g, _("Name"), self.name)
+        self.name.setCursorPosition(0)   # a long name shows its start; it scrolls in its box
+        name_lbl.setBuddy(self.name)
+        g.addWidget(self.name, 1, 1)
+        hotkey_label = QLabel(_("Hotkey"))
+        hotkey_label.setObjectName("muted")
+        g.addWidget(hotkey_label, 0, 2)
         # same name as another pad: allowed, but two "Airhorn"s are hard to tell apart
         self.name_hint = hint_label(_("⚠ Another sound already has this name."))
         self.name_hint.hide()
-        g.addWidget(self.name_hint, g.rowCount(), 1)
+        g.addWidget(self.name_hint, 2, 1)
         self.name.textChanged.connect(self._check_name)
+        self.name.textChanged.connect(self._update_title)
+        self._update_title()
 
-        crow = QHBoxLayout()
-        crow.setSpacing(8)
+        # Change picture ▾ (a file, a link, remove), then the colours; they wrap
+        crow_w = QWidget()
+        crow = Flow(crow_w, gap=5)
+        self.btn_picture = QPushButton(_("Change picture"))
+        icons.set_icon(self.btn_picture, "image")
+        pic_menu = QMenu(self.btn_picture)
+        pic_menu.setToolTipsVisible(True)
+        self.btn_pic_file = pic_menu.addAction(_("From a file…"))
+        self.btn_pic_file.setToolTip(_("From a file (you can also drop a picture on the pad)"))
+        icons.set_icon(self.btn_pic_file, "folder")
+        self.btn_pic_file.triggered.connect(
+            lambda: (usage.used("pad-picture-file"), self._picture_from_file()))
+        self.btn_pic_link = pic_menu.addAction(_("From a link…"))
+        self.btn_pic_link.setToolTip(
+            _("From a link: a picture's address, a YouTube video or a web page"))
+        icons.set_icon(self.btn_pic_link, "browser")
+        self.btn_pic_link.triggered.connect(
+            lambda: (usage.used("pad-picture-link"), self._picture_from_link()))
+        self.btn_pic_link.setVisible(not net.offline())   # no dead entry
+        self.btn_pic_clear = pic_menu.addAction(_("Remove picture"))
+        icons.set_icon(self.btn_pic_clear, "trash")
+        self.btn_pic_clear.triggered.connect(lambda: self._set_picture(""))
+        self.btn_picture.setMenu(pic_menu)
+        crow.addWidget(self.btn_picture)
+        self.pic_note = QLabel()   # "Getting the picture…"
+        self.pic_note.setObjectName("muted")
+        crow.addWidget(self.pic_note)
+        rule = QFrame()
+        rule.setObjectName("rule")   # (a card's thin divider)
+        rule.setFixedSize(1, 24)
+        rule.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        crow.addWidget(rule)
         self.swatches = []
         self.swatch_group = QButtonGroup(self)   # exclusive: one colour is checked
         for c in PAD_COLORS:
             b = QPushButton()
-            b.setFixedSize(22, 22)
+            b.setFixedSize(24, 24)
             b.setCheckable(True)
             name = COLOUR_NAMES.get(c, c)
             b.setToolTip(name)
@@ -1072,61 +1221,26 @@ class EditDialog(EditDialogParts, QDialog):
             crow.addWidget(b)
         # any other colour: a colour wheel; the button wears the custom colour once picked
         self.custom_swatch = QPushButton()
-        self.custom_swatch.setFixedSize(22, 22)
+        self.custom_swatch.setFixedSize(24, 24)
         self.custom_swatch.setCheckable(True)
         self.custom_swatch.setToolTip(_("Custom colour…"))
         self.custom_swatch.setAccessibleName(_("Custom colour"))
         self.custom_swatch.clicked.connect(self._pick_custom)
         self.swatch_group.addButton(self.custom_swatch)
         crow.addWidget(self.custom_swatch)
-        crow.addStretch()
-        row(g, _("Colour"), crow)
-
-        # the pad's picture: changed here, kept only on Save (self.picture)
-        self.picture: QImage | str | None = None   # None: as it is, "": removed
-        self._pic_gen = 0
-        prow = QHBoxLayout()
-        prow.setSpacing(8)
-        self.pic_view = QLabel()
-        self.pic_view.setFixedSize(PIC_W, PIC_H)
-        self.pic_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.pic_view.setStyleSheet(f"background: {theme.T['inset']}; border-radius: 6px;")
-        prow.addWidget(self.pic_view)
-
-        def pic_button(icon, tip, slot):
-            b = QPushButton()
-            b.setObjectName("iconbutton")
-            icons.set_icon(b, icon)
-            b.setToolTip(tip)
-            b.setAccessibleName(tip)
-            b.clicked.connect(slot)
-            prow.addWidget(b)
-            return b
-        self.btn_pic_file = pic_button(
-            "folder", _("From a file (you can also drop a picture on the pad)"),
-            lambda: (usage.used("pad-picture-file"), self._picture_from_file()))
-        self.btn_pic_link = pic_button(
-            "browser", _("From a link: a picture's address, a YouTube video or a web page"),
-            lambda: (usage.used("pad-picture-link"), self._picture_from_link()))
-        if net.offline():   # no dead button (never setVisible(True): it has no parent yet)
-            self.btn_pic_link.hide()
-        self.btn_pic_clear = pic_button("trash", _("Remove picture"),
-                                        lambda: self._set_picture(""))
-        self.pic_note = QLabel()
-        self.pic_note.setObjectName("muted")
-        prow.addWidget(self.pic_note)
-        prow.addStretch(1)
-        row(g, _("Picture"), prow)
+        g.addWidget(crow_w, 3, 1, 1, 2)
         self.picture_fetched.connect(self._on_picture_fetched)
-        self._show_picture()
 
-        # where a downloaded sound came from (soundboard.sounds.sourceinfo)
-        self._look, self._source_at = g, g.rowCount()
+        # where a downloaded sound came from (soundboard.sounds.sourceinfo), under them
+        self._source_at = 4
         self.btn_source = self.source_row = None
         self._fill_source()
 
-        # how it plays: the hotkey is what most people open this for
-        g = card(_("Playback"))
+        # ---- the trim, right under its name: the part of the sound that plays
+        self.simple_trim = card(_("Trim"))
+
+        # ---- how it plays: the hotkey is what most people open this for
+        play = card(_("Playback"))
         # the pad's volume: shown as Live controls' slider in the Speed & loudness card
         # (effects.volume, with its typed value and quick buttons); kept here
         self.vol = QSlider(Qt.Orientation.Horizontal, self)
@@ -1134,59 +1248,77 @@ class EditDialog(EditDialogParts, QDialog):
         self.vol.setValue(round(meta.volume * 100))   # int() made 0.29 read as 28 %
         self.vol.hide()
 
-        hrow = QHBoxLayout()
-        hrow.setSpacing(8)
         self.hk_btn = QPushButton()
         self.hk_btn.clicked.connect(self._capture)
         self.hk_btn.setAccessibleName(_("Hotkey"))
         icons.set_icon(self.hk_btn, "keyboard")
-        clr = QPushButton(_("Clear"))
-        clr.clicked.connect(lambda: self._set_hk(""))
         self.hk_btn.setMinimumWidth(140)   # room for "Ctrl+Shift+F12", not the whole row
-        hrow.addWidget(self.hk_btn)
-        hrow.addWidget(clr)
-        hrow.addStretch(1)
-        row(g, _("Hotkey"), hrow)
+        self.hk_clear = QPushButton(_("Clear"))
+        self.hk_clear.setProperty("quiet", True)
+        self.hk_clear.clicked.connect(lambda: self._set_hk(""))
+        # no hotkey, nothing to clear: hidden then, its place kept (nothing moves when
+        # a key is set)
+        keep = self.hk_clear.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)
+        self.hk_clear.setSizePolicy(keep)
         self._set_hk(self.hotkey)
 
         self.mode = QComboBox()
         # the default stops the other sounds (an old "solo" sound shows as it too)
-        self.mode.addItem(_("Solo: stops every other sound first"), "restart")
+        self.mode.addItem(_("Solo: stops the other sounds first (loops keep playing)"), "restart")
         self.mode.addItem(_("Overlap: every press plays a new copy"), "overlap")
         self.mode.addItem(_("Toggle: press again stops it"), "toggle")
         self.mode.addItem(_("Queue: waits for the sounds playing to finish"), "queue")
         self.mode.setCurrentIndex(max(0, self.mode.findData(meta.mode)))
         no_wheel(self.mode)
-        row(g, _("On press"), self.mode)
 
         self.loop = QCheckBox(_("Loop until stopped"))
         self.loop.setChecked(meta.loop)
-        g.addWidget(self.loop, g.rowCount(), 1)
+        prow_w = QWidget()
+        prow = Flow(prow_w, gap=16)   # one line when it fits, labelled rows when not
+        hotkey_label.setBuddy(self.hk_btn)
+        g.addWidget(labelled("", self.hk_btn, self.hk_clear), 1, 2)
+        prow.addWidget(labelled(_("On press"), self.mode))
+        prow.addWidget(self.loop)
+        play.addWidget(prow_w)
 
+        # the rare ones, folded: hold, only others, then the fades, wait and cooldown.
+        # Folded, the line says which of them are on (why a pad plays differently)
+        mrow = QHBoxLayout()
+        mrow.setSpacing(8)
+        self.more = QPushButton(_("More playback options"))
+        self.more.setProperty("quiet", True)
+        self.more.setCursor(Qt.CursorShape.PointingHandCursor)
+        icons.set_icon(self.more, "fold", "muted", size=14)
+        self.more.clicked.connect(lambda: self._show_more(self.timing.isHidden()))
+        self.more.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        mrow.addWidget(self.more)
+        self.more_note = QLabel()
+        self.more_note.setObjectName("muted")
+        self.more_note.setWordWrap(True)
+        mrow.addWidget(self.more_note, 1)
+        mrow.addStretch(0)
+        play.addLayout(mrow)
+
+        self.timing = QWidget()   # behind More playback options
+        tv = QVBoxLayout(self.timing)
+        tv.setContentsMargins(0, 4, 0, 0)
+        tv.setSpacing(10)
         self.hold = QCheckBox(_("Hold to play: stops when you let go of its hotkey"))
         self.hold.setToolTip(_("Plays only while its hotkey or MIDI pad is held down, like an "
                                "air horn. Clicking the pad still plays it through."))
         self.hold.setChecked(meta.hold)
-        g.addWidget(self.hold, g.rowCount(), 1)
-
+        tv.addWidget(self.hold)
         self.only_them = QCheckBox(_("Only others hear it, not played in my headphones"))
         self.only_them.setToolTip(_("It still goes out to others (Discord, the game, OBS…); you "
                                     "just don't hear it yourself (Preview still plays it to you)"))
         self.only_them.setChecked(meta.only_them)
-        g.addWidget(self.only_them, g.rowCount(), 1)
-
-        # timings two by two, each its name and value over its slider
-        c = QFrame()
-        c.setObjectName("setcard")
-        tv = QVBoxLayout(c)
-        tv.setContentsMargins(14, 10, 14, 14)
-        tv.setSpacing(10)
+        tv.addWidget(self.only_them)
         tv.addWidget(section_label(_("Timing")))
         tg = QGridLayout()
         tg.setHorizontalSpacing(24)
         tg.setVerticalSpacing(12)
         tv.addLayout(tg)
-        self.timing = c   # behind More options (page's end)
         # its volume line (SoundMeta.volume_line), dragged on the waveform; the Fade
         # sliders set its fades (and follow it)
         self.volume_line = [list(pt) for pt in meta.volume_line]
@@ -1205,15 +1337,39 @@ class EditDialog(EditDialogParts, QDialog):
         self.cooldown = self._fade_cell(tg, 1, 1, _("Cooldown"), meta.cooldown,
                                         _("After it starts, presses are ignored for this long, "
                                           "so nobody can spam it"), MAX_COOLDOWN_S)
+        play.addWidget(self.timing)
+        self.timing.hide()
+        for chk in (self.hold, self.only_them):
+            chk.toggled.connect(self._more_note)
+        for sl in (self.fade_in, self.fade_out, self.delay, self.cooldown):
+            sl.valueChanged.connect(self._more_note)
         self._set_color(self.color)
+
+        # ---- its speed and loudness, then its effects (Reset effects at the end of
+        # that card's heading: it goes to Advanced's Effects with them)
+        self.simple_speed = card(_("Speed & loudness"))
+        fx_card = QFrame()
+        fx_card.setObjectName("setcard")
+        fx_card.setProperty("soundEditor", True)
+        self.simple_fx = QVBoxLayout(fx_card)
+        self.simple_fx.setContentsMargins(14, 12, 14, 14)
+        self.simple_fx.setSpacing(8)
+        self._fx_head = QHBoxLayout()
+        self._fx_head.setSpacing(8)
+        self._fx_head.addWidget(section_label(_("Effects")))
+        self._fx_head.addStretch(1)
+        self.simple_fx.addLayout(self._fx_head)
+        page.addWidget(fx_card)
+        page.addStretch(1)
 
         self.effects = EffectsPanel(
             meta.fx, meta, (lambda v: pick_voice(v, self)) if pick_voice else None)
         self.effects.setParent(self)
         eff = self.effects
-        # Advanced's three pages (its columns or tabs); Simple doesn't show them. Kept
-        # hidden under the window, never parentless: freeing the window frees them (a
-        # parentless page outlived every spare Edit sound a theme switch dropped)
+        self.simple_trim.addWidget(eff.trim_box)
+        # Advanced's pages (its sections); Simple doesn't show them. Kept hidden under
+        # the window, never parentless: freeing the window frees them (a parentless page
+        # outlived every spare Edit sound a theme switch dropped)
         self._fx_scrolls = []
         for pg in (eff.trim_page, eff.fx_page, eff.eq_page):
             scroll = QScrollArea(self)
@@ -1230,58 +1386,28 @@ class EditDialog(EditDialogParts, QDialog):
             lambda val: eff.part is None and abs(eff.volume.value() - val) > 0.5
             and eff.volume.set_value(val))
 
-        # Simple's top: what's on (a chip each, × takes it off), then the switch
+        # the top: Bun at his DJ desk, "Edit sound" over what's on (a chip each, ×
+        # takes it off), then the switch. The name is in its own box below: a long
+        # one here pushed the trim off a small window
         self.summary = Summary(eff)
         self.summary.set_sound(meta)
-        self.bun = bunacts.EditBunny()   # Bun at his DJ desk, at the page's top
-        self.bun.set_height(MASCOT)      # (the shared frame's header size)
+        self.bun = bunacts.EditBunny()
+        self.bun.set_height(44)
         self._head.addWidget(self.bun, 0, Qt.AlignmentFlag.AlignVCenter)
-        # the sound's name as the page's title (the shared frame's header), what's on
-        # under it
         words = QVBoxLayout()
         words.setContentsMargins(0, 0, 0, 0)
         words.setSpacing(4)
         words.addStretch(1)
-        self.title = QLabel(meta.name)
+        self.title = QLabel(_("Edit sound"))
         self.title.setObjectName("helptitle")
-        self.title.setTextFormat(Qt.TextFormat.PlainText)
-        self.title.setWordWrap(True)
         words.addWidget(self.title)
         words.addWidget(self.summary)
         words.addStretch(1)
-        self.name.textChanged.connect(
-            lambda text: self.title.setText(text.strip() or self.meta.name))
         self._head.addLayout(words, 1)
-        self._head.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignTop)
-
-        def simple_card(title: str) -> QVBoxLayout:
-            c = QFrame()
-            c.setObjectName("setcard")
-            v = QVBoxLayout(c)
-            v.setContentsMargins(14, 10, 14, 12)
-            v.setSpacing(8)
-            v.addWidget(section_label(title))
-            page.addWidget(c)
-            return v
-        self.simple_trim = simple_card(_("Trim"))
-        self.simple_trim.addWidget(eff.trim_box)
-        self.simple_speed = simple_card(_("Speed & loudness"))
-        self.simple_fx = simple_card(_("Effects"))
-        # the rare ones, folded: fades, wait first, cooldown
-        self.more = QPushButton(_("More options"))
-        self.more.setProperty("quiet", True)
-        self.more.setCursor(Qt.CursorShape.PointingHandCursor)
-        icons.set_icon(self.more, "fold", "muted", size=14)
-        self.more.clicked.connect(lambda: self._show_more(self.timing.isHidden()))
-        mrow = QHBoxLayout()
-        mrow.addWidget(self.more)
-        mrow.addStretch(1)
-        page.addLayout(mrow)
-        page.addWidget(self.timing)
-        self.timing.hide()
-        page.addStretch(1)
+        self._head.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignVCenter)
         self.simple.setWidget(basics)
         self._place(False)
+        self._more_note()
 
         # Undo / Redo (the system's keys: Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y) for the trim,
         # the effects and the fades; a drag is one step. A text box keeps its own.
@@ -1302,6 +1428,11 @@ class EditDialog(EditDialogParts, QDialog):
         keep_line = self.fx_note.sizePolicy()
         keep_line.setRetainSizeWhenHidden(True)
         self.fx_note.setSizePolicy(keep_line)
+        # (and never squeezed under one line, so showing it can't change its height)
+        self.fx_note.ensurePolished()
+        self.fx_note.setText("Ag")
+        self.fx_note.setMinimumHeight(self.fx_note.sizeHint().height())
+        self.fx_note.setText("")
         lay.addWidget(self.fx_note)
         # while the playing sound is made again with the changed effects (show_live)
         self.live_bar = QProgressBar()
@@ -1317,11 +1448,9 @@ class EditDialog(EditDialogParts, QDialog):
         self._tune_bun()
         self._fx_note()
 
-        # one row at the bottom: a headphones icon to preview on the left, the
-        # dialog's own buttons on the right
-        prev = self.btn_preview = QPushButton()
-        prev.setObjectName("iconbutton")
-        prev.setProperty("quiet", True)
+        # the footer, the same in both views: Preview on the left; Cancel and Save on
+        # the right, Save's ▾ beside it for Save a copy
+        prev = self.btn_preview = QPushButton(_("Preview"))
         icons.set_icon(prev, "headphones")
         prev.setToolTip(_("Preview (only you hear it)"))
         prev.setAccessibleName(_("Preview (only you hear it)"))
@@ -1347,21 +1476,42 @@ class EditDialog(EditDialogParts, QDialog):
         prev.clicked.connect(play_preview)
         self.play_preview = play_preview
 
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
-                              | QDialogButtonBox.StandardButton.Cancel)
-        # the one filled button
-        bb.button(QDialogButtonBox.StandardButton.Save).setObjectName("primary")
-        bb.button(QDialogButtonBox.StandardButton.Cancel).setProperty("quiet", True)
-        copy = bb.addButton(_("Save a copy"), QDialogButtonBox.ButtonRole.AcceptRole)
-        copy.setToolTip(_("Keep this sound as it is and add the edited version as a new pad"))
-        # (the box's clicked comes before its accepted; the button's own clicked came
-        # after, so Save a copy saved onto the original)
-        bb.clicked.connect(lambda b: setattr(self, "as_copy", b is copy))
-        self.btn_save, self.btn_copy = bb.button(QDialogButtonBox.StandardButton.Save), copy
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        # beside Save: every effect off, so a playing sound goes plain again at once
-        # (and a slow voice still being applied to it stops)
+        foot = self._bb = QWidget()   # Cancel, Save ▾ (hidden while a render shows)
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(8)
+        self.btn_cancel = QPushButton(_("Cancel"))
+        self.btn_cancel.clicked.connect(self.reject)
+        fl.addWidget(self.btn_cancel)
+        save_pair = QHBoxLayout()
+        save_pair.setSpacing(0)   # one control in two halves, each with its own focus ring
+        self.btn_save = QPushButton(_("Save"))
+        self.btn_save.setObjectName("primary")   # the one filled button
+        self.btn_save.setProperty("split", "left")
+        self.btn_save.setDefault(True)
+        self.btn_save.clicked.connect(lambda: self._save(False))
+        save_pair.addWidget(self.btn_save)
+        self.btn_save_more = QPushButton()
+        self.btn_save_more.setObjectName("primary")
+        self.btn_save_more.setProperty("split", "right")
+        self.btn_save_more.setAutoDefault(False)
+        icons.set_icon(self.btn_save_more, "fold_open", "on_accent", size=14)
+        self.btn_save_more.setToolTip(_("More ways to save"))
+        self.btn_save_more.setAccessibleName(_("More ways to save"))
+        save_menu = self._save_menu = QMenu(self.btn_save_more)
+        save_menu.setToolTipsVisible(True)
+        self.btn_copy = save_menu.addAction(_("Save a copy"))
+        self.btn_copy.setToolTip(_("Keep this sound as it is and add the edited version as "
+                                   "a new pad"))
+        icons.set_icon(self.btn_copy, "copy")
+        self.btn_copy.triggered.connect(lambda: self._save(True))
+        self.btn_save_more.clicked.connect(self._open_save_menu)
+        save_pair.addWidget(self.btn_save_more)
+        # its icon made the arrow half 1 px taller than Save and Cancel
+        self.btn_save_more.setFixedHeight(self.btn_save.sizeHint().height())
+        fl.addLayout(save_pair)
+        # in Simple's Effects heading (Advanced: its Effects section): every effect off,
+        # so a playing sound goes plain again at once (and a slow voice stops)
         self.btn_reset = QPushButton(_("Reset effects"))
         self.btn_reset.setObjectName("resetfx")
         icons.set_icon(self.btn_reset, "reload", size=14)
@@ -1374,15 +1524,15 @@ class EditDialog(EditDialogParts, QDialog):
             self.effects_reset.emit()
         self.btn_reset.clicked.connect(reset_all)
         from soundboard.ui.kit.glow import Halo
-        self._reset_glow = Halo(self.btn_reset)   # lit while there's anything to reset
+        self._reset_glow = Halo(self.btn_reset, pad=5)   # lit while there's anything to reset
+        self._fx_head.addWidget(self._reset_glow)
         self.effects.changed.connect(self._light_reset)
         self._light_reset()
         brow = QHBoxLayout()
+        brow.setSpacing(8)
         brow.addWidget(prev)
         brow.addStretch(1)
-        brow.addWidget(self._reset_glow)
-        brow.addWidget(bb)
-        self._bb = bb
+        brow.addWidget(foot)
         self._brow = brow
         self.player: Any = None   # the board's player, an EditPlayer (set_player)
         lay.addLayout(brow)
@@ -1422,7 +1572,10 @@ class EditDialog(EditDialogParts, QDialog):
         rend.hide()
         lay.addWidget(rend)
         self.setMinimumWidth(self._simple_min_w())
-        self.resize(max(540, self.minimumWidth()), 640)
+        # (not self.screen(): before it's shown that can be a screen already gone)
+        first = QApplication.primaryScreen()
+        room_h = first.availableGeometry().height() if first is not None else SIMPLE_H + 80
+        self.resize(max(SIMPLE_W, self.minimumWidth()), min(SIMPLE_H, room_h - 80))
         self.effects.changed.connect(self._note_change)
         self.fade_in.valueChanged.connect(self._note_change)
         self.fade_out.valueChanged.connect(self._note_change)
@@ -1436,6 +1589,10 @@ class EditDialog(EditDialogParts, QDialog):
         if advanced:
             self.set_advanced(True)
 
+
+    def _update_title(self):
+        name = self.name.text().strip() or self.meta.name
+        self.setWindowTitle(_("Edit sound: {name}", name=name) if name else _("Edit sound"))
 
     def _tune_bun(self):
         """Bun at the top mixes at the sound's speed, stretched up or squashed by its
@@ -1464,9 +1621,9 @@ class EditDialog(EditDialogParts, QDialog):
         self.name.setText(meta.name)
         self.name.setCursorPosition(0)
         self._check_name()   # same text as the last sound: textChanged doesn't fire
+        self._update_title()
         self.picture = None
         self._set_picture(None)
-        self.pic_view.setStyleSheet(f"background: {theme.T['inset']}; border-radius: 6px;")
         self._fill_source()
         self.vol.setValue(round(meta.volume * 100))
         self._set_hk(self.hotkey)
@@ -1502,17 +1659,15 @@ class EditDialog(EditDialogParts, QDialog):
 
     def show_tab(self, tab: str):
         """Bring `tab` ("sound", "trim", "effects", "eq") into view, in either view:
-        Simple scrolls to its card (it has no equalizer: that's Advanced's)."""
+        Simple scrolls to its card (it has no equalizer: that's Advanced's), Advanced
+        shows its section (the trim is always on show there)."""
         i = self.TABS.index(tab) if tab in self.TABS else 0
+        if tab == "eq" and not self.advanced():
+            self.set_advanced(True)
         if self.advanced():
             assert self.adv is not None
             if i:
                 self.adv.show_page(i - 1)
-            return
-        if tab == "eq":
-            self.set_advanced(True)
-            assert self.adv is not None
-            self.adv.show_page(2)
             return
         lay = (None, self.simple_trim, self.simple_fx, None)[i]
         card = lay.parentWidget() if lay is not None else None
@@ -1523,19 +1678,50 @@ class EditDialog(EditDialogParts, QDialog):
             self.simple.ensureWidgetVisible(card, 0, 12)
 
     def _show_more(self, on: bool):
-        """More options: the Timing card, folded or open."""
+        """More playback options: hold, only others, the fades, wait and cooldown,
+        folded (the line beside it says which are on) or open."""
         self.timing.setVisible(on)
         icons.set_icon(self.more, "fold_open" if on else "fold", "muted", size=14)
+        self._more_note()
         if on:   # once it's laid out (shown just now, it has no height yet)
             QTimer.singleShot(0, lambda: qt_valid(self) and self.simple.ensureWidgetVisible(
                 self.timing, 0, 12))
 
+    def _more_note(self, *_a):
+        """Folded More playback options: the ones that aren't as a new pad has them,
+        so someone can tell why this pad plays differently."""
+        on = []
+        if self.hold.isChecked():
+            on.append(_("Hold to play"))
+        if self.only_them.isChecked():
+            on.append(_("Only others hear it"))
+        for sl, name in ((self.fade_in, _("Fade in")), (self.fade_out, _("Fade out")),
+                         (self.delay, _("Wait first")), (self.cooldown, _("Cooldown"))):
+            if sl.value() > 0:
+                on.append(_("{name} {seconds} s", name=name, seconds=f"{sl.value() / 10:g}"))
+        self.more_note.setText(" · ".join(on))
+        self.more_note.setVisible(bool(on) and self.timing.isHidden())
+
+    def _open_save_menu(self):
+        """Save's ▾: its menu, right-aligned over it (the footer is the window's
+        bottom edge: under it, the menu fell off a window at the screen's bottom)."""
+        m, b = self._save_menu, self.btn_save_more
+        size = m.sizeHint()
+        top_right = b.mapToGlobal(QPoint(b.width(), 0))
+        m.popup(QPoint(top_right.x() - size.width(), top_right.y() - size.height() - 4))
+
+    def _save(self, copy: bool):
+        """Save (onto this pad) or Save a copy (a new pad; this one stays as it was)."""
+        self.as_copy = copy
+        self.accept()
+
     def _place(self, advanced: bool):
         """Put the sliders that both views show where this one has them: the speed,
-        volume and knobs in Simple's cards, or back on Advanced's pages."""
+        volume and knobs in Simple's cards, or back on Advanced's pages; and Reset
+        effects beside whichever Effects heading is on show."""
         eff = self.effects
-        moves = ((eff.speed_slot, self.simple_speed, eff.trim_page.layout(), eff.pitch),
-                 (eff.volume_slot, self.simple_speed, eff.trim_page.layout(), eff.boost),
+        moves = ((eff.speed_slot, self.simple_speed, eff.speed_col, eff.pitch),
+                 (eff.volume_slot, self.simple_speed, eff.loud_col, eff.boost),
                  (eff.knob_slot, self.simple_fx, eff.fx_page.layout(), eff.panel.preset_box))
         for slot, simple, page, before in moves:
             parent = slot.parentWidget()
@@ -1550,6 +1736,18 @@ class EditDialog(EditDialogParts, QDialog):
             else:
                 simple.addWidget(slot)
             slot.show()
+        if not advanced:
+            eff.set_two_cols(False)   # (Advanced sets its own as it's sized)
+        glow = getattr(self, "_reset_glow", None)
+        if glow is not None:
+            for head in (self._fx_head, self.adv.fx_head if self.adv is not None else None):
+                if head is not None and (i := head.indexOf(glow)) >= 0:
+                    take_out(head, i)
+            if advanced and self.adv is not None:
+                self.adv.fx_head.addWidget(glow)
+            else:
+                self._fx_head.addWidget(glow)
+            glow.show()
 
     # ------------------------------------------------------------------ Advanced
     def advanced(self) -> bool:
@@ -1561,15 +1759,18 @@ class EditDialog(EditDialogParts, QDialog):
             self.advanced_changed.emit(on)
 
     def set_advanced(self, on: bool):
-        """The Advanced view (a bigger window, everything at once) or the Simple one
-        (one page). The same widgets move between them, so nothing is lost."""
+        """The Advanced view (a bigger window: the waveform pinned over one section at
+        a time) or the Simple one (one page). The same widgets move between them, so
+        nothing is lost: not the draft, its Undo, the selection or where it plays."""
         if on == self.advanced():
             return
-        screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        screen = fit.screen_room(self)
         if on:
+            self.effects.ensure_advanced_pages()
             if self.adv is None:
                 self.adv = AdvancedView(self)
                 self.adv.switch.picked.connect(self._switch_picked)
+                self._history_moved()
                 # the whole view scrolls when the window is smaller than it (a small
                 # screen): Save and Cancel stay on the screen
                 scroll = self.adv_scroll = QScrollArea(self)
@@ -1594,9 +1795,6 @@ class EditDialog(EditDialogParts, QDialog):
                 self.player.show()
             self.setMinimumSize(min(ADV_MIN_W, room_w), min(ADV_MIN_H, room_h))
             self.resize(w, h)
-            # then taller, if the screen has room, till no column scrolls for its last
-            # lines (measured once it's laid out)
-            QTimer.singleShot(0, self.adv, self._grow_to_columns)
         else:
             assert self.adv is not None and self.adv_scroll is not None
             self.adv.detach()
@@ -1606,9 +1804,16 @@ class EditDialog(EditDialogParts, QDialog):
                 self.player.hide()
             self._place(False)
             self.simple.show()
+            self._page.activate()   # (its least width with the cards back in it)
             self.setMinimumSize(self._simple_min_w(), 0)
-            self.resize(self._simple_size or QSize(max(540, self.minimumWidth()), 640))
+            # and once it's laid out: a hidden page's sizes can still be stale here
+            QTimer.singleShot(0, lambda: qt_valid(self) and not self.advanced()
+                              and self.setMinimumWidth(self._simple_min_w()))
+            self.resize(self._simple_size or QSize(max(SIMPLE_W, self.minimumWidth()),
+                                                   SIMPLE_H))
         self._move_bun(on)
+        if not on:   # (Bun is back on Simple's top line: its width counts too)
+            self.setMinimumSize(self._simple_min_w(), 0)
         self.switch.set_advanced(on)
         if self.adv is not None:
             self.adv.switch.set_advanced(on)
@@ -1619,87 +1824,32 @@ class EditDialog(EditDialogParts, QDialog):
             y = min(max(g.y(), screen.top()), screen.bottom() - g.height())
             self.move(max(x, screen.left()), max(y, screen.top()))
 
-    def _grow_to_columns(self):
-        """Advanced, just opened: taller by what it still lacks, as far as the screen has
-        room: the page whole (no scroll bar for its last lines) and the waveform at its
-        own height, not squeezed to its floor to make room for the columns."""
-        try:   # (a timer's callback: nothing may raise)
-            adv, scroll = self.adv, self.adv_scroll
-            if adv is None or scroll is None or not self.advanced() or not self.isVisible():
-                return
-            lack = (scroll.verticalScrollBar().maximum()
-                    + max(0, EDITOR_ROOM - adv.editor.height()))
-            if lack <= 0:
-                return
-            screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
-            room = screen.height() - (self.frameGeometry().height() - self.height())
-            h = min(self.height() + lack, room - 48)
-            if h <= self.height():
-                return
-            self.resize(self.width(), h)
-            g = self.frameGeometry()
-            y = min(g.y(), screen.bottom() - g.height())
-            if y < g.y():
-                self.move(g.x(), max(y, screen.top()))
-        except Exception:  # noqa: BLE001
-            log.debug("Edit sound's Advanced grow failed", exc_info=True)
-
     def _move_bun(self, advanced: bool):
-        """Bun goes with the view: the start of Simple's top line, or in Advanced the
-        editor card's top-left corner, the button row beside him made as tall as he needs
-        (_fit_bun)."""
+        """Bun goes with the view: the start of Simple's top line, or of Advanced's
+        (before the pad's picture and name)."""
         i = self._head.indexOf(self.bun)
         if i >= 0:
             take_out(self._head, i)
         adv = self.adv
+        if adv is not None and (j := adv.top.indexOf(self.bun)) >= 0:
+            take_out(adv.top, j)
         if advanced and adv is not None:
-            self.bun.set_height(bunacts.ADV_H)
-            self.bun.setParent(adv.editor)
-            self._fit_bun()
-            self.bun.raise_()
+            adv.top.insertWidget(0, self.bun, 0, Qt.AlignmentFlag.AlignVCenter)
         else:
-            if adv is not None:
-                adv.bar.setContentsMargins(0, 0, 0, 0)
-            self.bun.set_height(MASCOT)
             self._head.insertWidget(0, self.bun, 0, Qt.AlignmentFlag.AlignVCenter)
         self.bun.show()
 
-    def _fit_bun(self):
-        """Bun in Advanced, centred in his corner of the editor card: left to right between
-        the card's edge and the Preview button, top to bottom between the card's top and
-        the waveform's ruler. The button row is made that tall, its buttons centred on
-        him."""
-        adv = self.adv
-        assert adv is not None
-        card = adv.editor.layout()
-        assert card is not None   # (the card's own layout: always made with it)
-        seen = self.bun.seen()
-        side = BUN_GAP + BUN_ROOM / 2   # the same each side of him (Preview a bit off)
-        self.bun.move(round(side - seen.left()), round(BUN_GAP - seen.top()))
-        m = card.contentsMargins()
-        left = round(2 * side + seen.width()) - m.left()
-        adv.bar.setContentsMargins(left, 0, 0, 0)
-        card.activate()
-        # then measured, not worked out: the ruler a gap under him, the buttons' middle
-        # level with his
-        play, trim = adv.btn_play, self.effects.trim
-        mid = play.mapTo(adv.editor, QPoint(0, 0)).y() + play.height() / 2
-        ruler = trim.mapTo(adv.editor, QPoint(0, 0)).y()
-        top = max(0, round(BUN_GAP + seen.height() / 2 - mid))
-        bottom = max(0, round(2 * BUN_GAP + seen.height() - ruler) - top)
-        adv.bar.setContentsMargins(left, top, 0, bottom)
-
     def set_player(self, player: QWidget):
-        """The board's player (ui/sounds/editplayer.py), over the Save row: a big
-        window covers the board's own, and the song had to be paused from somewhere.
-        Advanced only: Simple stays the small window it was."""
+        """The board's player (ui/sounds/editplayer.py), the Now playing strip over the
+        footer: a big window covers the board's own, and the song had to be paused from
+        somewhere. Advanced only: Simple stays the small window it was."""
         self._lay.insertWidget(self._lay.indexOf(self._brow), player)
         player.setVisible(self.advanced())
         self.player = player
 
     def _simple_min_w(self) -> int:
         """Simple's least width: its page whole beside its scroll bar (long languages
-        too), and never under 500."""
+        too, its rows wrap), and never under SIMPLE_MIN_W."""
         m = self._lay.contentsMargins()
         page = self.simple.widget()
         whole = ((page.minimumSizeHint().width() if page is not None else 0)
@@ -1707,7 +1857,7 @@ class EditDialog(EditDialogParts, QDialog):
         # (on the scroll area too, so the window's size hint counts the page: a wide
         # player under it then can't make Simple wider than it was)
         self.simple.setMinimumWidth(whole)
-        return max(500, whole + m.left() + m.right())
+        return max(SIMPLE_MIN_W, whole + m.left() + m.right())
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -1739,10 +1889,12 @@ class EditDialog(EditDialogParts, QDialog):
         """Start the history afresh (a sound opened): how it is now is the first step."""
         self._htimer.stop()
         self._history, self._hpos = [self._snap()], 0
+        self._history_moved()
 
     def _note_change(self, *_a):
         if not self._restoring:
             self._htimer.start()   # a drag's many changes: one step when it settles
+            self._history_moved()
 
     def _record(self):
         snap = self._snap()
@@ -1752,6 +1904,7 @@ class EditDialog(EditDialogParts, QDialog):
         self._history.append(snap)
         del self._history[:-HISTORY_STEPS]
         self._hpos = len(self._history) - 1
+        self._history_moved()
 
     def _flush(self):
         if self._htimer.isActive():
@@ -1764,6 +1917,7 @@ class EditDialog(EditDialogParts, QDialog):
             usage.used("edit-undo")
             self._hpos -= 1
             self._restore(self._history[self._hpos])
+        self._history_moved()
 
     def redo(self):
         self._flush()
@@ -1771,6 +1925,16 @@ class EditDialog(EditDialogParts, QDialog):
             usage.used("edit-redo")
             self._hpos += 1
             self._restore(self._history[self._hpos])
+        self._history_moved()
+
+    def _history_moved(self):
+        """Advanced's Undo and Redo: lit only when there's a step to go back or forward
+        (a change still settling counts as one to undo)."""
+        adv = getattr(self, "adv", None)   # (made later than the history starts)
+        if adv is not None:
+            settling = self._htimer.isActive()
+            adv.show_undo(self._hpos > 0 or settling,
+                               not settling and self._hpos < len(self._history) - 1)
 
     def _restore(self, snap: tuple[str, int, int, str, str]):
         fx, fade_in, fade_out, line, layer = snap

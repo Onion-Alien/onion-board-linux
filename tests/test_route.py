@@ -1,11 +1,10 @@
 """Sending to others without the virtual cable (Config.route): another device
 (Voicemeeter, OBS, a mixer) or nowhere. The cable is then never picked in its place,
 and the Setup tab, the header pill and the setup guide count either as set up."""
-import numpy as np
 import pytest
 
 from soundboard.core import backup, reset
-from soundboard.audio import engine
+from soundboard.audio import engine, enginedevices
 from soundboard.sounds.library import Config
 from soundboard.ui.settings.settings import SettingsDialog
 from soundboard.ui.window import mainwindow as main
@@ -117,6 +116,7 @@ def test_the_headphones_are_never_what_others_hear(win, opened):
 
 def test_nowhere_closes_the_send_and_frees_the_cable_for_the_stream_output(win, opened):
     win.routectl.set_obs_device(CABLE)            # the cable is what others hear: not for OBS too
+    devices_done(win)
     assert opened["obs"][-1] is None
     win.routectl.set_route("off")
     assert opened["main"][-1] is None and opened["obs"][-1] == CABLE
@@ -303,6 +303,24 @@ def test_remove_on_the_cable_tab(win, opened, monkeypatch):
     assert not win._cable_gone and used == [1]
 
 
+def test_back_on_the_cable_after_removing_it_never_sends_into_the_gone_one(
+        win, opened, monkeypatch, devices):  # noqa: F811
+    """VB-Cable removed and the PC restarted, Voicemeeter still there: Virtual cable kept
+    the saved "CABLE Input" (its name reads as a cable), so the card said "Not sending"
+    and pointed at the switch already picked. It goes into a virtual output that's there."""
+    real = engine.list_devices
+    monkeypatch.setattr(engine, "list_devices", lambda kind: real(kind) + (
+        [{"name": VM_IN, "index": 90}] if kind == "output" else []))
+    win.routectl.set_route("off")
+    devices["cable"] = False   # gone after the restart
+    win.seg_cable.click()
+    devices_done(win)
+    win.statusctl._update_status()
+    assert win.cfg.route == "cable" and win.cfg.main_device == VM_IN
+    assert opened["main"][-1] == VM_IN
+    assert "Not sending" not in win.mic_line.text()
+
+
 def test_the_guide_only_offers_what_others_can_hear(wizard, devices):  # noqa: F811
     w, wiz = wizard
     devices["cable"] = False
@@ -454,26 +472,20 @@ def test_engine_copies_open_close_retry_and_get_the_send_mix(monkeypatch):
     made, fail = [], {"B"}
 
     class FakeTap:
-        def __init__(self, name, latency="low"):
+        def __init__(self, nat, name):   # (a NativeCopy: a lane of its own on that device)
             if name in fail:
                 raise RuntimeError("busy")
-            self.name, self.got, self.closed = name, [], False
+            self.name, self.closed = name, False
             self.last_cb = engine.time.monotonic()
             made.append(self)
 
-        def write(self, mix):
-            self.got.append(mix.copy())
-
         def close(self):
             self.closed = True
-    monkeypatch.setattr(engine, "CableTap", FakeTap)
+    monkeypatch.setattr(enginedevices, "NativeCopy", FakeTap)
     e = engine.Engine()
     try:
         e.set_copy_devices(["A", "B"])
         assert [t.name for t in e.copies] == ["A"] and e.copies_down() == ["B"]
-        out = np.zeros((480, 2), np.float32)
-        e._main(out, 480)
-        assert len(made[0].got) == 1 and np.array_equal(made[0].got[0], out)
         fail.clear()
         later = engine.time.monotonic() + engine.RETRY_S
         made[0].last_cb = later              # (A is still playing)
@@ -498,14 +510,14 @@ def test_a_missing_cable_is_warned_about_once_not_every_retry(monkeypatch, caplo
     fail = {"CABLE"}
 
     class FakeTap:
-        def __init__(self, name, latency="low"):
+        def __init__(self, nat, name):
             if name in fail:
                 raise RuntimeError("busy")
             self.name, self.last_cb = name, engine.time.monotonic()
 
         def close(self):
             pass
-    monkeypatch.setattr(engine, "CableTap", FakeTap)
+    monkeypatch.setattr(enginedevices, "NativeCopy", FakeTap)
     e = engine.Engine()
     try:
         with caplog.at_level(logging.INFO, logger="soundboard.audio.engine"):
@@ -730,8 +742,8 @@ def test_send_to_lists_only_what_others_hear_you_through(win, monkeypatch, devic
     """Each virtual cable once, by its mic end: never speakers or screens (Also play on
     copies sounds there)."""
     from test_setupwizard import OUTS
-    outs = [*OUTS, "CABLE In 16ch (VB-Audio Virtual Cable)", "VG248 (AMD High Definition Audio)",
-            VM_IN]
+    outs = [*OUTS, "CABLE In 16ch (VB-Audio Virtual Cable)",
+            "Monitor Speakers (AMD High Definition Audio)", VM_IN]
     monkeypatch.setattr(engine, "list_devices", lambda kind: [
         {"name": n, "index": i} for i, n in enumerate(
             outs if kind == "output" else ["Desk Mic", "CABLE Output (VB-Audio Virtual Cable)"])])

@@ -7,9 +7,12 @@ import numpy as np
 import pytest
 
 from soundboard.audio import engine as eng
+from soundboard.mic import destination
 from soundboard.audio import soundcache
 from soundboard.audio.engine import SR, Engine, is_xrun
+from soundboard.audio.nativeengine import RATE
 from soundboard.audio.engineparts import CUT_KEEP_S, MIC_BUFFER
+from enginemix import block, fresh_lanes, mix
 
 
 class FakeStream:
@@ -26,6 +29,20 @@ class FakeStream:
 def tone(seconds=0.5):
     t = np.arange(int(seconds * SR)) / SR
     return np.stack([np.sin(2 * np.pi * 440 * t)] * 2, 1).astype(np.float32) * 0.5
+
+
+def mic_sent(e) -> list[np.ndarray]:
+    """What the mic hands the send lane from now on (enginenative._native_mic), block by
+    block: the mic as sent, after its way in, the voice changer and the leveler."""
+    got: list[np.ndarray] = []
+    real = e._native_mic
+
+    def spy(x, main, obs, mon=False):
+        if main:
+            got.append(np.array(x, np.float32))
+        return real(x, main, obs, mon)
+    e._native_mic = spy
+    return got
 
 
 def engine_with(*outs, send_stage=False):
@@ -56,6 +73,26 @@ def test_preview_never_falls_through_to_the_cable():
     assert v.outs == {"main", "mon"}
 
 
+def test_pad_headphone_gain_is_independent_during_playback():
+    e = engine_with("main", "mon", "obs")
+    e.mon_vol = 1.0
+    v = e.play("pad", tone(), 0.0, mon_gain=0.5)
+    assert not block(e, "main").any()
+    assert not block(e, "obs").any()
+    assert np.max(block(e, "mon")) == pytest.approx(0.25, abs=0.001)
+    e.set_gain("pad", 1.0)
+    for lane in ("main", "obs", "mon"):
+        block(e, lane)
+        expected = 0.25 if lane == "mon" else 0.5
+        assert np.max(block(e, lane)) == pytest.approx(expected, abs=0.001)
+    e.set_gain("pad", 1.0, mon_gain=0.0)
+    block(e, "mon", 1440)   # allow the gain ramp to finish
+    assert not block(e, "mon").any()
+    assert block(e, "main").any()
+    e._nat_mon = "hear"
+    assert e._native_gain(v, "mon") == 1.0
+
+
 def test_modes():
     e = engine_with("main")
     a = e.play("a", tone(), 1.0, mode="overlap")
@@ -78,6 +115,15 @@ def test_solo_mode_stops_the_other_sounds_but_not_previews_or_cues():
     assert first.stopping and not again.stopping
 
 
+def test_solo_mode_leaves_a_looping_background_playing():
+    """Ambience under one-shots: a Solo press stops the other sounds, not a loop."""
+    e = engine_with("main")
+    rain = e.play("rain", tone(), 1.0, loop=True)
+    once = e.play("b", tone(), 1.0)
+    e.play("a", tone(), 1.0, mode="solo")
+    assert once.stopping and not rain.stopping
+
+
 # ---------------------------------------------------------------- rendering
 
 def test_render_plays_data_then_finishes_and_is_pruned():
@@ -85,11 +131,11 @@ def test_render_plays_data_then_finishes_and_is_pruned():
     d = tone(0.02)                               # 960 frames
     v = e.play("a", d, 1.0)
     out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     assert np.allclose(out, d[:480])
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     assert v.finished
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     assert np.all(out == 0)
     e.playing()
     assert v not in e.voices
@@ -106,10 +152,10 @@ def test_stop_fades_out_within_one_block():
     e = engine_with("main")
     e.play("a", tone(), 1.0)
     out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     e.stop("a")
-    e._main(out, 480)
-    fade = int(eng.FADE_S * SR)
+    mix(e, "main", out, 480)
+    fade = int(0.010 * SR)   # (obengine.cpp's FADE_S)
     assert abs(out[0, 0]) > 0 and np.all(out[fade:] == 0)
     assert np.all(np.abs(out[fade - 1]) < 0.01)
 
@@ -119,12 +165,12 @@ def test_loop_wraps_and_pause_holds_position():
     d = tone(0.005)                              # 240 frames, shorter than a block
     v = e.play("a", d, 1.0, loop=True)
     out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     assert np.allclose(out[:240], d) and np.allclose(out[240:], d)
     e.set_paused("a", True)
-    e._main(out, 480)                            # fade to silence
+    mix(e, "main", out, 480)                            # fade to silence
     p = v.pos["main"]
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     assert np.all(out == 0) and v.pos["main"] == p
 
 
@@ -153,7 +199,7 @@ def test_int16_data_renders_scaled_like_float():
     e.play("f", d, 0.5)
     e.play("i", i16, 0.5, mode="overlap")
     out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     assert np.allclose(out, d[:480], atol=1e-3)          # 0.5 + 0.5 = the same tone once
 
 
@@ -196,18 +242,17 @@ def test_resample_cache_is_keyed_on_the_array_object_not_its_address():
 
 # ---------------------------------------------------------------- guards
 
-def test_callback_exception_is_contained_counted_and_logged(caplog):
+
+
+
+def test_a_lane_that_cant_be_set_up_is_silent_and_logged_once(caplog):
     e = engine_with("main")
     e.play("a", tone(), 1.0)
-    e.sound_vol = "not a number"                 # will raise inside the mix
-    out = np.ones((480, 2), np.float32)
+    e.sound_vol = "not a number"                 # will raise setting the lane up
     with caplog.at_level("ERROR"):
-        for _ in range(3):
-            e._cb_main(out, 480, None, None)
-    assert np.all(out == 0)
-    assert e.cb_errors["main"] == 3
-    assert "main" in e.errors
-    assert caplog.text.count("exception in main audio callback") == 1   # logged once
+        out = np.concatenate([block(e, "main") for _ in range(3)])
+    assert not out[480:].any()                   # (after its 10 ms fade out)
+    assert caplog.text.count("native lane main couldn't be set up") == 1
 
 
 def test_xrun_flags_are_counted():
@@ -216,24 +261,6 @@ def test_xrun_flags_are_counted():
     priming = SimpleNamespace(output_underflow=False, output_overflow=False,
                               input_underflow=False, input_overflow=False, priming_output=True)
     assert is_xrun(flags) and not is_xrun(priming) and not is_xrun(None)
-    e = engine_with("main")
-    out = np.zeros((480, 2), np.float32)
-    e._cb_main(out, 480, None, flags)
-    e._cb_main(out, 480, None, priming)
-    assert e.xruns["main"] == 1
-
-
-def test_watchdog_reopens_a_stalled_stream():
-    e = engine_with("main")
-    s = e.main_stream
-    e._last_cb["main"] = time.monotonic()
-    assert e.check_streams() == []               # fresh: nothing to do
-    e._last_cb["main"] = time.monotonic() - 10
-    assert e.check_streams() == []               # reopened on the device thread...
-    assert e.devices.wait(5)
-    assert e.check_streams() == ["main"]         # ...and reported on the next check
-    assert s.closed and e.stalls == 1
-    assert "main" in e.errors                    # "fake main" can't actually be opened
 
 
 def test_watchdog_never_reopens_a_device_after_shutdown():
@@ -273,19 +300,20 @@ def test_close_marks_voices_done_on_that_output():
 
 
 def test_sounds_only_keeps_the_mic_out_of_the_cable():
-    e = Engine()
-    e.main_stream = object()             # stands in for an open cable output
-    e.ring_main.prefill = 0
+    e = engine_with("main")              # an open cable output
+
+    def talk(blocks=10):                 # (the lane plays the mic once its cushion fills)
+        out = []
+        for _ in range(blocks):
+            e._mic(np.full((480, 1), 0.5, np.float32))
+            out.append(block(e, "main"))
+        return np.concatenate(out)
+
     e.mic_enabled = False                # "send my mic" unticked
-    e._mic(np.full((480, 1), 0.5, np.float32))
-    assert e.level_mic > 0.4             # the mic is still heard (meter, live voice)
-    out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
-    assert not out.any()                 # but nothing of it reaches the cable
+    assert not talk().any()              # nothing of it reaches the cable
+    assert e.level_mic > 0.4             # but the mic is still heard (meter, live voice)
     e.mic_enabled = True
-    e._mic(np.full((480, 1), 0.5, np.float32))
-    e._main(out, 480)
-    assert out.any()
+    assert talk().any()
 
 
 def test_computer_voice_mode_keeps_the_real_voice_out_of_the_cable():
@@ -294,7 +322,6 @@ def test_computer_voice_mode_keeps_the_real_voice_out_of_the_cable():
     from soundboard.voicefx import VoiceChain
     e = Engine()
     e.main_stream = object()             # stands in for an open cable output
-    e.ring_main.prefill = 0
     e.voice_chain = chain = VoiceChain()
     heard = []
     chain.tap = lambda m, rate: heard.append(m.copy())
@@ -302,58 +329,55 @@ def test_computer_voice_mode_keeps_the_real_voice_out_of_the_cable():
     out = np.zeros((480, 2), np.float32)
     for _ in range(5):
         e._mic(np.full((480, 1), 0.5, np.float32))
-        e._main(out, 480)
+        mix(e, "main", out, 480)
         assert not out.any()             # the cable gets silence while you talk
     assert heard and heard[0].max() == 0.5   # but the recognizer hears you
     e.play("tts", tone(), 1.0, mode="overlap")
     e._mic(np.full((480, 1), 0.5, np.float32))
-    e._main(out, 480)
+    mix(e, "main", out, 480)
     assert out.any()                     # the robot voice does go out
 
 
 # ---------------------------------------------------------------- aux sources (captured programs)
 
+def _run_aux(e, src, outs=("main",), blocks=10, level=0.25):
+    """The program plays `blocks` blocks (fed as it comes, a block at a time): what each
+    output made, joined (a lane plays a program once its cushion fills)."""
+    got = {o: [] for o in outs}
+    for _ in range(blocks):
+        e.feed_aux(src, np.full((480, 2), level, np.float32))
+        for o in outs:
+            got[o].append(block(e, o))
+    return {o: np.concatenate(v) for o, v in got.items()}
+
+
 def test_aux_source_goes_to_the_cable_and_only_to_headphones_when_asked():
     e = engine_with("main", "mon")
     src = e.add_aux(("app", "music.exe"))
-    src.ring_main.prefill = src.ring_mon.prefill = 0
-    e.feed_aux(src, np.full((480, 2), 0.25, np.float32))
-    out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
-    assert out.any() and src.level > 0.2                    # live by default: others hear it
-    e._mon(out, 480)
-    assert not out.any()                                     # not in your headphones by default
+    got = _run_aux(e, src, ("main", "mon"))
+    assert got["main"].any() and src.level > 0.2            # live by default: others hear it
+    assert not got["mon"].any()                             # not in your headphones by default
     src.monitor = True
-    e.feed_aux(src, np.full((480, 2), 0.25, np.float32))
-    e._mon(out, 480)
-    assert out.any()
+    assert _run_aux(e, src, ("mon",))["mon"].any()
     src.live = False
-    e.feed_aux(src, np.full((480, 2), 0.25, np.float32))
-    out.fill(0)
-    e._main(out, 480)
-    assert out[0, 0] > 0.2 and out[-1, 0] == 0             # switched off: it fades, no click
-    e.feed_aux(src, np.full((480, 2), 0.25, np.float32))
-    e._main(out, 480)
-    assert not out.any()                                     # ...and then it's gone
+    out = _run_aux(e, src, blocks=3)["main"]
+    assert out[0, 0] > 0.2 and not out[480:].any()          # switched off: it fades, no click
 
 
 def test_aux_source_volume_on_air_and_removal():
     e = engine_with("main")
     src = e.add_aux("a")
-    src.ring_main.prefill = 0
     src.vol = 0.5
     assert not e.aux_on_air()
-    e.feed_aux(src, np.full((480, 2), 0.5, np.float32))
+    out = _run_aux(e, src, level=0.5)["main"]
     assert e.aux_on_air()
-    out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
-    assert abs(float(out[:, 0].max()) - 0.25) < 0.02
+    assert abs(float(out[-480:, 0].max()) - 0.25) < 0.02
     e.add_aux("a")                                           # same key replaces, never doubles
     assert [a.key for a in e.aux] == ["a"]
     e.remove_aux("a")
     assert e.aux == () and not e.aux_on_air()
-    e._main(out, 480)                                        # nothing to read: silence
-    assert not out.any()
+    block(e, "main")                                         # (what was left fades out)
+    assert not block(e, "main").any()                        # nothing to read: silence
 
 
 def test_a_sent_program_gets_its_bass_level_back_like_a_sound():
@@ -376,7 +400,7 @@ def test_a_sent_program_gets_its_bass_level_back_like_a_sound():
     assert src.gain("main", 0) < g                         # no mode, no make-up
     e.dest = None
     out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)                                      # and none is used without one
+    mix(e, "main", out, 480)                                      # and none is used without one
 
 
 # ---------------------------------------------------------------- audit fixes
@@ -388,17 +412,18 @@ def test_cancelled_test_record_never_finishes():
     e.cancel_test_record()
     assert not e.recording
     out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)                            # a block after cancelling...
+    mix(e, "main", out, 480)                            # a block after cancelling...
     assert e.rec_done is None                    # ...is not taken for a finished test
 
 
 def test_test_record_finishes_after_its_length():
     e = engine_with("main")
     e.start_test_record(0.02)                    # 960 frames
-    out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
-    assert e.recording and e.rec_done is None
-    e._main(out, 480)
+    # (each block's callback takes what the send lane played the block before)
+    for _ in range(2):
+        block(e, "main")
+        assert e.recording and e.rec_done is None
+    block(e, "main")
     assert not e.recording and e.rec_done[0].shape == (960, 2)
 
 
@@ -447,49 +472,11 @@ def fake_devices(monkeypatch, rate=44100, start_fails=False):
 
     monkeypatch.setattr(eng, "find_device", lambda kind, name: 7)
     monkeypatch.setattr(eng.sd, "query_devices",
-                        lambda idx=None: {"default_samplerate": rate, "max_output_channels": 2,
-                                          "max_input_channels": 1})
+                        lambda idx=None: {"name": "fake device", "default_samplerate": rate,
+                                          "max_output_channels": 2, "max_input_channels": 1})
     monkeypatch.setattr(eng.sd, "OutputStream", Stream)
     monkeypatch.setattr(eng.sd, "InputStream", Stream)
     return made
-
-
-def test_a_device_that_refuses_stereo_gets_windows_to_map_it(monkeypatch):
-    # SteelSeries Sonar's Gaming device is 7.1: a plain stereo WASAPI open of it fails
-    # with "Invalid number of channels" (the user's headphones stayed silent); open it
-    # again with Windows mapping the stereo onto its channels, at the same rate
-    made = fake_devices(monkeypatch, rate=96000)
-    Fake = eng.sd.OutputStream
-
-    def picky(**kw):
-        if "extra_settings" not in kw:
-            raise eng.sd.PortAudioError(
-                "Error opening OutputStream: Invalid number of channels [PaErrorCode -9998]")
-        return Fake(**kw)
-
-    monkeypatch.setattr(eng.sd, "OutputStream", picky)
-    e = Engine()
-    e.set_mon_device("SteelSeries Sonar - Gaming")
-    assert e.mon_stream is made[0]
-    assert made[0].kw["channels"] == eng.CH and made[0].kw["samplerate"] == 96000
-    auto = eng.sd.WasapiSettings(auto_convert=True)._streaminfo.flags
-    assert made[0].kw["extra_settings"]._streaminfo.flags == auto != 0
-    assert "mon" not in e.errors
-
-
-def test_other_open_errors_arent_retried(monkeypatch):
-    fake_devices(monkeypatch)
-    calls = []
-
-    def busy(**kw):
-        calls.append(kw)
-        raise eng.sd.PortAudioError(
-            "Error opening OutputStream: Device unavailable [PaErrorCode -9985]")
-
-    monkeypatch.setattr(eng.sd, "OutputStream", busy)
-    with pytest.raises(eng.sd.PortAudioError):
-        eng.output_stream(7, 48000, callback=None)
-    assert len(calls) == 1
 
 
 def test_safer_buffering_asks_for_a_real_buffer(monkeypatch):
@@ -497,64 +484,52 @@ def test_safer_buffering_asks_for_a_real_buffer(monkeypatch):
     # a number of seconds, on the outputs and the mic alike
     made = fake_devices(monkeypatch)
     e = Engine()
-    e.set_main_device("cable")
     e.latency = "high"
-    e.set_mon_device("headphones")
-    e.set_mic_device("mic")
-    assert made[0].kw["latency"] == eng.BUFFER["low"] >= 0.1
-    assert made[1].kw["latency"] == eng.BUFFER["high"] > eng.BUFFER["low"]
-    assert made[2].kw["latency"] == MIC_BUFFER["high"] >= 0.03
-
-
-def test_outputs_queue_enough_to_ride_out_a_busy_ui():
-    # the callbacks wait on the UI thread through one long Qt call (60-150 ms showing a
-    # window the first time): the outputs keep at least that much queued, the mic
-    # (your voice's delay) stays short
-    assert eng.BUFFER["low"] >= 0.15
-    assert MIC_BUFFER["low"] == "low"
+    e.set_mic_device("mic")   # (the outputs are their lanes': no PortAudio buffer)
+    assert made[0].kw["latency"] == MIC_BUFFER["high"] >= 0.03
 
 
 def test_failed_start_closes_the_stream_and_keeps_the_rate(monkeypatch):
     made = fake_devices(monkeypatch, start_fails=True)
     e = Engine()
-    e.set_main_device("busy")
     e.set_mic_device("busy mic")
-    assert len(made) == 2 and all(s.closed for s in made)     # nothing leaked
+    assert len(made) == 1 and all(s.closed for s in made)     # nothing leaked
     assert e.rates == {"main": SR, "mon": SR, "mic": SR, "obs": SR}
-    assert "device busy" in e.errors["main"] and "device busy" in e.errors["mic"]
-    assert e.main_stream is None and e.mic_stream is None
+    assert "device busy" in e.errors["mic"] and e.mic_stream is None
 
 
 def test_opening_one_output_leaves_the_other_playing(monkeypatch):
+    from soundboard.audio.nativeengine import LANES, RING_RADIO
     e = Engine()
     e.mon_stream = FakeStream()
-    ring = e.ring_rmon
-    ring.write(np.full((4800, 2), 0.1, np.float32))
+    mix(e, "mon", np.zeros((480, 2), np.float32))   # (the headphones' lane, pulled)
+    e._native_radio(np.full((4800, 2), 0.1, np.float32), (False, True, False))
+    queued = lambda: e.native.ring_stats(LANES["mon"], RING_RADIO)[2]  # noqa: E731
+    assert queued() == 4800
     e.set_main_device("no such device")          # fails (a retry every few seconds)...
-    assert ring.count == 4800                    # ...without resetting the headphones
+    assert queued() == 4800                      # ...without resetting the headphones
     fake_devices(monkeypatch, rate=44100)
     e.set_main_device("cable")                   # opens at a new rate
     assert e.main_stream is not None and e.rates["main"] == 44100
-    assert e.ring_rmain.max_fill == int(44100 * e.ring_rmain.max_s)
-    assert ring.count == 4800                    # the other output is still untouched
+    assert queued() == 4800                      # the other output is still untouched
 
 
 def test_reopened_output_resumes_sounds_still_playing_on_the_other(monkeypatch):
     e = engine_with("main", "mon")
     v = e.play("a", tone(1.0), 1.0, loop=True)
     for _ in range(10):
-        e._render("main", 480)
-        e._render("mon", 480)
+        block(e, "main", 480)
+        block(e, "mon", 480)
     e._close("mon_stream")                       # the watchdog found it stalled...
     for _ in range(20):
-        e._render("main", 480)
+        block(e, "main", 480)
     fake_devices(monkeypatch, rate=SR)
     e.set_mon_device("headphones")               # ...and reopened it
     assert "mon" not in v.done and v.gate["mon"] == 0.0
     assert v.pos["mon"] == v.pos["main"]         # picks up where the other output is
-    first = e._render("mon", 480)
+    first = block(e, "mon", 480)
     assert np.abs(first[:48]).max() < 0.1        # fades in, no click
-    assert np.abs(e._render("mon", 480)).max() > 0.4
+    assert max(np.abs(block(e, "mon", 480)).max() for _ in range(3)) > 0.4 * e.mon_vol
 
 
 def test_a_device_rescan_keeps_sounds_playing_where_they_were(monkeypatch):
@@ -564,8 +539,8 @@ def test_a_device_rescan_keeps_sounds_playing_where_they_were(monkeypatch):
     v = e.play("a", tone(2.0), 1.0)
     done = e.play("b", tone(0.01), 1.0)
     for _ in range(10):
-        e._render("main", 480)
-        e._render("mon", 480)
+        block(e, "main", 480)
+        block(e, "mon", 480)
     at = v.pos["main"]
     assert done.finished
     e.shutdown()                                 # the rescan: everything closed
@@ -577,8 +552,8 @@ def test_a_device_rescan_keeps_sounds_playing_where_they_were(monkeypatch):
     e.set_mon_device("headphones")
     assert "mon" not in v.done and v.pos["mon"] == at
     assert done.finished                         # what had ended stays ended
-    e._render("main", 480)
-    assert np.abs(e._render("main", 480)).max() > 0.4
+    block(e, "main", 480)
+    assert np.abs(block(e, "main", 480)).max() > 0.4
     e.shutdown()
     fake_devices(monkeypatch, rate=44100)        # back at another rate: its data is read
     e.set_main_device("cable")                   # at that one, from where it was
@@ -589,7 +564,7 @@ def test_a_device_rescan_keeps_sounds_playing_where_they_were(monkeypatch):
 def test_a_cut_sound_whose_device_never_comes_back_ends(monkeypatch):
     e = engine_with("main")
     v = e.play("a", tone(2.0), 1.0)
-    e._render("main", 480)
+    block(e, "main", 480)
     e.shutdown()
     assert not v.finished
     v.cut_at -= CUT_KEEP_S + 1               # the device stayed away
@@ -599,7 +574,7 @@ def test_a_cut_sound_whose_device_never_comes_back_ends(monkeypatch):
 def test_a_sound_stopped_while_cut_ends_at_once():
     e = engine_with("main")
     v = e.play("a", tone(2.0), 1.0)
-    e._render("main", 480)
+    block(e, "main", 480)
     e.shutdown()
     e.stop("a")
     assert v.finished and "a" not in e.playing()
@@ -612,18 +587,18 @@ def test_reopened_output_at_another_rate_keeps_the_sound_playing(monkeypatch):
     e = engine_with("main", "mon")
     v = e.play("a", tone(1.0), 1.0, loop=True)
     for _ in range(10):
-        e._render("main", 480)
-        e._render("mon", 480)
+        block(e, "main", 480)
+        block(e, "mon", 480)
     e._close("mon_stream")
     fake_devices(monkeypatch, rate=96000)
     e.set_mon_device("headphones")
     assert "mon" not in v.done and v.rates["mon"] == 96000
     assert v.step["mon"] == pytest.approx(SR / 96000)
     assert v.pos["mon"] == v.pos["main"]         # where the other output is
-    e._render("mon", 960)                        # (its fade in)
-    x = np.concatenate([e._render("mon", 960)[:, 0] for _ in range(20)])
+    block(e, "mon", 960)                        # (its fade in)
+    x = np.concatenate([block(e, "mon", 960)[:, 0] for _ in range(20)])
     spec = np.abs(np.fft.rfft(x * np.hanning(len(x))))
-    hz = np.fft.rfftfreq(len(x), 1 / 96000)[np.argmax(spec)]
+    hz = np.fft.rfftfreq(len(x), 1 / RATE)[np.argmax(spec)]   # (the lane's own rate)
     assert abs(hz - 440) < 10                    # the same note, not an octave down
     fake_devices(monkeypatch, rate=SR)           # and back to the first rate
     e._close("mon_stream")
@@ -631,51 +606,24 @@ def test_reopened_output_at_another_rate_keeps_the_sound_playing(monkeypatch):
     assert "mon" not in v.done and v.step["mon"] == pytest.approx(1.0)
 
 
-def test_windows_refusing_a_start_once_is_tried_again(monkeypatch):
-    """Right after Windows' default output moved to a device, Windows refused to start
-    it once ("Unanticipated host error"): the headphones showed an error until the
-    watchdog's next try. Tried again at once; a second refusal is still an error."""
-    from soundboard.audio import enginedevices
-    monkeypatch.setattr(enginedevices, "HOST_RETRY_S", 0.0)
-    made = fake_devices(monkeypatch, rate=SR)
-    Fake = eng.sd.OutputStream
-    refusals = [1]
-
-    class Refused(Fake):
-        def start(self):
-            if refusals[0]:
-                refusals[0] -= 1
-                raise eng.sd.PortAudioError("Error starting stream: Unanticipated host "
-                                            "error [PaErrorCode -9999]: 'Unspecified error'")
-
-    monkeypatch.setattr(eng.sd, "OutputStream", Refused)
-    e = Engine()
-    e.set_mon_device("headphones")
-    assert e.mon_stream is not None and "mon" not in e.errors
-    assert len(made) == 2 and made[0].closed and not made[1].closed
-    refusals[0] = 2
-    e.set_mon_device("headphones")
-    assert e.mon_stream is None and "mon" in e.errors
-
-
 def test_seek_survives_a_render_in_flight():
     e = engine_with("main")
     v = e.play("a", tone(1.0), 1.0)
     n = len(v.data["main"])
     out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
-    v.seek(0.5)                                  # as if the UI seeks mid-block...
-    v.pos["main"] = 960                          # ...and the block then writes its pos back
+    mix(e, "main", out, 480)
+    assert e.seek("a", 0.5)                      # the UI seeks between the lane's blocks
+    e.native_places()                            # (the lane hasn't taken it yet)
     assert abs(v.progress() - 0.5) < 0.01        # the pending seek is what the UI sees
-    e._main(out, 480)
-    assert v.pos["main"] == n // 2 + 480         # applied at the top of the next block
+    mix(e, "main", out, 480)
+    assert v.pos["main"] == n // 2 + 480         # the lane took it with its next block
     assert not v.seek_to
 
 
 def test_empty_looped_sound_finishes():
     e = engine_with("main")
     v = e.play("a", np.zeros((0, 2), np.float32), 1.0, loop=True)
-    e._main(np.zeros((480, 2), np.float32), 480)
+    mix(e, "main", np.zeros((480, 2), np.float32), 480)
     assert v.finished and not e.any_playing()
 
 
@@ -709,45 +657,32 @@ def test_play_gives_up_when_every_output_went_away_or_changed_rate(monkeypatch):
     assert e.voices == ()
 
 
-def test_eq_and_destination_drop_their_state_when_turned_off():
-    e = engine_with("main")
-    x = np.zeros((64, 2), np.float32)
-    from soundboard.audio.eq import EQ
-    e._eqs[("main", "sounds")] = EQ(e.rates["main"])   # idle: nothing left to fade out
-    e._dests["main"] = object()
-    e.eq_gains = None
-    e.dest = None
-    assert e._eq("main", "sounds", x) is x and e._dest("main", x) is x
-    assert e._eqs == {} and e._dests == {}
-
-
 def test_a_low_cut_gives_each_sound_back_its_own_sub_bass():
-    """With a mode that cuts the sub-bass, a bass-heavy sound is turned up by what the
-    cut takes from *it*; a sound with no sub-bass playing alongside isn't."""
+    """With a mode that cuts the sub-bass, a bass-heavy sound is turned up on the send lane
+    by what the cut takes from *it*; a sound with no sub-bass playing alongside isn't, and
+    the stream output, which has no cut, gets neither."""
     from soundboard.mic import destination
     t = np.arange(SR) / SR
     boom = np.stack([np.sin(2 * np.pi * 40 * t) * 0.3 + np.sin(2 * np.pi * 800 * t) * 0.1] * 2,
                     1).astype(np.float32)
-    e = engine_with("main")
+    game = destination.BUILTIN_BY_KEY["game"]
+    e = engine_with("main", "obs")
+    e.dest = game
     vb = e.play("boom", boom, 1.0, mode="overlap")
     vt = e.play("beep", tone(1.0), 1.0, mode="overlap")
-    assert vb.makeup(70) > 2.5 and abs(vt.makeup(70) - 1.0) < 0.01
+    assert vb.makeup(game.lowcut) > 2.5 and abs(vt.makeup(game.lowcut) - 1.0) < 0.01
+    assert e._native_gain(vb, "main") == pytest.approx(vb.makeup(game.lowcut))
+    assert e._native_gain(vt, "main") == pytest.approx(1.0, abs=0.01)
+    assert e._native_gain(vb, "obs") == e._native_gain(vt, "obs") == 1.0
 
-    def render(dest):
+    def loudness(dest):   # the boom alone on the send lane, past its first 0.1 s
+        fresh_lanes(e.native)
+        e.stop_all()
         e.dest = dest
-        for v in e.voices:
-            v.pos["main"] = 0
-        e._render("main", 480)   # a new make-up glides in over one block
-        for v in e.voices:
-            v.pos["main"] = 0
-        return e._render("main", 480)
-    plain = render(None)
-    game = destination.BUILTIN_BY_KEY["game"]
-    cut = render(game)
-    only_beep = tone(1.0)[:480]
-    boost = (cut - only_beep)[:, 0] / (plain - only_beep)[:, 0].clip(1e-6)
-    assert abs(np.median(boost[np.abs(plain - only_beep)[:, 0] > 1e-3]) - vb.makeup(70)) < 0.01
-    assert render(destination.BUILTIN_BY_KEY["discord"]) is not None
+        e.play("boom", boom, 1.0, mode="overlap")
+        out = np.concatenate([block(e, "main") for _ in range(30)])[4800:]
+        return float(np.sqrt((out ** 2).mean()))
+    assert loudness(game) > 0.9 * loudness(None)   # the cut's loss made up
 
 
 # ---------------------------------------------------------------- the logo's "playing" level
@@ -756,68 +691,56 @@ def test_play_level_counts_everything_playing_but_not_the_mic():
     """The header logo and the taskbar icon glow with level_play: the radio and a
     captured program count even when only you hear them; your voice doesn't."""
     e = engine_with("main", "mon")
-    e.ring_main.prefill = 0
-    out = np.zeros((480, 2), np.float32)
-    e._mic(np.full((480, 1), 0.5, np.float32))
-    e._main(out, 480)
-    assert out.any() and e.level_main > 0.4 and e.level_play == 0   # talking: not playing
+
+    def run(feed, blocks=30):   # (a lane plays a ring once its cushion fills)
+        got = []
+        for _ in range(blocks):   # both outputs, as their devices would
+            feed()
+            got.append(block(e, "main"))
+            block(e, "mon")
+        return np.concatenate(got)
+
+    sent = run(lambda: e._mic(np.full((480, 1), 0.5, np.float32)))
+    assert sent.any() and e.level_main > 0.4 and e.level_play == 0   # talking: not playing
     e.radio_live = False                                             # radio for you only
-    e.ring_rmain.prefill = e.ring_rmon.prefill = 0
-    e.feed_radio(np.full((480, 2), 0.25, np.float32))
-    e._main(out, 480)
+    run(lambda: e.feed_radio(np.full((480, 2), 0.25, np.float32)))
     assert e.level_play > 0.2
     e.level_play = 0.0
     src = e.add_aux("prog")
     src.live = False                                                 # a program, not sent
-    src.ring_main.prefill = src.ring_mon.prefill = 0
-    e.feed_aux(src, np.full((480, 2), 0.3, np.float32))
-    e._mon(out, 480)
+    run(lambda: e.feed_aux(src, np.full((480, 2), 0.3, np.float32)))
     assert e.level_play > 0.25
+
+
+def _gate_level(e, outs=("main",), blocks=8):
+    """The loudest sample sent on the last block, the mic steady at 0.5 and any sound
+    silent (so only the mic is measured)."""
+    for _ in range(blocks):
+        e._mic(np.full((480, 2), 0.5, np.float32))
+        got = {o: block(e, o) for o in outs}
+    return float(np.abs(got["main"]).max())
 
 
 def test_mic_gate_mutes_the_mic_only_while_a_sound_plays():
     e = engine_with("main")
-    mic = np.full((480, 2), 0.5, np.float32)
-    silent = np.zeros((480, 2), np.float32)
-
-    def mic_level():
-        return float(np.abs(e._send_bus("main", silent.copy(), mic)).max())
-    assert mic_level() > 0.4                     # off: the mic always goes out
+    assert _gate_level(e) > 0.2                  # off: the mic always goes out
     e.mic_gate = True
-    assert mic_level() > 0.4                     # on, nothing playing
-    v = e.play("a", tone(), 1.0)
-    for _ in range(5):                           # fades out over a few blocks, no click
-        mic_level()
-    assert mic_level() == 0.0
-    v.stopping = True
-    v.done.add("main")                           # the sound ended
-    for _ in range(5):
-        mic_level()
-    assert mic_level() > 0.4
+    assert _gate_level(e) > 0.2                  # on, nothing playing
+    e.play("a", np.zeros((SR * 5, 2), np.float32), 1.0)
+    assert _gate_level(e) < 1e-3                 # faded out over a few blocks
+    e.stop("a")
+    assert _gate_level(e) > 0.2                  # the sound ended: back on
 
 
 def test_mic_gate_opens_when_the_sound_ends_on_that_output():
-    """Stop all with the gate on: the sound ended on the mic's output, but the
-    headphones' stream hadn't taken its last block yet. The gate waited for every
-    output, so the mic stayed muted for others until that one caught up (never, while
-    it was stalled)."""
+    """Stop with the gate on while the headphones' output has stalled: the mic comes
+    back for others without waiting for that output to catch up."""
     e = engine_with("main", "mon")
-    mic = np.full((480, 2), 0.5, np.float32)
-    silent = np.zeros((480, 2), np.float32)
-
-    def mic_level():
-        return float(np.abs(e._send_bus("main", silent.copy(), mic)).max())
     e.mic_gate = True
-    v = e.play("a", tone(), 1.0)
-    for _ in range(5):
-        mic_level()
-    assert mic_level() == 0.0
-    v.stopping = True
-    v.done.add("main")                           # gone from the mic, still on "mon"
-    assert not v.silent
-    for _ in range(5):
-        mic_level()
-    assert mic_level() > 0.4
+    e.play("a", np.zeros((SR * 5, 2), np.float32), 1.0)
+    assert _gate_level(e, ("main", "mon")) < 1e-3
+    e.stop("a")
+    assert _gate_level(e) > 0.2                  # only the mic's output keeps going
 
 
 def test_a_broken_block_from_a_program_is_silenced():
@@ -826,12 +749,11 @@ def test_a_broken_block_from_a_program_is_silenced():
     a = eng.AuxSource("app", {"main": SR, "mon": SR})
     x = np.full((960, 2), 0.1, np.float32)
     x[5, 0], x[9, 1] = np.nan, np.inf
-    a.feed(x, True, True)
-    assert np.isfinite(a.level)
-    got = a.ring_main.read(480)
-    assert got is None or np.isfinite(got).all()
+    got = a.feed(x, True, True)                  # (what the lanes get)
+    assert np.isfinite(a.level) and np.isfinite(got).all()
     y = np.array([[np.nan, -np.inf], [0.2, 0.2]], np.float32)
-    assert np.isfinite(eng.finite(y)).all() and y[1, 0] == np.float32(0.2)
+    from soundboard.audio.engineparts import finite
+    assert np.isfinite(finite(y)).all() and y[1, 0] == np.float32(0.2)
 
 
 def test_a_broken_mic_block_never_switches_the_voice_off():
@@ -842,7 +764,7 @@ def test_a_broken_mic_block_never_switches_the_voice_off():
     from soundboard.voicefx import PRESETS, VoiceChain
     e = Engine()
     e.main_stream = object()             # stands in for an open cable output
-    e.ring_main.prefill = 0
+    sent = mic_sent(e)
     e.voice_chain = chain = VoiceChain()
     chain.configure({"enabled": True, "effects": {
         t: {"on": True, **p} for t, p in PRESETS["Walkie-talkie"].items()}})
@@ -861,8 +783,7 @@ def test_a_broken_mic_block_never_switches_the_voice_off():
     stereo[3, 1] = np.nan
     e._mic(stereo)                       # a two-channel mic: its channel check too
     assert np.isfinite(e._mic_pow).all() and not chain.errors
-    sent = e.ring_main.read(480 * 5)
-    assert sent is not None and np.isfinite(sent).all()
+    assert len(sent) == 6 and np.isfinite(np.concatenate(sent)).all()
 
 
 @pytest.mark.parametrize("name", [
@@ -882,29 +803,18 @@ def test_is_virtual_leaves_real_headsets(name):
     assert not eng.is_virtual(name)
 
 
-def _wait_resampled(e, key, timeout=10.0):
-    end = time.monotonic() + timeout
-    while key not in e._cache and time.monotonic() < end:
-        time.sleep(0.01)
-    assert key in e._cache
-
-
 def test_play_never_resamples_on_the_calling_thread(monkeypatch):
-    """A 44.1 kHz device and a sound not resampled yet: the press plays at once from
-    the source (read at the output's rate) and the copy is made on a thread."""
+    """A 44.1 kHz device: the press plays at once from the source, and no copy at the
+    device's rate is made (the lane plays at 48 kHz, the device converts)."""
     e = engine_with("main")
     e.rates["main"] = 44100
     x = tone(2.0)
     v = e.play("a", x, 1.0)
     assert v.data["main"] is x and v.step["main"] == pytest.approx(SR / 44100)
-    out = np.zeros((4410, 2), np.float32)
-    e._main(out, 4410)   # 0.1 s at 44.1 kHz: still the 440 Hz tone, same level
-    ref = eng.resample(x, SR, 44100)[:4410]
-    assert np.max(np.abs(out[200:] - ref[200:])) < 0.01
-    assert v.pos["main"] == pytest.approx(4410 * SR / 44100, abs=1)
-    _wait_resampled(e, ("a", 44100))
-    v2 = e.play("a", x, 1.0)       # next press: the cached copy
-    assert v2.step == {} and len(v2.data["main"]) == round(len(x) * 44100 / SR)
+    out = block(e, "main", 4800)   # (the lane plays at the engine's rate; the device converts)
+    assert np.max(np.abs(out[480:] - x[480:4800])) < 0.01
+    v2 = e.play("a", x, 1.0)       # next press: still the source
+    assert v2.data["main"] is x and ("a", 44100) not in e._cache
 
 
 def test_a_stepped_voice_ends_and_seeks_like_any_other():
@@ -914,17 +824,17 @@ def test_a_stepped_voice_ends_and_seeks_like_any_other():
     v = e.play("a", x, 1.0, fade_out=0.05)
     assert e.state("a") is not None
     e.seek("a", 0.5)
-    e._main(np.zeros((441, 2), np.float32), 441)
+    mix(e, "main", np.zeros((441, 2), np.float32), 441)
     assert 0.5 <= v.progress() < 0.6
     for _ in range(20):
-        e._main(np.zeros((441, 2), np.float32), 441)
+        mix(e, "main", np.zeros((441, 2), np.float32), 441)
     assert v.finished
 
 
 def test_cut_shares_is_worked_out_once_per_sound(monkeypatch):
     calls = []
-    real = eng.destination.cut_shares
-    monkeypatch.setattr(eng.destination, "cut_shares",
+    real = destination.cut_shares
+    monkeypatch.setattr(destination, "cut_shares",
                         lambda d, r: calls.append(1) or real(d, r))
     e = engine_with("main")
     x = tone(1.0)
@@ -945,18 +855,15 @@ def test_a_prepare_still_running_when_the_sound_is_removed_keeps_nothing(monkeyp
     (so it couldn't be deleted) until the app closed."""
     e = engine_with("main")
     e.rates["main"] = 44100
-    real_shares, real_resample = eng.destination.cut_shares, soundcache.resample
-    monkeypatch.setattr(eng.destination, "cut_shares",
+    real_shares = destination.cut_shares
+    monkeypatch.setattr(destination, "cut_shares",
                         lambda d, r: e.forget("a") or real_shares(d, r))
-    monkeypatch.setattr(soundcache, "resample",
-                        lambda d, a, b: e.forget("a") or real_resample(d, a, b))
     x = tone(1.0)
-    e.prepare("a", x)                  # removed mid-way, twice
-    assert "a" not in e._shares and ("a", 44100) not in e._cache
-    monkeypatch.setattr(eng.destination, "cut_shares", real_shares)
-    monkeypatch.setattr(soundcache, "resample", real_resample)
+    e.prepare("a", x)                  # removed mid-way
+    assert "a" not in e._shares and not e._cache
+    monkeypatch.setattr(destination, "cut_shares", real_shares)
     e.prepare("a", x)                  # back again (undo): kept as usual
-    assert "a" in e._shares and ("a", 44100) in e._cache
+    assert "a" in e._shares
 
 
 def test_callback_keeps_pace_beside_busy_python():
@@ -988,7 +895,7 @@ def test_callback_keeps_pace_beside_busy_python():
         took = []
         for _ in range(60):
             t = time.perf_counter()
-            e._cb_main(out, 480, None, 0)
+            mix(e, "main", out, 480, 0)
             took.append(time.perf_counter() - t)
             time.sleep(0.003)
     finally:
@@ -1001,18 +908,19 @@ def test_callback_keeps_pace_beside_busy_python():
 def test_hear_my_voice_alone_leaves_the_sounds_out_of_your_headphones():
     e = engine_with("main", "mon")
     e.mic_check = e.mon_voice_only = True
-    e.ring_mon.prefill = 0
-    e.play("s", tone(), 1.0)
-    out = np.zeros((480, 2), np.float32)
-    e._mon(out, 480)
-    assert not out.any()                      # a sound playing: not heard here
-    for _ in range(2):                        # (the first block fades in)
-        e._mic(np.full((480, 1), 0.25, np.float32))
-        e._mon(out, 480)
-    assert out.max() == pytest.approx(0.25 * e.mic_vol * e.mon_vol, rel=0.05)
+    e.play("s", tone(2.0), 1.0)
+    assert not block(e, "mon").any()          # a sound playing: not heard here
+
+    def heard(blocks=15):                     # (the mic ring's cushion, then its fade-in)
+        for _ in range(blocks):
+            e._mic(np.full((480, 1), 0.25, np.float32))
+            block(e, "main")
+            out = block(e, "mon")
+        return out
+    voice = heard()
+    assert voice.max() == pytest.approx(0.25 * e.mic_vol * e.mon_vol, rel=0.05)
     e.mon_voice_only = False                  # the mixer's Hear what they hear: everything
-    e._mon(out, 480)
-    assert out.any()
+    assert np.abs(heard(40)).max() > voice.max() + 0.05
 
 
 def test_device_delay_is_unknown_until_the_streams_are_open():
@@ -1026,7 +934,7 @@ def test_a_mic_live_on_one_channel_goes_out_on_both():
     """An audio interface's input 1 (or a headset adapter) is live on the left only:
     voice chat's mono mix used to halve it, and mic check was one-sided."""
     e = engine_with("main")
-    e.ring_main.prefill = 0
+    sent = mic_sent(e)
     t = np.arange(480) / SR
     voice = (0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
     block = np.zeros((480, 2), np.float32)
@@ -1035,20 +943,20 @@ def test_a_mic_live_on_one_channel_goes_out_on_both():
     for _ in range(30):
         e._mic(block)
     assert np.array_equal(block, raw)            # PortAudio's own buffer is left alone
-    out = e.ring_main.read(480)
+    out = sent[-1]
     assert np.allclose(out[:, 0], out[:, 1]) and np.abs(out[:, 1]).max() > 0.25
 
 
 def test_a_real_stereo_mic_is_left_as_it_is():
     e = engine_with("main")
-    e.ring_main.prefill = 0
+    sent = mic_sent(e)
     t = np.arange(480) / SR
     block = np.stack([0.3 * np.sin(2 * np.pi * 220 * t),
                       0.1 * np.sin(2 * np.pi * 330 * t)], 1).astype(np.float32)
     for _ in range(30):
         e._mic(block)
-    assert e._mic_dead is None
-    out = e.ring_main.read(480)
+    assert e._mic_dead_a[0] == -1
+    out = sent[-1]
     assert not np.allclose(out[:, 0], out[:, 1])
 
 
@@ -1062,59 +970,43 @@ def test_stopping_mic_check_isnt_taken_for_clock_drift():
         e.mic_check = True
         for _ in range(5):
             e._mic(block)
-            e._mon(out, 480)
+            mix(e, "mon", out, 480)
         e.mic_check = False
         for _ in range(5):
             e._mic(block)
-            e._mon(out, 480)
-    assert e.ring_mon.underruns == 0 and not e.ring_mon.track_drift
+            mix(e, "mon", out, 480)
+    from soundboard.audio.nativeengine import LANES, RING_MIC
+    assert e.native.ring_stats(LANES["mon"], RING_MIC)[:2] == (0, 0)   # no gap, no skip
 
 
 def test_mic_check_hears_the_limiter_too():
-    e = engine_with("main", "mon", send_stage=True)
-    e.mic_check = True
-    e.ring_mon.prefill = 0
-    e.play("s", (tone(1.0) * 32767).astype(np.int16), 1.0)
-    out = np.zeros((480, 2), np.float32)
-    for _ in range(20):
-        e._mon(out, 480)
-    assert ("mon", "Limiter") in e._send
+    """Hear what they hear plays what's sent: a sound too loud for the limiter comes
+    out held under its ceiling, as others get it."""
+    loud = tone(1.0) * 3   # peaks at 1.5
+
+    def peaks(check):
+        e = engine_with("main", "mon", send_stage=True)
+        fresh_lanes(e.native)
+        e.mic_check, e.mon_vol = check, 1.0
+        e.play("s", loud, 1.0)
+        sent, heard = [], []
+        for _ in range(60):
+            sent.append(block(e, "main"))
+            heard.append(block(e, "mon"))
+        return (float(np.abs(np.concatenate(sent[30:])).max()),
+                float(np.abs(np.concatenate(heard[30:])).max()))
+    sent, heard = peaks(True)
+    assert heard == pytest.approx(sent, abs=0.02)   # what they hear: the limiter's level
 
 
 def test_the_finished_test_recording_is_joined_off_the_audio_thread():
     e = engine_with("main")
     e.start_test_record(0.02)
-    out = np.zeros((480, 2), np.float32)
-    e._main(out, 480)
-    e._main(out, 480)
+    for _ in range(3):            # (the take reads the lane's previous block)
+        block(e, "main")
     assert isinstance(e._rec_done[0], list)      # the callback only handed it over
     data, rate = e.rec_done
     assert data.shape == (960, 2) and rate == e.rates["main"]
-
-
-def test_quiet_sounds_bus_skips_its_filters_then_wakes_for_a_sound(monkeypatch):
-    """With nothing playing, the send stage stops filtering silence after QUIET_S (a
-    voice chat mode cost ~1 ms of every 10 ms block on zeros); a sound brings it back
-    at once, shaped as before."""
-    from soundboard.mic import destination
-    e = engine_with("main")
-    e.dest = destination.BUILTIN_BY_KEY["discord"]
-    calls = []
-    real = destination.Processor.process
-
-    def counted(self, x, d):
-        calls.append(len(x))
-        return real(self, x, d)
-    monkeypatch.setattr(destination.Processor, "process", counted)
-    out = np.zeros((480, 2), np.float32)
-    for _ in range(int(e.QUIET_S * SR / 480) + 5):
-        e._main(out, 480)
-    n = len(calls)
-    e._main(out, 480)
-    assert len(calls) == n and np.all(out == 0)    # skipped: only silence
-    e.play("a", tone(0.05), 1.0)
-    e._main(out, 480)
-    assert len(calls) == n + 1 and np.abs(out).max() > 0.01
 
 
 @pytest.mark.parametrize("bus", ["radio", "apps"])
@@ -1129,19 +1021,16 @@ def test_radio_and_programs_get_their_own_live_pitch_and_effects(bus):
         e = engine_with("mon")
         for k, v in settings.items():
             setattr(e, k, v)
-        if bus == "radio":
-            e.ring_rmon.prefill = 0
-        else:
+        if bus != "radio":
             src = e.add_aux("prog")
             src.monitor = True
-            src.ring_mon.prefill = 0
         out, got = np.zeros((480, 2), np.float32), []
         for i in range(0, len(x), 480):
             if bus == "radio":
                 e.feed_radio(x[i:i + 480])
             else:
                 e.feed_aux(src, x[i:i + 480])
-            e._mon(out, 480)
+            mix(e, "mon", out, 480)
             got.append(out.copy())
         return float(np.abs(np.concatenate(got)[-480 * 10:]).max())
 
@@ -1169,7 +1058,7 @@ def test_spam_clicking_hear_what_they_hear_doesnt_click():
     for i in range(80):
         if i >= 10 and i % 2 == 0:   # click, click, click... every 20 ms
             e.mic_check = not e.mic_check
-        e._mon(out, 480)
+        mix(e, "mon", out, 480)
         heard.append(out.copy())
     x = np.concatenate(heard)
     assert np.abs(x).max() > 0.2                     # the song is heard throughout
@@ -1190,13 +1079,13 @@ def test_whos_listening_shapes_what_is_sent_not_your_own_playback():
 
     def heard(dest, check=False):
         e = engine_with("main", "mon")
+        fresh_lanes(e.native)
         e.dest, e.mic_check, e.mon_vol = dest, check, 1.0
-        e.ring_mon.prefill = 0
         e.play("s", song, 1.0)
-        out = np.zeros((480, 2), np.float32)
-        for _ in range(4):   # past the fades
-            e._mon(out, 480)
-        return out.copy()
+        for _ in range(10):   # past the fades
+            block(e, "main")
+            out = block(e, "mon")
+        return out
     plain = heard(None)
     game = destination.BUILTIN_BY_KEY["game"]
     assert game.mono and game.lowcut
@@ -1210,13 +1099,11 @@ def test_lite_block_opens_every_stream_with_it(monkeypatch):
     # lite mode: 20 ms blocks, so the callbacks run half as often; off: the driver's own
     made = fake_devices(monkeypatch, rate=44100)
     e = Engine()
-    e.set_main_device("cable")
+    e.set_mic_device("mic")
     assert made[0].kw["blocksize"] == 0
     e.set_block(0.02)
-    e.set_main_device("cable")
-    e.set_mon_device("headphones")
     e.set_mic_device("mic")
-    assert [s.kw["blocksize"] for s in made[1:]] == [882, 882, 882]
+    assert made[1].kw["blocksize"] == 882
 
 
 def _twin_jacks(monkeypatch):
@@ -1255,3 +1142,24 @@ def test_a_second_copy_that_was_unplugged_falls_back_to_the_first(monkeypatch):
         {"name": "Microphone (HD Audio)", "hostapi": 0, "max_input_channels": 2,
          "max_output_channels": 0}] if i is None else None)
     assert eng.find_device("input", "Microphone (HD Audio) #2") == 0
+
+
+def test_a_dll_that_wont_load_says_why_and_nothing_plays(monkeypatch, tmp_path, caplog):
+    """The app as it ships: it starts, says why once, takes no sound and leaves every
+    output silent, without an error."""
+    import logging
+    from soundboard.audio import nativeengine
+    monkeypatch.setattr(nativeengine, "_path", lambda: tmp_path / "nothing.dll")
+    monkeypatch.setattr(nativeengine, "_ONE", None)
+    monkeypatch.setattr(nativeengine, "_TRIED", False)
+    monkeypatch.setattr(nativeengine, "_WHY", None)
+    assert nativeengine.failed() is None   # (not tried yet)
+    with caplog.at_level(logging.ERROR, logger="soundboard"):
+        e = Engine()
+    for o in ("main", "mon", "obs"):
+        setattr(e, f"{o}_stream", object())
+    assert e.native is None and nativeengine.failed()
+    assert "no native playback engine" in caplog.text
+    assert e.play("pad", tone(), 1.0) is None and not e.voices
+    e.native_tick()   # (nothing to read: no lanes)
+    assert not any(e.cb_errors.values())
