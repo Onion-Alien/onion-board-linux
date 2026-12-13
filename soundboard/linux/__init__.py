@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import errno
 import os
-import select as _select
+import select as _select_mod
 import sys
 from typing import Any
+
+# poll() and the POLL* flags are Linux-only; the type check runs on Windows' stubs
+_select: Any = _select_mod
 
 WIN = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
