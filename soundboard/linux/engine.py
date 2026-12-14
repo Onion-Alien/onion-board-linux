@@ -69,6 +69,16 @@ _SETTERS = (("main", "set_main_device"), ("mon", "set_mon_device"),
 MIC_PREFILL_S, MIC_GROW_TO_S, MIC_MAX_S = 0.03, 0.06, 0.12
 
 
+# The native engine's outputs (native/engine: miniaudio, through PulseAudio's API on
+# PipeWire) ask for one block of buffering, and the sound server runs the whole graph at
+# a quarter of it: Windows' 10 ms block was a 128-frame (2.7 ms) quantum, which a busy PC
+# can't keep fed. With every CPU busy (a game running) a 20 s pad came out with ~100
+# clicks and 0.15-0.4 s of it skipped, on the speakers and on the mic others hear alike.
+# 40 ms (a 480-frame quantum, as the PortAudio streams' PIPEWIRE_LATENCY) plays it
+# through with a handful.
+NATIVE_PERIOD_MS = 40
+
+
 # Windows' mic drivers take the DC and the rumble out of a mic; ALSA hands some cards'
 # built-in mics over raw (found on an ARM64 Linux PC with PipeWire: an offset, a sub-25 Hz
 # rumble louder than the room and a 50 Hz hum). The rumble then counted as your voice:
@@ -259,6 +269,9 @@ def patch_engine(cls):
 
 
 patch_engine(sys.modules["soundboard.audio.engine"].Engine)   # this runs at its end
+from soundboard.audio import nativeengine as _native  # noqa: E402
+
+_native.PERIOD_MS = max(_native.PERIOD_MS, NATIVE_PERIOD_MS)
 # (the mic's chain makes its leveler in enginebus)
 _bus = sys.modules["soundboard.audio.enginebus"]
 _bus.VoiceLeveler = seeded_leveler(_bus.VoiceLeveler)  # pyright: ignore[reportAttributeAccessIssue]

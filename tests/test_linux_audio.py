@@ -461,3 +461,29 @@ def test_a_renewed_stream_gets_time_to_start_and_shutdown_takes_its_wait(server,
         assert "mic" in e.__dict__["_opened_at"]
     finally:
         e.shutdown(wait_s=1.0)
+
+
+def test_the_native_engine_asks_pipewire_for_a_block_it_can_keep_fed(monkeypatch):
+    """The engine's outputs go through PulseAudio's API, and PipeWire runs the whole graph
+    at a quarter of the block they ask for: 10 ms was a 2.7 ms quantum, and with the CPU
+    busy (a game) a pad crackled ~100 times in 20 s and lost part of itself."""
+    from soundboard.audio import engine  # noqa: F401  (its Linux hook sets the block)
+    from soundboard.audio import nativeengine
+
+    asked = []
+
+    class Lib:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def ob_eng_open(self, lane, name, null, period_ms):
+            asked.append(period_ms)
+            return -3   # (no device opened: only what it asked for matters)
+
+    nat = engine.Engine().native
+    monkeypatch.setattr(nat, "lib", Lib(nat.lib))
+    assert not nat.open(nativeengine.LANE_HEAR, "Speakers")
+    assert asked and asked[-1] >= 40   # ms: a 480-frame quantum
