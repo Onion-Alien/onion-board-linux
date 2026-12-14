@@ -80,6 +80,29 @@ def test_the_high_pass_carries_on_from_block_to_block():
     assert MicHighpass().process(x[:0], SR).shape == (0, 2)
 
 
+def test_the_high_pass_is_the_same_filter_and_does_no_lookups_per_block(monkeypatch):
+    """The mic's high-pass gives what dsp.SosRun gives, and a block costs only the
+    filter: the plan (found by its coefficients' bytes) is looked up once, not ~100
+    times a second while the mic is open."""
+    from soundboard.audio import dsp
+    from soundboard.linux import engine
+    rng = np.random.default_rng(4)
+    x = rng.normal(0, 0.1, (4800, 1)).astype(np.float32)
+    ref = dsp.SosRun(dsp.butter(engine.MIC_HIGHPASS_ORDER, engine.MIC_HIGHPASS_HZ, "high",
+                                fs=SR))
+    want = np.concatenate([ref.run(x[i:i + 480]) for i in range(0, 4800, 480)])
+    hp = engine.MicHighpass()
+    first = hp.process(x[:480], SR)
+    looks = []
+    real_plan = dsp._plan
+    monkeypatch.setattr(dsp, "_plan", lambda *a: looks.append(a) or real_plan(*a))
+    rest = [hp.process(x[i:i + 480], SR) for i in range(480, 4800, 480)]
+    got = np.concatenate([first, *rest])
+    assert np.allclose(got, want, atol=1e-6)
+    assert got.dtype == np.float32 and all(b.flags.c_contiguous for b in rest)
+    assert looks == []
+
+
 def test_the_levelers_floor_starts_at_the_mics_own_hiss():
     """A mic whose quiet room is -35 dB: from a floor of -60 dB the leveler took the first
     ~8 s for talking and turned the hiss up 15 dB, then held it there between words.

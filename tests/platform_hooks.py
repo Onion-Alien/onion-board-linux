@@ -6,7 +6,7 @@
 - upstream's tests see upstream's text: soundboard/linux/wording.py is off for
   them (tests/test_linux_wording.py checks it), and upstream's mic: the Linux mic's
   high-pass, leveler floor and 10 ms block (linux/engine.py, MIC_CLEANUP,
-  MIC_BLOCK_S) too
+  MIC_BLOCK_S) and the tick's voice over the mic's noise (linux/ui.py) too
 - the Linux versions of conftest's "never touch the real thing" guards: real MIDI
   devices, the real autostart folder, the real sound server (a stand-in with
   speakers, a mic and the cable answers instead), and the desktop's own display"""
