@@ -23,10 +23,14 @@ The download badges count GitHub release downloads, refreshed daily: installers 
 They do not count unique users or completed installs; in-app updates and pack previews are excluded.
 The optional anonymous usage count is separate.
 
-## [⬇️ Download for Windows](../../releases/latest/download/OnionBoardSetup.exe)
+## [⬇️ Download for Linux (beta)](https://github.com/Onion-Alien/onion-board-linux/releases/latest/download/OnionBoard-x86_64.AppImage)
 
-🐧 **Linux** (preview): [download the AppImage](../../releases/latest/download/OnionBoard-x86_64.AppImage)
-(64-bit PC, any distribution from Ubuntu 22.04 on; see *On Linux* under [Questions](#questions))
+One file, `OnionBoard-x86_64.AppImage`, for any 64-bit PC with Ubuntu 22.04 or newer (or
+another distribution that new). Make it runnable (`chmod +x OnionBoard-x86_64.AppImage`,
+or tick its "run as a program" box in Properties), then double-click it. It updates itself after that.
+Found a bug? Tell us in the [Discord](https://discord.gg/FhKGaWCWHM). See *On Linux* under [Questions](#questions).
+
+On Windows? [Download for Windows](https://github.com/Onion-Alien/onion-board/releases/latest/download/OnionBoardSetup.exe)
 
 <!-- release -->
 Version **2.12.0** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
