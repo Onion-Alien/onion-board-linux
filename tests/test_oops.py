@@ -1,4 +1,6 @@
 """The red "didn't work" card (ui/kit/oops.py) and the places that show it."""
+import sys
+
 import pytest
 
 from conftest import process_events
@@ -168,7 +170,9 @@ def test_a_narrow_short_store_card_never_squeezes_its_words(request, qapp, monke
     w.store._problem("Couldn't open the store",
                      "Couldn't reach the sound store. Check your internet and try again.")
     card = w.store.oops
-    for height, bun in ((640, True), (470, False)):
+    # Linux's fonts are taller than Segoe UI: the Store tab's filters leave Bun room
+    # there only in a taller window
+    for height, bun in ((640 if sys.platform == "win32" else 800, True), (470, False)):
         w.resize(440, height)
         process_events(qapp, lambda: False, 0.3)
         assert w.store.stack.currentWidget() is w.store.oops_page
