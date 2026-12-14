@@ -1,4 +1,6 @@
 """The red "didn't work" card (ui/kit/oops.py) and the places that show it."""
+import sys
+
 import pytest
 
 from conftest import process_events
@@ -150,22 +152,27 @@ def test_the_voice_strip_shows_while_the_voice_cant_work():
 
 
 
-def test_a_narrow_short_store_card_never_squeezes_its_words(window, qapp,  # noqa: F811
-                                                            monkeypatch):
+def test_a_narrow_short_store_card_never_squeezes_its_words(request, qapp, monkeypatch):
     """The Store tab narrow and short: Bun steps out, and the words keep the lines
     they wrap to (they were drawn on top of each other); with the room back, Bun too."""
     from soundboard.online import store
+    from uicheck import run_with_windows_fonts
+
+    if run_with_windows_fonts(request):
+        return
 
     def down(*_a, **_k):
         raise store.StoreError("Couldn't reach the sound store.")
     monkeypatch.setattr(store, "_request", down)
-    w = window
+    w = request.getfixturevalue("window")
     w.show()
     w.tabs.setCurrentWidget(w.store)
     w.store._problem("Couldn't open the store",
                      "Couldn't reach the sound store. Check your internet and try again.")
     card = w.store.oops
-    for height, bun in ((640, True), (470, False)):
+    # Linux's fonts are taller than Segoe UI: the Store tab's filters leave Bun room
+    # there only in a taller window
+    for height, bun in ((640 if sys.platform == "win32" else 800, True), (470, False)):
         w.resize(440, height)
         process_events(qapp, lambda: False, 0.3)
         assert w.store.stack.currentWidget() is w.store.oops_page

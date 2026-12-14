@@ -304,7 +304,7 @@ def _send_all(events: list[tuple[int, bool]]) -> bool:
 
 
 def press(combo: str) -> bool:
-    """Hold a key (with its modifiers) down, e.g. a game's push-to-talk key."""
+    """Hold a key (with its modifiers) down for tests."""
     events = _w().key_sequence(combo, up=False)
     return events is not None and _send_all(events)
 

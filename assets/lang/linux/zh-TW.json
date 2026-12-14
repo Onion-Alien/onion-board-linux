@@ -115,7 +115,6 @@
   "It's saved again at {quality} quality, which frees about {size}. The old file goes to the Trash, so you can get it back from there.": [
     "已用{quality}品質重新儲存，釋出約 {size}。舊檔案會移到垃圾桶，你可以從那裡找回來。"
   ],
-  "Use one key like F8. Holding Ctrl, Alt, Shift or Super affects typing.": "請使用 F8 之類的單一按鍵。按住 Ctrl、Alt、Shift 或 Super 鍵會影響打字。",
   "<p>This copy isn&#x27;t the AppImage, so it can&#x27;t update itself: get the new version from the release page.</p>": "<p>這份程式不是 AppImage，所以無法自行更新：請從版本頁面取得新版本。</p>",
   "This is Onion Board {version}. With the box ticked it asks GitHub every few hours whether a newer version is out and tells you (with a banner if it's an important fix). This copy isn't the AppImage, so it can't update itself: get the new version from the release page. It only tells you when one is out.": "這是 Onion Board {version}。勾選這個方塊後，它每隔幾小時會向 GitHub 查詢是否有新版本並通知你（如果是重要修正，會顯示橫幅）。這份程式不是 AppImage，所以無法自行更新：請從版本頁面取得新版本。有新版本時它只會通知你。",
   "<p>This AppImage is in a folder you can&#x27;t write to ({appimage_folder}), so it can&#x27;t replace itself: move it to one you can (your home folder, say), or get the new one from the release page.</p>": "<p>這個 AppImage 所在的資料夾（{appimage_folder}）你沒有寫入權限，所以它無法取代自己：請把它移到你能寫入的資料夾（例如你的家目錄），或從版本頁面取得新版本。</p>",

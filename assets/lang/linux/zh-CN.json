@@ -115,7 +115,6 @@
   "It's saved again at {quality} quality, which frees about {size}. The old file goes to the Trash, so you can get it back from there.": [
     "已用{quality}音质重新保存，释放了约 {size}。旧文件会进入回收站，你可以从那里找回来。"
   ],
-  "Use one key like F8. Holding Ctrl, Alt, Shift or Super affects typing.": "请使用 F8 这样的单个按键。按住 Ctrl、Alt、Shift 或 Super 键会影响打字。",
   "<p>This copy isn&#x27;t the AppImage, so it can&#x27;t update itself: get the new version from the release page.</p>": "<p>这个副本不是 AppImage，所以无法自行更新：请从发布页面获取新版本。</p>",
   "This is Onion Board {version}. With the box ticked it asks GitHub every few hours whether a newer version is out and tells you (with a banner if it's an important fix). This copy isn't the AppImage, so it can't update itself: get the new version from the release page. It only tells you when one is out.": "这是 Onion Board {version}。勾选后，它每隔几小时会向 GitHub 查询有没有新版本，并告诉你（如果是重要修复，会显示横幅）。这个副本不是 AppImage，所以无法自行更新：请从发布页面获取新版本。有新版本时它只会通知你。",
   "<p>This AppImage is in a folder you can&#x27;t write to ({appimage_folder}), so it can&#x27;t replace itself: move it to one you can (your home folder, say), or get the new one from the release page.</p>": "<p>这个 AppImage 所在的文件夹（{appimage_folder}）你没有写入权限，所以它无法替换自己：把它移到你能写入的文件夹（比如你的主文件夹），或从发布页面获取新版本。</p>",

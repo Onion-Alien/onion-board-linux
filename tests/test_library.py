@@ -288,18 +288,18 @@ def test_settings_named_like_the_windows_own_state_are_ignored():
 def test_settings_reach_the_disk_before_they_replace_the_old_file(app_dir, monkeypatch):
     """Renamed over config.json without a flush, a power cut could leave it empty or
     full of NULs."""
+    # Both writes are synchronous. The process-wide hooks also see unrelated
+    # background saves, which can interleave their own flush and rename.
+    writer = threading.current_thread()
     steps, real_fsync, real_replace = [], library.os.fsync, Path.replace
-    # only this thread's writes: an earlier test's delayed save (cut-shares.json's
-    # timer) can land in the middle and fail it on a slow runner
-    me = threading.get_ident()
 
     def fsync(fd):
-        if threading.get_ident() == me:
+        if threading.current_thread() is writer:
             steps.append("fsync")
         real_fsync(fd)
 
     def replace(self, target):
-        if threading.get_ident() == me:
+        if threading.current_thread() is writer:
             steps.append(("replace", Path(target).name))
         return real_replace(self, target)
 
