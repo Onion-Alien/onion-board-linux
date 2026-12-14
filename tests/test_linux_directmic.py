@@ -429,3 +429,40 @@ def test_markers_count_until_the_next_restart(tmp_path):
     assert cableremove.written_this_boot(marker)
     os.utime(marker, (1, 1))   # (long before this PC started)
     assert not cableremove.written_this_boot(marker)
+
+
+def test_the_mic_status_asks_the_server_only_after_a_change(pa, monkeypatch):
+    """Asked about once a second: with the device watcher up, the sound server is asked
+    again only once the watcher saw a device or the default change (it was two pactl
+    every 2 s, all day long)."""
+    directmic.install(None)
+    clock = [1000.0]
+    monkeypatch.setattr(ldm.time, "monotonic", lambda: clock[0])
+
+    class Now:   # the look runs here, not on a thread
+        def __init__(self, target, **_):
+            self.target = target
+
+        def start(self):
+            self.target()
+    monkeypatch.setattr(ldm.threading, "Thread", Now)
+    monkeypatch.setattr(audio.watch, "alive", True)
+    monkeypatch.setattr(audio.watch, "generation", 5)
+    monkeypatch.setattr(audio.watch, "server_gen", 3)
+    ldm.forget_status()
+    assert ldm._status(None) == "ready"
+    pa.calls.clear()
+    for _ in range(30):
+        clock[0] += 1.0
+        assert ldm._status(None) == "ready"
+    assert pa.calls == []
+    pa.default = "alsa_input.webcam"   # picked in the system's Sound settings...
+    audio.watch.server_gen += 1        # ...which the watcher hears
+    clock[0] += 1.0
+    ldm._status(None)                  # (the look starts; this answer is the last one)
+    assert ldm._status(None) == "other" and pa.calls
+    monkeypatch.setattr(audio.watch, "alive", False)   # no watcher: every SEEN_S again
+    pa.calls.clear()
+    clock[0] += ldm.SEEN_S + 0.5
+    ldm._status(None)
+    assert pa.calls
