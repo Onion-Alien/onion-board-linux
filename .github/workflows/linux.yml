@@ -100,7 +100,7 @@ jobs:
       - name: Clean mic's RNNoise cleans (the librnnoise.so this build bundled)
         env:
           QT_QPA_PLATFORM: offscreen
-        run: .venv/bin/python -m pytest -p no:xdist -s -rs tests/test_linux_cleanmic.py   # (-s: its dB numbers)
+        run: .venv/bin/python -m pytest -n 0 -s -rs tests/test_linux_cleanmic.py   # (-s: its dB numbers)
       - uses: actions/upload-artifact@v4
         with:
           name: OnionBoard-${{ matrix.arch }}.AppImage
