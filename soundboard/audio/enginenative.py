@@ -40,7 +40,7 @@ from soundboard.audio import liveknobs, volumeline
 from soundboard.audio.engineparts import _aa_taps
 from soundboard.voicefx.builtin.parts import _one_pole_lowpass, _Oversampled
 from soundboard.audio.eq import design as eq_design
-from soundboard.audio.engineparts import StreamResampler
+from soundboard.audio.engineparts import STALL_S, StreamResampler
 from soundboard.audio.sendfx import VoiceLeveler
 from soundboard.mic import destination, directmic
 
@@ -268,12 +268,19 @@ class EngineNative:
 
     def native_down(self, out: str) -> bool:
         """Output `out`'s lane was opened but its device has stopped (unplugged, taken by
-        another app): nothing plays there till it's opened again."""
+        another app) or stopped calling back without saying so (Linux: the sound server
+        restarted, and miniaudio's PulseAudio thread waits on the old one for ever):
+        nothing plays there till it's opened again."""
         nat = self.native
         if nat is None or out not in LANES:
             return False
         lane = LANES[out]
-        return nat.is_open(lane) and not nat.alive(lane)
+        if not nat.is_open(lane):
+            return False
+        if not nat.alive(lane):
+            return True
+        # (a pulled lane is called back by its Python stream, which has its own watch)
+        return nat.device[lane] != "pulled" and nat.since(lane) > STALL_S
 
     # ----------------------------------------------------------------- voices
     def _native_fits(self, v: Voice, data, rate: int) -> bool:

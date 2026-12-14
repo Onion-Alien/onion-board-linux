@@ -1469,6 +1469,24 @@ def test_an_output_whose_lane_stopped_playing_is_opened_again():
     assert e._key_due("mon", now + 3) is None and "mon" not in e._lane_down
 
 
+def test_an_output_whose_lane_went_quiet_without_saying_so_is_opened_again(monkeypatch):
+    """Linux: the sound server restarted, and miniaudio's PulseAudio thread waits on the
+    old one for ever without saying the device stopped: no callback, nothing heard, and
+    nothing was ever reopened."""
+    e = engine_native()
+    e.names["mon"] = "Headphones"
+    quiet = {HEAR: 5.0}   # seconds since its last callback
+    monkeypatch.setattr(e.native, "since", lambda lane: quiet.get(lane, 0.0))
+    now = time.monotonic()
+    assert e._key_due("mon", now) is None   # (a moment's grace)
+    assert e._key_due("mon", now + 2) == "lane"
+    quiet[HEAR] = 0.01   # (reopened: calling back again)
+    assert e._key_due("mon", now + 3) is None and "mon" not in e._lane_down
+    e.native.device[HEAR] = "pulled"   # its Python stream calls it back: that one's watched
+    quiet[HEAR] = 5.0
+    assert e._key_due("mon", now + 10) is None
+
+
 def test_a_lane_that_raises_is_silent_and_says_so_once(monkeypatch, caplog):
     e = engine_native()
     e.play("pad", tone(), 1.0)

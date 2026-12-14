@@ -680,7 +680,11 @@ class EngineDevices:
                     v.done.add(out)
         if s is not None:
             try:
-                s.stop()
+                # Aborted, not stopped: stop() waits for the stream to play out what it has
+                # queued, and one whose device or sound server went away never does (Linux:
+                # PipeWire restarted, and a stalled mic's reopen hung the device thread, so
+                # no stream was ever reopened and every sound stayed silent).
+                getattr(s, "abort", s.stop)()
                 s.close()
             except Exception:  # noqa: BLE001
                 log.debug("closing %s raised", attr, exc_info=True)
