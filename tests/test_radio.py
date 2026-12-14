@@ -1928,6 +1928,29 @@ def test_phone_remote_lists_searches_and_drives_the_radio(qapp, tab, server, mon
                                  "radio", {}) == (409, remote.RADIO_OFF)
 
 
+def test_phone_remote_makes_the_radio_tab_if_it_was_never_opened(qapp, tab):
+    """Radio is made the first time its tab is opened: a phone or a deck asking for it
+    before then has it made, rather than being told it's switched off."""
+    from types import SimpleNamespace
+
+    from soundboard.control import remote
+    from soundboard.ui.window.taboff import TabLoading
+    loading = TabLoading("radio")
+    made = []
+
+    def load_tab(key):
+        made.append(key)
+        mw.radio = tab
+        return tab
+    mw = SimpleNamespace(radio=loading, engine=tab.engine,
+                         tabctl=SimpleNamespace(load_tab=load_tab))
+    assert remote.radio_state(mw) == {"available": False}   # (asking how it is makes nothing)
+    assert made == []
+    st, state = remote.dispatch_radio(mw, "radio_volume", {"set": "30"})
+    assert st == 200 and made == ["radio"] and state["volume"] == 30
+    loading.deleteLater()
+
+
 def _drawn(qapp, m):
     """Paint, then let the tiles finish their slices."""
     m.grab()
