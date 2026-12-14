@@ -449,6 +449,10 @@ gitleaks, ruff and pytest:
    it). Until it's there, Linux copies only say what's new. The download line can
    name it too:
    `🐧 Linux: [OnionBoard-x86_64.AppImage](https://github.com/Onion-Alien/onion-board/releases/download/vX.Y.Z/OnionBoard-x86_64.AppImage)`.
+   In the Linux repo, betas are tagged `linux-X.Y.Z-beta.N` and published as normal
+   releases (not pre-release): GitHub's *Latest* badge, the README's download button
+   and `releases/latest` only follow normal releases. The app reads the beta number
+   from the tag (`soundboard/linux/updates.py`).
 
 **Or let GitHub build it:** after the bump is merged, `git tag vX.Y.Z <main's sha>` and
 `git push origin vX.Y.Z`. The `release` workflow builds the installer from the tag
