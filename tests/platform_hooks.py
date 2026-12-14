@@ -624,10 +624,6 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         from soundboard.linux import engine as linux_engine
         monkeypatch.setattr(linux_engine, "MIC_CLEANUP", False)
         monkeypatch.setattr(linux_engine, "MIC_BLOCK_S", 0)   # (and the driver's block)
-        # ...and upstream's tick: a steady -20 dB is your voice (the Linux mic's noise
-        # floor, linux/ui.py patch_tick, has its own tests)
-        from soundboard.linux import ui as linux_ui
-        monkeypatch.setattr(linux_ui, "VOICE_OVER_FLOOR", False)
     if request.node.module.__name__.endswith(("test_render_progress", "test_ytworker",
                                                "test_linehelper", "test_bake")):
         # the render, download and line helpers' sockets are made in the temp folder, and a
