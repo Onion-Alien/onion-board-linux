@@ -94,6 +94,7 @@ the number move: new work found means the number can go down, and that's fine.
 | clean-mic | Clean mic on Linux (RNNoise and DeepFilterNet's Linux builds): the card says it isn't there for now | 2 | open |
 | appimage-282 | An AppImage built from the 2.8.2 merge and run on a real desktop: mic route, cable, hotkeys, an add-on install, FFmpeg's bar | 2 | half |
 | upstream-2120 | 2.12.0 merged (1,209 upstream commits: playback moved into the C++ engine): hooks caught up, whole suite run on x86-64 (Debian, Python 3.13) and the Linux tests on ARM64 (Arch, PipeWire, Python 3.14); found + fixed: miniaudio refused every PulseAudio / PipeWire output whose own format is 24-bit in 32 (many sound cards: no sound at all on them), fades ended 2.6e-08 off zero on ARM64 (fused multiply-adds), the wording layer loaded Qt's widgets with the app, the overlay's patch loaded it with the main window, the cable check never switched its lane on. Open: five new tests xfailed as not looked into, test_radio.py crashed a worker on ARM64 (Qt, an object used after it was deleted), the app run on a real desktop | 2 | half |
+| upstream-2130 | 2.13.0 merged and obsolete auto push-to-talk wording removed. The x86-64 AppImage builds on Ubuntu 22.04 and passes its packaged self-test. ARM64 packaging and a real desktop audio and hotkey check are still open for this version. | 2 | half |
 
 ## After launch (not counted)
 
@@ -163,3 +164,4 @@ launch, so they aren't in the estimate; move one up into *Items* when it's picke
 | 2026-12-13 | 61% | merged upstream 2.12.0 (C++ playback engine); found + fixed: no sound on 24-bit sound cards (miniaudio), ARM64 fade, two early imports, the cable check; whole suite on x86-64, Linux tests on ARM64 |
 | 2026-12-13 | 65% | wording in every language: 117 Linux texts in all 32 catalogs (assets/lang/linux), checked on x86-64 Linux with German and Russian pictures |
 | 2026-12-13 | 65% | Linux mic made clean: a built-in mic's rumble and hum high-passed as it comes in, the leveler's floor starting at the mic's own hiss, the mic ring's clock fit no longer fooled by the sound server's steps (an ARM64 Linux PC with PipeWire: cable hum -34 -> -56 dB, level within ~1 dB of the raw mic) |
+| 2026-12-14 | 65% | merged upstream 2.13.0, removed the obsolete push-to-talk wording, and built and smoke-tested the x86-64 AppImage |

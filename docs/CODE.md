@@ -164,7 +164,7 @@ Problem reports count a file as ours up to two folders below `soundboard/`
 | `soundboard/core/app.py` | entry point: log file, crash hooks, runtime tuning, single instance, the window |
 | `soundboard/core/earlystart.py` | the loading screen from main.py, right after the start-up breadcrumb and before app.py's heavy imports: takes the single-instance lock first (a second launch shows nothing), then the language, interface size, QApplication and Bun; app.main() reuses them |
 | `soundboard/core/singleinstance.py` | named mutex + local socket so a second launch just raises the first |
-| `soundboard/ui/window/mainwindow.py` | the main window: pads, transport, tabs, the audio panel, test mode, auto push-to-talk |
+| `soundboard/ui/window/mainwindow.py` | the main window: pads, transport, tabs, the audio panel, test mode |
 | `soundboard/ui/window/windowparts.py` | `WindowParts`, the base of MainWindow's mixins below: the window's parts `WindowBuilder` makes, and (for the type checker only) what MainWindow provides; empty at run time |
 | `soundboard/ui/window/windowtoasts.py` | MainWindow's toasts (a mixin): `toast`, `say`, `tell`, `unsay`, where the cards stand and how they show, growing the window when a shrunk card is clicked |
 | `soundboard/ui/window/windowtabs.py` | MainWindow making its tabs (a mixin): Radio, Voice, Apps, Triggers and Store or their stand-ins when switched off, the Store's links and samples, sharing a voice, loading the Onion Watch add-on |
@@ -219,7 +219,7 @@ Problem reports count a file as ours up to two folders below `soundboard/`
 | `soundboard/ui/window/resourcemonitor.py` | Onion Board's own CPU and RAM and the sounds folder's size, and scheduled or manual RAM cleanup from the Sounds toolbar and Bun's menu |
 | `soundboard/ui/window/resourcedetail.py` | a debug run's extra part of the resource monitor (`debugrun.ON` only, English only): CPU by thread, RAM by part, helper programs, disk use, handle counts and the biggest DLLs, also in Report a problem |
 | `soundboard/ui/window/aboutcontrol.py` | the main window's About menu (`MainWindow.aboutctl`): the version, Join the Discord, Send feedback, the website |
-| `soundboard/ui/window/enjoycontrol.py` | *Enjoying Onion Board?* (`MainWindow.enjoyctl`): a card in the middle of the dimmed window with Bun's survey, a thumb up or down and a few optional words, asked once ever at a calm moment after a start; sends with `usage.survey` |
+| `soundboard/ui/window/enjoycontrol.py` | *Enjoying Onion Board?* (`MainWindow.enjoyctl`): a card in the middle of the dimmed window with Bun's survey, a thumb up or down and a line of words, asked at a calm moment after a start; sends with `usage.survey` |
 | `soundboard/ui/window/alertcontrol.py` | the urgent bar in the main window (`MainWindow.alertctl`): an important fix for Onion Board or Onion Watch, Discord's own settings hurting your sounds, apps recording your mic around the mic effect; one at a time, each can be hidden |
 | `soundboard/ui/window/appsetupcontrol.py` | set up for the app you're using, in the main window (`MainWindow.appsetctl`): noticing the voice app or game in front, the bar offering to set up for it (Yes / Not now / x, Undo), its checks once done, picking where sounds go by itself |
 | `soundboard/ui/window/buncontrol.py` | Bun mode in the main window (`MainWindow.bunctl`): the window goes and the floating Bun takes its place, Back / Open the full board, Bun saying the toasts, starting as Bun |
@@ -230,7 +230,7 @@ Problem reports count a file as ours up to two folders below `soundboard/`
 | `soundboard/ui/window/ffmpegcontrol.py` | FFmpeg in the main window (`MainWindow.ffctl`): the check at start-up, getting it by itself when it's missing or won't start (tried again quietly for a few minutes, and at once when the PC is back online), Fix it / Get FFmpeg / Reinstall, and the top bar with how far it is and Stop |
 | `soundboard/ui/window/addonnotice.py` | *Last time Onion Board closed while installing …* (`MainWindow.addonctl`): the top bar at the start after an add-on install was cut off (`addonmarks`), with Install again (goes where it's installed and starts it) and Not now |
 | `soundboard/ui/window/fitcontrol.py` | the main window fitting its size (`MainWindow.fitctl`): what gives way as it gets smaller (the rail, the mixer, the category bar, the Setup page's columns, the toolbar), the mini player, laying it all out again |
-| `soundboard/ui/window/hotkeycontrol.py` | hotkeys in the main window (`MainWindow.hkctl`): registering them (per category when they follow it), what each key does pressed or let go, push-to-talk, MIDI and instant replay, setting a sound's, a category's or an app-wide key (a combo does one thing), the keyboard menu, all hotkeys off |
+| `soundboard/ui/window/hotkeycontrol.py` | hotkeys in the main window (`MainWindow.hkctl`): registering them (per category when they follow it), what each key does pressed or let go, MIDI and instant replay, setting a sound's, a category's or an app-wide key (a combo does one thing), the keyboard menu, all hotkeys off |
 | `soundboard/ui/window/importcontrol.py` | getting sounds in, in the main window (`MainWindow.impctl`): Add sounds / folder / link, dropped files, the sounds folder's loose files, other soundboards; its backups and sound packs are the mixins below |
 | `soundboard/ui/window/importbackup.py` | backups in the main window (a mixin of `ImportControl`): exporting the board, a category or some sounds, importing a backup with its settings and hotkeys |
 | `soundboard/ui/window/importpacks.py` | sound packs in the main window (a mixin of `ImportControl`): the Free packs page in the tabs' place, a pack's category, tidying, resetting and removing a pack |
@@ -324,10 +324,11 @@ Problem reports count a file as ours up to two folders below `soundboard/`
 | `soundboard/sounds/packs.py` | free sound packs: the list (`packs/catalog.json` in this repo, with a built-in copy for offline) of ready-made boards in the backup format, added in one click; each pack's preview zip (`samples`); links packs, fetched from Myinstants into a pack zip on Add (`download_links`) |
 | `soundboard/online/store.py` | the sound store (Store tab): the list, fetching a sound, votes, reports and uploads, talking to the project's own server |
 | `soundboard/ui/store/storetab.py` | the *Store* tab: free CC0 sounds to hear, add, vote on or report; it re-exports the names of the pieces below |
-| `soundboard/ui/store/storerow.py` | one sound on the *Store* tab (`SoundRow`): a single line with *Play*, its name, where it's from, the votes, *Play next*, *Add* and *Report* (a voice's card with its picture is laid out here too) |
-| `soundboard/ui/store/storeinfo.py` | a *Store* line's facts (`InfoLabel`): where it's from, music or a sound effect, how long and when it came, each with its picture, in columns that line up down the list |
+| `soundboard/ui/store/storerow.py` | one sound on the *Store* tab (`SoundRow`): a card with *Play*, its name, where it's from, the votes, *Play next*, *Add* and *Report* (a voice's card with its picture is laid out here too) |
+| `soundboard/ui/store/storeinfo.py` | a sound card's source and age (`InfoLabel`), with category, kind and duration in the tooltip |
+| `soundboard/ui/store/members.py` | recent member sounds and private submission history |
 | `soundboard/ui/store/storeshare.py` | the *Store* tab's *Share a sound* window (`ShareDialog`): a file or a link, then a thank-you |
-| `soundboard/ui/store/storefit.py` | `StoreFit`, a mixin of `StoreTab`: the toolbar on one row or two, sounds one line a row and voices as many cards a row as fit the tab's width |
+| `soundboard/ui/store/storefit.py` | `StoreFit`, a mixin of `StoreTab`: the toolbar on one row or two, as many sound or voice cards per row as fit the tab's width |
 | `soundboard/ui/store/storeplay.py` | `StorePlay`, a mixin of `StoreTab`: *Play* / *Stop* / *Play next*, hearing a sound first in your headphones, a shared link's card following the player |
 | `soundboard/ui/store/storelook.py` | the *Store* tab's pictures: a sound's emoji tile (from its name, tags and category; bars bounce while it plays), the banner with Bun |
 | `soundboard/online/storevoices.py` | the Store's community voices: packing your voice changer voices, AI voices and voice combos to share (settings only), checking every voice from the store again, taking one into your own lists, its *Hear it* sample, and share codes for any of them (`OB2-…`, read back through the same checks; old `OB1-…` voice codes still read) |
@@ -342,7 +343,7 @@ Problem reports count a file as ours up to two folders below `soundboard/`
 | `soundboard/win/thumbbar.py` | the buttons in the taskbar's hover preview of the main window (play last, pause, stop all, random, Live / Muted), through `ITaskbarList3`; the window's `nativeEvent` hands it the clicks |
 | `soundboard/linux/` | the Linux port: each module replaces the Windows-only parts of the module of the same name (hotkeys over X11, the sound server's devices, the app's own virtual cable, PipeWire per-program capture, eSpeak voices, Trash, XDG autostart…), hooked in at that module's end; see `docs/LINUX-PORT.md` |
 | `soundboard/core/updates.py` | "is there a newer version?" (GitHub Releases, every hour; an "Urgent: …" line in the notes gets a banner) and the self-update: downloads the release's installer, checks its SHA-256, runs it silently and reopens the app |
-| `soundboard/core/enjoy.py` | when *Enjoying Onion Board?* is due: things done per day (sounds played, features used; `enjoy_days`, fed by `usage.open_tick`), due at a start after `DAYS_NEEDED` earlier days of `DAY_ACTIONS` or more, `enjoy_state` done once it has shown |
+| `soundboard/core/enjoy.py` | when *Enjoying Onion Board?* is due: things done in all (sounds played, features used; `enjoy_total`, fed by `usage.open_tick`), first due at a start after `FIRST`, then after `AGAIN` more and `AGAIN_DAYS` days, `ASKS` times at most; never again once they sent words (`enjoy_told`) |
 | `soundboard/core/feedback.py` | where *Join the Discord*, *Send feedback* and *Report a problem* (Settings → About, the tray menu) go: the Discord invite, a no-account form or a GitHub issue, opened in the browser with the version filled in; the app sends nothing |
 | `soundboard/core/errors.py` | other libraries' errors (yt-dlp, libsndfile, PortAudio, Windows, network) in plain words, minus their "report this to us" lines and command-line tips; the original stays in the log and in the report. Ones the user can't fix get a *Report it* link/button: a pre-filled issue on this repo, opened in the browser |
 | `soundboard/core/prewarm.py` | pre-reads startup binaries within a time budget during installation and frozen startup |
@@ -792,9 +793,8 @@ backup is used, so the pad list is never silently reset.
 - Hotkeys use Windows' `RegisterHotKey`, not a keyboard hook. The app is never in
   the path of your other keypresses, so it can't lag or stick your keys. A hotkey
   you pick is reserved for the app, so don't use one your game needs.
-- Auto push-to-talk can't press keys in a game that runs as administrator unless
-  Onion Board also runs as administrator (Windows blocks it). Keys are injected with
-  `SendInput`, modifiers and key in one call.
+- The app never presses keys for you (no `SendInput`): with push-to-talk in a game
+  or Discord, hold your own key while a sound plays.
 - Windows draw the ordinary way (no `QT_WIDGETS_RHI`). Forcing GPU drawing gives every
   window its own Direct3D device (16 driver threads and ~30 MB each, never freed).
 - `OPENBLAS_NUM_THREADS` is set to 2 when the `soundboard` package is first imported,

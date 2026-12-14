@@ -5,7 +5,7 @@ Steam) on a Wayland desktop.
   XGrabKey     a hotkey: the X server tells us about *our* combos only (like
                RegisterHotKey), key press and key release both, so hold-to-play
                needs no polling
-  XTest        a fake key press for auto push-to-talk (SendInput's job)
+  XTest        a synthetic key press for tests (SendInput's job)
   XQueryKeymap is a key down right now (GetAsyncKeyState's job)
 
 Keys are stored as Windows virtual-key codes (config files move between the two),

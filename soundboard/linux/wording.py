@@ -138,8 +138,6 @@ PHRASES: list[tuple[str, str]] = [
     # hotkeys (settings.pretty_key): the Windows key is Super on Linux
     ("Windows+", "Super+"),
     ("Shift or Windows if you like", "Shift or Super if you like"),
-    ("Holding Ctrl, Alt, Shift or Windows affects typing.",
-     "Holding Ctrl, Alt, Shift or Super affects typing."),
     ("Windows keeps {key} for itself", "Your desktop keeps {key} for itself"),
     # the setup guide and the Setup tab, straight into my mic (linux/directmic.py)
     ("when I sign in to Windows (quietly, in the tray)", "when I sign in (quietly, in the tray)"),

@@ -87,14 +87,15 @@ LOCAL_SETTINGS = {"version", "sounds", "categories", "category", "main_device", 
                   "stats_plays", "stats_open_s",
                   "stats_downloads", "stats_launches", "stats_version", "stats_pending",
                   "tips_seen", "tip_day",
-                  "enjoy_days", "enjoy_state", "achievements",
+                  "enjoy_days", "enjoy_state", "enjoy_total", "enjoy_asks", "enjoy_at",
+                  "enjoy_last", "enjoy_told", "achievements",
                   # this install's own: the store's vote id, the privacy switches, what
                   # was sent about it, and this PC's Discord as it was
                   "store_id", "netlog_keep", "app_log", "stats_ffmpeg_failed",
                   "discord_talk", "discord_restore", "discord_off", "hear_on", "mic_helper",
-                  # keys the app sends to other programs, and who in Twitch chat may make
-                  # it speak or post as you (and what): set here, by hand, never by a file
-                  "ptt_key", "hotkeys_share", "api_stream"}
+                  # who in Twitch chat may make it speak or post as you (and what): set
+                  # here, by hand, never by a file
+                  "hotkeys_share", "api_stream"}
 # per-sound fields that are written to sound.json (the paths are replaced by names)
 SOUND_FIELDS = ("name", "volume", "headphone_volume", "hotkey", "mode", "loop", "color",
                 "level_gain", "duration", "fingerprint", "fx", "tags", "fade_in", "fade_out",

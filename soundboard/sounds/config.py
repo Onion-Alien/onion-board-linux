@@ -203,7 +203,7 @@ def clean_hotkey(combo: str, what: str) -> str:
     if not combo:
         return ""
     from soundboard.control import winkeys  # Win32; only needed once there's a key
-    if winkeys.check(combo, mouse=what == "ptt_key")[1]:   # a side button: PTT only
+    if winkeys.check(combo)[1]:
         log.warning("dropped the hotkey %r of %s: invalid binding", combo[:80], what)
         return ""
     return combo
@@ -212,7 +212,7 @@ def clean_hotkey(combo: str, what: str) -> str:
 def clean_setting(k: str, v):
     """Setting `k` (already of the right type) as the app can use it: brought into the
     range of its control. None if it's unusable, so the default applies instead."""
-    if k.endswith("_hotkey") or k == "ptt_key":
+    if k.endswith("_hotkey"):
         return clean_hotkey(v, k)
     if k in ("category_hotkeys", "voice_hotkeys"):   # {category / voice: its key}
         return {c: key for c, key in v.items()
@@ -505,7 +505,6 @@ class Config:
     # cancellation off; "speakers" or "" (never asked) keep it on (discordtalk.sound)
     hear_on: str = ""
     voice_level: bool = True  # keep your voice at one volume (sendfx.VoiceLeveler)
-    ptt_key: str = ""           # key held down while sounds play (game push-to-talk)
     # A quiet icon dot by default; saved bar preferences still take precedence.
     live_tab_green: bool = False
     playing_background: bool = False
@@ -697,7 +696,14 @@ class Config:
     stats_plays: int = 0
     # seconds the app was open since the last daily count (usage.open_tick)
     stats_open_s: float = 0.0
-    # *Enjoying Onion Board?* (soundboard.core.enjoy): things done per date, "" / "done"
+    # *Enjoying Onion Board?* (soundboard.core.enjoy): things done in all, times shown, the
+    # total and time when last shown, words sent (never again); "done" once shown and the
+    # per-date counts are what older versions read and wrote
+    enjoy_total: int = 0
+    enjoy_asks: int = 0
+    enjoy_at: int = 0
+    enjoy_last: float = 0.0
+    enjoy_told: bool = False
     enjoy_days: dict = field(default_factory=dict)
     enjoy_state: str = ""
     # sounds fetched from a link or web search since the last daily count (usage.downloaded)
@@ -1042,6 +1048,9 @@ class Config:
                 raw["net_off"] = [*off, "usage_stats"]
             elif "net_off" not in raw:
                 raw["net_off"] = ["usage_stats"]
+        # auto push-to-talk, removed: never kept for an older version, but the window says
+        # once that it's gone, so a game's push-to-talk doesn't just quietly stop opening
+        old_ptt = raw.pop("ptt_key", None)
         known = _typed(raw, cls(), "config")
         extra = {k: v for k, v in raw.items() if k not in cls.__dataclass_fields__}
         kept = {}
@@ -1060,6 +1069,8 @@ class Config:
             cfg._raw_extra = extra   # pyright: ignore[reportAttributeAccessIssue]
         if kept:
             cfg._raw_kept = kept   # pyright: ignore[reportAttributeAccessIssue]
+        if isinstance(old_ptt, str) and old_ptt:
+            cfg._ptt_removed = old_ptt   # pyright: ignore[reportAttributeAccessIssue]
         # a "Cat / Sub" tab (an older version saved one for a subcategory, or a name
         # typed with " / " before there were any) is the subcategory again
         cats, cfg.categories = clean_tags(cfg.categories), []
