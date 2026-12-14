@@ -8,6 +8,7 @@ import sys
 import numpy as np
 import pytest
 
+import soundboard.linux  # noqa: F401 - its hooks, as the app has them before Clean mic loads
 from soundboard.voicefx import cleanmic
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
