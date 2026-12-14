@@ -505,6 +505,16 @@ def test_tors_bundle_is_the_one_for_the_machine(machine, arch):
     assert len(set(linux_torget.SHA256S.values())) == 2
 
 
+@pytest.mark.parametrize("module", ["soundboard.online.torget", "soundboard.speech.customvoices"])
+def test_picking_the_machine_s_download_imports_on_its_own(module):
+    """`--get-tor` imports torget before anything else: picking the bundle there once
+    imported linux.updates directly, which needs core.updates first, and the app died."""
+    import subprocess
+    r = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True,
+                       text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+
+
 def test_getting_ffmpeg_never_downloads_the_windows_build(monkeypatch):
     from soundboard.linux import ffmpegget as linux_ffmpegget
     from soundboard.online import ffmpegget, net

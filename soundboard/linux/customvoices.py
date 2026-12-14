@@ -19,8 +19,8 @@ PIPER_DOWNLOADS = {"x86_64": "piper_linux_x86_64.tar.gz",
 
 def piper_download(machine: str | None = None) -> str:
     """Piper's release file for this machine (or `machine`): x86_64's elsewhere."""
-    from soundboard.linux.updates import appimage_arch
-    return PIPER_DOWNLOADS.get(appimage_arch(machine), PIPER_DOWNLOADS["x86_64"])
+    from soundboard.core import updates   # (never linux.updates directly: it patches this)
+    return PIPER_DOWNLOADS.get(updates.appimage_arch(machine), PIPER_DOWNLOADS["x86_64"])
 
 
 def _piper_exe(d: Path) -> str:

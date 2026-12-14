@@ -27,8 +27,8 @@ SHA256S = {
 
 def bundle_arch(machine: str | None = None) -> str:
     """The bundle for this machine (or `machine`): aarch64 on ARM64, x86_64 otherwise."""
-    from soundboard.linux.updates import appimage_arch
-    arch = appimage_arch(machine)
+    from soundboard.core import updates   # (never linux.updates directly: it patches this)
+    arch = updates.appimage_arch(machine)
     return arch if arch in SHA256S else "x86_64"
 
 
