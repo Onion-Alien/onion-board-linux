@@ -28,6 +28,8 @@ The optional anonymous usage count is separate.
 One file, `OnionBoard-x86_64.AppImage`, for any 64-bit PC with Ubuntu 22.04 or newer (or
 another distribution that new). Make it runnable (`chmod +x OnionBoard-x86_64.AppImage`,
 or tick its "run as a program" box in Properties), then double-click it. It updates itself after that.
+On an ARM64 device? Take [`OnionBoard-aarch64.AppImage`](https://github.com/Onion-Alien/onion-board-linux/releases/latest/download/OnionBoard-aarch64.AppImage)
+instead. ARM64: needs Ubuntu 24.04 / Debian 13 or newer.
 Found a bug? Tell us in the [Discord](https://discord.gg/FhKGaWCWHM). See *On Linux* under [Questions](#questions).
 
 On Windows? [Download for Windows](https://github.com/Onion-Alien/onion-board/releases/latest/download/OnionBoardSetup.exe)
