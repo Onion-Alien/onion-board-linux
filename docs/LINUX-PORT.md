@@ -309,8 +309,9 @@ are kept out on purpose, and `build-linux.sh` fails if one gets back in:
 - Berkeley DB (`libdb`) and JACK: the distribution's PortAudio links JACK, which
   links Berkeley DB, whose licence the app can't take on. `scripts/build_portaudio.sh`
   builds PortAudio 19.7.0 from its official source (MIT, pinned tag and commit)
-  with only the ALSA backend the app uses, and `scripts/swap_portaudio.py` puts it in
-  and removes what only the old copy needed.
+  with only the ALSA backend the app uses, plus upstream's later fix for an endless
+  loop after an xrun it can't recover (`scripts/patches/portaudio-alsa-xrun-loop.patch`),
+  and `scripts/swap_portaudio.py` puts it in and removes what only the old copy needed.
 
 ## The test-suite segfault (found, fixed)
 

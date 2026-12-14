@@ -3019,6 +3019,13 @@ void pump_off(int lane);   // the mic effect's pump (below)
 void close_lane(Lane *L) {
     pump_off(L->id);   // it mixes this lane on its own thread: stopped first
     if (L->open) {
+        // PulseAudio: stopped first. miniaudio's uninit doesn't wake the device's thread,
+        // which waits in PulseAudio's main loop for the server's next callback: once the
+        // sound server has gone (PipeWire restarted) none comes, and closing the lane
+        // waited for ever. Stopping wakes that loop. (Not on the other backends: miniaudio
+        // stopped doing it there, as a device that slept could hang the stop.)
+        if (L->ctx.backend == ma_backend_pulseaudio)
+            ma_device_stop(&L->dev);
         ma_device_uninit(&L->dev);
         ma_context_uninit(&L->ctx);
         L->open = 0;

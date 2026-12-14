@@ -289,6 +289,26 @@ def test_watchdog_retries_a_failed_device_only_every_few_seconds():
     assert time.monotonic() - e._last_try["main"] < 1
 
 
+def test_a_stream_is_closed_without_waiting_for_it_to_play_out():
+    """stop() waits for a stream to play out what it has queued, and one whose device or
+    sound server went away never does: closing a stalled mic that way (PipeWire restarted)
+    hung the device thread, nothing was reopened and every sound stayed silent."""
+    e = Engine()
+    calls = []
+
+    class Gone(FakeStream):
+        def stop(self):
+            calls.append("stop")   # (a dead device's: never returns)
+
+        def abort(self):
+            calls.append("abort")
+
+    for attr in ("mic_stream", "main_stream"):
+        setattr(e, attr, Gone())
+        e._close(attr)
+    assert calls == ["abort", "abort"]
+
+
 def test_close_marks_voices_done_on_that_output():
     e = engine_with("main", "mon")
     v = e.play("a", tone(), 1.0)
