@@ -357,9 +357,15 @@ RADIO_OFF = {"error": "the radio is switched off in Onion Board's Settings (Priv
 VOICE_OFF = {"error": "the Voice tab is switched off in Onion Board's Settings > Tabs"}
 
 
-def _radio_tab(mw: MainWindow):
+def _radio_tab(mw: MainWindow, make: bool = False):
+    """The Radio tab, or None with Radio switched off. `make`: one not made yet (it's
+    made the first time its tab is opened) is made now, as opening it would: else a
+    phone or a deck asking for the radio before then heard that it's switched off."""
     from soundboard.ui.radio.radiopanel import RadioTab
+    from soundboard.ui.window.taboff import TabLoading
     r = getattr(mw, "radio", None)
+    if make and isinstance(r, TabLoading):
+        r = mw.tabctl.load_tab("radio")
     return r if isinstance(r, RadioTab) else None
 
 
@@ -384,7 +390,7 @@ def radio_state(mw: MainWindow) -> dict:
 
 
 def dispatch_radio(mw: MainWindow, action: str, params: dict) -> tuple[int, object]:
-    r = _radio_tab(mw)
+    r = _radio_tab(mw, make=True)
     if r is None:
         return 409, RADIO_OFF
     if action == "stations":
