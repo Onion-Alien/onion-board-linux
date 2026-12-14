@@ -313,8 +313,8 @@ def default_now(kind: str) -> str | None:
     list` stalls every stream ~20 ms on PulseAudio. With the watcher up the lists are
     read again only when a device came or went, and `pactl info` only when the server
     says it changed (a new default): a new pactl process every 1.5 s, all day long,
-    woke the CPU even with the app idle (~40 ms each, start to end). Without a watcher (or the default isn't in the lists) all of it
-    is read again."""
+    woke the CPU even with the app idle (~40 ms each, start to end). Without a
+    watcher (or the default isn't in the lists) all of it is read again."""
     global _read_at_gen, _info_at_gen
     gen, sgen = watch.generation, watch.server_gen
     if watch.alive and gen == _read_at_gen and _devices is not None:
