@@ -35,6 +35,17 @@ scripts/build_portaudio.sh
 # engine/ (without it no sound plays)
 "$py" scripts/buildtools/build_engine.py
 
+# Qt's GStreamer media plugin (PySide6's ARM64 wheels ship it) needs GStreamer's
+# libraries, which the build doesn't carry: the app plays through the FFmpeg plugin
+# (soundboard/core/app.py), so this one is left out of the build
+"$py" - <<'EOF'
+import pathlib, PySide6
+p = pathlib.Path(PySide6.__file__).parent / "Qt/plugins/multimedia/libgstreamermediaplugin.so"
+if p.exists():
+    p.unlink()
+    print(f"left out {p.name}")
+EOF
+
 # the same as build.ps1, with ":" between source and destination; no VB-Cable
 # installer (the app makes its own cable on Linux)
 mkdir -p build
