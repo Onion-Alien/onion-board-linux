@@ -296,6 +296,7 @@ def patch_main_window(cls):
 VOICE_OVER_FLOOR_DB = 10.0
 # how fast the noise floor follows a room that gets louder (it drops at once)
 FLOOR_RISE_DB_S = 3.0
+VOICE_OVER_FLOOR = True   # (False: upstream's fixed threshold; its own tests use that)
 
 
 def patch_tick(cls):
@@ -313,7 +314,8 @@ def patch_tick(cls):
         floor, at = self.__dict__.get("_mic_floor") or (lv, now)
         floor = min(lv, floor * 10 ** (FLOOR_RISE_DB_S * min(now - at, 1.0) / 20))
         self._mic_floor = (max(floor, 1e-6), now)
-        if not self._tick_voice or lv > floor * 10 ** (VOICE_OVER_FLOOR_DB / 20):
+        if (not VOICE_OVER_FLOOR or not self._tick_voice
+                or lv > floor * 10 ** (VOICE_OVER_FLOOR_DB / 20)):
             return busy
         self._tick_voice = False   # the room, not you
         return False

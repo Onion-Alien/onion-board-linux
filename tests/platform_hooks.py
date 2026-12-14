@@ -6,7 +6,7 @@
 - upstream's tests see upstream's text: soundboard/linux/wording.py is off for
   them (tests/test_linux_wording.py checks it), and upstream's mic: the Linux mic's
   high-pass, leveler floor and 10 ms block (linux/engine.py, MIC_CLEANUP,
-  MIC_BLOCK_S) too
+  MIC_BLOCK_S) and the tick's voice over the mic's noise (linux/ui.py) too
 - the Linux versions of conftest's "never touch the real thing" guards: real MIDI
   devices, the real autostart folder, the real sound server (a stand-in with
   speakers, a mic and the cable answers instead), and the desktop's own display"""
@@ -624,6 +624,10 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
         from soundboard.linux import engine as linux_engine
         monkeypatch.setattr(linux_engine, "MIC_CLEANUP", False)
         monkeypatch.setattr(linux_engine, "MIC_BLOCK_S", 0)   # (and the driver's block)
+        # ...and upstream's tick: a steady -20 dB is your voice (the Linux mic's noise
+        # floor, linux/ui.py patch_tick, has its own tests)
+        from soundboard.linux import ui as linux_ui
+        monkeypatch.setattr(linux_ui, "VOICE_OVER_FLOOR", False)
     if request.node.module.__name__.endswith(("test_render_progress", "test_ytworker",
                                                "test_linehelper", "test_bake")):
         # the render, download and line helpers' sockets are made in the temp folder, and a
