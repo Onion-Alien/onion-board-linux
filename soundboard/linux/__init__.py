@@ -336,6 +336,9 @@ if not WIN:
     # the dock's icon: a .desktop file and an icon file the desktop can find
     from soundboard.linux import dockicon as _dockicon
     when_imported("soundboard.ui.kit.theme", _dockicon.install)
+    # Clean mic: RNNoise as librnnoise.so (soundboard/linux/cleanmic.py)
+    from soundboard.linux import cleanmic as _cleanmic
+    when_imported("soundboard.voicefx.cleanmic", _cleanmic.install)
 
 
 def poll_select(rlist, wlist, xlist, timeout: float | None = None):

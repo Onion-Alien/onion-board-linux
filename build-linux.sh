@@ -34,6 +34,9 @@ scripts/build_portaudio.sh
 # the playback engine in C++ (native/engine), as build.ps1: libobengine.so, bundled as
 # engine/ (without it no sound plays)
 "$py" scripts/buildtools/build_engine.py
+# Clean mic's RNNoise from Xiph's pinned source and model, as build.ps1: librnnoise.so,
+# bundled as rnnoise/ (scripts/fetch_rnnoise_linux.py)
+"$py" scripts/fetch_rnnoise_linux.py build/rnnoise
 
 # Qt's GStreamer media plugin (PySide6's ARM64 wheels ship it) needs GStreamer's
 # libraries, which the build doesn't carry: the app plays through the FFmpeg plugin
@@ -60,6 +63,8 @@ mkdir -p build
     --add-binary "build/dsp/libobdsp.so:dsp" \
     --add-binary "build/engine/libobengine.so:engine" \
     --add-binary "build/qjs/qjs:qjs" --add-data "build/qjs/LICENSE.txt:qjs" \
+    --add-binary "build/rnnoise/librnnoise.so:rnnoise" \
+    --add-data "build/rnnoise/LICENSE.txt:rnnoise" \
     --copy-metadata yt-dlp --collect-all yt_dlp_ejs \
     --collect-all curl_cffi --hidden-import yt_dlp.networking._curlcffi \
     --hidden-import scipy.fft \
