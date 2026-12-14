@@ -105,33 +105,40 @@ class MicHighpass:
     """MIC_HIGHPASS_HZ's high-pass over the mic's blocks (frames, channels), its memory
     carried from block to block; a new rate or channel count starts it over.
 
-    It runs ~100 times a second for as long as the mic is open, so each block does only
-    the C++ filter and the one copy into its layout: the plan and the state's address
-    are looked up once (dsp.SosRun found the plan by its coefficients' bytes and copied
-    the state every block)."""
+    It runs ~100 times a second for as long as the mic is open, so a block costs only
+    a copy in, the C++ filter and a copy out: the plan, the state and the in / out
+    buffers (and their addresses) are made once, not per block. dsp.SosRun looked the
+    plan up by its coefficients' bytes, copied the state and read five arrays'
+    `.ctypes` every block: on a slow ARM64 device that was half the mic thread's work."""
 
     def __init__(self):
-        self._key: tuple[int, int] | None = None
+        self._key: tuple[int, int, int] | None = None
         self._plan = None
-        self._s = None
-        self._at = 0
 
     def process(self, x, rate: int):
         import numpy as np
-        from soundboard.audio import dsp
-        if not len(x):
+        from soundboard.audio import dsp, nativedsp
+        n = len(x)
+        if not n:
             return x
-        key = (int(rate), x.shape[1])
+        m = x.shape[1]
+        key = (int(rate), m, n)
         if key != self._key:
-            self._key = key
-            sos = np.atleast_2d(dsp.butter(MIC_HIGHPASS_ORDER, MIC_HIGHPASS_HZ, "high",
-                                           fs=key[0]))
-            self._plan = dsp._plan("sos", (sos,), np.dtype(np.float32))
-            self._s = np.zeros((1, key[1], self._plan.S))   # float64, moved on in place
-            self._at = self._s.ctypes.data
-        assert self._plan is not None
-        y = self._plan.step(np.ascontiguousarray(x.T, np.float32), self._s, self._at)
-        return np.ascontiguousarray(y[0].T)
+            if self._key is None or self._key[:2] != key[:2]:   # a new rate / channels
+                sos = np.atleast_2d(dsp.butter(MIC_HIGHPASS_ORDER, MIC_HIGHPASS_HZ, "high",
+                                               fs=key[0]))
+                self._plan = dsp._plan("sos", (sos,), np.dtype(np.float32))
+                self._s = np.zeros((1, m, self._plan.S))   # float64, moved on in place
+            self._key = key   # (a new block size only needs new buffers)
+            self._x = np.empty((m, n), np.float32)
+            self._y = np.empty((1, m, n), np.float32)
+            self._at = (self._x.ctypes.data, self._y.ctypes.data, self._s.ctypes.data)
+        p = self._plan
+        assert p is not None
+        np.copyto(self._x, x.T, casting="unsafe")
+        xa, ya, sa = self._at
+        nativedsp.check(nativedsp.HOLD.ob_sos(p.at, p.F, p.sections, xa, ya, 4, m, n, sa))
+        return self._y[0].T.copy()   # (frames, channels), C order: a block of its own
 
 
 def seeded_leveler(base):
