@@ -348,6 +348,7 @@ echo "Event 'change' on server #-1"
     while w.alive and time.monotonic() < deadline:
         time.sleep(0.02)
     assert not w.alive and w.generation == 3
+    assert w.server_gen == 2   # starting, and the server's own change (a new default)
 
 
 def test_device_watch_ends_pactl_when_the_app_is_gone(tmp_path, monkeypatch):
@@ -431,7 +432,9 @@ BLUETOOTH = """Source #80
 
 def test_the_default_is_asked_without_rereading_every_list(server, monkeypatch):
     """The window asks every 1.5 s, and every `pactl list` stalls every stream on
-    PulseAudio. With the watcher up: `pactl info` alone, until a device comes or goes."""
+    PulseAudio. With the watcher up: nothing at all is run until the server says its
+    default changed (then `pactl info` alone), or a device comes or goes (every list).
+    A pactl every 1.5 s was most of the app's CPU while idle on a slow PC."""
     from soundboard.linux import audio
     calls = []
     real = audio._pactl
@@ -441,8 +444,15 @@ def test_the_default_is_asked_without_rereading_every_list(server, monkeypatch):
     first = audio.default_now("output")
     assert first and ("list", "sinks") in calls
     calls.clear()
+    for _ in range(20):           # 30 s of the window asking
+        assert audio.default_now("output") == first
+    assert calls == []
+    monkeypatch.setattr(audio.watch, "server_gen", audio.watch.server_gen + 1)
     assert audio.default_now("output") == first
-    assert calls == [("info",)]
+    assert calls == [("info",)]   # the default picked again: asked once
+    calls.clear()
+    audio.default_now("output")
+    assert calls == []
     monkeypatch.setattr(audio.watch, "generation", audio.watch.generation + 1)
     calls.clear()
     audio.default_now("output")
