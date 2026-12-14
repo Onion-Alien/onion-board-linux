@@ -160,7 +160,11 @@ def test_when_all_added_it_folds_then_goes(window, qapp, monkeypatch):
     bar = window.download_bar
     _added(bar, LINKS[0])   # (waits out the flash)
     assert bar.isVisible() and not bar._collapsed
-    QTest.qWait(500)
+    # it folds ~300 ms on, then slides GLIDE_MS (280) to the pill: wait out the slide
+    for _ in range(50):
+        QTest.qWait(20)
+        if bar._collapsed and bar.property("pill"):
+            break
     assert bar.isVisible() and bar._collapsed and bar.property("pill")
     assert bar.h_text.text() == "Added 1 sound"
     QTest.qWait(500)
