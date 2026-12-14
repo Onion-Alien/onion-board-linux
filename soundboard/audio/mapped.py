@@ -133,7 +133,32 @@ def _map(path: Path) -> np.ndarray:
             return _View.array(path)
         except (OSError, ValueError):
             log.debug("couldn't map %s through ctypes", path, exc_info=True)
-    return np.asarray(np.load(str(path), mmap_mode="r"))
+    return _map_npy(str(path))
+
+
+def _map_npy(path: str) -> np.ndarray:
+    """numpy's mapping of a .npy (np.load's mmap_mode="r"), without the open file
+    Python's mmap keeps for each map: one per sound on the board, and a Linux desktop
+    lets an app have 1024 (the soft limit), so a board of ~970 sounds ran out (no
+    more files, sockets or audio streams could be opened). trackfd=False (Python
+    3.13) maps without keeping it; anything unusual is left to np.load."""
+    if sys.platform == "win32" or sys.version_info < (3, 13):
+        return np.asarray(np.load(path, mmap_mode="r"))
+    fmt = np.lib.format
+    with open(path, "rb") as f:
+        version = fmt.read_magic(f)
+        if version == (1, 0):
+            shape, fortran, dtype = fmt.read_array_header_1_0(f)
+        elif version == (2, 0):
+            shape, fortran, dtype = fmt.read_array_header_2_0(f)
+        else:
+            return np.asarray(np.load(path, mmap_mode="r"))
+        offset = f.tell()
+        if dtype.hasobject or not all(shape):
+            return np.asarray(np.load(path, mmap_mode="r"))
+        mm = _Mapped(f.fileno(), 0, access=mmap.ACCESS_READ, trackfd=False)
+    mm.filename = os.path.abspath(path)
+    return np.ndarray(shape, dtype, buffer=mm, offset=offset, order="F" if fortran else "C")
 
 
 def is_stream(a) -> bool:
@@ -145,6 +170,12 @@ def on_disk(a) -> bool:
     """Does `a` live on disk (mapped, or read from its file as it plays)? Then no copy
     of all of it is made (resampled, prepared): that would read it all into RAM."""
     return is_stream(a) or is_mapped(a)
+
+
+class _Mapped(mmap.mmap):
+    """_map_npy's map, with the file's name, as np.memmap keeps it (mic.sharestore
+    keys a sound's saved cut shares by it)."""
+    filename = ""
 
 
 def is_mapped(a: np.ndarray) -> bool:
