@@ -37,6 +37,36 @@ def test_the_release_check_takes_the_appimage_not_the_windows_installer(monkeypa
     assert updates.installer_path(rel).name == "OnionBoard-9.0.0-x86_64.AppImage"
 
 
+def test_each_machine_takes_its_own_arch_appimage(monkeypatch):
+    """An ARM64 copy fetches the aarch64 AppImage and an x86-64 one the x86_64 file,
+    from a release that has both; a machine with no AppImage of its own gets none."""
+    from soundboard.linux import updates as lu
+    assert [lu.appimage_arch(m) for m in ("x86_64", "AMD64", "aarch64", "arm64")] == \
+        ["x86_64", "x86_64", "aarch64", "aarch64"]
+    assert lu.appimage_arch("riscv64") == "riscv64"
+    assert updates.ASSET == f"OnionBoard-{lu.appimage_arch()}.AppImage"
+    assert updates.UPDATE_ASSET == f"OnionBoard-{lu.appimage_arch()}-update.AppImage"
+
+    base = URL.rsplit("/", 1)[0] + "/"
+    d = _release_json()
+    d["assets"] = d["assets"][:1]   # the Windows installer
+    for arch in ("x86_64", "aarch64"):
+        for name in (f"OnionBoard-{arch}.AppImage", f"OnionBoard-{arch}-update.AppImage"):
+            d["assets"].append({"name": name, "browser_download_url": base + name,
+                                "digest": f"sha256:{SHA}", "size": len(APPIMAGE)})
+    monkeypatch.setattr(updates, "_get", lambda url, *_f: d)
+    for machine, want in (("aarch64", "OnionBoard-aarch64-update.AppImage"),
+                          ("x86_64", "OnionBoard-x86_64-update.AppImage"),
+                          ("riscv64", "")):
+        arch = lu.appimage_arch(machine)
+        monkeypatch.setattr(lu, "ARCH", arch)
+        monkeypatch.setattr(updates, "ASSET", f"OnionBoard-{arch}.AppImage")
+        monkeypatch.setattr(updates, "UPDATE_ASSET", f"OnionBoard-{arch}-update.AppImage")
+        rel = updates.latest()
+        assert rel.asset_url.rsplit("/", 1)[-1] == want, machine
+        assert updates.installer_path(rel).name == f"OnionBoard-9.0.0-{arch}.AppImage"
+
+
 def test_an_appimage_it_cannot_check_is_not_offered(monkeypatch):
     monkeypatch.setattr(updates, "_get", lambda url, *_f: _release_json(digest=None))
     assert updates.latest().asset_url == ""

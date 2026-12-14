@@ -1,7 +1,8 @@
 """Linux side of soundboard.core.updates: the AppImage updates itself.
 
 The release check is the same (the project's latest GitHub release, once a day or on
-"Check now"); the file is the release's OnionBoard-x86_64.AppImage, downloaded and
+"Check now"); the file is the release's AppImage for this machine
+(OnionBoard-x86_64.AppImage, or -aarch64 on ARM64), downloaded and
 checked against the SHA-256 GitHub lists for it exactly as Windows' installer is.
 "Restart to update" then puts it in place of the running AppImage file (one rename
 in the same folder: the running copy keeps its already-open file, so nothing breaks
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -22,8 +24,8 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-__all__ = ["API", "ASSET", "OLD_DOWNLOADS", "RECENT", "RELEASES", "UPDATE_ASSET",
-           "appimage", "can_install", "cleanup", "installer_env",
+__all__ = ["API", "ARCH", "ASSET", "OLD_DOWNLOADS", "RECENT", "RELEASES", "UPDATE_ASSET",
+           "appimage", "appimage_arch", "can_install", "cleanup", "installer_env",
            "installer_path", "latest", "newer", "start_install"]
 
 # the Linux build's releases (and its AppImages) are this repo's, not Windows': the
@@ -35,10 +37,24 @@ RELEASES = f"https://github.com/{LINUX_REPO}/releases/latest"
 RECENT = f"https://api.github.com/repos/{LINUX_REPO}/releases?per_page=10"
 # the second place an update may be fetched from (Windows: the project's old name)
 OLD_DOWNLOADS = f"https://github.com/{LINUX_REPO}/releases/download/"
-ASSET = "OnionBoard-x86_64.AppImage"
+# the AppImage's name says its machine (build-linux.sh: `uname -m`); an x86-64 copy
+# must never fetch the ARM64 one, or the reverse
+MACHINES = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
+
+
+def appimage_arch(machine: str | None = None) -> str:
+    """The AppImage name's arch for this machine (or `machine`): x86_64 or aarch64.
+    Any other machine keeps its own name, so no release file matches it and no update
+    is offered."""
+    m = (platform.machine() if machine is None else machine).lower()
+    return MACHINES.get(m, m)
+
+
+ARCH = appimage_arch()
+ASSET = f"OnionBoard-{ARCH}.AppImage"
 # *Update now* takes this copy when a release has it (counted apart from downloads
 # off the website, as Windows' OnionBoardSetup-update.exe), else ASSET; never the .exe
-UPDATE_ASSET = "OnionBoard-x86_64-update.AppImage"
+UPDATE_ASSET = f"OnionBoard-{ARCH}-update.AppImage"
 # waits (at most a minute) for the old app's process to be gone, then becomes the new one
 WAIT_THEN_RUN = ('i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 600 ]; do sleep 0.1; '
                  'i=$((i+1)); done; exec "$2"')
@@ -138,7 +154,7 @@ def can_install() -> bool:
 
 
 def installer_path(rel) -> Path:
-    return _u().UPDATES_DIR / f"OnionBoard-{rel.version}-x86_64.AppImage"
+    return _u().UPDATES_DIR / f"OnionBoard-{rel.version}-{ARCH}.AppImage"
 
 
 def installer_env(env: dict[str, str] | None = None,
