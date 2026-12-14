@@ -273,7 +273,7 @@ def test_tor_is_found_as_tor_and_runs_with_its_libraries(tmp_path, monkeypatch):
     cmd = tor.Tor._command(None, tmp_path / "tor")
     assert cmd[0] == "env" and cmd[1].startswith(f"LD_LIBRARY_PATH={tmp_path}")
     assert cmd[-1] == str(tmp_path / "tor")
-    assert torget.TARBALL.startswith("tor-expert-bundle-linux-x86_64-")
+    assert torget.TARBALL.startswith(f"tor-expert-bundle-linux-{torget.ARCH}-")
     assert "tor/tor" in torget.KEEP and not any(k.endswith(".exe") for k in torget.KEEP)
 
 
@@ -483,10 +483,26 @@ def test_tors_download_is_the_linux_bundle_of_upstreams_version():
     from soundboard.online import torget   # (first: its last line imports the Linux one)
     linux_torget = sys.modules["soundboard.linux.torget"]
     assert linux_torget.SHA256_FOR == torget.VERSION
+    assert torget.ARCH == linux_torget.bundle_arch()
+    assert torget.SHA256 == linux_torget.SHA256S[torget.ARCH]
     for url in (torget.URL, torget.ARCHIVE_URL):
-        assert url.endswith(f"/{torget.VERSION}/tor-expert-bundle-linux-x86_64-"
+        assert url.endswith(f"/{torget.VERSION}/tor-expert-bundle-linux-{torget.ARCH}-"
                             f"{torget.VERSION}.tar.gz")
     assert not any(".exe" in k for k in torget.KEEP)
+
+
+@pytest.mark.parametrize("machine, arch", [
+    ("x86_64", "x86_64"), ("AMD64", "x86_64"), ("aarch64", "aarch64"), ("arm64", "aarch64"),
+    ("riscv64", "x86_64")])
+def test_tors_bundle_is_the_one_for_the_machine(machine, arch):
+    """ARM64 gets the Tor Project's linux-aarch64 bundle (an x86-64 tor can't run there),
+    each with its own signed hash."""
+    from soundboard.online import torget  # noqa: F401 - imports the Linux one
+    linux_torget = sys.modules["soundboard.linux.torget"]
+    assert linux_torget.bundle_arch(machine) == arch
+    assert set(linux_torget.SHA256S) == {"x86_64", "aarch64"}
+    assert all(len(h) == 64 and int(h, 16) >= 0 for h in linux_torget.SHA256S.values())
+    assert len(set(linux_torget.SHA256S.values())) == 2
 
 
 def test_getting_ffmpeg_never_downloads_the_windows_build(monkeypatch):

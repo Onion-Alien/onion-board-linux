@@ -1,7 +1,7 @@
 """Linux side of soundboard.speech.customvoices: Piper's Linux release, and the
 voices folder's README in Linux terms.
 
-Piper's Linux download (piper_linux_x86_64.tar.gz) unpacks to a `piper` folder
+Piper's Linux download (piper_linux_x86_64.tar.gz, or _aarch64 on ARM64) unpacks to a `piper` folder
 holding the `piper` program next to its libraries; Windows' has piper.exe."""
 from __future__ import annotations
 
@@ -10,7 +10,17 @@ import shutil
 import stat
 from pathlib import Path
 
-__all__ = ["README", "_piper_exe"]
+__all__ = ["README", "_piper_exe", "piper_download"]
+
+# Piper's release files for each machine (github.com/rhasspy/piper releases)
+PIPER_DOWNLOADS = {"x86_64": "piper_linux_x86_64.tar.gz",
+                   "aarch64": "piper_linux_aarch64.tar.gz"}
+
+
+def piper_download(machine: str | None = None) -> str:
+    """Piper's release file for this machine (or `machine`): x86_64's elsewhere."""
+    from soundboard.linux.updates import appimage_arch
+    return PIPER_DOWNLOADS.get(appimage_arch(machine), PIPER_DOWNLOADS["x86_64"])
 
 
 def _piper_exe(d: Path) -> str:
@@ -35,7 +45,7 @@ def _readme() -> str:
             ("and piper.exe\n   (from github.com/rhasspy/piper releases) into a \"piper\" "
              "folder here.",
              "and the \"piper\"\n   folder from Piper's Linux download "
-             "(github.com/rhasspy/piper releases,\n   piper_linux_x86_64.tar.gz) here, or "
+             f"(github.com/rhasspy/piper releases,\n   {piper_download()}) here, or "
              "install piper so it's on PATH."),
             ("A TTS server running on your PC", "A TTS server running on this computer")):
         text = text.replace(old, new)

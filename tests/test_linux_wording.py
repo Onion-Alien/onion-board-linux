@@ -311,7 +311,17 @@ def test_piper_from_its_linux_download_is_found(tmp_path, monkeypatch):
 def test_voices_folder_readme_is_in_linux_terms():
     from soundboard.speech import customvoices
     assert "piper.exe" not in customvoices.README and "C:/" not in customvoices.README
-    assert "piper_linux_x86_64" in customvoices.README
+    from soundboard.linux import customvoices as linux_customvoices
+    assert linux_customvoices.piper_download() in customvoices.README
+
+
+@pytest.mark.parametrize("machine, name", [
+    ("x86_64", "piper_linux_x86_64.tar.gz"), ("AMD64", "piper_linux_x86_64.tar.gz"),
+    ("aarch64", "piper_linux_aarch64.tar.gz"), ("arm64", "piper_linux_aarch64.tar.gz"),
+    ("riscv64", "piper_linux_x86_64.tar.gz")])
+def test_the_readme_names_piper_s_download_for_the_machine(machine, name):
+    from soundboard.linux import customvoices as linux_customvoices
+    assert linux_customvoices.piper_download(machine) == name
 
 
 # built at run time, not literals: settings.pretty_key title-cases "windows" key names

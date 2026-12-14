@@ -1,5 +1,6 @@
-"""Linux side of soundboard.online.torget: the Tor Expert Bundle for Linux. Same release
-and the same checks; the SHA-256 is from that release's sha256sums-signed-build.txt.
+"""Linux side of soundboard.online.torget: the Tor Expert Bundle for Linux, for this
+machine (x86_64 or aarch64: the Tor Project builds both). Same release and the same
+checks; each SHA-256 is from that release's sha256sums-signed-build.txt.
 The binaries come out of the tarball without their execute bit (unpack writes the
 bytes), so it is put back."""
 from __future__ import annotations
@@ -7,7 +8,7 @@ from __future__ import annotations
 import stat
 from pathlib import Path
 
-__all__ = ["TARBALL", "URL", "ARCHIVE_URL", "SHA256", "KEEP", "unpack"]
+__all__ = ["ARCH", "TARBALL", "URL", "ARCHIVE_URL", "SHA256", "KEEP", "unpack"]
 
 
 def _g():
@@ -17,11 +18,25 @@ def _g():
 
 _orig_unpack = _g().unpack
 VERSION = _g().VERSION
-TARBALL = f"tor-expert-bundle-linux-x86_64-{VERSION}.tar.gz"
+SHA256_FOR = "16.0.3"   # upstream moved VERSION on: SHA256S need that release's (a test says)
+SHA256S = {
+    "x86_64": "a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7",
+    "aarch64": "4252a9635fa7c9ab65bb26568364f76adaf0b7f23a1e60448c2d855afdd3f57b",
+}
+
+
+def bundle_arch(machine: str | None = None) -> str:
+    """The bundle for this machine (or `machine`): aarch64 on ARM64, x86_64 otherwise."""
+    from soundboard.linux.updates import appimage_arch
+    arch = appimage_arch(machine)
+    return arch if arch in SHA256S else "x86_64"
+
+
+ARCH = bundle_arch()
+TARBALL = f"tor-expert-bundle-linux-{ARCH}-{VERSION}.tar.gz"
 URL = f"https://dist.torproject.org/torbrowser/{VERSION}/{TARBALL}"
 ARCHIVE_URL = f"https://archive.torproject.org/tor-package-archive/torbrowser/{VERSION}/{TARBALL}"
-SHA256_FOR = "16.0.3"   # upstream moved VERSION on: SHA256 needs that release's (a test says)
-SHA256 = "a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7"
+SHA256 = SHA256S[ARCH]
 KEEP = {
     "tor/tor": "tor",
     "tor/libcrypto.so.3": "libcrypto.so.3",
