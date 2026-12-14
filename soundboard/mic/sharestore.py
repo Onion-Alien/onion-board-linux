@@ -34,10 +34,10 @@ _timer: threading.Timer | None = None
 
 def _file_of(a: np.ndarray) -> str | None:
     """The file a mapped array lives in, or None: numpy's own mapping, or the one
-    mapped.load() makes on Windows (a _View)."""
+    mapped.load() makes on Windows (a _View) or Linux (a _Mapped)."""
     b: object = a
     while b is not None:
-        if isinstance(b, (np.memmap, mapped._View)):
+        if isinstance(b, (np.memmap, mapped._View, mapped._Mapped)):
             return b.filename
         b = getattr(b, "base", None)
     return None
