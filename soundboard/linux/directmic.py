@@ -265,10 +265,19 @@ _seen = {"at": None, "busy": False, "there": False, "default": ""}
 SEEN_S = 2.0   # how old what the sound server said may be
 
 
+def _changes():
+    """What the device watcher (linux/audio.py) has counted so far: devices that came
+    or went, the server's own changes (a new default). None without a watcher."""
+    from soundboard.linux import audio
+    w = audio.watch
+    return (w.generation, w.server_gen) if w.alive else None
+
+
 def _look():
+    seen = _changes()   # (before asking: a change while it asks is looked at again)
     there = SOURCE in _short("sources")   # (its sink is there whenever it is)
     _seen.update(there=there, default=default_source() if there else "",
-                 at=time.monotonic(), busy=False)
+                 at=time.monotonic(), busy=False, changes=seen)
 
 
 def _status(mic_name: str | None) -> str:
@@ -277,12 +286,15 @@ def _status(mic_name: str | None) -> str:
     makes it as it opens it; if that fails, the engine's error says so.
     Asked about once a second on the UI thread: the sound server is asked on a thread
     (each pactl stalled the window, and on PulseAudio every stream a little), so the
-    answer can be up to SEEN_S old; ensure() and release() update it at once."""
+    answer can be up to SEEN_S old; ensure() and release() update it at once. With
+    the device watcher up it's asked only after the watcher saw a change: two pactl
+    every 2 s, all day, were most of what the app started while it sat idle."""
     if not _state().get("on"):
         return "missing"
     if _seen["at"] is None:
         _look()
-    elif time.monotonic() - _seen["at"] > SEEN_S and not _seen["busy"]:
+    elif time.monotonic() - _seen["at"] > SEEN_S and not _seen["busy"] \
+            and (_seen.get("changes") is None or _seen["changes"] != _changes()):
         _seen["busy"] = True
         threading.Thread(target=_look, daemon=True, name="directmic-look").start()
     if not _seen["there"]:
