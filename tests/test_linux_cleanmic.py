@@ -58,4 +58,6 @@ def test_the_cleaner_runs_on_linux():
     noise = (rng.standard_normal(44100 * 3) * 10 ** (-30 / 20)).astype(np.float32)
     out = cleanmic.clean_clip(noise, 44100, "normal")
     assert len(out) == len(noise)
-    assert _db(noise[44100:]) - _db(out[44100:]) >= 15
+    before, after = _db(noise[44100:]), _db(out[44100:])
+    print(f"whole chain: {before:.1f} dBFS before, {after:.1f} dBFS after")
+    assert before - after >= 15
