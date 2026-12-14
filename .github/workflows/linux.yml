@@ -48,9 +48,20 @@ jobs:
           QTWEBENGINE_DISABLE_SANDBOX: "1"
 
   appimage:
-    # built on the oldest Ubuntu we support: the AppImage needs its glibc or newer
+    # built on the oldest Ubuntu each machine can use: the AppImage needs its glibc or
+    # newer. x86-64 on 22.04; ARM64 on 24.04, as PySide6's ARM64 wheels need glibc 2.39
     needs: test
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+            t64: ""
+          - arch: aarch64
+            runner: ubuntu-24.04-arm   # GitHub's ARM64 runner (free for public repos)
+            t64: t64                   # 24.04 renamed these libraries' packages
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -61,17 +72,17 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             libportaudio2 libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 \
-            libglib2.0-0 libdbus-1-3 libnss3 libxcomposite1 libxdamage1 libxrandr2 \
-            libxtst6 libxkbfile1 libasound2 libxcb-cursor0 file \
+            libglib2.0-0${{ matrix.t64 }} libdbus-1-3 libnss3 libxcomposite1 libxdamage1 libxrandr2 \
+            libxtst6 libxkbfile1 libasound2${{ matrix.t64 }} libxcb-cursor0 file \
             libpulse0 pulseaudio-utils libsndfile1 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-image0 \
             libxcb-randr0 libxcb-render-util0 libxcb-xkb1 \
-            libgtk-3-0 `# Qt's GTK theme plugin: the runner has it, a bare 22.04 box doesn't` \
+            libgtk-3-0${{ matrix.t64 }} `# Qt's GTK theme plugin: the runner has it, a bare 22.04 box doesn't` \
             build-essential libasound2-dev   # PortAudio, built without JACK
       - run: python -m venv .venv && .venv/bin/pip install -r requirements-linux.txt -r requirements-dev.txt
       - name: appimagetool
         run: |
           curl -sSfL -o appimagetool \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage
           chmod +x appimagetool
       - name: Stamp the release's tag
         # the update check compares beta numbers (soundboard/linux/updates.py BUILD_TAG)
@@ -88,8 +99,8 @@ jobs:
         run: ./build-linux.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: OnionBoard-x86_64.AppImage
-          path: dist/OnionBoard-x86_64.AppImage
+          name: OnionBoard-${{ matrix.arch }}.AppImage
+          path: dist/OnionBoard-${{ matrix.arch }}.AppImage
           retention-days: 14
 
   release:
@@ -102,13 +113,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: OnionBoard-x86_64.AppImage
+          pattern: OnionBoard-*.AppImage
+          merge-multiple: true
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         # and a copy for Update now (soundboard/linux/updates.py UPDATE_ASSET), so the
         # download counts tell updates apart from new downloads, as on Windows
+        # (each machine its own pair: updates.py picks the one for its arch)
         run: |
-          cp OnionBoard-x86_64.AppImage OnionBoard-x86_64-update.AppImage
-          gh release upload "$TAG" OnionBoard-x86_64.AppImage             OnionBoard-x86_64-update.AppImage --clobber -R "$GITHUB_REPOSITORY"
+          for arch in x86_64 aarch64; do
+            cp "OnionBoard-$arch.AppImage" "OnionBoard-$arch-update.AppImage"
+            gh release upload "$TAG" "OnionBoard-$arch.AppImage" \
+              "OnionBoard-$arch-update.AppImage" --clobber -R "$GITHUB_REPOSITORY"
+          done
