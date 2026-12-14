@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 
 from soundboard.linux import portal, vcable, wording, x11
 
@@ -283,6 +284,42 @@ def patch_main_window(cls):
     from soundboard.ui.window.ffmpegcontrol import FfmpegControl
     patch_ffmpeg(FfmpegControl)
     patch_maximized(cls)
+    from soundboard.ui.window.tickcontrol import TickControl
+    patch_tick(TickControl)
+
+
+# A mic counts as your voice (the window's tick at full pace, TickControl._busy) only this
+# far above its own noise. Upstream's fixed -34 dB (LEVEL_VOICE) took the hiss of a
+# built-in mic (~-25 dB) for talking for as long as the window was open: 24
+# ticks and meter repaints a second, about a third of the app's CPU on a slow ARM64
+# device doing nothing. Talking is 15-30 dB over the room; a room's peaks wobble a few dB.
+VOICE_OVER_FLOOR_DB = 10.0
+# how fast the noise floor follows a room that gets louder (it drops at once)
+FLOOR_RISE_DB_S = 3.0
+
+
+def patch_tick(cls):
+    """`cls` is TickControl: the mic is a voice only over its own noise floor
+    (VOICE_OVER_FLOOR_DB). The room's level still moves the meters, at the quiet pace."""
+    orig_busy = cls._busy
+    if getattr(orig_busy, "_over_floor", False):
+        return
+
+    def _busy(self, playing) -> bool:
+        busy = orig_busy(self, playing)
+        e = self.mw.engine
+        lv = max(e.level_main, e.level_mic if e.mic_stream is not None else 0.0)
+        now = time.monotonic()
+        floor, at = self.__dict__.get("_mic_floor") or (lv, now)
+        floor = min(lv, floor * 10 ** (FLOOR_RISE_DB_S * min(now - at, 1.0) / 20))
+        self._mic_floor = (max(floor, 1e-6), now)
+        if not self._tick_voice or lv > floor * 10 ** (VOICE_OVER_FLOOR_DB / 20):
+            return busy
+        self._tick_voice = False   # the room, not you
+        return False
+
+    _busy._over_floor = True
+    cls._busy = _busy
 
 
 # how long after the window first shows a desktop's un-maximise counts as its own

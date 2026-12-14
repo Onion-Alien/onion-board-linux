@@ -103,11 +103,18 @@ MIC_BLOCK_S = 0.01
 
 class MicHighpass:
     """MIC_HIGHPASS_HZ's high-pass over the mic's blocks (frames, channels), its memory
-    carried from block to block; a new rate or channel count starts it over."""
+    carried from block to block; a new rate or channel count starts it over.
+
+    It runs ~100 times a second for as long as the mic is open, so each block does only
+    the C++ filter and the one copy into its layout: the plan and the state's address
+    are looked up once (dsp.SosRun found the plan by its coefficients' bytes and copied
+    the state every block)."""
 
     def __init__(self):
         self._key: tuple[int, int] | None = None
-        self._run = None
+        self._plan = None
+        self._s = None
+        self._at = 0
 
     def process(self, x, rate: int):
         import numpy as np
@@ -117,10 +124,14 @@ class MicHighpass:
         key = (int(rate), x.shape[1])
         if key != self._key:
             self._key = key
-            self._run = dsp.SosRun(dsp.butter(MIC_HIGHPASS_ORDER, MIC_HIGHPASS_HZ, "high",
-                                              fs=key[0]))
-        assert self._run is not None
-        return np.ascontiguousarray(self._run.run(x), np.float32)
+            sos = np.atleast_2d(dsp.butter(MIC_HIGHPASS_ORDER, MIC_HIGHPASS_HZ, "high",
+                                           fs=key[0]))
+            self._plan = dsp._plan("sos", (sos,), np.dtype(np.float32))
+            self._s = np.zeros((1, key[1], self._plan.S))   # float64, moved on in place
+            self._at = self._s.ctypes.data
+        assert self._plan is not None
+        y = self._plan.step(np.ascontiguousarray(x.T, np.float32), self._s, self._at)
+        return np.ascontiguousarray(y[0].T)
 
 
 def seeded_leveler(base):
