@@ -81,6 +81,15 @@ MIC_HIGHPASS_ORDER = 4
 # upstream's own tests run with it off, tests/platform_hooks.py)
 MIC_CLEANUP = True
 
+# The mic's block when the engine has none of its own (block_s 0, Lite mode off): 10 ms,
+# what Windows' drivers give. Left to the driver, ALSA's PipeWire/Pulse plugin hands the
+# mic over every ~2.7 ms, ~375 callbacks a second, each paying the same fixed Python cost
+# (the GIL, the high-pass, the leveler, the native engine's calls) for a few samples: 9%
+# of a fast PC's core while the app sat idle on a page. At 10 ms it's 100 a second. The
+# sound server's own quantum (~21 ms) and the mic ring's 30 ms cushion are bigger, so
+# this adds nothing you can hear. (0: the driver's, as upstream; its tests use that.)
+MIC_BLOCK_S = 0.01
+
 
 class MicHighpass:
     """MIC_HIGHPASS_HZ's high-pass over the mic's blocks (frames, channels), its memory
@@ -198,6 +207,14 @@ def patch_engine(cls):
         return orig_mic(self, hp.process(indata, self.rates["mic"]), direct)
 
     cls._mic = _mic
+    orig_blocksize = cls._blocksize
+
+    def _blocksize(self, rate):
+        """The mic's block (the only stream that asks): MIC_BLOCK_S when the engine
+        has none of its own; Lite mode's bigger one as it is."""
+        return orig_blocksize(self, rate) or round(rate * MIC_BLOCK_S)
+
+    cls._blocksize = _blocksize
     orig_renew_mic = cls._renew_mic
 
     def _renew_mic(self):

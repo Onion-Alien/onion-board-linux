@@ -131,13 +131,17 @@ def refresh() -> list[Device]:
             found.append(Device(FIRST_INDEX + len(found), kind, d["name"], label,
                                 d["rate"], d["channels"],
                                 null_sink=d["driver"] == "module-null-sink.c"))
-    info = _pactl("info")
-    for kind, field in (("output", "Default Sink:"), ("input", "Default Source:")):
-        m = re.search(rf"^{field}\s*(.+)$", info, re.M)
-        _defaults[kind] = m.group(1).strip() if m else ""
+    _take_defaults(_pactl("info"))
     with _lock:
         _devices = found
     return found
+
+
+def _take_defaults(info: str):
+    """The default speakers and mic from `pactl info`'s answer."""
+    for kind, field in (("output", "Default Sink:"), ("input", "Default Source:")):
+        m = re.search(rf"^{field}\s*(.+)$", info, re.M)
+        _defaults[kind] = m.group(1).strip() if m else ""
 
 
 def present() -> set[str] | None:
@@ -155,6 +159,8 @@ def present() -> set[str] | None:
 # `pactl subscribe` lines for a device coming or going (not its streams: those are
 # "sink-input" / "source-output", and "change" is a volume or a port)
 _DEVICE_EVENT = re.compile(r"^Event '(?:new|remove)' on (?:sink|source) #\d+\s*$")
+# ...and the server's own: the default speakers or mic picked again
+_SERVER_EVENT = re.compile(r"^Event 'change' on server\b")
 
 
 # pactl subscribe only notices the app is gone when it next writes, which may be never:
@@ -171,10 +177,12 @@ class DeviceWatch:
     """One `pactl subscribe` for the app's life: `generation` goes up each time a
     sink or source comes or goes. `alive` is False when there's none (no pactl, the
     sound server restarted): then the caller polls instead, and start() may try
-    again later."""
+    again later. `server_gen` goes up each time the server itself changes (a new
+    default speaker or mic)."""
 
     def __init__(self):
         self.generation = 0
+        self.server_gen = 0
         self.alive = False
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
@@ -198,6 +206,7 @@ class DeviceWatch:
                 return False
             self.alive = True
             self.generation += 1   # anything may have changed while nobody watched
+            self.server_gen += 1
             threading.Thread(target=self._read, args=(self._proc,), daemon=True,
                              name="audio-watch").start()
             return True
@@ -207,6 +216,8 @@ class DeviceWatch:
             for line in proc.stdout:
                 if _DEVICE_EVENT.match(line):
                     self.generation += 1
+                elif _SERVER_EVENT.match(line):
+                    self.server_gen += 1
         except (OSError, ValueError):
             pass
         finally:
@@ -294,25 +305,29 @@ def default_device_name(kind: str) -> str | None:
 
 
 _read_at_gen: int | None = None   # watch.generation when the lists were last read here
+_info_at_gen: int | None = None   # watch.server_gen when the defaults were last read here
 
 
 def default_now(kind: str) -> str | None:
     """default_device_name, asked now. The window asks every 1.5 s, and every `pactl
-    list` stalls every stream ~20 ms on PulseAudio: only `pactl info` here, and the lists
-    only when a device came or went (or nothing tells us, or the default isn't in them)."""
-    global _read_at_gen
-    gen = watch.generation
+    list` stalls every stream ~20 ms on PulseAudio. With the watcher up the lists are
+    read again only when a device came or went, and `pactl info` only when the server
+    says it changed (a new default): a new pactl process every 1.5 s, all day long,
+    woke the CPU even with the app idle (~40 ms each, start to end). Without a watcher (or the default isn't in the lists) all of it
+    is read again."""
+    global _read_at_gen, _info_at_gen
+    gen, sgen = watch.generation, watch.server_gen
     if watch.alive and gen == _read_at_gen and _devices is not None:
-        info = _pactl("info")
-        if info:
-            field = "Default Sink:" if kind == "output" else "Default Source:"
-            m = re.search(rf"^{field}\s*(.+)$", info, re.M)
-            _defaults[kind] = m.group(1).strip() if m else ""
-            name = default_device_name(kind)
-            if name is not None:
-                return name
+        if sgen != _info_at_gen:
+            info = _pactl("info")
+            if info:
+                _take_defaults(info)
+                _info_at_gen = sgen
+        name = default_device_name(kind)
+        if name is not None:
+            return name
     refresh()
-    _read_at_gen = gen
+    _read_at_gen, _info_at_gen = gen, sgen
     return default_device_name(kind)
 
 

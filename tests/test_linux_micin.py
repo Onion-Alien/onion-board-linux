@@ -151,3 +151,18 @@ def test_upstreams_tests_get_upstreams_mic(monkeypatch):
     lv.process(np.full((480, 2), 0.01, np.float32))
     assert lv.floor_db > -60   # (it moves from -60 by itself: not seeded at -40)
     assert lv.floor_db < -59
+
+
+def test_the_mic_comes_in_10_ms_blocks_not_the_drivers_tiny_ones(monkeypatch):
+    """Left to the driver, ALSA's PipeWire plugin calls the mic ~375 times a second (a few
+    samples each, the same fixed cost every time: 9% of a core while idle). 10 ms, as
+    Windows' drivers give, unless Lite mode asks for its own bigger block."""
+    from test_engine import fake_devices
+    from soundboard.audio.engine import Engine
+    made = fake_devices(monkeypatch, rate=48000)
+    e = Engine()
+    e.set_mic_device("mic")
+    assert made[-1].kw["blocksize"] == 480
+    e.set_block(0.02)   # Lite mode
+    e.set_mic_device("mic")
+    assert made[-1].kw["blocksize"] == 960
