@@ -415,6 +415,7 @@ def _no_engine_failure_left_over(monkeypatch):
     it)."""
     from soundboard.audio import nativeengine
     monkeypatch.setattr(nativeengine, "_WHY", None)
+    monkeypatch.setattr(nativeengine, "FAULT", "")   # (its word for the usage count)
 
 
 @pytest.fixture(autouse=True)
@@ -614,7 +615,7 @@ def _never_touch_the_real_mic(monkeypatch, tmp_path):
     # nor opens one, or waits for the effect to start on one, or asks SteelSeries Sonar
     # about its devices, or reads or edits what Windows removes at its restart
     monkeypatch.setattr(directmic, "_mics_open", lambda guids: set())
-    monkeypatch.setattr(directmic, "_effect_runs", lambda guids, mark: True)
+    monkeypatch.setattr(directmic, "_effect_runs", lambda guids, mark, **kw: True)
     monkeypatch.setattr(directmic, "_unwritten", lambda: "")   # nor reads its event log
     monkeypatch.setattr(directmic, "smart_app_control_on", lambda: False)   # nor this PC's
     monkeypatch.setattr(directmic, "_processes", lambda exe: [])
@@ -663,7 +664,9 @@ def _pictures_load_at_once(monkeypatch):
     that check pictures and their caches get them at once, so a grab shows them. The
     tests of the worker itself turn it back on."""
     from soundboard.sounds import thumbs
+    from soundboard.ui.voice import art
     monkeypatch.setattr(thumbs, "LOAD_ASYNC", False, raising=False)
+    monkeypatch.setattr(art, "LOAD_ASYNC", False, raising=False)
 
 
 @pytest.fixture(autouse=True)

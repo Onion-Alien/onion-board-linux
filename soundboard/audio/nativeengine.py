@@ -14,21 +14,25 @@ ring or an atomic), except open and close, which wait on the device and let go o
 lock."""
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import itertools
 import logging
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from ctypes import c_char_p, c_double, c_float, c_int, c_int64, c_uint32, c_void_p
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from soundboard.audio import nativedsp
+
 log = logging.getLogger(__name__)
 
-ABI = 23
+ABI = 24
 NAME = "obengine.dll" if sys.platform == "win32" else "libobengine.so"
 RATE = 48000
 PERIOD_MS = 10
@@ -240,6 +244,7 @@ def _declare(lib):
         ("ob_mp_howled", [], i),
         ("ob_mp_rnnoise", [vp, vp, vp], i),
         ("ob_mp_deepfilter", [vp], i),
+        ("ob_df_starting", [i], None),
         ("ob_mp_clean_strong_err", [], i),
         ("ob_mp_clean", [i, i, f, c_double, i], None),
         ("ob_mp_clean_meter", [vp], None),
@@ -290,8 +295,8 @@ def load(path: Path | None = None) -> tuple[Any, Any] | None:
         if hold.ob_eng_params_size() != ctypes.sizeof(Params):
             raise OSError("its settings block doesn't match this app's")
     except (OSError, AttributeError) as ex:
-        global _WHY
-        _WHY = str(ex) or type(ex).__name__
+        global _WHY, FAULT
+        _WHY, FAULT = str(ex) or type(ex).__name__, nativedsp.fault(path, ex)
         log.error("native playback engine not loaded (%s): no sound plays", ex)
         return None
     return lib, hold
@@ -624,6 +629,20 @@ class NativeEngine:
             finally:
                 self.lock.release()
 
+    def let_go_soon(self) -> None:
+        """What nothing plays goes at the next looks (tidy) instead of IDLE_S after its last
+        press: a file that's to be replaced can't be while its sound is loaded. The others
+        load again at their next press (nothing is copied). Skipped while a lane holds
+        the lock: ask again."""
+        if self.lock.acquire(blocking=False):
+            try:
+                # (not at once: a press a moment ago has to reach its lane first)
+                old = max(time.monotonic() - IDLE_S + PREVIEW_IDLE_S, 0.0)
+                for e in self._sounds.values():
+                    e[2] = min(e[2], old)
+            finally:
+                self.lock.release()
+
     def held(self) -> int:
         return len(self._sounds) + len(self._leaving)
 
@@ -930,6 +949,16 @@ class NativeEngine:
         ladspa_descriptor address (or None to clear in tests). False: refused / cleared."""
         return bool(self.hold.ob_mp_deepfilter(descriptor_fn or 0))
 
+    @contextlib.contextmanager
+    def deepfilter_starting(self) -> Iterator[None]:
+        """Held while Python starts a deep_filter.dll plugin, so the pump's worker never
+        starts its own at the same time (the DLL crashes the app then)."""
+        self.lib.ob_df_starting(1)   # (lets go of Python's lock while it waits)
+        try:
+            yield
+        finally:
+            self.lib.ob_df_starting(0)
+
     def mic_clean_strong_err(self) -> int:
         """Strong status in the pump: 0 OK, 1 no DLL, 2 didn't start, 3 too slow, 4 stalled."""
         return int(self.hold.ob_mp_clean_strong_err())
@@ -990,6 +1019,7 @@ class NativeEngine:
 _ONE: NativeEngine | None = None
 _TRIED = False
 _WHY: str | None = None   # why the last load() failed
+FAULT = ""                # ...as one safe word (nativedsp.fault)
 _ONE_LOCK = threading.Lock()
 
 

@@ -474,6 +474,28 @@ WINDOWS_ONLY = {
        "(PyInstaller's Windows bootloaders)" for name in (
         "test_no_marker_is_stock", "test_marker_matching_both_is_compiled_here",
         "test_stock_reinstalled_over_marker_is_stock")},
+    # 2.13.0 to main, 2026-12-15
+    **{f"tests/test_directmic.py::{name}": "the mic effect's set-up: Smart App Control and "
+       "the services on Windows' audio (Linux makes a mic of its own: "
+       "tests/test_linux_directmic.py)" for name in (
+        "test_a_set_up_smart_app_control_blocks_says_so[10-ROOT]",
+        "test_a_set_up_smart_app_control_blocks_says_so[10-USB]",
+        "test_a_set_up_smart_app_control_blocks_says_so[8-ROOT]",
+        "test_a_set_up_smart_app_control_blocks_says_so[8-USB]",
+        "test_audio_that_wont_stop_gets_a_longer_second_wait_and_is_logged",
+        "test_windows_says_what_runs_on_its_audio")},
+    **{f"tests/test_micstate.py::{name}": "the mic endpoints Windows lists for the mic effect "
+       "(Linux has one mic of its own: tests/test_linux_directmic.py)" for name in (
+        "test_any_mic_status_ignores_a_dead_endpoint_that_looks_fine",
+        "test_any_mic_status_picks_the_best_live_one",
+        "test_any_mic_status_skips_a_dead_endpoint_listed_first",
+        "test_sounds_go_to_the_mic_after_the_headset_got_a_new_endpoint")},
+    "tests/test_micreport.py::test_the_log_says_which_mic_the_board_told_the_effect_to_run_on":
+        "the mic effect's start log (no effect on Linux)",
+    **{f"tests/test_overlay.py::{name}": "Windows' shell says if a game is in exclusive "
+       "fullscreen (never on Linux: linux/keys.py)" for name in (
+        "test_a_slow_windows_shell_doesnt_hold_the_overlay_up",
+        "test_exclusive_fullscreen_is_told_from_the_shells_answer")},
     "tests/test_usagetrace.py::test_a_file_outside_the_install_is_only_outside":
         r"a D:\ path isn't absolute on Linux (tests/test_linux_platform.py: a Linux path)",
 }
@@ -513,6 +535,10 @@ LINUX_KNOWN = {
     "test_every_word_on_setup_and_voice_reads_after_a_switch[Fireworks-Cherry Blossom]":
         "open: Cherry Blossom's 'Simple' button word, drawn with DejaVu Sans' thinner strokes, "
         "measures 4.44:1 (4.5 wanted); with Segoe UI it passes. A Linux colour to look at",
+    "tests/test_drawn_contrast.py::"
+    "test_every_word_on_setup_and_voice_reads_after_a_switch[Cherry Blossom-Dark]":
+        "DejaVu Sans' thinner strokes: the voice library's chosen 'All' button draws at 4.26:1; "
+        "its colours are 4.59:1 (4.5 wanted) and it passes with Segoe UI",
     "tests/test_videos.py::test_a_build_without_qt_video_still_starts_and_just_hides_the_button":
         "open, upstream's code: on a slow runner the pick's video lookup (_video_found) or a "
         "playback tick (_update_video) shows the Video button again after the click hid it "

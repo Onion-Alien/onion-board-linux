@@ -6023,5 +6023,19 @@
   "Open Audio": "Открыть Аудио",
   "Settings → Storage can move your sounds to another drive or a synced folder, sorted into folders or all in one.": "Настройки → Хранилище может перенести ваши звуки на другой диск или в синхронизируемую папку, по папкам или все в одну.",
   "Preview a sound before others hear it": "Послушайте звук раньше других",
-  "Right-click a sound and open Audio to give it its own volume for you and for everyone else, or pick Preview privately before you play it into a call.": "Щёлкните звук правой кнопкой и откройте Аудио, чтобы задать ему отдельную громкость для себя и для остальных, или выберите Прослушать только у себя, прежде чем включить его в звонке."
+  "Right-click a sound and open Audio to give it its own volume for you and for everyone else, or pick Preview privately before you play it into a call.": "Щёлкните звук правой кнопкой и откройте Аудио, чтобы задать ему отдельную громкость для себя и для остальных, или выберите Прослушать только у себя, прежде чем включить его в звонке.",
+  "Instead of a copy, the edit replaces the sound's file as an MP3 and the pad plays it with no effects on. The old file goes to the Recycle Bin.": "Вместо копии правка заменяет файл звука на MP3, и кнопка играет его без эффектов. Старый файл отправляется в Корзину.",
+  "Save over the original as MP3": "Сохранять поверх оригинала в MP3",
+  "Saved over “{name}” as an MP3. The old file is in the Recycle Bin.": "Сохранено поверх «{name}» в MP3. Старый файл в Корзине.",
+  "Windows wouldn't move the old file to the Recycle Bin, so it wasn't replaced.": "Windows не переместила старый файл в Корзину, поэтому он не заменён.",
+  "saving…": "сохранение…",
+  "“{name}” is being saved. Try again in a moment.": "«{name}» сохраняется. Попробуй ещё раз через пару секунд.",
+  "“{name}” wasn't saved over: another program is using its file. Close that program, then press Save in Edit sound again. Your edit still plays.": "«{name}» не перезаписан: его файл использует другая программа. Закрой её и снова нажми «Сохранить» в окне «Изменить звук». Твоя правка по-прежнему играет.",
+  "Less memory, fewer crashes": "Меньше памяти, меньше вылетов",
+  "Onion Board gives memory back when you close things, and several crashes and mic set-up failures are fixed.": "Onion Board возвращает память, когда ты что-то закрываешь, а несколько вылетов и сбоев настройки микрофона исправлены.",
+  "Preview before you add, and a lighter app": "Прослушай перед добавлением, и приложение стало легче",
+  "Preview search results": "Прослушивание результатов поиска",
+  "Related settings sit together, and Sections jumps straight to a heading on a long page.": "Связанные настройки собраны вместе, а «Разделы» переносят прямо к заголовку на длинной странице.",
+  "Settings are easier to get around": "В настройках проще ориентироваться",
+  "Sounds you find in the search have a Preview button: only you hear it, before you play or add the sound.": "У звуков из поиска есть кнопка «Прослушать»: слышишь только ты, ещё до того, как включишь или добавишь звук."
 }

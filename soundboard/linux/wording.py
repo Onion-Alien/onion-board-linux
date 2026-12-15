@@ -58,6 +58,8 @@ PHRASES: list[tuple[str, str]] = [
     # files
     ("re-zip it with Windows (Send to → Compressed folder)",
      "re-zip it with your file manager (Compress)"),
+    ("Windows wouldn't move the old file to the Recycle Bin, so",   # Save over the original
+     "The old file couldn't be moved to the Trash, so"),
     ("the Windows Recycle Bin", "the Trash"),
     ("the Recycle Bin", "the Trash"),   # Storage's Shrink (storage.py, shrink.py)
     # the Voice tab's Reload voices (Windows' voice installs are hidden: linux/ui.py)

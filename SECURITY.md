@@ -564,7 +564,9 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
   (`http-403`), a Windows error or exit number (`err-5`, `exit-2`), or which wait ran
   out (`helper`, `connect`, `read`). For an add-on install step none of its fixed words
   explain, the name of the last error type it printed with its number
-  (`OSError-errno-22`), else its exit code or `timed-out`. Never the message, a link, a
+  (`OSError-errno-22`), else its exit code or `timed-out`. For one of the app's two own
+  audio files that didn't load (`audio-dll`), which one (`obdsp`, `obengine`) and
+  `missing`, `wrong-version` or the Windows error (`err-5`). Never the message, a link, a
   path or a title.
 - `unclean-exit/<version>/<why>` when the last run ended without the app closing
   itself: `native-crash`, `windows-error`, `not-responding`, `while-closing`, `frozen`,
@@ -577,7 +579,10 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
   running then. About the screens, only counts, seconds and yes/no: whether the app's
   guard for Windows having no monitor was on, how many times it held the screens through
   one, how many monitors Windows listed and how many seconds since Windows last said the
-  displays changed (never a monitor's name, size or ID). The app works this out on your
+  displays changed (never a monitor's name, size or ID). When Windows closed it as Not
+  Responding, also what Windows says it hung on, as one of a few fixed words (`hang_type`,
+  such as `cross-thread`), and how many seconds the app had been silent by then
+  (`silent_s`). The app works this out on your
   PC, from its own notes and Windows' Application log.
 - `startup-failed/<version>/<why>`, once, for a run that died before it got that far
   (a crash while a module or Qt loaded), with the same kind of detail when it's there

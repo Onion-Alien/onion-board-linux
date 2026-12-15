@@ -18,10 +18,10 @@ def _g():
 
 _orig_unpack = _g().unpack
 VERSION = _g().VERSION
-SHA256_FOR = "16.0.3"   # upstream moved VERSION on: SHA256S need that release's (a test says)
+SHA256_FOR = "16.0.4"   # upstream moved VERSION on: SHA256S need that release's (a test says)
 SHA256S = {
-    "x86_64": "a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7",
-    "aarch64": "4252a9635fa7c9ab65bb26568364f76adaf0b7f23a1e60448c2d855afdd3f57b",
+    "x86_64": "a5ac5838df392c793e98170ff86b4de01d85e9ac11a6471e5c8b6b60c83fc6c7",
+    "aarch64": "e0d3c391e5e94a9052e2a88c3d37548923b6f4a1b6011645d399a0ee7932ce98",
 }
 
 
