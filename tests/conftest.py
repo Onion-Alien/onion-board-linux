@@ -415,6 +415,7 @@ def _no_engine_failure_left_over(monkeypatch):
     it)."""
     from soundboard.audio import nativeengine
     monkeypatch.setattr(nativeengine, "_WHY", None)
+    monkeypatch.setattr(nativeengine, "FAULT", "")   # (its word for the usage count)
 
 
 @pytest.fixture(autouse=True)
