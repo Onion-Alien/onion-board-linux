@@ -1,9 +1,13 @@
 """Linux: the window's tick takes the mic for your voice (full pace) only over the mic's
 own noise floor (soundboard/linux/ui.py patch_tick), not at upstream's fixed -34 dB,
 which a built-in mic reaches with its hiss alone."""
+import sys
 from types import SimpleNamespace
 
 import pytest
+
+if sys.platform == "win32":   # (importing it patches the engine for the tests after)
+    pytest.skip("Linux only", allow_module_level=True)
 
 from soundboard.linux import ui
 from soundboard.ui.settings import lite
