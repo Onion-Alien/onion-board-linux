@@ -136,8 +136,8 @@ Every release is scanned on VirusTotal (the link is at the top).
 <summary><b>On Linux</b></summary>
 
 Make the AppImage runnable (`chmod +x OnionBoard-x86_64.AppImage`, or *Properties →
-Allow executing* in your file manager) and start it. It's a preview and doesn't update
-itself yet: get new versions from the [Linux releases](../../releases).
+Allow executing* in your file manager) and start it. It's a beta and updates
+itself; every version is under [Linux releases](../../releases).
 Bun's guide sends your sounds straight into your mic in one click (nothing to
 install): it makes **`Onion Board Mic`** your default microphone, so Discord and games
 set to *Default* hear your voice and your sounds. An app set to one particular mic:
