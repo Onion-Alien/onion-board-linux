@@ -35,7 +35,7 @@ Found a bug? Tell us in the [Discord](https://discord.gg/FhKGaWCWHM). See *On Li
 On Windows? [Download for Windows](https://github.com/Onion-Alien/onion-board/releases/latest/download/OnionBoardSetup.exe)
 
 <!-- release -->
-Version **2.13.0** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
+Version **2.14.0** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
 [VirusTotal: 65 of 65 clean](https://www.virustotal.com/gui/file/47702e8808a25f01826626d0934479ee324c3bd715c2b84bf1bf4969efd48784) ·
 [what's new](CHANGELOG.md)
 <!-- /release -->
