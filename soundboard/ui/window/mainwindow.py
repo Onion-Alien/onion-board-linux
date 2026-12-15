@@ -17,7 +17,7 @@ from soundboard.online import ytworker
 from soundboard.audio.engine import Engine
 from soundboard.audio.engineparts import LITE_BLOCK_S
 from soundboard.core import exitwatch
-from soundboard.audio import appaudio, nativeengine
+from soundboard.audio import appaudio, nativedsp, nativeengine
 from soundboard.mic import directmic, voicesdk
 from soundboard.core import achievements, autostart, reset, trash
 from soundboard.sounds import library
@@ -60,6 +60,7 @@ from soundboard.ui.window.miccontrol import MicControl
 from soundboard.ui.window.routecontrol import RouteControl
 from soundboard.ui.window.devicecontrol import DeviceControl
 from soundboard.ui.window.editcontrol import EditControl
+from soundboard.ui.window.lockcontrol import LockControl
 from soundboard.ui.window.addonnotice import AddonNotice
 from soundboard.ui.window.removecontrol import RemoveControl
 from soundboard.ui.window.movecontrol import MoveControl
@@ -76,7 +77,7 @@ from soundboard.ui.window.windowoptions import QUIET_SAVE_MS, WindowOptions
 from soundboard.ui.window.windowtabs import WindowTabs
 from soundboard.ui.window.windowtoasts import (TOAST_EXPAND, _TONE_SPAN,  # noqa: F401  (moved)
                                               WindowToasts)
-from soundboard.ui.kit import a11y, busy, icons, modalframe
+from soundboard.ui.kit import a11y, busy, fit, icons, modalframe
 from soundboard.ui.kit import reveal as reveal_kit
 from soundboard.ui.kit.plaintext import plain_tip
 from soundboard.ui.settings import lite
@@ -203,6 +204,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.micctl = MicControl(self)
         self.routectl = RouteControl(self)
         self.devctl = DeviceControl(self)
+        self.lockctl = LockControl(self)
         self.editctl = EditControl(self)
         self.rmctl = RemoveControl(self)
         self.movectl = MoveControl(self)
@@ -429,7 +431,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self._pending_note: str | None = None
         if self.cfg.load_note:   # settings came from a backup or the defaults: say so
             QTimer.singleShot(1200, self._show_load_note)
-        if nativeengine.failed():   # the audio engine's DLL didn't load: nothing plays
+        usage.audio_dlls()
+        if nativeengine.failed() or nativedsp.LIB is None:   # an audio DLL didn't load: no sound
             QTimer.singleShot(1500, self, self._tell_engine_failed)
         QTimer.singleShot(TLS_WARM_MS, self, self._warm_tls)
         QTimer.singleShot(TLS_WARM_MS, self, self._precompile_addons)
@@ -537,7 +540,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self._show_sound(m.id, ring=True)
 
     def _mini_setup(self):
-        room = self.screen().availableGeometry() if self.screen() else None
+        room = fit.screen_room(self) if QApplication.primaryScreen() else None
         w, h = max(800, self.width()), max(600, self.height())
         if room is not None:   # never past a small screen (1366 x 768 at 125 %: 566 high)
             w, h = min(w, room.width() - FRAME_SIDES), min(h, room.height() - FRAME_ROOM)
@@ -757,6 +760,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
                 if r is not None:   # (a new pad for a sound whose effects are rendering)
                     p.state, p.render_frac, p.can_stop = "rendering", r.frac, r.old_fx is not None
             p.state = "ready" if self.cachectl.playable(m.id) else p.state
+            p.saving = self.lockctl.locked(m.id)
             p.selected = m.id == self.current
             ordered.append(p)
         self.newctl.pads_rebuilt()   # (sounds not seen before glow)

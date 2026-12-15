@@ -339,6 +339,76 @@ def save_edited_copy(source: Path, data) -> Path:
         raise
 
 
+EDIT_TMP = ".saving"   # "Song.saving-1a2b.mp3": the edit while it's written, before put_over
+
+
+def save_edit_mp3(source: Path, data) -> Path:
+    """Write the pad's rendered audio as an MP3 beside its file (EDIT_TMP), to go in its
+    place with put_over. Read in pieces, like save_edited_copy."""
+    level, mode, _kbps = decoding._mp3_setting()
+    tmp = source.absolute().with_name(f"{source.stem}{EDIT_TMP}-{uuid.uuid4().hex[:4]}.mp3")
+    try:
+        with sf.SoundFile(tmp, "w", SR, 2, format="MP3", compression_level=level,
+                          bitrate_mode=mode) as out:
+            for a in range(0, len(data), SR * 10):
+                out.write(np.asarray(data[a:a + SR * 10]))
+        return tmp
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def in_use(path: Path) -> bool:
+    """Does a program have `path` open in a way that keeps it from being moved to the
+    Recycle Bin (a media player playing it, File Explorer reading its details…)? Asked
+    first, as the Recycle Bin itself takes a second to say no."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                              ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    DELETE, SHARE_ALL, OPEN_EXISTING, ERROR_SHARING_VIOLATION = 0x10000, 7, 3, 32
+    h = k.CreateFileW(str(path), DELETE, SHARE_ALL, None, OPEN_EXISTING, 0, None)
+    if h in (None, wintypes.HANDLE(-1).value):
+        return ctypes.get_last_error() == ERROR_SHARING_VIOLATION
+    k.CloseHandle(h)
+    return False
+
+
+def put_over(source: Path, tmp: Path) -> Path:
+    """The MP3 `tmp` (save_edit_mp3) in place of `source`: the old file goes to the
+    Recycle Bin, the MP3 takes its name (with .mp3). Returns where it is now. Windows
+    refusing to bin the old file (in use, or no bin on that drive) leaves everything
+    as it was, `tmp` too, and raises OSError: a sound's own file is never deleted for
+    good."""
+    source = source.absolute()
+    dest = source.with_suffix(".mp3")
+    made = False
+    if os.path.normcase(str(dest)) != os.path.normcase(str(source)) and dest.exists():
+        dest = new_file(source.stem, ".mp3", str(source.parent), note=False)   # "Song (2)"
+        made = True
+    if not (recycle(source) if USE_RECYCLE_BIN else _gone(source)):
+        if made:
+            dest.unlink(missing_ok=True)
+        raise OSError(_("Windows wouldn't move the old file to the Recycle Bin, "
+                        "so it wasn't replaced."))
+    os.replace(tmp, dest)
+    return dest
+
+
+def _gone(p: Path) -> bool:
+    """Delete `p` (tests, which have no Recycle Bin)."""
+    try:
+        p.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def duplicate(meta: SoundMeta, name: str) -> SoundMeta:
     """A copy of a sound with its own library file (so removing either one never
     takes the other's audio with it), cache, id and no hotkey."""

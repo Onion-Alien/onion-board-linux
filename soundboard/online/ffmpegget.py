@@ -33,6 +33,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import ssl
 import subprocess
 import threading
 import time
@@ -278,12 +279,17 @@ def _check() -> Health:
 
 
 def _os_fault(step: str, e: BaseException) -> str:
-    """`step` and an OSError's Windows error (or errno) number: `own-err-5`, `err-193`."""
-    num = getattr(e, "winerror", None) or getattr(e, "errno", None)
+    """`step` and an OSError's Windows error (or errno) number: `own-err-5`, `err-193`.
+    A secure connection's error has OpenSSL's own number (`own-ssl-5`: it was cut off),
+    which says nothing about files."""
+    head = f"{step}-" if step else ""
     reason = getattr(e, "reason", None)   # a URLError's own OSError
+    secure = next((x for x in (e, reason) if isinstance(x, ssl.SSLError)), None)
+    if secure is not None:
+        return f"{head}ssl-{secure.errno or 0}"
+    num = getattr(e, "winerror", None) or getattr(e, "errno", None)
     if num is None and isinstance(reason, OSError):
         num = getattr(reason, "winerror", None) or getattr(reason, "errno", None)
-    head = f"{step}-" if step else ""
     return f"{head}err-{num}" if isinstance(num, int) else f"{head}{type(e).__name__}"
 
 
@@ -431,9 +437,13 @@ def _download_once(url: str, to: Path, progress, stop) -> None:
         raise GetError(_("{host} said {error}.", host=host,
                          error=f"{e.code} {e.reason}"), f"own-http-{e.code}") from None
     except (urllib.error.URLError, OSError) as e:
+        fault = _os_fault("own", e)
+        if fault in LOCAL_FAULTS:   # not the connection: the disk is full, a file refused
+            raise GetError(_("{name}: {error}", name="FFmpeg", error=errors.plain(e)),
+                           fault) from None
         why = getattr(e, "reason", None) or e
         raise GetError(_("Couldn't reach {host} ({error}).", host=host, error=why),
-                       _os_fault("own", e)) from None
+                       fault) from None
     if got != SHA256:
         log.warning("ffmpeg download from %s: SHA-256 %s, expected %s", host, got, SHA256)
         raise GetError(_("The download isn't the FFmpeg it should be (its checksum doesn't "

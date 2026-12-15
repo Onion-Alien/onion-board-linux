@@ -65,7 +65,9 @@ def settle(n, lane=HEAR):
     return n.render(lane, 1)
 
 
-def test_a_missing_dll_isnt_loaded(tmp_path):
+def test_a_missing_dll_isnt_loaded(tmp_path, monkeypatch):
+    monkeypatch.setattr(nativeengine, "FAULT", "")   # put back after: a later test's window
+    monkeypatch.setattr(nativeengine, "_WHY", None)   # would count it as this PC's
     assert nativeengine.load(tmp_path / "nothing.dll") is None
 
 
@@ -375,6 +377,28 @@ def test_what_no_lane_plays_is_let_go_of_without_another_press(nat, monkeypatch)
     nat._reaped = 0.0
     nat.tidy()
     assert nat.held() == 0
+
+
+@needs_dll
+def test_a_sound_played_lately_is_let_go_of_when_asked(nat, monkeypatch):
+    """Saving over a sound's file waits for the engine to let go of it: not IDLE_S (30 s)
+    after its last press, and never while something plays it."""
+    monkeypatch.setattr(nativeengine, "PREVIEW_IDLE_S", 0.0)
+    nat.play(HEAR, tone(0.02), 1.0)
+    nat.play(HEAR, tone(5.0), 1.0)
+    nat.render(HEAR, SR // 10)     # the short one is over, the long one plays on
+
+    def look():
+        nat._reaped = 0.0
+        nat.tidy()
+        settle(nat)
+    look(), look()
+    assert nat.held() == 2         # (kept for the next press)
+    for _ in range(3):             # asked over and over, as the save does
+        nat.let_go_soon()
+        time.sleep(0.02)
+        look()
+    assert nat.held() == 1 and nat.render(HEAR, 480).any()
 
 
 @needs_dll
