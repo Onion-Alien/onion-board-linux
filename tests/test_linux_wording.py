@@ -127,6 +127,8 @@ NOT_ON_LINUX = {
         "the mic control panel (Linux sets the default mic: linux/ui.py)",
     ("soundboard/ui/window/miccontrol.py", "Windows' Smart App Control is blocking"):
         "Windows' Smart App Control on the mic effect (linux/directmic.py has no effect file)",
+    ("soundboard/mic/directmic.py", "Windows' Smart App Control is blocking"):
+        "Windows' Smart App Control on the mic effect (linux/directmic.py has no effect file)",
     ("soundboard/ui/window/statuscontrol.py", "Windows isn't running Onion Board on this mic"):
         "the mic effect never ran (linux/directmic.py: installed_on() is empty, so never)",
     ("soundboard/mic/micdiag.py", ""): "the mic effect's start log (Windows' mic effect only)",
