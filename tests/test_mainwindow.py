@@ -834,7 +834,9 @@ def near_240_to_the_edge(window):
     assert 240 * 0.8 <= w < 240 * 2 and window.pads["s0"].width() == w
     m = grid.grid.contentsMargins()
     right = m.left() + cols * w + (cols - 1) * grid.grid.spacing()
-    assert grid.width() - m.right() - right < cols   # no strip left over on the right
+    sb = window._pad_scroll.verticalScrollBar().sizeHint().width()
+    usable = min(grid.width(), window._pad_scroll.maximumViewportSize().width() - sb)
+    assert usable - m.right() - right < cols   # no strip left over on the right
 
 
 @pytest.mark.windows   # Segoe UI's text widths: with another font the columns fit side by side

@@ -498,6 +498,18 @@ WINDOWS_ONLY = {
         "test_exclusive_fullscreen_is_told_from_the_shells_answer")},
     "tests/test_usagetrace.py::test_a_file_outside_the_install_is_only_outside":
         r"a D:\ path isn't absolute on Linux (tests/test_linux_platform.py: a Linux path)",
+    # 2.14.0 to main, 2026-12-18
+    **{f"tests/test_directmic.py::{name}": "the mic effect's Not running state on Windows "
+       "(Linux makes a mic of its own: tests/test_linux_directmic.py)" for name in (
+        "test_a_mic_with_no_sound_coming_is_not_called_not_running[False]",
+        "test_a_mic_with_no_sound_coming_is_not_called_not_running[True]")},
+    **{f"tests/test_micstate.py::{name}": "Clownfish Voice Changer's Windows mic effect in "
+       "the registry (no mic effect on Linux)" for name in (
+        "test_clownfish_is_found_on_the_mic[slots0-None-False]",
+        "test_clownfish_is_found_on_the_mic[slots1-{X}-False]",
+        "test_clownfish_is_found_on_the_mic[slots2-None-True]",
+        "test_clownfish_is_found_on_the_mic[slots3-None-True]",
+        "test_clownfish_is_found_on_the_mic[slots4-{80E0C6D1-9465-43B2-9BD5-27A3A56CF1B3}-True]")},
 }
 
 # Tests that fail on Linux for a reason that isn't a missing Linux hook: they still run

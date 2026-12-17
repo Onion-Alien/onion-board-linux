@@ -121,5 +121,7 @@
   "This is Onion Board {version}. With the box ticked it asks GitHub every few hours whether a newer version is out and tells you (with a banner if it's an important fix). This AppImage is in a folder you can't write to ({appimage_folder}), so it can't replace itself: move it to one you can (your home folder, say), or get the new one from the release page. It only tells you when one is out.": "Onion Board {version}입니다. 체크하면 몇 시간마다 GitHub에 새 버전이 나왔는지 물어보고 알려 줍니다(중요한 수정이면 배너로). 이 AppImage는 쓸 수 없는 폴더({appimage_folder})에 있어서 스스로 교체할 수 없습니다: 쓸 수 있는 폴더(예: 홈 폴더)로 옮기거나 릴리스 페이지에서 새 버전을 받으세요. 새 버전이 나오면 알려 주기만 합니다.",
   "Instead of a copy, the edit replaces the sound's file as an MP3 and the pad plays it with no effects on. The old file goes to the Trash.": "복사본 대신 편집 내용이 사운드 파일을 MP3로 바꾸고, 패드는 효과 없이 재생합니다. 이전 파일은 휴지통으로 이동합니다.",
   "Saved over “{name}” as an MP3. The old file is in the Trash.": "“{name}”에 MP3로 덮어썼습니다. 이전 파일은 휴지통에 있습니다.",
-  "The old file couldn't be moved to the Trash, so it wasn't replaced.": "이전 파일을 휴지통으로 옮기지 못해 바꾸지 않았습니다."
+  "The old file couldn't be moved to the Trash, so it wasn't replaced.": "이전 파일을 휴지통으로 옮기지 못해 바꾸지 않았습니다.",
+  "Saving replaces your file with the part between the handles, as an MP3. The old file goes to the Trash.": "저장하면 파일이 핸들 사이 부분만 담은 MP3로 바뀝니다. 이전 파일은 휴지통으로 이동합니다.",
+  "Version 2.14.0 saved damaged, crackling files. If you saved over a sound with it, restore the old file from the Trash and save the edit again.": "2.14.0 버전은 손상되어 지직거리는 파일을 저장했어요. 그 버전으로 사운드를 덮어썼다면 휴지통에서 이전 파일을 복원하고 편집을 다시 저장하세요."
 }

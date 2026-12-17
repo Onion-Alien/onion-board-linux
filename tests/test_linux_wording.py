@@ -185,6 +185,8 @@ NOT_ON_LINUX = {
         "a past release's note, about Windows",
     ("soundboard/ui/setup/whatsnew.py", "If Windows switches your sound"):
         "a past release's note, about Windows",
+    ("soundboard/ui/setup/whatsnew.py", "Windows' file window opens again"):
+        "a past release's note, about Windows",
     ("soundboard/ui/voice/speechlangs.py", "Installing the {language} voice"): "voice installs",
     ("soundboard/ui/window/devicecontrol.py", "Windows plays your PC's sound"):
         "VB-Cable as the default output (cableformat.is_cable_input: never Linux's cable)",
@@ -221,6 +223,7 @@ NOT_ON_LINUX = {
         "a problem report's label (the value says Linux)",
     ("soundboard/sounds/thumbs.py", "Mozilla/5.0"): "the web user agent",
     ("soundboard/win/thumbbar.py", ""): "the taskbar's buttons (Windows only)",
+    ("soundboard/win/recyclebin.py", ""): "Windows' Recycle Bin (never called on Linux)",
     # the Voice tab's Windows voice installs (hidden: linux/ui.py patch_speech_panel)
     ("soundboard/ui/voice/speechinstall.py", "Windows asks for permission once"): "voice installs",
     ("soundboard/ui/voice/speechinstall.py", "Windows settings"): "voice installs",

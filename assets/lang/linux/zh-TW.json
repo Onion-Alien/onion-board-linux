@@ -121,5 +121,7 @@
   "This is Onion Board {version}. With the box ticked it asks GitHub every few hours whether a newer version is out and tells you (with a banner if it's an important fix). This AppImage is in a folder you can't write to ({appimage_folder}), so it can't replace itself: move it to one you can (your home folder, say), or get the new one from the release page. It only tells you when one is out.": "這是 Onion Board {version}。勾選這個方塊後，它每隔幾小時會向 GitHub 查詢是否有新版本並通知你（如果是重要修正，會顯示橫幅）。這個 AppImage 所在的資料夾（{appimage_folder}）你沒有寫入權限，所以它無法取代自己：請把它移到你能寫入的資料夾（例如你的家目錄），或從版本頁面取得新版本。有新版本時它只會通知你。",
   "Instead of a copy, the edit replaces the sound's file as an MP3 and the pad plays it with no effects on. The old file goes to the Trash.": "不另存副本，而是用 MP3 取代聲音的檔案，按鍵播放時不再加效果。舊檔案會移到垃圾桶。",
   "Saved over “{name}” as an MP3. The old file is in the Trash.": "已用 MP3 覆寫「{name}」。舊檔案在垃圾桶裡。",
-  "The old file couldn't be moved to the Trash, so it wasn't replaced.": "沒能把舊檔案移到垃圾桶，所以沒有取代。"
+  "The old file couldn't be moved to the Trash, so it wasn't replaced.": "沒能把舊檔案移到垃圾桶，所以沒有取代。",
+  "Saving replaces your file with the part between the handles, as an MP3. The old file goes to the Trash.": "儲存會用兩個把手之間的部分取代你的檔案，格式為 MP3。舊檔案會移到垃圾桶。",
+  "Version 2.14.0 saved damaged, crackling files. If you saved over a sound with it, restore the old file from the Trash and save the edit again.": "2.14.0 版會儲存損壞、有爆音的檔案。如果你用它覆寫過音效，請從垃圾桶還原舊檔案，再重新儲存編輯。"
 }
