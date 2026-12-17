@@ -288,6 +288,7 @@ class WindowParts(_Window):
 
     # ---- kept by Settings → Remote across openings (ui/settings/addons.py)
     pocket_card: Any
+    autoplay: Any   # the Autoplay tab (ui/autoplay/tab.py)
     pocket: Any   # the Pocket tab (ui/pocket/pockettab.py), or its stand-in when off
     pocket_offer: Any
 
@@ -301,6 +302,7 @@ class WindowParts(_Window):
         from soundboard.ui.window.enjoycontrol import EnjoyControl
         from soundboard.ui.window.buncontrol import BunControl
         from soundboard.ui.window.fitcontrol import FitControl
+        from soundboard.ui.window.netcontrol import NetControl
         from soundboard.ui.window.hotkeycontrol import HotkeyControl
         from soundboard.ui.window.importcontrol import ImportControl
         from soundboard.ui.window.mainwindow import Bridge
@@ -329,6 +331,7 @@ class WindowParts(_Window):
         builder: WindowBuilder
         bunctl: BunControl
         fitctl: FitControl
+        netctl: NetControl
         hkctl: HotkeyControl
         impctl: ImportControl
         playctl: PlaybackControl

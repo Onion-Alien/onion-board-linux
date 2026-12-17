@@ -2,6 +2,9 @@
 
 The full list. The [README](../README.md) has the short version and how to get started.
 
+- **Linux (beta):** Onion Board also runs on Linux, as an AppImage from
+  [onion-board-linux](https://github.com/Onion-Alien/onion-board-linux). This list is the Windows version's;
+  screen triggers (Onion Watch) aren't on Linux yet.
 - **Pads:** add by button, drag-and-drop (files or folders), or by dropping files into
   the sounds folder (**Sounds folder** opens it; they join the board by themselves). Plays mp3, wav, ogg,
   flac, m4a and more, and pulls the audio out of video files. Search, reorder,
@@ -53,11 +56,13 @@ The full list. The [README](../README.md) has the short version and how to get s
 - **Per sound:** global hotkey (works in-game) or MIDI pad, volume, loop, what
   pressing does: **Solo**, the default (one sound at a time: it stops every other
   sound first, but a loop keeps playing), **Overlap** (layers over the others; the
-  player's *Overlap* button does it for every sound), **Toggle**, **Queue** (waits for the sounds playing to finish; right-click any
+  player's *Overlap* button does it for every sound), **Toggle** (like Solo,
+  but a second press stops it), **Queue** (waits for the sounds playing to finish; right-click any
   pad → *Play next* does it once), **Only others hear it** (not in your
   headphones), a **wait** before it plays, a **cooldown** against spamming, **fade in /
   fade out**, and **Hold to play** (plays only while you hold its key or pad down, like
-  an air horn).
+  an air horn). *Press a sound again to stop it* (Settings → General, off at first) makes
+  a second press stop any Solo sound, without editing each one.
 - **Effects on any sound** (right-click a pad → **Edit** → *Effects*): speed and pitch (separately, or together like a record player
   with *Keep pitch when changing speed* unticked), **trim** (drag the start and end on the sound's waveform, or
   type exact times — keep one line out of a 4-minute video), a 7-band EQ, a boost
@@ -299,7 +304,7 @@ The full list. The [README](../README.md) has the short version and how to get s
   - **Connection:** direct, a proxy or Tor, *Network activity*, and *Keep an app log*
     (off stops `onionboard.log` being written and deletes it).
   - **Data & quality:** download sizes, radio quality and search extras.
-  - **General:** *Play pads with one click*, tips,
+  - **General:** *Play pads with one click*, *Press a sound again to stop it*, tips,
     starting with Windows, backups and *Start over* (*Reset* just the parts you pick,
     with a restore point first; *Restore points* undoes it).
   - **Tabs:** switch the Radio, Apps, Triggers, Voice, Community or Pocket tab off so it

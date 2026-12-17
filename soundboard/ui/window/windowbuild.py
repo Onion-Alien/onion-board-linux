@@ -272,6 +272,8 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
         mw.tabs.addTab(mw.store, "")
         mw.pocket = mw._make_tab("pocket")   # Onion Pocket (ui/pocket/pockettab.py)
         mw.tabs.addTab(mw.pocket, "")
+        mw.autoplay = mw._make_tab("autoplay")
+        mw.tabs.addTab(mw.autoplay, "")
         for i, (text, _tip) in enumerate(TABS):   # no hover tip: the name says it
             mw.tabs.setTabText(i, text)
             icons.set_tab_icon(mw.tabs, i, TAB_KEYS[i])
@@ -311,9 +313,6 @@ class WindowBuilder(Controller, PlayerBuild, SoundsPageBuild, SetupPageBuild):
             mw.rail.output.lineMenu.connect(mw.netctl.line_menu)
         mw.remote_changed.connect(mw.netctl._net_follow, Qt.ConnectionType.QueuedConnection)
         remote.on_change(mw.netctl._remote_watch)
-        tabs_live = getattr(getattr(mw, "voice", None), "live_tabs_changed", None)
-        if tabs_live is not None:   # a Voice tab on: a line in the card too (_voice_lines)
-            tabs_live.connect(mw.netctl._net_follow)
         mw.netctl._net_follow()
         # Ctrl+1... (or a tab's own key) jump to the tabs, Ctrl+Tab / Ctrl+Shift+Tab step
         # through them (the tab widget does that only while it has the focus)

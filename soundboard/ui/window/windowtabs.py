@@ -3,6 +3,7 @@ switched off, and what they call back: the Store's links and samples, sharing a 
 the Onion Watch add-on."""
 from __future__ import annotations
 
+import html
 import logging
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -23,6 +24,7 @@ from soundboard.ui.window.windowparts import WindowParts
 
 if TYPE_CHECKING:
     from soundboard.ui.apps.appspanel import AppsTab
+    from soundboard.ui.autoplay.tab import AutoplayTab
     from soundboard.ui.store.storetab import StoreTab
     from soundboard.ui.triggers.triggerstab import TriggersTab
     from soundboard.ui.voice.voicepanel import VoicePanel
@@ -48,7 +50,7 @@ class WindowTabs(WindowParts):
             tab.setParent(here)
 
     def _new_tab(self, key: str):
-        """The Radio, Apps, Store or Pocket tab, bare (not wired to the window yet), made
+        """The Radio, Apps, Voice, Store or Pocket tab, bare (not wired to the window yet), made
         a piece at a time: a generator that yields between pieces and returns the tab
         (TabControl.load_tab drives it a few pieces a frame)."""
         if key == "radio":
@@ -67,6 +69,11 @@ class WindowTabs(WindowParts):
             yield from apps.build_steps
             del apps.build_steps
             return apps
+        if key == "voice":
+            from soundboard.ui.voice.voicepanel import VoicePanel
+            yield
+            return VoicePanel(self.engine, self.cfg.voice_fx, self.cfg.speech,
+                              chain=self.voice_chain)
         if key == "pocket":
             from soundboard.ui.pocket.pockettab import PocketTab
             yield
@@ -107,7 +114,7 @@ class WindowTabs(WindowParts):
 
     @overload
     def _make_tab(self, key: Literal["voice"],
-                  now: bool = False) -> VoicePanel | taboff.VoiceOff: ...
+                  now: bool = False) -> VoicePanel | taboff.VoiceOff | taboff.VoiceLoading: ...
 
     @overload
     def _make_tab(self, key: Literal["apps"], now: bool = False) -> AppsTab | taboff.TabOff: ...
@@ -121,27 +128,44 @@ class WindowTabs(WindowParts):
 
     @overload
     def _make_tab(self, key: str, now: bool = False) -> (VoicePanel | AppsTab | TriggersTab
-                                                         | StoreTab | taboff.TabOff): ...
+                                                         | StoreTab | AutoplayTab
+                                                         | taboff.TabOff): ...
 
     def _make_tab(self, key: str, now: bool = False):
         """The Apps, Triggers, Voice, Store or Pocket tab, wired to the window; or, switched off in
-        Settings > Tabs, its stand-in (nothing of the tab is made or loaded). Apps, Store
-        and Pocket are only made when first opened (or `now`): until then a
+        Settings > Tabs, its stand-in (nothing of the tab is made or loaded). Apps, Store,
+        Voice and Pocket are only made when first opened (or `now`): until then a
         taboff.TabLoading stands in (TabControl.LAZY)."""
-        if self.tabctl.tab_on(key) and key in self.tabctl.LAZY and not now:
-            return taboff.TabLoading(key)
-        if not self.tabctl.tab_on(key):
+        enabled = self.tabctl.tab_on(key)
+        if not enabled:
             self.tab_info.pop(key, None)
-            if key != "voice":
-                return taboff.TabOff()
-            # effects add-ons still load: a sound's effects (Edit sound) use them too
-            from soundboard.addons import modules
-            modules.load_effects(modules.discover())
-            return taboff.VoiceOff()
+        if not enabled or (key in self.tabctl.LAZY and not now):
+            if key == "voice":
+                # Sound effects use add-ons even with Voice off or still unopened.
+                from soundboard.addons import modules
+                modules.load_effects(modules.discover())
+                return taboff.VoiceLoading(key) if enabled else taboff.VoiceOff()
+            return taboff.TabLoading(key) if enabled else taboff.TabOff()
+        if key == "autoplay":
+            from soundboard.ui.autoplay.tab import AutoplayTab, stop_message
+            from soundboard.ui.window.livedot import set_tab_live
+            from soundboard.ui.window.tabcontrol import TAB_INDEX, TABS
+
+            auto = AutoplayTab(self)
+            self.tab_info[key] = TABS[TAB_INDEX[key]]
+            auto.to_triggers.connect(lambda: self.tabs.setCurrentIndex(TAB_INDEX["triggers"]))
+
+            def update_autoplay():
+                set_tab_live(self.tabs, TAB_INDEX[key], bool(auto.run.running()),
+                             _("Autoplay is on"), key)
+                self.playctl._update_chips(self.engine.playing())
+
+            auto.run.changed.connect(update_autoplay)
+            auto.run.note.connect(lambda text: self.toast(html.escape(stop_message(text)), "warn"))
+            auto.run.ticked.connect(lambda: self.playctl._auto_put and self.playctl._auto_put())
+            return auto
         if key == "voice":
-            from soundboard.ui.voice.voicepanel import VoicePanel
-            v = VoicePanel(self.engine, self.cfg.voice_fx, self.cfg.speech,
-                           chain=self.voice_chain)
+            v = self._made_tab(key)
             v.fx_changed.connect(self._voice_fx_changed)
             v.speech_changed.connect(self._speech_changed)
             v.clip_ready.connect(self.soundctl.on_clip)
@@ -170,6 +194,7 @@ class WindowTabs(WindowParts):
             v.board_changed()
             v.room_changed.connect(self.fitctl.voice_room_changed)
             v.live_tabs_changed.connect(self.fitctl.voice_room_changed)
+            v.live_tabs_changed.connect(self.netctl._net_follow)
         elif key == "apps":
             v = self._made_tab("apps")
             v.clip_ready.connect(self.soundctl.on_clip)

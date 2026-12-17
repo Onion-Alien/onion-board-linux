@@ -3,11 +3,14 @@ nowhere and doesn't open in Edit sound until that's over, however it ended. And 
 edit over a file another program has open waits for it, then says so."""
 import ctypes
 import logging
+import os
 import sys
 import threading
 from pathlib import Path
 
+import numpy as np
 import pytest
+import soundfile as sf
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from conftest import process_events
@@ -223,6 +226,87 @@ def test_it_comes_off_when_the_sound_is_removed(over, qapp):
     assert not list(Path(m.file).parent.glob(f"*{files.EDIT_TMP}*"))
 
 
+@pytest.fixture
+def slow_swap(over, monkeypatch):
+    """Windows takes its time to replace the file (a virus scanner, a slow drive): the swap
+    waits for `swap` (15 s at most, for a window that waits for it)."""
+    real = files.put_over
+    over.swapping, over.swap, over.swapped_on = threading.Event(), threading.Event(), []
+
+    def slow(source, tmp):
+        over.swapped_on.append(threading.current_thread())
+        over.swapping.set()
+        over.swap.wait(15)
+        return real(source, tmp)
+    monkeypatch.setattr(files, "put_over", slow)
+    over.go.set()   # (the MP3 itself is written at once)
+    yield over
+    over.swap.set()
+
+
+def test_the_window_works_while_the_file_is_replaced(slow_swap, qapp):
+    """The old file went to the Recycle Bin and the new one took its name on the window's
+    own thread: it froze for 42 s when Windows was slow to."""
+    w = slow_swap
+    _save(w, qapp)
+    assert process_events(qapp, w.swapping.is_set, 10)
+    assert threading.main_thread() not in w.swapped_on
+    assert w.lockctl.locked(S) and w.pads[S].saving
+    w.playctl.play("s1")   # another sound plays, this one says why it doesn't
+    assert "s1" in w.engine.playing()
+    w.playctl.play(S)
+    assert "being saved" in w.told[-1] and S not in w.engine.playing()
+    w.swap.set()
+    assert process_events(qapp, lambda: not w.lockctl.locked(S)
+                          and w.pads[S].state == "ready", 15)
+    m = w.meta(S)
+    assert m.fx == {} and m.file.endswith(".mp3") and Path(m.file).exists()
+    assert _open(w) and _no_leftovers(w)
+
+
+@pytest.mark.parametrize("undo", [True, False])
+def test_a_sound_removed_while_its_file_is_replaced(slow_swap, qapp, undo):
+    """Undo brings it back with the new file; not undone, the new file is what goes to
+    Recently deleted."""
+    from soundboard.core import trash
+    w = slow_swap
+    _save(w, qapp)
+    assert process_events(qapp, w.swapping.is_set, 10)
+    m = w.meta(S)
+    folder = Path(m.file).parent
+    w.rmctl.remove_sound(S)
+    if undo:
+        w.rmctl.undo_remove()
+    else:
+        w.rmctl._finish_removals()
+    w.swap.set()
+    assert process_events(qapp, lambda: not w.lockctl.locked(S), 15)
+    if undo:
+        assert process_events(qapp, lambda: w.pads[S].state == "ready", 15)
+        m = w.meta(S)
+        assert m.fx == {} and m.file.endswith(".mp3") and Path(m.file).exists()
+        assert _open(w)
+    else:
+        w.rmctl._wait_bin()
+        (item,) = trash.items(trash.SOUND)
+        back = trash.meta_of(item)
+        assert back is not None and back.fx == {} and back.file.endswith(".mp3")
+    assert not list(folder.glob(f"*{files.EDIT_TMP}*"))
+
+
+def test_closing_waits_for_the_file_being_replaced(slow_swap, qapp):
+    """Closed halfway, the old file would be in the Recycle Bin, the new one nowhere, and
+    the saved settings would name a file that's gone."""
+    from soundboard.sounds.config import Config
+    w = slow_swap
+    _save(w, qapp)
+    assert process_events(qapp, w.swapping.is_set, 10)
+    threading.Timer(0.5, w.swap.set).start()
+    w.shutdown()
+    saved = next(m for m in Config.load().sounds if m.id == S)
+    assert saved.fx == {} and saved.file.endswith(".mp3") and Path(saved.file).exists()
+
+
 def _library(w, tmp_path, monkeypatch):
     """One long-enough WAV of the library's own, and the moves and Shrink ready."""
     src = Path(w.meta(S).file)
@@ -291,3 +375,85 @@ def test_a_move_locks_the_sound_and_waits_for_one_being_saved(window, qapp,  # n
                           and not window.lockctl.locked(m.id), 10)
     assert seen and all(seen) and m.file == str(library.SOUNDS_DIR / "Boom.wav")
     assert not old.exists() and Path(m.file).exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' file locks")
+def test_what_still_has_the_old_audio_doesnt_stop_the_save(over, qapp, caplog):
+    """The engine (or a preview) holding on to the old audio kept its cache file from being
+    deleted: after 10 s the save gave up with "access denied". It goes at once now, and
+    what holds the audio still has all of it."""
+    caplog.set_level(logging.INFO)
+    held = library.load_cached(S)
+    assert held is not None
+    before = held.copy()
+    _save(over, qapp)
+    over.go.set()
+    assert process_events(qapp, lambda: not over.lockctl.locked(S)
+                          and over.pads[S].state == "ready", 5)
+    assert over.meta(S).fx == {} and over.meta(S).file.endswith(".mp3"), over.told
+    assert "still open" not in caplog.text
+    assert (held == before).all()
+    assert len(over.audio[S]) < len(before)   # the pad has the trimmed one
+    assert _open(over) and _no_leftovers(over)
+
+
+def test_the_edit_being_saved_isnt_a_new_sound(over, qapp, tmp_path, monkeypatch):
+    """Its MP3 sits beside the sound's file while it's written: in the sounds folder it
+    was taken in as a sound of its own."""
+    from soundboard.sounds import paths
+    folder = Path(over.meta(S).file).parent
+    monkeypatch.setattr(paths, "SOUNDS_DIR", folder)
+    audio = over.audio[S]
+    over.go.set()
+    tmp = files.save_edit_mp3(Path(over.meta(S).file), audio)
+    mine = folder / "Live.saving-the world.mp3"   # (a sound with such a name is a sound)
+    mine.write_bytes(tmp.read_bytes())
+    loose = files.loose_sounds(over.cfg)
+    assert mine in loose and tmp not in loose
+
+
+def test_edits_left_by_a_save_that_stopped_are_binned(tmp_path, monkeypatch):
+    from soundboard.sounds import paths
+    from soundboard.sounds.config import Config, SoundMeta
+    monkeypatch.setattr(paths, "SOUNDS_DIR", tmp_path)
+    monkeypatch.setattr(files, "USE_RECYCLE_BIN", False)
+    (tmp_path / "YouTube").mkdir()
+    names = ["A.saving-1a2b.mp3", "YouTube/B.saving-00ff.mp3",   # left behind
+             "C.saving-1a2c.mp3", "D.saving-1a2d.mp3", "E.saving-grace.mp3", "F.mp3"]
+    for n in names:
+        (tmp_path / n).write_bytes(b"x")
+        if not n.startswith("C"):   # (C is being written now)
+            os.utime(tmp_path / n, (1, 1))
+    cfg = Config(sounds=[SoundMeta(id="d", name="D", file=str(tmp_path / names[3]))])
+    files.clear_edits(cfg)
+    assert [(tmp_path / n).exists() for n in names] == [False, False, True, True, True, True]
+
+
+@pytest.mark.parametrize("gain", [0.767, 1.0, 4.0])
+def test_an_edit_saved_as_mp3_stays_under_full_scale(tmp_path, gain):
+    """A boosted sound's peaks came out of the MP3 encoder over full scale: it crackled in
+    anything that plays the file."""
+    rng = np.random.default_rng(1)
+    t = np.arange(library.SR * 3)
+    k = t % (library.SR // 4)
+    x = (rng.standard_normal(len(t)) * np.exp(-k / 900)
+         + np.sin(k * 2 * np.pi * 60 / library.SR) * np.exp(-k / 4000))
+    x = np.clip(x / np.abs(x).max() * gain, -1, 1).astype(np.float32)
+    data = library.to_int16(np.stack([x, x], 1))
+    y, _sr = sf.read(files.save_edit_mp3(tmp_path / "Drum.wav", data))
+    assert 0.6 < np.abs(y).max() <= 1.0
+
+
+def test_an_edit_saved_as_mp3_sounds_like_the_edit(tmp_path):
+    """The encoder scrambled int16 stereo: every edit saved over a file was noise, louder
+    than the sound."""
+    t = np.arange(library.SR * 2) / library.SR
+    x = np.stack([0.5 * np.sin(2 * np.pi * 440 * t), 0.3 * np.sin(2 * np.pi * 660 * t)], 1)
+    tmp = files.save_edit_mp3(tmp_path / "Tone.wav", library.to_int16(x.astype(np.float32)))
+    y, _sr = sf.read(tmp)
+    assert abs(len(y) - len(x)) < 3000
+    for c, hz in enumerate((440, 660)):   # the right tone in each ear, as loud, nothing else
+        mid = y[20000:68000, c]   # (a second: 1 Hz a bin)
+        power = np.abs(np.fft.rfft(mid * np.hanning(len(mid)))) ** 2
+        assert power[hz - 3:hz + 4].sum() > 0.999 * power.sum()
+        assert mid.std() == pytest.approx(x[:, c].std(), rel=0.03)

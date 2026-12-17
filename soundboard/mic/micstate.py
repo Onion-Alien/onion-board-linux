@@ -7,6 +7,7 @@ import hashlib
 import re
 import threading
 import time
+import uuid
 try:
     import winreg
 except ImportError:   # Linux: soundboard/linux/directmic.py, at the end of directmic
@@ -16,10 +17,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from soundboard.core.pollthread import PollThread
-from soundboard.mic.micbase import (CAPTURE_KEY, CLSID, COMPOSITE_SFX, EAPO_CLSIDS, EAPO_KEY,
-                                    EAPO_NONE, ENDPOINTS_KEY, ENDPOINT_SLOTS, FX, NAME_DESC,
+from soundboard.mic.micbase import (CAPTURE_KEY, CLOWNFISH, CLSID, COMPOSITE_SFX,
+                                    EAPO_CLSIDS, EAPO_KEY, EAPO_NONE, EFFECT_SET,
+                                    EFFECT_SET_NOW, ENDPOINTS_KEY, ENDPOINT_SLOTS, FX, NAME_DESC,
                                     NAME_ENUM, NAME_IFACE, OUR_SLOTS, RENDER_KEY, SFX,
-                                    STREAM_ONLY_KEY, UNPLUGGED_STATES, _old_install_dirs,
+                                    STREAM_ONLY_KEY, UNPLUGGED_STATES, VOICE_CLARITY,
+                                    _old_install_dirs,
                                     bundled_dll, install_dir, log)
 from soundboard.mic.micring import make_ring
 
@@ -296,6 +299,7 @@ _status_poll = PollThread("mic-effect-status")
 _status_lock = threading.Lock()
 _unplugged: dict = {}   # mic name -> unplugged at the last status() check
 _sound_only_on: dict = {}   # mic name -> its Bluetooth headset, on for sound only (or None)
+_clownfish_on: dict = {}   # mic name -> Clownfish Voice Changer is on it too
 STATUS_S = 2.0
 
 
@@ -304,6 +308,7 @@ def forget_status():
         _status_cache.clear()
         _unplugged.clear()
         _sound_only_on.clear()
+        _clownfish_on.clear()
         _status_gen[0] += 1
 
 
@@ -379,6 +384,12 @@ def sound_only(mic_name: str | None) -> str | None:
     return _sound_only_on.get(mic_name) if mic_name else None
 
 
+def clownfish(mic_name: str | None) -> bool:
+    """Clownfish Voice Changer's effect is on the mic called `mic_name` beside this one
+    (as the last status() for it found: no I/O). It can keep the sounds from others."""
+    return bool(mic_name) and _clownfish_on.get(mic_name, False)
+
+
 def _status(mic_name: str | None) -> str:
     on = installed_on()
     if mic_name is None:
@@ -386,6 +397,7 @@ def _status(mic_name: str | None) -> str:
     guid = endpoint_for(mic_name)
     gone = _unplugged[mic_name] = guid is None and _not_here(mic_name)
     _sound_only_on[mic_name] = _sound_only(mic_name) if gone else None
+    _clownfish_on[mic_name] = guid is not None and guid in on and clownfish_in(guid)
     if not on:
         return "missing"
     return _state(guid, on)
@@ -508,6 +520,25 @@ def effect_in_place(guid: str) -> bool:
         or any(_is_eapo(v) for v in slots) and bool(eapo_runs_us(guid))
 
 
+def voice_clarity_on(guid: str) -> bool:
+    """Windows' "Voice Clarity" is the mic's audio enhancement: Windows then runs none of
+    the mic's own effects, so this one never starts. Reads only: no admin."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            rf"{CAPTURE_KEY}\{guid}\Properties") as k:
+            return is_voice_clarity(_value(k, EFFECT_SET), _value(k, EFFECT_SET_NOW))
+    except OSError:
+        return False
+
+
+def is_voice_clarity(chosen, now) -> bool:
+    """`chosen`, `now`: the mic's EFFECT_SET and EFFECT_SET_NOW values. What was chosen
+    counts; nothing chosen, the set Windows uses."""
+    if chosen:
+        return isinstance(chosen, str) and chosen.upper() == VOICE_CLARITY
+    return isinstance(now, bytes) and uuid.UUID(VOICE_CLARITY).bytes_le in now
+
+
 def _is_eapo(value) -> bool:
     """An effect slot's value is Equalizer APO's effect."""
     return isinstance(value, str) and value.upper() in EAPO_CLSIDS
@@ -576,6 +607,19 @@ def _fx_values(guid: str) -> dict:
     except OSError:
         pass
     return out
+
+
+def clownfish_in(guid: str) -> bool:
+    """Clownfish Voice Changer's effect is in one of the mic's slots, or is the one this
+    effect took the place of and runs."""
+    values = [*_fx_values(guid).values()]
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{ENDPOINTS_KEY}\{guid}") as k:
+            values.append(_value(k, "Original"))
+    except OSError:
+        pass
+    return any(isinstance(x, str) and x.upper() == CLOWNFISH
+               for v in values for x in (v if isinstance(v, list) else [v]))
 
 
 def leftovers(guid: str) -> bool:

@@ -41,6 +41,8 @@ import numpy as np
 import soundfile as sf
 import soxr
 
+from soundboard.sounds.sfread import SoundReader
+
 log = logging.getLogger(__name__)
 
 SR = 48000
@@ -220,7 +222,7 @@ class _Reader:
 
     def __init__(self, plan: _Plan):
         self.plan = plan
-        self._f: sf.SoundFile | None = None
+        self._f: SoundReader | None = None
         self.indexed = False   # (index: its MP3 read through once)
         self.shut = False      # (shut_file: the file is being changed, never open it again)
 
@@ -231,11 +233,11 @@ class _Reader:
             with contextlib.suppress(Exception):
                 f.close()
 
-    def _file(self) -> sf.SoundFile:
+    def _file(self) -> SoundReader:
         if self.shut:
             raise OSError(errno.EBUSY, "its file is being changed", self.plan.path)
         if self._f is None:
-            self._f = sf.SoundFile(self.plan.path)
+            self._f = SoundReader(self.plan.path)
         return self._f
 
     def index(self) -> None:
@@ -388,7 +390,7 @@ def shut_file(path: str) -> None:
     through streams of their own, for up to minutes on a slow PC."""
     key = os.path.normcase(os.path.abspath(path))
     with _cores_lock:
-        cores = [c for c in _cores if os.path.normcase(os.path.abspath(c.plan.path)) == key]
+        cores = [c for c in _cores if c.file_key == key]
     for c in cores:
         c.shut()
 
@@ -399,6 +401,7 @@ class _Core:
 
     def __init__(self, plan: _Plan, name: str):
         self.plan, self.name, self.n = plan, name, plan.n
+        self.file_key = os.path.normcase(os.path.abspath(plan.path))   # (shut_file)
         self.count = max(1, -(-plan.n // PIECE))
         self.pieces: dict[int, np.ndarray] = {}
         # (core, k, piece, old) called as second k comes in (piece) or is let go of (old):

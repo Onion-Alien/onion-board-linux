@@ -61,6 +61,7 @@ from soundboard.ui.window.routecontrol import RouteControl
 from soundboard.ui.window.devicecontrol import DeviceControl
 from soundboard.ui.window.editcontrol import EditControl
 from soundboard.ui.window.lockcontrol import LockControl
+from soundboard.ui.window.sourcecontrol import SourceControl
 from soundboard.ui.window.addonnotice import AddonNotice
 from soundboard.ui.window.removecontrol import RemoveControl
 from soundboard.ui.window.movecontrol import MoveControl
@@ -205,6 +206,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.routectl = RouteControl(self)
         self.devctl = DeviceControl(self)
         self.lockctl = LockControl(self)
+        self.srcctl = SourceControl(self)
         self.editctl = EditControl(self)
         self.rmctl = RemoveControl(self)
         self.movectl = MoveControl(self)
@@ -925,6 +927,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if self.bunctl.bun_mode is not None:   # (cfg.bun["on"] stays: it starts as Bun next time)
             self.bunctl.bun_mode.close()
         for step in (self.movectl.shut_down,   # first: a move stops where it is
+                     self.editctl.finish_swaps,   # (the settings saved have the new file)
                      self.rmctl._finish_removals, self.rmctl._wait_bin, self.timer.stop,
                      self.resourcectl.stop,
                      self._voice_timer.stop, self.devctl._default_poll.stop,

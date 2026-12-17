@@ -10,6 +10,7 @@ lane plays, and handing one back to Python) is checked everywhere with a stand-i
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 
@@ -1649,6 +1650,82 @@ def test_every_way_failing_refuses_the_lane(nat):
         nat.hold.ob_eng_open_fail(0)
     assert nat.open(HEAR, "some speakers", null=True) and nat.open_way(HEAR) == 0
     nat.close(HEAR)
+
+
+@needs_dll
+@pytest.mark.skipif(sys.platform != "win32", reason="COM is Windows'")
+def test_closing_a_lane_leaves_the_windows_thread_its_com():
+    """Opened on a worker, closed on the window's thread: that thread keeps the
+    single-threaded COM Qt set up on it (without it, Windows' file window hung the app)."""
+    import ctypes
+    ole = ctypes.windll.ole32
+    n = nativeengine.NativeEngine(LIBS)
+    n.close()
+    opened, seen = [], []
+
+    def kind():
+        what, how = ctypes.c_int(-1), ctypes.c_int(-1)
+        hr = ole.CoGetApartmentType(ctypes.byref(what), ctypes.byref(how))
+        return hr & 0xFFFFFFFF, what.value, how.value
+
+    def worker():
+        opened.append(n.open(HEAR, None, null=True))
+
+    def window():
+        assert ole.OleInitialize(None) >= 0   # as Qt does
+        try:
+            for _ in range(3):
+                t = threading.Thread(target=worker)
+                t.start()
+                t.join()
+                before = kind()
+                n.close(HEAR)
+                seen.append(("window", before, kind()))
+        finally:
+            ole.OleUninitialize()
+
+    t = threading.Thread(target=window)
+    t.start()
+    t.join()
+    assert opened == [True] * 3
+    closes = [(a, b) for who, a, b in seen if who == "window"]
+    assert len(closes) == 3 and closes[0][0][1] in (0, 3)   # (0, 3: single-threaded)
+    assert all(a == b == closes[0][0] for a, b in closes), closes
+
+
+@needs_dll
+@pytest.mark.skipif(sys.platform != "win32", reason="COM is Windows'")
+def test_looking_up_a_device_leaves_the_windows_thread_its_com():
+    """Outputs opened on the window's own thread (start-up, a re-scan) don't take away the
+    single-threaded COM Qt set up on it: one real device did, and Windows' file window then
+    hung the app. (The null device the other tests open never gets that far.)"""
+    import ctypes
+    ole = ctypes.windll.ole32
+    look = nativeengine.NativeEngine(LIBS).hold.ob_eng_com_look
+    seen, ways = [], []
+
+    def kind():
+        what, how = ctypes.c_int(-1), ctypes.c_int(-1)
+        hr = ole.CoGetApartmentType(ctypes.byref(what), ctypes.byref(how))
+        return hr & 0xFFFFFFFF, what.value, how.value
+
+    def window():
+        assert ole.OleInitialize(None) >= 0   # as Qt does
+        try:
+            seen.append(kind())
+            for _ in range(3):
+                ways.append(look())
+                seen.append(kind())
+        finally:
+            ole.OleUninitialize()
+
+    t = threading.Thread(target=window)
+    t.start()
+    t.join()
+    if set(ways) != {1}:
+        pytest.skip("no WASAPI here")
+    assert seen[0][1] in (0, 3)   # (single-threaded)
+    assert seen == [seen[0]] * 4
 
 
 # ---------------------------------------------------------------- whole outputs
