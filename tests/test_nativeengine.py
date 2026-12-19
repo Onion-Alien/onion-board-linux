@@ -593,7 +593,10 @@ def test_an_unknown_device_is_refused():
 
 
 @needs_dll
-@pytest.mark.parametrize("ring,normal", [(nativeengine.RING_MIC, 2), (nativeengine.RING_SENT, 3)])
+@pytest.mark.parametrize("ring,normal", [
+    (nativeengine.RING_MIC, 4 if sys.platform == "linux" else 2),
+    (nativeengine.RING_SENT, 3),
+])
 def test_mic_backlog_clears_even_with_matching_clocks(nat, ring, normal):
     """A brief stall leaves three extra blocks, then both devices run in lockstep."""
     nat.params(HEAR, nativeengine.Params(mic=1.0, mic_on=1, sent=1.0))

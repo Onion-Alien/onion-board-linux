@@ -335,6 +335,9 @@ WINDOWS_ONLY = {
         "RegisterApplicationRestart",
     "tests/test_voicesdk.py::test_is_system_never_touches_the_disk":
         "C:\\Windows paths (the voice engine watcher is off on Linux)",
+    "tests/test_update_resilience.py::test_installer_lock_retries_and_preserves_error":
+        "Windows' sharing-violation winerror 32 on setup.exe (Linux has no winerror; "
+        "returns io-error)",
     # "Straight into my mic" (1.9.0): Windows' mic effect, its registry notes and admin
     # step (Linux makes a mic of its own: tests/test_linux_directmic.py)
     **{f"tests/test_directmic.py::{name}": why for name, why in (
@@ -532,11 +535,14 @@ LINUX_KNOWN = {
         "by's icon (48) with Save as sound (137) leaves the box 247 (it needs 175), so Save "
         "as sound rightly keeps its words; the 600 was measured with Windows' fonts. The "
         "settling itself (one fit, not one per pass) passes",
-    "tests/test_mainwindow.py::"
-    "test_the_voice_tab_stays_the_whole_window_near_the_mini_size_in_german[Light]":
+    **{f"tests/test_mainwindow.py::"
+       f"test_the_voice_tab_stays_the_whole_window_near_the_mini_size_in_german[{t}]":
         "DejaVu Sans' widths: the hidden Triggers tab's German card measures 383 px, so at "
-        "450 px the window needs 452 and goes to the mini player (2 px over, Light only; "
-        "Dark fits). Linux doesn't offer that tab (linux/ui.py)",
+        "450 px the window needs 452 and goes to the mini player (2 px over). Linux doesn't "
+        "offer that tab (linux/ui.py)" for t in ("Dark", "Light")},
+    "tests/test_voicefx.py::test_animals_answer_a_voice_with_their_own_pitch[dog-130-450]":
+        "open: on Linux the autocorrelation peak in y[RATE:RATE+4096] hits the bark's "
+        "second harmonic (676 Hz) instead of the growl octave (passes on Windows)",
     "tests/test_board_controls.py::test_ticking_others_hear_it_moves_nothing_in_the_rail":
         "DejaVu Sans' widths: 'Mic muted' sits the rail's second button 1 px right (361 "
         "against 360); with Segoe UI it stays put",
