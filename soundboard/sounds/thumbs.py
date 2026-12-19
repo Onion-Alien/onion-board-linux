@@ -26,7 +26,7 @@ import weakref
 from collections import OrderedDict
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSize, Qt, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QObject, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QImage, QImageReader, QLinearGradient, QPainter,
                            QPainterPath, QPixmap)
 from shiboken6 import isValid as qt_valid
@@ -108,6 +108,27 @@ def store(src: str | Path | QImage, sid: str) -> str:
     except OSError:
         log.warning("couldn't store a picture for %s", sid, exc_info=True)
         return ""
+
+
+COVER_MAX = 1280   # a song file's cover picture: no bigger than this either way
+
+
+def cover_jpeg(src: str | Path) -> bytes:
+    """A picture file as a JPEG for a song file's cover (files.import_file), at most
+    COVER_MAX across; b"" if it can't be read. Safe off the UI thread."""
+    r = QImageReader(str(src))
+    size = r.size()
+    if size.isValid() and max(size.width(), size.height()) > COVER_MAX:
+        r.setScaledSize(size.scaled(COVER_MAX, COVER_MAX, Qt.AspectRatioMode.KeepAspectRatio))
+    img = r.read()
+    if img.isNull():
+        return b""
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    if not img.convertToFormat(QImage.Format.Format_RGB888).save(  # pyright: ignore[reportCallIssue]
+            buf, "JPG", 90):   # pyright: ignore[reportArgumentType]
+        return b""
+    return bytes(buf.data().data())
 
 
 def extract_art(src: str, sid: str) -> str:
@@ -211,10 +232,12 @@ def youtube_cover(url: str, sid: str) -> str:
         return ""
 
 
-def fetch(url: str) -> QImage:
+def fetch(url: str, what: str = "a sound's picture",
+          where: str = "Edit > Picture > From a link") -> QImage:
     """The picture at a link: an image's own address, or a web page (a YouTube video,
-    a post…) whose preview picture is taken. Blocks (call it off the UI thread);
-    raises LinkError, or net.FeatureOff when links are switched off."""
+    a post…) whose preview picture is taken. The network log says it was for `what`,
+    asked for at `where`. Blocks (call it off the UI thread); raises
+    LinkError, or net.FeatureOff when links are switched off."""
     from soundboard.core import errors
     from soundboard.online import net, netlog, ytdl
     url = url.strip()
@@ -228,8 +251,7 @@ def fetch(url: str) -> QImage:
     yt = _YOUTUBE.search(url)
     if yt:   # straight to the video's thumbnail: YouTube's page can ask for cookies first
         url = f"https://i.ytimg.com/vi/{yt.group(1)}/hqdefault.jpg"
-    netlog.cause(ytdl.FEATURE, f"You asked for a sound's picture from the link "
-                               f"{netlog.quoted(url)} (Edit > Picture > From a link)")
+    netlog.cause(ytdl.FEATURE, f"You asked for {what} from the link {netlog.quoted(url)} ({where})")
     try:
         body, kind = _get(url)
         img = QImage.fromData(body)

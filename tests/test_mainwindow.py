@@ -346,8 +346,8 @@ def test_sounds_only_toggle_leaves_the_mic_open(window, monkeypatch):
     assert window.engine.mic_enabled is True
 
 
-# (480 x 480: every tab on, Pocket too, is eight buttons on the rail: more than 450 holds)
-@pytest.mark.parametrize("size", [(480, 480), (800, 600)])
+# (480 x 510: every tab on, Pocket and Autoplay too, is nine buttons on the rail)
+@pytest.mark.parametrize("size", [(480, 510), (800, 600)])
 def test_window_shrinks_and_still_fits(window, size, qapp):
     """The less important controls give way and what's left fits (every tab counts:
     the tab widget's minimum is the largest page's)."""
@@ -834,7 +834,10 @@ def near_240_to_the_edge(window):
     assert 240 * 0.8 <= w < 240 * 2 and window.pads["s0"].width() == w
     m = grid.grid.contentsMargins()
     right = m.left() + cols * w + (cols - 1) * grid.grid.spacing()
-    assert grid.width() - m.right() - right < cols   # no strip left over on the right
+    # no strip left over on the right, past the room kept for a scrollbar so the
+    # columns don't change when a category grows long enough to scroll
+    gutter = window._pads_scroll.verticalScrollBar().sizeHint().width()
+    assert grid.width() - m.right() - right < cols + gutter
 
 
 @pytest.mark.windows   # Segoe UI's text widths: with another font the columns fit side by side
@@ -1482,6 +1485,28 @@ def test_toolbar_tabs_and_pads_share_their_edges(window, qapp):
         row_end = x(g) + m.left() + cols * pw + g.grid.horizontalSpacing() * (cols - 1)
         assert x(bar) + bar.width() == row_end, w
         assert 0 <= g.slack() < cols, w
+
+
+def test_category_switch_keeps_toolbar_and_pad_widths(window, qapp):
+    window.resize(1180, 720)
+    window.show()
+    window.tabs.setCurrentIndex(0)
+    first = window.cfg.sounds[0]
+    window.cfg.sounds.extend(SoundMeta(id=f"x{i}", name=f"Sound {i}", file=first.file)
+                             for i in range(42))
+    window._rebuild_pads()
+    window.catctl.new_category(name="Clips")
+    for view in ("grid", "list"):
+        window.padctl.set_pad_view(view)
+        positions = []
+        for name in ("", "Clips", ""):
+            window.catctl.set_category(name)
+            for _ in range(5):
+                qapp.processEvents()
+            assert window._pad_scroll.verticalScrollBar().isVisible() == (name == "")
+            positions.append((window.sounds_toolbar.geometry(), window.search.geometry(),
+                              window.grid._shape))
+        assert positions[0] == positions[1] == positions[2]
 
 
 def test_pads_keep_their_height_when_a_row_loses_one(window, qapp):

@@ -439,6 +439,8 @@ QListWidget#pointlist { background:$inset; border:1px solid $border; border-radi
 QListWidget#pointlist::item { background:transparent; border:none; border-radius:8px; margin:2px 0; padding:0 12px; color:$muted; }   /* text 12 px in, like a restore point's row */
 QListWidget#pointlist::item:selected { background:$btn_press; color:$text_hi; }   /* muted on it: 3.6:1 in Deep Fried */
 QListWidget#pointlist::item:hover:!selected { background:$btn_hover; }
+QListWidget#pointlist::indicator { width:16px; height:16px; border-radius:4px; border:1px solid $off; background:$card; }
+QListWidget#pointlist::indicator:checked { background:$accent; border-color:$accent; image:url("$check"); }
 QWidget#pointrow, QWidget#pointrow QLabel { background:transparent; }
 QLabel#pointtitle { color:$text_hi; font-weight:600; background:transparent; }
 QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }
@@ -601,7 +603,7 @@ QLabel#pill[tone="muted"] { border-color:$muted; }
 QLabel#pill[tone="ok"] { color:$live_text; border-color:$live_border; }
 QLabel#pill[tone="warn"] { color:$warn_text; border-color:$warn_text; }
 QLabel#pill[tone="error"] { color:$error_text; border-color:$error_text; }
-QLabel#pill[tone="beta"] { color:$bg; background:$ok_text; border-color:$ok_text; border-radius:7px; padding:1px 8px; font-weight:700; }   /* ui/store/storetab.py: the green Beta tag */
+QLabel#pill[tone="beta"] { color:$bg; background:$ok_text; border-color:$ok_text; border-radius:7px; padding:1px 8px; font-weight:700; }   /* panel.beta_tag */
 QPushButton#subchip { border-radius:11px; padding:2px 11px; min-height:18px; font-size:8.5pt;
     background:transparent; border:1px solid $border; color:$muted; }
 QPushButton#subchip:hover { color:$text; background:$btn_hover; }

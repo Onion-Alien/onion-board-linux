@@ -165,7 +165,7 @@ def _secs(v) -> float:
     return float(v)
 
 
-COVERS = 40   # the covers a share can pick: assets/art/store-1.png to store-40.png
+COVERS = 50   # the covers a share can pick: assets/art/store-1.png to store-50.png
 
 
 def cover_id(value) -> int:
@@ -315,8 +315,10 @@ def browse(install: str, sort: str = "top", query: str = "", offset: int = 0,
 
 def featured() -> list[Sound]:
     netlog.cause(FEATURE, "You opened Community: reading recent member uploads")
+    # The public reply can be cached for a minute and has no install's own votes.
+    built = time.time() - 60
     raw = json.loads(_request("GET", "/v1/featured"))
-    return parse(raw)[0][:3]
+    return with_my_votes(parse(raw)[0][:3], built)
 
 
 @dataclass(frozen=True)
@@ -584,11 +586,12 @@ def upload(install: str, path: str, name: str, tags: str = "", cover: int = 1,
            cat: str = "") -> str:
     """Share a sound: it waits to be checked before it shows. Its id. Raises
     StoreError. Call off the UI thread."""
+    from soundboard.sounds import origintag
     if why := check_file(path) or check_words(name, tags):
         raise StoreError(why)
     netlog.cause(FEATURE, f"You shared {netlog.quoted(name)} with the store")
     try:
-        data = Path(path).read_bytes()
+        data = origintag.bytes_without(path)   # (the link it came from isn't shared)
     except OSError:
         raise StoreError(_("That file can't be opened.")) from None
     body, ctype = _form({"name": name.strip()[:60], "tags": tags.strip()[:200],

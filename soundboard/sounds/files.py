@@ -20,29 +20,39 @@ import soundfile as sf
 from soundboard.sounds import sourceinfo
 from soundboard.audio.engine import SR
 from soundboard.i18n import _
-from soundboard.sounds import decoding, paths, tags
+from soundboard.sounds import decoding, origintag, paths, tags
 from soundboard.sounds.cachefiles import cache_path, store_cached, unlink_cache
 from soundboard.sounds.config import _OUR_SOUND_FILE, AUDIO_EXTS, Config, SoundMeta
 from soundboard.sounds.decoding import _Long, stored_ext, write_stored
-from soundboard.sounds.levels import level_gain
+from soundboard.sounds.levels import level_gain, to_float32
 from soundboard.sounds.saving import retry_locked
+from soundboard.sounds.sfread import SoundReader
+from soundboard.win import recyclebin
 
 log = logging.getLogger("soundboard.sounds.library")
 
 
+FP_PART = 1 << 20
+
+
 def fingerprint(path: str) -> str:
     """Cheap identity for a source file: size + hash of its first and last megabyte
-    (a file of up to 1 MB hashes as it always did, whole)."""
+    (a file of up to 1 MB hashes as it always did, whole). Where it came from, which
+    Onion Board put in its tags (origintag), doesn't count: it's the same sound."""
     try:
         p = Path(path)
         h = hashlib.blake2b(digest_size=12)
+        if (ends := origintag.ends_without(p, FP_PART)) is not None:
+            size, first, last = ends
+            h.update(str(size).encode() + first + last)
+            return h.hexdigest()
         size = p.stat().st_size
         h.update(str(size).encode())
         with p.open("rb") as f:
-            h.update(f.read(1 << 20))
-            if size > 1 << 20:
-                f.seek(max(size - (1 << 20), 1 << 20))
-                h.update(f.read(1 << 20))
+            h.update(f.read(FP_PART))
+            if size > FP_PART:
+                f.seek(max(size - FP_PART, FP_PART))
+                h.update(f.read(FP_PART))
         return h.hexdigest()
     except OSError:
         return ""
@@ -216,9 +226,19 @@ def discard(p: Path) -> None:
             pass
 
 
+def give_cover(audio: Path, jpeg: bytes) -> None:
+    """Best effort: the picture is the pad's anyway."""
+    if jpeg and audio.suffix.lower() in (".mp3", ".wav", ".aiff", ".aif"):
+        try:
+            origintag.write_cover(audio, jpeg)
+        except (OSError, ValueError) as e:
+            log.info("couldn't put a cover picture in %s: %s", audio.name, e)
+
+
 def import_file(src: str, color: str, name: str = "",
                 folder: str = MY_SOUNDS, *, copy: bool = True,
-                fp: str = "") -> tuple[SoundMeta, np.ndarray]:
+                fp: str = "", source: dict | None = None,
+                cover: bytes = b"") -> tuple[SoundMeta, np.ndarray]:
     """Decode, optionally bring into the library, and return metadata + int16 audio.
     `copy=False` links a persistent local source without changing its format. Both
     modes populate the same decoded cache; temporary sources must keep `copy=True`.
@@ -234,8 +254,14 @@ def import_file(src: str, color: str, name: str = "",
     AUDIO_EXTS (.au, .caf, .w64…): only those come back in from a backup
     (soundboard.core.backup).
     `fp`: `src`'s fingerprint() when the caller has it already (an import checks it
-    first): read again from the file otherwise."""
+    first): read again from the file otherwise.
+    `source`: where a download came from (sourceinfo), kept on the sound and in the tags
+    of its file; None: what `src`'s own tags say.
+    `cover`: a JPEG put in the copy's tags as its cover picture (a download's thumbnail),
+    when it's an MP3, WAV or AIFF (the caller passes none while Keep it inside the sound
+    file is off)."""
     sid = uuid.uuid4().hex[:10]
+    source = sourceinfo.from_file(src) if source is None else source
     origin, folder = folder, home(folder)
     fp = fp or fingerprint(src)
     srcp = Path(src)
@@ -260,10 +286,13 @@ def import_file(src: str, color: str, name: str = "",
             if copy and dest is None:          # plain audio: copied as it is
                 dest = new_file(name, srcp.suffix, folder)
                 shutil.copy2(srcp, dest)
+            if dest is not None:   # (before anything plays from it)
+                sourceinfo.keep(dest, source)
+                give_cover(dest, cover)
             meta = SoundMeta(id=sid, added=time.time(), name=display_name,
                              file=str(dest) if copy else str(srcp.absolute()), color=color,
                              level_gain=got.gain, duration=got.frames / SR,
-                             fingerprint=fp, origin=origin)
+                             fingerprint=fp, source=dict(source), origin=origin)
             if got.audio is None:   # it plays from its file (sounds.stream): no cache
                 return meta, decoding.load_original(meta)
             return meta, got.audio
@@ -286,7 +315,8 @@ def import_file(src: str, color: str, name: str = "",
         # Only persistent local files may use this path; temporary imports must copy.
         meta = SoundMeta(id=sid, added=time.time(), name=display_name,
                          file=str(srcp.absolute()), color=color, level_gain=level_gain(data),
-                         duration=len(data) / SR, fingerprint=fp, origin=origin)
+                         duration=len(data) / SR, fingerprint=fp, source=dict(source),
+                         origin=origin)
         return meta, store_cached(sid, data)
     try:
         dest = new_file(name, stored_ext() if convert else srcp.suffix, folder)
@@ -294,9 +324,12 @@ def import_file(src: str, color: str, name: str = "",
             write_stored(dest, data)
         else:
             shutil.copy2(srcp, dest)
+        sourceinfo.keep(dest, source)
+        give_cover(dest, cover)
         meta = SoundMeta(id=sid, added=time.time(), name=display_name,
                          file=str(dest), color=color, level_gain=level_gain(data),
-                         duration=len(data) / SR, fingerprint=fp, origin=origin)
+                         duration=len(data) / SR, fingerprint=fp, source=dict(source),
+                         origin=origin)
         return meta, store_cached(sid, data)
     except Exception as e:
         log.warning("couldn't copy %s into the library", src, exc_info=True)
@@ -333,6 +366,7 @@ def save_edited_copy(source: Path, data) -> Path:
         with sf.SoundFile(dest, "w", SR, 2, subtype="PCM_16") as out:
             for a in range(0, len(data), SR * 10):
                 out.write(np.asarray(data[a:a + SR * 10]))
+        origintag.carry(source, dest)
         return dest
     except BaseException:
         dest.unlink(missing_ok=True)
@@ -340,22 +374,79 @@ def save_edited_copy(source: Path, data) -> Path:
 
 
 EDIT_TMP = ".saving"   # "Song.saving-1a2b.mp3": the edit while it's written, before put_over
+_EDIT_TMP_FILE = re.compile(re.escape(EDIT_TMP) + r"-[0-9a-f]{4}\.mp3$", re.IGNORECASE)
+EDIT_TMP_OLD_S = 3600   # one not written to for this long is a leftover (clear_edits)
+MP3_PEAK = 0.97         # the loudest an edit saved as an MP3 plays back (-0.26 dBFS)
 
 
 def save_edit_mp3(source: Path, data) -> Path:
     """Write the pad's rendered audio as an MP3 beside its file (EDIT_TMP), to go in its
-    place with put_over. Read in pieces, like save_edited_copy."""
-    level, mode, _kbps = decoding._mp3_setting()
+    place with put_over. Read in pieces, like save_edited_copy. An MP3's peaks can come
+    out higher than what went in (a boosted sound's by 1 dB and more): one that would
+    play over full scale, and crackle, is written again that much quieter."""
     tmp = source.absolute().with_name(f"{source.stem}{EDIT_TMP}-{uuid.uuid4().hex[:4]}.mp3")
+    gain = 1.0
     try:
-        with sf.SoundFile(tmp, "w", SR, 2, format="MP3", compression_level=level,
-                          bitrate_mode=mode) as out:
-            for a in range(0, len(data), SR * 10):
-                out.write(np.asarray(data[a:a + SR * 10]))
+        for _try in range(3):   # (the second one fits, or is a hair over)
+            _write_mp3(tmp, data, gain)
+            peak = _peak(tmp)
+            if peak <= 1.0:
+                break
+            gain *= MP3_PEAK / peak
+        origintag.carry(source, tmp)
         return tmp
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        drop_edit(tmp)
         raise
+
+
+def _write_mp3(dest: Path, data, gain: float) -> None:
+    """Always from float32: libsndfile 1.2.2 scrambles int16 stereo on its way to an MP3
+    (a clean tone came out as noise, louder than full scale)."""
+    level, mode, _kbps = decoding._mp3_setting()
+    with sf.SoundFile(dest, "w", SR, 2, format="MP3", compression_level=level,
+                      bitrate_mode=mode) as out:
+        for a in range(0, len(data), SR * 10):
+            out.write(to_float32(np.asarray(data[a:a + SR * 10])) * np.float32(gain))
+
+
+def _peak(path: Path) -> float:
+    """The loudest sample `path` decodes to: 1.0 is full scale, an MP3 can go over."""
+    with SoundReader(path) as f:
+        return max((float(np.abs(x).max()) for x in f.pieces(SR * 10)),
+                   default=0.0)
+
+
+def drop_edit(tmp: Path) -> None:
+    """Delete save_edit_mp3's file when it isn't used after all. A virus scanner can have
+    a new file open for a moment, so call it off the UI thread."""
+    try:
+        retry_locked(lambda: tmp.unlink(missing_ok=True), 5.0)
+    except OSError:
+        log.warning("couldn't delete %s", tmp.name, exc_info=True)   # (clear_edits will)
+
+
+def clear_edits(cfg: Config) -> None:
+    """Bin what save_edit_mp3 left in the sounds folder and the folders in it when the
+    app stopped partway through. Not one that's a sound on the board: it was taken in as
+    a new one before loose_sounds knew them."""
+    used = {os.path.normcase(m.file) for m in cfg.sounds}
+    for p in [*paths.SOUNDS_DIR.glob(f"*{origintag.TMP}-????"),   # (as they're tagged)
+              *paths.SOUNDS_DIR.glob(f"*/*{origintag.TMP}-????")]:
+        try:
+            if time.time() - p.stat().st_mtime > EDIT_TMP_OLD_S:
+                p.unlink()
+        except OSError:
+            log.debug("couldn't clear %s", p.name, exc_info=True)
+    for p in [*paths.SOUNDS_DIR.glob(f"*{EDIT_TMP}-*.mp3"),
+              *paths.SOUNDS_DIR.glob(f"*/*{EDIT_TMP}-*.mp3")]:
+        try:
+            if (_EDIT_TMP_FILE.search(p.name) and os.path.normcase(str(p)) not in used
+                    and time.time() - p.stat().st_mtime > EDIT_TMP_OLD_S):
+                log.info("binning %s, left from a save that stopped partway", p.name)
+                recycle(p) if USE_RECYCLE_BIN else _gone(p)
+        except OSError:
+            log.debug("couldn't clear %s", p.name, exc_info=True)
 
 
 def in_use(path: Path) -> bool:
@@ -379,6 +470,11 @@ def in_use(path: Path) -> bool:
     return False
 
 
+# a no from the Recycle Bin is asked again after these: the file may have been open for a
+# moment only (Undo loading the sound again, a virus scanner)
+BIN_AGAIN_S = (0.1, 0.3, 0.6, 1.0)
+
+
 def put_over(source: Path, tmp: Path) -> Path:
     """The MP3 `tmp` (save_edit_mp3) in place of `source`: the old file goes to the
     Recycle Bin, the MP3 takes its name (with .mp3). Returns where it is now. Windows
@@ -391,12 +487,19 @@ def put_over(source: Path, tmp: Path) -> Path:
     if os.path.normcase(str(dest)) != os.path.normcase(str(source)) and dest.exists():
         dest = new_file(source.stem, ".mp3", str(source.parent), note=False)   # "Song (2)"
         made = True
-    if not (recycle(source) if USE_RECYCLE_BIN else _gone(source)):
+    take = recyclebin.to_bin if USE_RECYCLE_BIN else _gone
+    gone = take(source)
+    for wait in BIN_AGAIN_S:
+        if gone:
+            break
+        time.sleep(wait)
+        gone = take(source)
+    if not gone:
         if made:
             dest.unlink(missing_ok=True)
         raise OSError(_("Windows wouldn't move the old file to the Recycle Bin, "
                         "so it wasn't replaced."))
-    os.replace(tmp, dest)
+    retry_locked(lambda: os.replace(tmp, dest), 10)   # (a scanner reading the new file)
     return dest
 
 
@@ -422,7 +525,7 @@ def duplicate(meta: SoundMeta, name: str) -> SoundMeta:
         except BaseException:
             discard(dest)
             raise
-        sourceinfo.write(dest, meta.source)   # its own "Song (copy).txt"
+        sourceinfo.keep(dest, sourceinfo.clean(meta.source))   # (in the original's: copied)
     try:
         if cache_path(meta.id).exists():
             paths.CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -450,7 +553,9 @@ def duplicate(meta: SoundMeta, name: str) -> SoundMeta:
 
 def recycle(path: Path, warn_if_permanent: bool = False) -> bool:
     """Send a file or folder to the Windows Recycle Bin (so it can still be restored
-    from there). False if that isn't possible: the caller deletes it instead. With
+    from there). False if that isn't possible: the caller deletes it instead. On a drive
+    with no bin Windows deletes it for good: a file that must never go that way goes
+    through recyclebin.to_bin. With
     `warn_if_permanent`, Windows asks first when it's too big for the bin and would be
     deleted for good (the uninstaller's "delete your sounds"); otherwise it's quiet."""
     if sys.platform != "win32" or not path.exists():
@@ -483,8 +588,8 @@ USE_RECYCLE_BIN = True
 
 def loose_sounds(cfg: Config) -> list[Path]:
     """Audio files put in the sounds folder by hand (dragged there in Explorer): not
-    one of the library's own files (in its folders, or "<id>_name" from before), and
-    no sound's file."""
+    one of the library's own files (in its folders, or "<id>_name" from before), no
+    sound's file, and not an edit being saved (EDIT_TMP)."""
     try:
         files = list(paths.SOUNDS_DIR.iterdir())
     except OSError:
@@ -492,6 +597,7 @@ def loose_sounds(cfg: Config) -> list[Path]:
     used = {os.path.normcase(m.file) for m in cfg.sounds}
     return sorted(p for p in files
                   if p.suffix.lower() in AUDIO_EXTS and not _OUR_SOUND_FILE.match(p.name)
+                  and not _EDIT_TMP_FILE.search(p.name)
                   and os.path.normcase(str(p)) not in used and paths.readable_file(p))
 
 
@@ -502,8 +608,8 @@ def delete_file(meta: SoundMeta):
     try:
         if owns(p) and not (USE_RECYCLE_BIN and recycle(p)):
             retry_locked(lambda: p.unlink(missing_ok=True), 0.3)   # a scanner holds it
-        if owns(p) and meta.source:
-            sourceinfo.remove(p)
+        if owns(p):
+            sourceinfo.remove(p, meta.source)
         if meta.image and Path(meta.image).parent == paths.THUMBS_DIR:
             Path(meta.image).unlink(missing_ok=True)
     except OSError:

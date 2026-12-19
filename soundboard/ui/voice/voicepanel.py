@@ -63,6 +63,7 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         Advanced with what the AI says it made."""
         from soundboard.ui.voice.voicedesigndialog import VoiceDesignDialog
 
+        usage.used("voice-describe-opened")
         dialog = VoiceDesignDialog(self)
         dialog.accepted.connect(lambda: self.fx.use_made(dialog.mix, dialog.summary))
         dialog.open()
@@ -206,11 +207,8 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         # My voice combos: under the tabs, so it's there whichever part is showing
         self.setups = voicesetups.Store()   # (its bar is placed once the panels are made)
         from soundboard.ui.voice.voicedrawer import VoiceDrawer
-        self.drawer = VoiceDrawer(self)
-        body = QHBoxLayout()
-        body.addWidget(scroll, 1)
-        body.addWidget(self.drawer)
-        outer.addLayout(body, 1)
+        outer.addWidget(scroll, 1)
+        self.drawer = VoiceDrawer(self, scroll.viewport())
 
         # the voice changer. It always starts off (the voice you picked is kept):
         # left on from last time, it changed your mic the moment the app opened.

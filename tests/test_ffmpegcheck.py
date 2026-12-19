@@ -33,6 +33,7 @@ def _up(widget) -> bool:
 
 def _found(w, state, why="it stops with an error"):
     h = OK if state == ffmpegget.OK else ffmpegget.Health(state, why=why)
+    ffmpegget._last = h  # like check(): the fix worker reads last() even on failure
     w.ffctl.on_answer(h, None)
     return h
 
@@ -253,9 +254,12 @@ def _flaky(monkeypatch, faults: list[str]):
 
 
 @pytest.fixture
-def quick_retries(monkeypatch):
+def quick_retries(monkeypatch, window):  # noqa: F811
     monkeypatch.setattr(ffmpegcontrol, "RETRY_WAITS_S", (0.05, 0.05, 0.05))
     monkeypatch.setattr(ffmpegget, "connected", lambda: True)
+    # The window's own check, 1.5 s after it opened (FF_CHECK_MS), answered "it works"
+    # in the middle of the tries on a slow PC and hid the bar.
+    monkeypatch.setattr(window.ffctl, "check", lambda: None)
 
 
 def test_a_dropped_connection_is_tried_again_quietly(window, qapp, monkeypatch,  # noqa: F811

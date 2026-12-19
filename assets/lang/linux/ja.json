@@ -121,5 +121,7 @@
   "This is Onion Board {version}. With the box ticked it asks GitHub every few hours whether a newer version is out and tells you (with a banner if it's an important fix). This AppImage is in a folder you can't write to ({appimage_folder}), so it can't replace itself: move it to one you can (your home folder, say), or get the new one from the release page. It only tells you when one is out.": "これは Onion Board {version} です。チェックを入れると、数時間ごとに GitHub に新しいバージョンがないか問い合わせてお知らせします（重要な修正ならバナーで表示）。この AppImage は書き込みできないフォルダー（{appimage_folder}）にあるため、自分自身を置き換えられません: 書き込みできるフォルダー（ホームフォルダーなど）に移すか、リリースページから新しいものを入手してください。新しいバージョンが出たことをお知らせするだけです。",
   "Instead of a copy, the edit replaces the sound's file as an MP3 and the pad plays it with no effects on. The old file goes to the Trash.": "コピーを作る代わりに、編集でサウンドのファイルをMP3に置き換え、パッドはエフェクトなしで再生します。古いファイルはごみ箱に移ります。",
   "Saved over “{name}” as an MP3. The old file is in the Trash.": "「{name}」にMP3で上書き保存しました。古いファイルはごみ箱にあります。",
-  "The old file couldn't be moved to the Trash, so it wasn't replaced.": "古いファイルをごみ箱に移せなかったため、置き換えませんでした。"
+  "The old file couldn't be moved to the Trash, so it wasn't replaced.": "古いファイルをごみ箱に移せなかったため、置き換えませんでした。",
+  "Saving replaces your file with the part between the handles, as an MP3. The old file goes to the Trash.": "保存すると、ファイルはハンドルの間の部分だけのMP3に置き換わります。古いファイルはごみ箱に移ります。",
+  "Version 2.14.0 saved damaged, crackling files. If you saved over a sound with it, restore the old file from the Trash and save the edit again.": "バージョン2.14.0では、壊れてノイズの入ったファイルが保存されていました。2.14.0でサウンドに上書き保存した場合は、ごみ箱から古いファイルを元に戻して、編集をもう一度保存してください。"
 }

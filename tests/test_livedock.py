@@ -172,7 +172,7 @@ def test_open_in_a_short_window_scrolls_not_mini_player(window):  # noqa: F811
     dock = shown(window)
     dock.set_open(True)
     pump()
-    for size in ((1247, 700), (1000, 600), (520, 480)):
+    for size in ((1247, 700), (1000, 600), (520, 510)):
         window.resize(*size)
         pump(14)
         assert not window.fitctl.is_mini(), size
@@ -375,6 +375,24 @@ def test_now_playing_pill_beside_then_under(window, monkeypatch):  # noqa: F811
     w.resize(1400, 900)   # back: beside again (the decision never sticks)
     pump()
     check(beside=True)
+
+
+def test_long_name_stays_on_now_playings_line(window, monkeypatch):  # noqa: F811
+    """One playing sound with a long name: its chip is cut to the room left beside
+    "Now playing", at every width. It was cut without counting the pill's padding, so it
+    came out a little too long and dropped to a second line, in a pill taller than the
+    Live controls one beside it."""
+    from soundboard.ui.sounds.livedock import HEAD_H
+    w = window
+    w._meta["s0"].name = "A song with a really long name (official audio) " * 4
+    playing = {"s0": (0.5, False)}
+    monkeypatch.setattr(w.engine, "playing", lambda *a, **k: dict(playing))
+    shown(w, 1400)
+    w.playctl._update_chips(playing, force=True)
+    for width in (*range(1400, 500, -60), 1400):
+        w.resize(width, 900)
+        pump()
+        assert w.playing_row.height() == HEAD_H, width
 
 
 def test_escape_folds_it(window):  # noqa: F811

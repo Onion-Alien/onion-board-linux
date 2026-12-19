@@ -221,7 +221,7 @@ class EngineDevices:
         after the first, at most RETRY_MAX_S. A re-scan (close_streams) or another
         device starts it over."""
         n = self._retry_counts().get(tag, 0)
-        return min(RETRY_S * 2 ** max(n - 1, 0), RETRY_MAX_S)
+        return min(RETRY_S * 2 ** min(max(n - 1, 0), 30), RETRY_MAX_S)
 
     def _retry_bump(self, tag: str):
         d = self._retry_counts()
@@ -393,6 +393,12 @@ class EngineDevices:
     def mic_live(self) -> bool:
         """The mic is open and its sound is coming in right now (its callback just ran)."""
         return self.mic_stream is not None and time.monotonic() - self._last_cb["mic"] < STALL_S
+
+    def mic_stalled(self) -> bool:
+        """The mic is open, but no sound comes from it: its callback stopped, or hasn't run
+        since the watchdog opened it again (a wireless headset switched off, its dongle
+        still plugged in)."""
+        return self.mic_stream is not None and (not self.mic_live() or self._never_ran("mic"))
 
     @_holding_devices
     def set_mic_device(self, name: str | None):

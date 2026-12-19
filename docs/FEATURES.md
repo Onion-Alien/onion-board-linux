@@ -2,6 +2,9 @@
 
 The full list. The [README](../README.md) has the short version and how to get started.
 
+- **Linux (beta):** Onion Board also runs on Linux, as an AppImage from
+  [onion-board-linux](https://github.com/Onion-Alien/onion-board-linux). This list is the Windows version's;
+  screen triggers (Onion Watch) aren't on Linux yet.
 - **Pads:** add by button, drag-and-drop (files or folders), or by dropping files into
   the sounds folder (**Sounds folder** opens it; they join the board by themselves). Plays mp3, wav, ogg,
   flac, m4a and more, and pulls the audio out of video files. Search, reorder,
@@ -19,7 +22,9 @@ The full list. The [README](../README.md) has the short version and how to get s
   Click the sound beside *Private preview* in the player to reopen Audio, or use
   its stop button to end just the preview.
   The menu also has *Rename*, *Duplicate* (a second pad with its own file, for
-  its own effects or hotkey), *Play next* and *Open file location*.
+  its own effects or hotkey), *Combine with another sound* (pick one or more others, their
+  order and a name: a new sound that plays them one after another), *Play next* and
+  *Open file location*.
 - **Record a sound with your mic, or from what's playing:** **Add** → *Record*. Record your own voice, your voice through the voice changer while
   it's on, or *What's playing*: a bit of a sound, a web search result or the radio as
   you hear it (the window stays out of the way, so you can play it while it records);
@@ -53,11 +58,13 @@ The full list. The [README](../README.md) has the short version and how to get s
 - **Per sound:** global hotkey (works in-game) or MIDI pad, volume, loop, what
   pressing does: **Solo**, the default (one sound at a time: it stops every other
   sound first, but a loop keeps playing), **Overlap** (layers over the others; the
-  player's *Overlap* button does it for every sound), **Toggle**, **Queue** (waits for the sounds playing to finish; right-click any
+  player's *Overlap* button does it for every sound), **Toggle** (like Solo,
+  but a second press stops it), **Queue** (waits for the sounds playing to finish; right-click any
   pad → *Play next* does it once), **Only others hear it** (not in your
   headphones), a **wait** before it plays, a **cooldown** against spamming, **fade in /
   fade out**, and **Hold to play** (plays only while you hold its key or pad down, like
-  an air horn).
+  an air horn). *Press a sound again to stop it* (Settings → General, off at first) makes
+  a second press stop any Solo sound, without editing each one.
 - **Effects on any sound** (right-click a pad → **Edit** → *Effects*): speed and pitch (separately, or together like a record player
   with *Keep pitch when changing speed* unticked), **trim** (drag the start and end on the sound's waveform, or
   type exact times — keep one line out of a 4-minute video), a 7-band EQ, a boost
@@ -92,8 +99,8 @@ The full list. The [README](../README.md) has the short version and how to get s
   Output Capture* (or, for a cable, *Audio Input Capture* of its Output end) and your
   sounds and screen triggers are their own track, with their own volume. Your voice
   goes with them unless you untick it.
-- **Player bar:** play/pause, stop, a seek slider, **Repeat** (loops the song playing
-  until you stop it or another takes its place), **Overlap** (sounds play over each
+- **Player bar:** play/pause, stop, a seek slider, **Repeat** (loops the song playing,
+  and each song you play after it, until you turn it off), **Overlap** (sounds play over each
   other instead of stopping the one playing) and *Sounds for others* (how loud others
   hear your sounds, with *Hear it myself*). **Speed, pitch and live effects while it
   plays:** the speed button (`1x`) or the *Live controls* pill above the bar: 0.25×–2×,
@@ -258,8 +265,8 @@ The full list. The [README](../README.md) has the short version and how to get s
   video instead.
   YouTube's m4a/webm audio needs FFmpeg, like a dropped m4a file does. Settings →
   Updates → *Helper programs* lists FFmpeg, yt-dlp, the JavaScript engine and Tor,
-  with *Update now* and *Reinstall* for when downloads start failing, and an
-  opt-in box to update yt-dlp automatically (off by default). A yt-dlp update only
+  with *Update now* and *Reinstall* for when downloads start failing, and a
+  box to update yt-dlp automatically (on by default). A yt-dlp update only
   installs a version this project approved (`pins/yt-dlp.json`, checked against
   yt-dlp's signed PyPI release and added by a reviewed pull request) once it has been
   out for 3 days, and never one older than the built-in copy. When a site breaks and
@@ -299,7 +306,7 @@ The full list. The [README](../README.md) has the short version and how to get s
   - **Connection:** direct, a proxy or Tor, *Network activity*, and *Keep an app log*
     (off stops `onionboard.log` being written and deletes it).
   - **Data & quality:** download sizes, radio quality and search extras.
-  - **General:** *Play pads with one click*, tips,
+  - **General:** *Play pads with one click*, *Press a sound again to stop it*, tips,
     starting with Windows, backups and *Start over* (*Reset* just the parts you pick,
     with a restore point first; *Restore points* undoes it).
   - **Tabs:** switch the Radio, Apps, Triggers, Voice, Community or Pocket tab off so it

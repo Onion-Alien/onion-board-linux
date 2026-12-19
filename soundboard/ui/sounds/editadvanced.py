@@ -403,6 +403,11 @@ class AdvancedView(QWidget):
         head.addWidget(self.pick_row)
         head.addStretch(1)
         self.fx_head_box = QWidget()
+        # Keep the taller action row in the layout so switching sections
+        # leaves both the navigation and the page below in place.
+        policy = self.fx_head_box.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.fx_head_box.setSizePolicy(policy)
         self.fx_head = QHBoxLayout(self.fx_head_box)
         self.fx_head.setContentsMargins(0, 0, 0, 0)
         self.fx_head.setSpacing(8)
@@ -605,6 +610,20 @@ class AdvancedView(QWidget):
         need += max(self.nav.sizeHint().height(), self.pick_row.sizeHint().height(),
                     self.fx_head_box.sizeHint().height()) + self._panel_lay.spacing()
         self.body.setMaximumHeight(max(BODY_MIN_H, need + m.top() + m.bottom() + 2))
+
+    def settle(self):
+        """The layout as it'll stay, before it's painted: the columns and the sections'
+        height follow the panel's real width, which is only known once the window has its
+        size. Left to the event loop, the waveform row was drawn and then moved."""
+        for _i in range(6):
+            before = self.editor.geometry(), self.body.geometry()
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            self.d.effects.set_two_cols(self.section_panel.width() >= TWO_COLS_PX)
+            self._fit_body()
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            if before == (self.editor.geometry(), self.body.geometry()):
+                break
+        self._refit.stop()
 
     def fits(self, width: int) -> bool:
         """Room for tabs and effects actions."""

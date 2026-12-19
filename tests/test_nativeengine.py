@@ -10,6 +10,7 @@ lane plays, and handing one back to Python) is checked everywhere with a stand-i
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 
@@ -578,8 +579,9 @@ def test_an_unknown_device_is_refused():
         outputs = []
     if not outputs:   # (miniaudio falls back to its null device with no sound card)
         pytest.skip("no output device on this machine")
+    import inspect
     n = nativeengine.NativeEngine(LIBS)
-    real_open = nativeengine.NativeEngine.open.__wrapped__   # (conftest opens null devices)
+    real_open = inspect.unwrap(nativeengine.NativeEngine.open)   # (conftest opens null devices)
     try:
         assert not real_open(n, HEAR, "no such device anywhere 1234567890")
         assert n.device[HEAR] is None and not n.play(HEAR, tone(), 1.0)
@@ -588,6 +590,38 @@ def test_an_unknown_device_is_refused():
 
 
 # ------------------------------------------------------------------- pushed sources
+
+
+@needs_dll
+@pytest.mark.parametrize("ring,normal", [
+    (nativeengine.RING_MIC, 4 if sys.platform == "linux" else 2),
+    (nativeengine.RING_SENT, 3),
+])
+def test_mic_backlog_clears_even_with_matching_clocks(nat, ring, normal):
+    """A brief stall leaves three extra blocks, then both devices run in lockstep."""
+    nat.params(HEAR, nativeengine.Params(mic=1.0, mic_on=1, sent=1.0))
+    block = np.full((B, 2), 0.25, np.float32)
+    for _ in range(normal + 3):
+        nat.write(HEAR, ring, block)
+    for _ in range(1200):
+        nat.write(HEAR, ring, block)
+        assert nat.render(HEAR, B)[-1, 0] > 0.1
+    under, over, left = nat.ring_stats(HEAR, ring)
+    assert (under, over) == (0, 0)
+    assert (normal - 0.5) * B <= left <= normal * B
+
+
+@needs_dll
+def test_paired_mic_blocks_keep_their_normal_cushion(nat):
+    """Writing twice every other callback is jitter, not a growing queue."""
+    ring = nativeengine.RING_MIC
+    pair = tone(0.02)
+    nat.write(HEAR, ring, pair)
+    for _ in range(250):
+        nat.write(HEAR, ring, pair)
+        nat.render(HEAR, B)
+        nat.render(HEAR, B)
+    assert nat.ring_stats(HEAR, ring) == (0, 0, 2 * B)
 
 
 @needs_dll
@@ -1649,6 +1683,82 @@ def test_every_way_failing_refuses_the_lane(nat):
         nat.hold.ob_eng_open_fail(0)
     assert nat.open(HEAR, "some speakers", null=True) and nat.open_way(HEAR) == 0
     nat.close(HEAR)
+
+
+@needs_dll
+@pytest.mark.skipif(sys.platform != "win32", reason="COM is Windows'")
+def test_closing_a_lane_leaves_the_windows_thread_its_com():
+    """Opened on a worker, closed on the window's thread: that thread keeps the
+    single-threaded COM Qt set up on it (without it, Windows' file window hung the app)."""
+    import ctypes
+    ole = ctypes.windll.ole32
+    n = nativeengine.NativeEngine(LIBS)
+    n.close()
+    opened, seen = [], []
+
+    def kind():
+        what, how = ctypes.c_int(-1), ctypes.c_int(-1)
+        hr = ole.CoGetApartmentType(ctypes.byref(what), ctypes.byref(how))
+        return hr & 0xFFFFFFFF, what.value, how.value
+
+    def worker():
+        opened.append(n.open(HEAR, None, null=True))
+
+    def window():
+        assert ole.OleInitialize(None) >= 0   # as Qt does
+        try:
+            for _ in range(3):
+                t = threading.Thread(target=worker)
+                t.start()
+                t.join()
+                before = kind()
+                n.close(HEAR)
+                seen.append(("window", before, kind()))
+        finally:
+            ole.OleUninitialize()
+
+    t = threading.Thread(target=window)
+    t.start()
+    t.join()
+    assert opened == [True] * 3
+    closes = [(a, b) for who, a, b in seen if who == "window"]
+    assert len(closes) == 3 and closes[0][0][1] in (0, 3)   # (0, 3: single-threaded)
+    assert all(a == b == closes[0][0] for a, b in closes), closes
+
+
+@needs_dll
+@pytest.mark.skipif(sys.platform != "win32", reason="COM is Windows'")
+def test_looking_up_a_device_leaves_the_windows_thread_its_com():
+    """Outputs opened on the window's own thread (start-up, a re-scan) don't take away the
+    single-threaded COM Qt set up on it: one real device did, and Windows' file window then
+    hung the app. (The null device the other tests open never gets that far.)"""
+    import ctypes
+    ole = ctypes.windll.ole32
+    look = nativeengine.NativeEngine(LIBS).hold.ob_eng_com_look
+    seen, ways = [], []
+
+    def kind():
+        what, how = ctypes.c_int(-1), ctypes.c_int(-1)
+        hr = ole.CoGetApartmentType(ctypes.byref(what), ctypes.byref(how))
+        return hr & 0xFFFFFFFF, what.value, how.value
+
+    def window():
+        assert ole.OleInitialize(None) >= 0   # as Qt does
+        try:
+            seen.append(kind())
+            for _ in range(3):
+                ways.append(look())
+                seen.append(kind())
+        finally:
+            ole.OleUninitialize()
+
+    t = threading.Thread(target=window)
+    t.start()
+    t.join()
+    if set(ways) != {1}:
+        pytest.skip("no WASAPI here")
+    assert seen[0][1] in (0, 3)   # (single-threaded)
+    assert seen == [seen[0]] * 4
 
 
 # ---------------------------------------------------------------- whole outputs

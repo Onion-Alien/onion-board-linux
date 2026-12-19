@@ -276,9 +276,8 @@ def patch_main_window(cls):
     # there's no effect: the engine plays into Onion Board Mic like any output, and a
     # failure to open it is the engine's own error. Seen on a working mic route
     _swap(MicControl, "_direct_not_running", lambda self: False)
-    from soundboard.ui.voice.voicepanel import SpeechPanel
-    patch_speech_panel(SpeechPanel)
     from soundboard.linux import when_imported
+    when_imported("soundboard.ui.voice.voicepanel", lambda m: patch_speech_panel(m.SpeechPanel))
     when_imported("soundboard.ui.sounds.overlaywindow", lambda m: patch_overlay(m.OverlayWindow))
     when_imported("soundboard.ui.apps.appspanel", lambda m: patch_apps_tab(m.AppsTab))
     from soundboard.ui.window.ffmpegcontrol import FfmpegControl

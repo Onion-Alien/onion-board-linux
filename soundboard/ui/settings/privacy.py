@@ -163,10 +163,17 @@ class PrivacyPage(Page):
         self.dlg._data_widgets["keep_source"] = self._option(
             cv, _("Remember where it came from"),
             _("Keeps each download's link, channel, upload date, length and views (from the "
-              "download itself, nothing extra is fetched), in a text file next to the sound "
-              "too. Right-click the sound to open or copy the link. Off: new downloads keep "
-              "none of it and the menu hides it; what's already saved stays."),
+              "download itself, nothing extra is fetched), inside the sound file too: anyone "
+              "you send the file to can see them. Right-click the sound to open or copy the "
+              "link. Off: new downloads keep none of it and the menu hides it; what's "
+              "already saved stays."),
             q.keep_source, lambda b: self._data_set(keep_source=b))
+        self.dlg._data_widgets["info_in_file"] = self._option(
+            cv, _("Keep it inside the sound file"),
+            _("On: the info and the video's picture go inside the sound file, so music "
+              "players and File Explorer show them. Off: the info goes in a text file next "
+              "to the sound instead (Song.txt), and the sound file stays as it is."),
+            q.info_in_file, lambda b: self._data_set(info_in_file=b))
 
         v.addWidget(card)
 
@@ -242,6 +249,7 @@ class PrivacyPage(Page):
                     wdg.setChecked(val)
             for wdg in self.dlg._data_video_rows:
                 wdg.setEnabled(q.save_video)
+            self.dlg._data_widgets["info_in_file"].setEnabled(q.keep_source)
             self.dlg.data_folder.set_path(str(q.videos()))
             self._ffmpeg_sync()
         finally:
@@ -411,10 +419,9 @@ class PrivacyPage(Page):
         auto = self._option(col, _("Update automatically"),
                             _("Once a day and after a failed download, gets a newer "
                               "yt-dlp from PyPI, but only a version the app's makers "
-                              "approved that has been out for at least 3 days. Off by "
-                              "default."),
-                            self.mw.cfg.ytdlp_auto_optin,
-                            lambda b: self.mw.set_option("ytdlp_auto_optin", b))
+                              "approved that has been out for at least 3 days."),
+                            self.mw.cfg.ytdlp_auto,
+                            lambda b: self.mw.set_option("ytdlp_auto", b))
         d.ytdlp_auto_box = auto
         row = _button_row()
         d.ytdlp_btns = []

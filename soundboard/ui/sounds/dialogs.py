@@ -228,9 +228,8 @@ class EffectsPanel(QObject):
         tb.setSpacing(8)
         self.trim_layout = tb   # where the trim is: here, or Advanced's editor
         self.trim_hint = hint_label(_("Trimming works once the sound has loaded."))
-        # it only picks the part that plays: someone hunted for the cut file
-        self.trim_kept = hint_label(_("Your file stays whole: only the part between the "
-                                      "handles plays.") + " " + line_tip())
+        self.trim_kept = hint_label("")
+        self.show_saves_over(False)
         tb.addWidget(self.trim_hint)
         tb.addWidget(self.trim_kept)
         self.trim = self._new_trim(meta, tb.indexOf(self.trim_hint))   # above them
@@ -389,6 +388,15 @@ class EffectsPanel(QObject):
         for x in widgets:
             lay.addWidget(x)
         return w
+
+    def show_saves_over(self, over: bool):
+        """What Save does to the sound's file (EditControl._saves_over), under the trim.
+        Mostly it only picks the part that plays: someone hunted for the cut file."""
+        self.trim_kept.setText((
+            _("Saving replaces your file with the part between the handles, as an MP3. The "
+              "old file goes to the Recycle Bin.") if over else
+            _("Your file stays whole: only the part between the handles plays."))
+            + " " + line_tip())
 
     def _new_trim(self, meta: SoundMeta | None, at: int = -1) -> TrimPanel:
         """The trim for `meta`'s sound (its waveform is that sound's). Its peaks come
@@ -1062,7 +1070,7 @@ class EditDialog(EditDialogParts, QDialog):
     KEEP_OPEN = True   # a click outside doesn't close it: it would lose work
     hotkeys_changed = Signal()
     picture_fetched = Signal(int, object, str)   # (which try, QImage or None, why not)
-    source_forgotten = Signal()   # Details → Delete info: saved at once, Save or Cancel
+    source_forgotten = Signal(object)   # Details → Delete info: saved at once, Save or Cancel
     effects_reset = Signal()      # Reset effects: a playing sound goes plain at once
     advanced_changed = Signal(bool)   # the Simple | Advanced switch was clicked
     splice_saved = Signal(object, str)   # a splice's menu: (its effects, name) as a new pad
@@ -1766,6 +1774,13 @@ class EditDialog(EditDialogParts, QDialog):
         nothing is lost: not the draft, its Undo, the selection or where it plays."""
         if on == self.advanced():
             return
+        self.setUpdatesEnabled(False)   # (painted once, when everything is in its place)
+        try:
+            self._show_view(on)
+        finally:
+            self.setUpdatesEnabled(True)
+
+    def _show_view(self, on: bool):
         screen = fit.screen_room(self)
         if on:
             self.effects.ensure_advanced_pages()
@@ -1820,6 +1835,8 @@ class EditDialog(EditDialogParts, QDialog):
         if self.adv is not None:
             self.adv.switch.set_advanced(on)
         self._fx_note()   # (Advanced's effects line; Simple has its summary)
+        if self.isVisible() and on and self.adv is not None:
+            self.adv.settle()
         if self.isVisible():   # all of it on the screen
             g = self.frameGeometry()
             x = min(max(g.x(), screen.left()), screen.right() - g.width())
@@ -1870,6 +1887,8 @@ class EditDialog(EditDialogParts, QDialog):
             # ~0.3 s on screen. Settled here, before the first paint.
             for _i in range(4):
                 QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            if self.adv is not None and self.advanced():
+                self.adv.settle()
         except Exception:  # noqa: BLE001
             log.debug("Edit sound's first layout failed", exc_info=True)
 

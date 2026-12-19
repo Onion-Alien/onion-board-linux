@@ -61,6 +61,7 @@ from soundboard.ui.window.routecontrol import RouteControl
 from soundboard.ui.window.devicecontrol import DeviceControl
 from soundboard.ui.window.editcontrol import EditControl
 from soundboard.ui.window.lockcontrol import LockControl
+from soundboard.ui.window.sourcecontrol import SourceControl
 from soundboard.ui.window.addonnotice import AddonNotice
 from soundboard.ui.window.removecontrol import RemoveControl
 from soundboard.ui.window.movecontrol import MoveControl
@@ -72,7 +73,7 @@ from soundboard.ui.window.categorycontrol import CategoryControl
 from soundboard.ui.window.importcontrol import ImportControl
 from soundboard.ui.window.updatecontrol import UpdateControl
 from soundboard.ui.window.hearcheck import HearCheck
-from soundboard.ui.window.windowlife import WindowLife
+from soundboard.ui.window.windowlife import WindowLife, closing, from_task_manager
 from soundboard.ui.window.windowoptions import QUIET_SAVE_MS, WindowOptions
 from soundboard.ui.window.windowtabs import WindowTabs
 from soundboard.ui.window.windowtoasts import (TOAST_EXPAND, _TONE_SPAN,  # noqa: F401  (moved)
@@ -205,6 +206,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.routectl = RouteControl(self)
         self.devctl = DeviceControl(self)
         self.lockctl = LockControl(self)
+        self.srcctl = SourceControl(self)
         self.editctl = EditControl(self)
         self.rmctl = RemoveControl(self)
         self.movectl = MoveControl(self)
@@ -818,6 +820,9 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
                 return True, 1   # (a size held back while the edge is dragged)
             if drag := livesize.drag_edge(message):   # the edge held / let go
                 live.drag(drag > 0)
+        if closing(message) and not getattr(self, "_shut_down", True) and from_task_manager():
+            self.end_now()   # (before Qt sees it: an open dialog would turn it away)
+            return True, 0
         return super().nativeEvent(event_type, message)
 
     def hideEvent(self, ev):
@@ -906,6 +911,19 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.shutdown()
         super().closeEvent(ev)
 
+    def end_now(self):
+        """Task Manager's End task. It asks the window to close first, and an app still
+        there half a second later counts as hung: Windows stops it to write a report and
+        its tray icon stays for up to minutes. So no tray and no question: save, and end
+        here, not after the event loops of any open dialogs."""
+        log.info("closed from Task Manager")
+        self._quitting = True
+        if self.tray is not None:
+            self.tray.hide()   # (Windows leaves the icon of an app that just ends)
+        self.shutdown()
+        from soundboard.core import app
+        app.end_process(0)
+
     def shutdown(self):
         """Everything a real quit must do, once: from closeEvent, or from aboutToQuit
         when Windows ends the session while the window is hidden in the tray. Each
@@ -925,6 +943,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if self.bunctl.bun_mode is not None:   # (cfg.bun["on"] stays: it starts as Bun next time)
             self.bunctl.bun_mode.close()
         for step in (self.movectl.shut_down,   # first: a move stops where it is
+                     self.editctl.finish_swaps,   # (the settings saved have the new file)
                      self.rmctl._finish_removals, self.rmctl._wait_bin, self.timer.stop,
                      self.resourcectl.stop,
                      self._voice_timer.stop, self.devctl._default_poll.stop,

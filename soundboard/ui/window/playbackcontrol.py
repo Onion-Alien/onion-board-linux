@@ -68,7 +68,7 @@ class PlaybackControl(Controller):
         self._last_sid: str | None = None   # the last sound played (its replay hotkey)
         self.repeat = False   # the player's Repeat: one song loops until it's stopped
         self._repeat_sid: str | None = None   # ...which one (None: the next one started)
-        self._repeat_seen = False   # ...and it has played since (stopped then: Repeat off)
+        self._repeat_seen = False   # ...and it has played since (stopped: the next one loops)
         self._queue: list[str] = []       # sounds waiting for the ones playing to finish
         self._stopped_at = (0.0, "")       # (when, which) a ■ for one sound last stopped
         self._cool: dict[str, float] = {}   # sid -> time.monotonic() its cooldown ends
@@ -92,11 +92,40 @@ class PlaybackControl(Controller):
 
     def press_mode(self, m) -> str:
         """How a press of pad `m` plays (engine.play's mode): its own On press, with
-        the player's Overlap on a Solo sound only restarts itself, the others play on."""
+        the player's Overlap on a Solo sound only restarts itself, the others play on.
+        A Toggle one stops the others too when it starts, unless that Overlap is on."""
         mode: str = PRESS_MODE.get(m.mode) or m.mode
-        if mode == "solo" and self.mw.cfg.overlap_sounds:
-            return "restart"
-        return mode
+        if self.mw.cfg.overlap_sounds:
+            return "restart" if mode == "solo" else mode
+        return "toggle-solo" if mode == "toggle" else mode
+
+    def _takes_over(self, sid: str, m) -> bool:
+        """Does playing `sid` now stop the other sounds? (Not a Toggle sound's second
+        press: that only stops itself.)"""
+        mode = self.press_mode(m)
+        return mode == "solo" or (mode == "toggle-solo"
+                                  and self.mw.engine.state(sid) is None)
+
+    def press(self, sid: str):
+        """You pressed a sound (its pad, hotkey, overlay tile, Stream Deck or phone key):
+        it plays, or with Settings' *Press a sound again to stop it* on, a Solo one that
+        plays (or is about to) stops. The other modes were picked for that sound, so they
+        keep their own way. play() is for what isn't a press: the queue, Replay, triggers."""
+        m = self.mw.meta(sid)
+        if (m is not None and self.mw.cfg.press_again_stops
+                and PRESS_MODE.get(m.mode, m.mode) == "solo" and self._on_or_coming(sid)):
+            self._cancel_waiting(sid)
+            self._stop_sound(sid)
+            self.mw.tickctl._wake()
+            return
+        self.play(sid)
+
+    def _on_or_coming(self, sid: str) -> bool:
+        """Is `sid` playing (or paused), in its wait before playing, or pressed while it's
+        still being read in?"""
+        return (self.mw.engine.state(sid) is not None or sid in self._waiting
+                or (sid in self._wanted
+                    and time.monotonic() - self._wanted[sid] < WANTED_S))
 
     def in_the_way(self, sid: str) -> bool:
         """Does a playing `sid` hold up the queue (and make way for Play all / ⏭)? A
@@ -109,6 +138,8 @@ class PlaybackControl(Controller):
         mw = self.mw
         if on != mw.cfg.overlap_sounds:
             mw.set_option("overlap_sounds", on)
+            if on:
+                usage.used("overlap-sounds")
         b = getattr(mw, "btn_overlap", None)
         if b is not None and b.isChecked() != on:
             b.setChecked(on)
@@ -131,6 +162,8 @@ class PlaybackControl(Controller):
                 return   # in its cooldown: a spammed key does nothing
             if m.cooldown:
                 self._cool[sid] = t + m.delay + m.cooldown
+            if m.mode == "queue":
+                self.repeat_makes_way()
             if m.mode == "queue" and (self._pads_playing() or self.starting() or self._queue):
                 self.queue_sound(sid)
                 return
@@ -168,7 +201,7 @@ class PlaybackControl(Controller):
                 mw.toast(_("“{name}” is still loading…", name=html.escape(m.name)), "warn")
             return
         if sid != LINK_ID and LINK_ID in mw.engine.playing() and (
-                (self.press_mode(m) == "solo" and not m.loop)
+                (self._takes_over(sid, m) and not m.loop)
                 or mw.searchctl._pad_for_link(mw.searchctl._link_url) == sid):
             # a sound that stops the others stops the web search's song too (the
             # engine leaves that voice alone): it played over it, two songs at once.
@@ -181,6 +214,12 @@ class PlaybackControl(Controller):
             if data is None:
                 self.select(sid)
                 return   # being made in the AI voice first: it plays when it's ready
+        if self.repeat and not m.loop and self._takes_over(sid, m):
+            # it replaces Repeat's song: that one loops, and the engine's Solo leaves a
+            # loop playing (a background), so it's stopped here or both songs play on
+            if self._repeat_sid != sid:
+                self.repeat_makes_way()
+            self._repeat_sid = None   # it's the one that loops now
         self.select(sid)
         self._last_sid = sid
         mw.cachectl.used(sid)
@@ -192,6 +231,8 @@ class PlaybackControl(Controller):
                              only=("main", "obs") if m.only_them else None)
         mw.tickctl._wake()
         if v is not None and sid != LINK_ID:   # (a toggle pad's stop isn't a play)
+            if run := getattr(mw.autoplay, "run", None):
+                run.pressed(sid)
             m.plays += 1   # Most played
             achievements.played(sid=sid, plays=m.plays, gain=m.volume * mw.cfg.sound_vol)
             if not self._count_save.isActive():
@@ -288,8 +329,9 @@ class PlaybackControl(Controller):
     def set_repeat(self, on: bool):
         """The player's Repeat (the loop button by the speed): the player's song, if it's
         playing (or else the next one started), goes on looping until it's stopped, with
-        no restart. Another sound started over it plays once as ever; the song stopped
-        or replaced by another, Repeat goes off (_repeat_tick). Off: it ends at its end.
+        no restart. Another sound started over it plays once as ever; a song that
+        replaces it (or the next one started, once it's stopped) loops in its place:
+        Repeat stays on until its button turns it off. Off: it ends at its end.
         A web search's song loops too. A pad set to loop keeps looping either way."""
         mw = self.mw
         if on == self.repeat:
@@ -316,15 +358,30 @@ class PlaybackControl(Controller):
             self._repeat_sid = sid
         return sid == self._repeat_sid
 
+    def repeat_makes_way(self):
+        """A new pick (a Queue pad, Play next, a web search's Play) that would wait for
+        the songs playing: Repeat's song loops until it's stopped, so it would wait for
+        ever, the old song looping on and the new one stuck in Up next. It stops, as a
+        solo press stops it, and the new one loops in its place."""
+        sid = self._repeat_sid
+        if not self.repeat or sid is None or sid not in self.mw.engine.playing():
+            return
+        m = self.mw.meta(sid)
+        if m is not None and m.loop and sid != LINK_ID:
+            return   # a pad set to loop: a background, it never holds anything up
+        self._stop_sound(sid)
+        self._repeat_sid, self._repeat_seen = None, False
+
     def _repeat_tick(self, playing):
-        """Repeat's song stopped, or another took its place: Repeat goes off."""
+        """Repeat's song stopped, or another took its place: Repeat stays on and the
+        next song started loops (only its button turns it off)."""
         sid = self._repeat_sid
         if not self.repeat or sid is None:
             return
         if sid in playing:
             self._repeat_seen = True
         elif self._repeat_seen:
-            self.set_repeat(False)
+            self._repeat_sid, self._repeat_seen = None, False
 
     def _show_repeat(self):
         b = getattr(self.mw, "btn_repeat", None)
@@ -344,7 +401,7 @@ class PlaybackControl(Controller):
     def clicked(self, sid: str):
         """A pad clicked (or Enter on it): played as its settings say."""
         achievements.played_by("click")
-        self.play(sid)
+        self.press(sid)
 
     def queue_sound(self, sid: str) -> bool:
         """Play `sid` once the board's sounds playing now have finished (now, if none are:
@@ -353,6 +410,7 @@ class PlaybackControl(Controller):
         if mw.lockctl.refuse(sid):
             return False
         achievements.at_least("queued", 1)   # (Wait Your Turn)
+        self.repeat_makes_way()
         if (not self._pads_playing() and not self.starting() and not self._queue
                 and not mw.linkbar.up_next() and LINK_ID not in mw.engine.playing()):
             self.play(sid, now=True)
@@ -814,8 +872,41 @@ class PlaybackControl(Controller):
         self._wanted_now.pop(sid, None)
         self._wanted_seek.discard(sid)
 
+    def play_auto(self, sid: str, ears: bool = False, volume: float = 1.0) -> str:
+        """An autoplay's sound (ui/autoplay): once through, whatever its pad's loop or
+        Repeat says, at `volume` of its own; `ears`: only you hear it. "playing",
+        "loading" (ask again), "making" (its AI voice version plays when it's ready) or
+        "no" (it can't play)."""
+        mw = self.mw
+        m, data = mw.meta(sid), mw.audio.get(sid)
+        p = mw.pads.get(sid)
+        if m is None or (p is not None and p.state == "error") or mw.lockctl.refuse(sid):
+            return "no"
+        if data is None:
+            mw.cachectl.wake(sid)
+            return "loading"
+        live = getattr(mw, "livesetups", None)
+        if live is not None and not ears:
+            data = live.for_play(sid, data, auto=True)
+            if data is None:
+                return "making"
+        mw.cachectl.used(sid)
+        v = mw.engine.play(sid, data, mw.gain_for(m) * volume,
+                           mon_gain=mw.gain_for(m, m.headphone_volume) * volume,
+                           mode="restart", fade_in=0.0 if lined(m) else m.fade_in,
+                           fade_out=m.fade_out, line=m.volume_line or None,
+                           only="mon" if ears else ("main", "obs") if m.only_them else None)
+        mw.tickctl._wake()
+        return "no" if v is None else "playing"
+
+    def drop_auto(self, sid: str):
+        """An autoplay stopped or skipped: its sound stops too."""
+        self.mw.engine.stop(sid)
+
     def stop_all(self):
         mw = self.mw
+        if run := getattr(mw.autoplay, "run", None):
+            run.stop_all()
         self._pad_preview = None
         self._preview_wait = 0.0
         self._wanted.clear()
@@ -832,6 +923,8 @@ class PlaybackControl(Controller):
         mw.apps.stop_all()
         mw.triggers.cancel_pending()
         mw.voice.stop_all()   # the voice changer and the other voices go off too
+        # Repeat stays on (only its button turns it off): the next song started loops
+        self._repeat_sid, self._repeat_seen = None, False
 
     def _update_chips(self, playing, force: bool = False):
         """The row above the pads: every sound playing, each with its own ■, then Up
@@ -862,7 +955,10 @@ class PlaybackControl(Controller):
         preview = self._pad_preview
         if preview is not None and preview + ":pad:preview" not in playing:
             preview = None
-        key = (ids, queue, links, paused, link, preview)
+        auto = getattr(mw, "autoplay", None)
+        run = getattr(auto, "run", None)
+        autos = tuple(a.id for a in run.running()) if run is not None else ()
+        key = (ids, queue, links, paused, link, preview, autos)
         if key != mw._chip_ids:
             mw._chip_ids = key
             while mw._chips_hl.count():
@@ -897,6 +993,15 @@ class PlaybackControl(Controller):
             self._chip_groups = groups
             for p in mw.editctl.players():   # Edit sound's players have them too
                 p.set_chips(groups, self._chip)
+            self._auto_put = None
+            if autos and auto is not None:   # the running autoplays, on every tab
+                from soundboard.ui.autoplay.tab import chip as auto_chip
+                lbl = QLabel(_("Autoplay"))
+                lbl.setObjectName("muted")
+                mw._chips_hl.addWidget(lbl)
+                c, self._auto_put = auto_chip(
+                    auto.run, lambda: mw.tabs.setCurrentIndex(mw.tabs.indexOf(auto)))
+                mw._chips_hl.addWidget(c)
             # Up next: one chip, "Up next" and how many wait, that opens the whole list
             mw._up_next_chip = None
             waiting = len(queue) + len(links)
@@ -924,7 +1029,7 @@ class PlaybackControl(Controller):
             words = first is not None and isinstance(first.widget(), QLabel)
             lead = TEXT_PAD if words else PILL_PAD
             mw.playing_row.setContentsMargins(lead, PILL_PAD, PILL_PAD, PILL_PAD)
-            mw.playing_row.setVisible(bool(ids or queue or links or preview))
+            mw.playing_row.setVisible(bool(ids or queue or links or preview or autos))
             mw.transctl._show_transport()   # the card round it, on every tab
         for p in mw.editctl.players():
             p.mark_chip(mw.current)
@@ -1102,7 +1207,9 @@ class PlaybackControl(Controller):
         pad = name.sizeHint().width() - fm.horizontalAdvance(shown)
         name.setMinimumWidth(pad + fm.horizontalAdvance(
             fm.elidedText(full, Qt.TextElideMode.ElideRight, CHIP_NAME_W)))
-        width = max(CHIP_NAME_W, mw.playing_row.width() - others - extra)
+        # the room inside the pill: counting its padding too left the name that much too
+        # long, and its chip dropped to a line of its own under "Now playing"
+        width = max(CHIP_NAME_W, mw.playing_row.contentsRect().width() - others - extra)
         text = fm.elidedText(full, Qt.TextElideMode.ElideRight, width)
         if text != shown:
             chip.setProperty("shown_name", text)

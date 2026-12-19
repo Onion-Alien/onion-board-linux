@@ -3,6 +3,7 @@ tabs, the trim big on top, three columns or tabs, only the effects that are on (
 effect brings in more), Undo / Redo, and the switch remembered."""
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QKeySequence, QShortcut, QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from soundboard.ui.sounds import editadvanced
@@ -80,6 +81,25 @@ def test_wide_has_section_tabs_narrow_a_picker(window):  # noqa: F811
     assert adv.section() == "effects"
     d.show_tab("eq")
     assert adv.section() == "eq"
+    d.close()
+
+
+def test_effects_actions_do_not_move_section_controls(window):  # noqa: F811
+    """The taller Effects buttons must not shift the tabs, picker or page below."""
+    d = _dialog(window, advanced=True)
+    d.show()
+    adv = d.adv
+    for width in (1400, 760):
+        d.setFixedSize(width, 820)
+        adv.show_section("effects")
+        QApplication.processEvents()
+        control = adv.nav if adv.wide else adv.picker_box
+        before = control.mapTo(d, QPoint()), adv.stack.geometry()
+        for key in (*editadvanced.SECTIONS, "effects"):
+            adv.show_section(key)
+            QApplication.processEvents()
+            assert adv.fx_head_box.isVisibleTo(d) == (key == "effects")
+            assert (control.mapTo(d, QPoint()), adv.stack.geometry()) == before, (width, key)
     d.close()
 
 
@@ -448,17 +468,19 @@ def test_live_controls_and_edit_sound_build_the_same_panel(window):  # noqa: F81
 
 def test_joined_splices_show_in_the_summary(window):  # noqa: F811
     """Splices played back to back are on the sound too: a chip, whose × plays it whole
-    again and keeps them marked."""
+    again. Plain cuts go; splices with settings of their own stay marked."""
     m = window.meta("s0")
-    m.fx = {"splices": [[0.0, 0.05], [0.05, 0.1]], "joined": True}   # (0.05 s at least)
-    d = EditDialog(m, window.hotkeys, lambda *a: None, window)
-    d.show()
-    chips = {b.text().rsplit("  ", 1)[0]: b for b in d.summary.chips}
-    assert "Splices 2" in chips
-    chips["Splices 2"].click()
-    f = d.effects.fx()
-    assert not f.get("joined") and len(f["splices"]) == 2
-    d.close()
+    for parts, kept in (([], 0), ([{"speed": 1.5}, {}], 2)):
+        m.fx = {"splices": [[0.0, 0.05], [0.05, 0.1]], "joined": True,   # (0.05 s at least)
+                "parts": parts}
+        d = EditDialog(m, window.hotkeys, lambda *a: None, window)
+        d.show()
+        chips = {b.text().rsplit("  ", 1)[0]: b for b in d.summary.chips}
+        assert "Splices 2" in chips
+        chips["Splices 2"].click()
+        f = d.effects.fx()
+        assert not f.get("joined") and len(f.get("splices") or []) == kept
+        d.close()
 
 
 def test_edit_sound_is_laid_out_before_its_first_paint(window):  # noqa: F811
@@ -592,3 +614,48 @@ def test_a_window_that_scrolls_on_a_small_screen_opens_again(window, qapp):  # n
     again = window.editctl.edit("s1")
     assert again is d and again.fx_note.minimumHeight() > 0
     again.reject()
+
+
+def test_advanced_is_painted_where_it_stays(window, qapp, monkeypatch):  # noqa: F811
+    """Picking Advanced (or opening in it) draws the waveform row once, in its place: the
+    sections were laid out in one column, painted, then in two, which moved the row."""
+    from PySide6.QtCore import QRect
+    from soundboard.ui.kit import fit
+    from soundboard.ui.sounds.trim import Waveform
+    monkeypatch.setattr(fit, "screen_room", lambda *a: QRect(0, 0, 1920, 1040))
+    painted = []
+    real = Waveform.paintEvent
+
+    def paint(self, e):
+        painted.append((self.mapTo(self.window(), QPoint(0, 0)).toTuple(),
+                        self.size().toTuple()))
+        real(self, e)
+    monkeypatch.setattr(Waveform, "paintEvent", paint)
+
+    def places(go):
+        painted.clear()
+        go()
+        QTest.qWait(80)
+        assert painted
+        return set(painted)
+
+    d = _dialog(window)
+    d.show()
+    QTest.qWait(50)
+    for _round in range(2):
+        assert len(places(d.switch.advanced.click)) == 1
+        assert d.width() > 900 and d.effects._two_cols
+        row = d.adv.editor.geometry()
+        for key in editadvanced.SECTIONS:   # no section moves it either, seen first or not
+            d.adv.show_section(key)
+            QTest.qWait(20)
+            assert d.adv.editor.geometry() == row, key
+        d.adv._fit_body()
+        QTest.qWait(20)
+        assert d.adv.editor.geometry() == row
+        d.adv.show_section("effects")
+        assert len(places(d.adv.switch.simple.click)) == 1
+    d.reject()
+    d2 = _dialog(window, advanced=True)
+    assert len(places(d2.show)) == 1
+    d2.reject()

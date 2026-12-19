@@ -120,6 +120,91 @@ def net(main_window, monkeypatch):  # noqa: F811
     return Net(main_window, monkeypatch)
 
 
+def test_stop_preview_after_add_does_not_start_the_saved_sound(net, monkeypatch):
+    w = net.w
+    monkeypatch.setattr(w.engine, "state", net.now.get)
+    row = _preview_card(net)
+    row.btn_preview.click()
+    net.land(A)
+    row.btn_add.click()
+    net.land(A)
+    # The fake import has no downloaded metadata. Give it the saved source link.
+    w.meta("dl0").source = {"link": A}
+    assert w.searchctl._pad_for_link(A) == "dl0"
+    assert linkbar_mod.PREVIEW_ID in net.now
+
+    row.btn_preview.click()
+    assert not net.now
+    assert not w.linkbar.previewing
+    assert net.plays == [(linkbar_mod.PREVIEW_ID, 480)]
+
+
+def _preview_card(net, url=A):
+    results = net.w.ytresults
+    result = linkbar_mod.ytdl.Result(url[-11:], NAMES[url], "Channel", 90)
+    results._add_rows([result], results._gen)
+    return results._rows[-1]
+
+
+def test_back_stops_private_preview_and_leaves_normal_playback_alone(net):
+    net.click(B, play=True)
+    net.land(B)
+    _preview_card(net).btn_preview.click()
+    net.land(A)
+    assert linkbar_mod.PREVIEW_ID in net.now
+    net.w.ytresults.btn_back.click()
+    assert set(net.now) == {PLAY_ID}
+    assert not net.w.linkbar.previewing
+
+
+def test_back_stops_a_saved_sound_previewed_from_search(net):
+    net.click(A, play=False)
+    net.land(A)
+    net.w.meta("dl0").source = {"link": A}
+    _preview_card(net).btn_preview.click()
+    assert "dl0:pad:preview" in net.now
+    net.w.ytresults.btn_back.click()
+    assert not net.now
+
+
+@pytest.mark.parametrize("add", ["before", "after", "none"])
+def test_back_during_preview_download_preserves_only_add(net, add):
+    row = _preview_card(net)
+    if add == "before":
+        row.btn_add.click()
+    row.btn_preview.click()
+    if add == "after":
+        row.btn_add.click()
+    net.w.ytresults.btn_back.click()
+    net.land(A)
+    assert net.added == ([] if add == "none" else [NAMES[A]])
+    assert not net.plays and not net.jobs
+
+
+def test_fresh_preview_after_back_can_reuse_an_unfinished_add(net):
+    row = _preview_card(net)
+    row.btn_preview.click()
+    row.btn_add.click()
+    net.w.ytresults.btn_back.click()
+    _preview_card(net).btn_preview.click()
+    net.land(A)
+    assert net.added == [NAMES[A]]
+    assert net.plays == [(linkbar_mod.PREVIEW_ID, 480)]
+
+
+def test_back_drops_queued_previews_and_keeps_queued_add(net):
+    net.click(C, play=True)
+    _preview_card(net).btn_preview.click()
+    row = _preview_card(net, B)
+    row.btn_add.click()
+    row.btn_preview.click()
+    net.w.ytresults.btn_back.click()
+    net.land(C)
+    net.land(B)
+    assert net.added == [NAMES[B]] and not net.jobs
+    assert net.plays == [(PLAY_ID, 1440)]
+
+
 def test_play_then_queue_and_remove_another_still_plays(net):
     """The reported bug: Play on one card, Add on another while it loads, ✕ on that
     waiting one: the first must still play, and the bar must say so."""
@@ -395,9 +480,10 @@ def test_play_skips_the_picture_add_keeps_it(net):
     net.land(A)
     net.click(B, play=False)
     net.land(B)
-    assert net.asked == [(A, {"progress": net.asked[0][1]["progress"], "auto_update": False,
+    auto = bool(net.w.cfg.ytdlp_auto)   # yt-dlp updates itself by default now
+    assert net.asked == [(A, {"progress": net.asked[0][1]["progress"], "auto_update": auto,
                               "thumbnail": False}),
-                         (B, {"progress": net.asked[1][1]["progress"], "auto_update": False})]
+                         (B, {"progress": net.asked[1][1]["progress"], "auto_update": auto})]
 
 
 def test_add_after_play_takes_the_cards_picture(net, monkeypatch):

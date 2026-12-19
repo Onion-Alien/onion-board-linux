@@ -399,6 +399,7 @@ struct InRing {
     // auto drift (the mic's, Ring auto_drift): following the writer's clock starts once a
     // fit of the frames written against the frames read says it's off, or after two glitches
     int auto_drift = 0, est_side = 0;
+    i64 backed_up = 0, catch_frames = 0;
     i64 est_w0 = 0, est_ex = 0, est_next = 0;
     double sums[6] = {0, 0, 0, 0, 0, 0};
 };
@@ -1285,6 +1286,7 @@ void ring_setup(InRing &g, int kind) {
     g.max_fill = (i64)(RATE * mx);
     g.max_prefill = (i64)(RATE * grow) > g.prefill ? (i64)(RATE * grow) : g.prefill;
     g.calm = 0;
+    g.backed_up = g.catch_frames = 0;
     g.fade = (i64)(RATE * 0.004);
     g.ratio = 1.0;
     g.acc = g.integ = 0.0;
@@ -1305,6 +1307,7 @@ void est_reset(InRing &g, i64 w) {
 
 // Ring._glitched
 void glitched(InRing &g, i64 w) {
+    g.backed_up = g.catch_frames = 0;
     est_reset(g, w);
     if (g.auto_drift && !g.drift
         && g.underruns.load(std::memory_order_relaxed) + g.overflows.load(std::memory_order_relaxed) >= 2)
@@ -1370,6 +1373,7 @@ void ring_restart(InRing &g) {   // (the reader's thread, or with no reader runn
     g.primed = 0;
     g.fade_in = 1;
     g.stop_left = 0;
+    g.backed_up = g.catch_frames = 0;
     est_reset(g, g.w.load(std::memory_order_acquire));
 }
 
@@ -1446,6 +1450,21 @@ bool ring_read(InRing &g, float *out, int n) {
         if (m < 1)
             m = 1;
         g.acc -= (double)m;
+    } else if (g.auto_drift) {
+        // A short output stall can leave a constant backlog even with identical
+        // clocks. Ignore normal block jitter. After a full second over target by
+        // 10 ms, ease back at 0.5% until within 5 ms of the cushion.
+        i64 extra = count - n - g.prefill;
+        if (extra <= RATE / 200 || (g.backed_up < RATE && extra < RATE / 100)) {
+            g.backed_up = g.catch_frames = 0;
+        } else if (g.backed_up < RATE) {
+            g.backed_up += n;
+        } else {
+            g.catch_frames += n;
+            i64 take = g.catch_frames / 200;
+            m += take < extra ? take : extra;
+            g.catch_frames %= 200;
+        }
     }
     if (count < m) {   // ran dry: play out what's left, fading, then wait for a cushion
         g.primed = 0;
@@ -3012,6 +3031,53 @@ void reset(Lane *L) {
     L->applied_pub.store(0, std::memory_order_relaxed);
     L->last_ns = 0;
     L->last_at.store(0, std::memory_order_relaxed);
+}
+
+#if defined(_WIN32)
+// COM on and off for miniaudio, on the thread it asks from: only what it switched on here
+// is switched off again. Its own way to a device (ma_context_get_MMDevice) always switches
+// COM off, also when Windows refused to switch it on because the thread has the other kind:
+// on the window's thread each opened output then took away one of Qt's.
+thread_local int t_com = 0;
+HRESULT WINAPI com_on(void *reserved, DWORD how) {
+    HRESULT hr = CoInitializeEx(reserved, how);
+    if (SUCCEEDED(hr))
+        ++t_com;
+    return hr;
+}
+void WINAPI com_off(void) {
+    if (t_com > 0) {
+        --t_com;
+        CoUninitialize();
+    }
+}
+#endif
+
+// miniaudio's context switches COM on for the thread that opens it, and off again for the
+// one that closes it. A lane is opened on one thread and closed on another: closed on the
+// window's, that took away the COM Qt had set up there, and Windows' file window then hung
+// the app (it was made on a thread of its own, which waited for the window's). So the opening
+// thread is put back as it was straight away and the closing one left alone, with COM's
+// multithreaded side kept up for the whole process (the devices' objects live there).
+void com_settle(ma_context *ctx) {
+#if defined(_WIN32)
+    static const bool kept = [] {
+        typedef HRESULT(WINAPI * Keep)(void **);
+        HMODULE dll = GetModuleHandleW(L"combase.dll");
+        Keep keep = dll ? (Keep)(void *)GetProcAddress(dll, "CoIncrementMTAUsage") : nullptr;
+        void *cookie = nullptr;   // (never given back: it's for as long as the app runs)
+        return keep && SUCCEEDED(keep(&cookie));
+    }();
+    if (ctx->win32.CoInitializeResult == S_OK) {   // (else miniaudio won't switch it off either)
+        ctx->win32.CoInitializeResult = S_FALSE;
+        if (kept)
+            CoUninitialize();
+    }
+    ctx->win32.CoInitializeEx = (ma_proc)(void *)com_on;
+    ctx->win32.CoUninitialize = (ma_proc)(void *)com_off;
+#else
+    (void)ctx;
+#endif
 }
 
 void pump_off(int lane);   // the mic effect's pump (below)
@@ -4605,6 +4671,7 @@ int open_way(Lane *L, const OpenWay &w, const char *name, int null_backend, int 
     const ma_backend *be = null_backend ? nul : (w.backend ? one : nullptr);
     if (ma_context_init(be, be ? 1 : 0, nullptr, &L->ctx) != MA_SUCCESS)
         return -3;
+    com_settle(&L->ctx);
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
     ma_device_id id;
     if (name && *name && !null_backend && !w.any_device) {
@@ -4729,6 +4796,21 @@ OB_API int ob_eng_open_ways(char *out, int size) {
         return -1;
     memcpy(out, names, (size_t)n + 1);
     return n;
+}
+
+// (tests) Look up the default output as opening it does, without opening it: what that leaves
+// of the calling thread's COM is the test's to see. 1: through WASAPI (Windows' own way),
+// 0: another backend, -1: none.
+OB_API int ob_eng_com_look(void) {
+    ma_context ctx;
+    if (ma_context_init(nullptr, 0, nullptr, &ctx) != MA_SUCCESS)
+        return -1;
+    com_settle(&ctx);
+    ma_device_info info;
+    (void)ma_context_get_device_info(&ctx, ma_device_type_playback, nullptr, &info);
+    int wasapi = ctx.backend == ma_backend_wasapi;
+    ma_context_uninit(&ctx);
+    return wasapi;
 }
 
 // (tests) Make the ways in `mask` (bit k: way k) fail on purpose.

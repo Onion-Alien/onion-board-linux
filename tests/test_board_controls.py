@@ -655,6 +655,9 @@ def test_muted_rail_button_keeps_a_word_too_long_ones_give_way(window, monkeypat
     """A translation of "Muted" too wide for its half left no word on the button in
     either state: the shorter "Off" then."""
     rail = window.rail.output
+    # (a PC with a virtual cable sends your plain mic while muted: "Only your mic" then)
+    monkeypatch.setattr(window.routectl, "_main_name", lambda: "CABLE Input")
+    window.engine.mic_enabled = False
     fits = {"On", "Muted", "Off"}
     room = _rail_room(rail, rail.mute)
     monkeypatch.setattr(rail.mute, "fontMetrics", lambda: _Widths(room, fits))
@@ -929,7 +932,7 @@ def test_pad_menu_is_short_grouped_and_shows_the_hotkey(window, monkeypatch):
     w.padctl.pad_menu("s0", None)
     assert shown == ["Play next", "Audio", "---", "Edit", "Rename",
                      "Set hotkey", "Categories", "---", "Duplicate",
-                     "Export", "Open file location", "Remove"]
+                     "Combine with another sound", "Export", "Open file location", "Remove"]
     assert w.meta("s0").hotkey == "ctrl+alt+7"
     shown = menu_pick(monkeypatch, ["Hotkey: Ctrl+Alt+7", "Remove hotkey"])
     w.padctl.pad_menu("s0", None)
@@ -1386,7 +1389,7 @@ def test_a_wide_window_shows_the_playing_sounds_whole_name(window):
 
 def test_overlap_button_lets_solo_sounds_play_over_each_other(window, calls):
     """The player's Overlap: a Solo pad plays without stopping the others (it only
-    restarts itself), saved in the config; a Toggle pad keeps its own way."""
+    restarts itself), saved in the config; a Toggle pad follows it too."""
     w = window
     assert not w.btn_overlap.isChecked() and not w.cfg.overlap_sounds
     w.playctl.play("s0")
@@ -1401,6 +1404,92 @@ def test_overlap_button_lets_solo_sounds_play_over_each_other(window, calls):
     w.btn_overlap.click()
     w.playctl.play("s0")
     assert not w.cfg.overlap_sounds and calls[-1][1]["mode"] == "solo"
+
+
+def test_a_toggle_sound_stops_the_others_when_it_starts(window, monkeypatch):
+    """A Toggle sound played on top of the song already playing: it takes over as a Solo
+    one does, its second press stops only itself, a loop plays on, and the player's
+    Overlap still layers it."""
+    w = window
+    monkeypatch.setattr(w.engine, "active_outputs", lambda: {"main"})   # (no real device)
+    monkeypatch.setattr(w.engine, "_can_play", lambda: True)
+
+    def on(sid):
+        return w.engine.state(sid) is not None
+    w.meta("s1").mode = "toggle"
+    w.playctl.clicked("s0")
+    w.playctl.clicked("s1")
+    assert on("s1") and not on("s0")
+    w.playctl.clicked("s1")
+    assert not on("s1")
+    w.set_option("overlap_sounds", True)
+    w.playctl.clicked("s0")
+    w.playctl.clicked("s1")
+    assert on("s0") and on("s1")
+    w.set_option("overlap_sounds", False)
+    w.playctl.clicked("s1")   # its stop leaves the other one playing
+    assert on("s0") and not on("s1")
+    w.engine.stop("s0")
+    w.meta("s0").loop = True
+    w.playctl.clicked("s0")
+    w.playctl.clicked("s1")
+    assert on("s0") and on("s1")
+
+
+def test_a_toggle_sound_stops_the_web_search_song_only_when_it_starts(window, monkeypatch,
+                                                                      calls):
+    from soundboard.ui.sounds.linkbar import PLAY_ID
+    w = window
+    stopped = []
+    monkeypatch.setattr(w.playctl, "_stop_sound", stopped.append)
+    w.meta("s1").mode = "toggle"
+    playing(monkeypatch, w, [PLAY_ID])
+    monkeypatch.setattr(w.engine, "state", lambda sid: None)
+    w.playctl.play("s1")
+    assert stopped == [PLAY_ID]
+    monkeypatch.setattr(w.engine, "state", lambda sid: (0.5, False))
+    w.playctl.play("s1")
+    assert stopped == [PLAY_ID]
+
+
+def test_press_again_stops_it_for_the_whole_board(window, monkeypatch):
+    """Settings' Press a sound again to stop it: off, a press restarts the sound; on, a
+    Solo one's second press (pad, hotkey) stops it and a third plays it again."""
+    w = window
+    monkeypatch.setattr(w.engine, "active_outputs", lambda: {"main"})   # (no real device)
+    monkeypatch.setattr(w.engine, "_can_play", lambda: True)
+    on = w.playctl._on_or_coming
+    w.playctl.clicked("s0")
+    w.playctl.clicked("s0")
+    assert on("s0")   # off (the default): it plays from the top
+    w.set_option("press_again_stops", True)
+    w.playctl.clicked("s0")
+    assert not on("s0")
+    w.hkctl.on_hotkey("s0")
+    assert on("s0")
+    w.hkctl.on_hotkey("s0")
+    assert not on("s0")
+    w.playctl.clicked("s0")
+    w.playctl.clicked("s1")   # another sound: still Solo, it takes over
+    assert on("s1") and not on("s0")
+    w.playctl.play("s1")      # not a press (Replay, the queue, a trigger): never a stop
+    assert on("s1")
+
+
+def test_press_again_keeps_overlap_and_calls_off_a_wait(window, calls):
+    """A sound set to Overlap still layers, and one in its wait before playing is called
+    off by the second press."""
+    w = window
+    w.set_option("press_again_stops", True)
+    w.meta("s0").mode = "overlap"
+    w.playctl.clicked("s0")
+    w.playctl.clicked("s0")
+    assert [k["mode"] for _a, k in calls] == ["overlap", "overlap"]
+    w.meta("s1").delay = 5.0
+    w.playctl.clicked("s1")
+    assert "s1" in w.playctl._waiting
+    w.playctl.clicked("s1")
+    assert "s1" not in w.playctl._waiting and len(calls) == 2
 
 
 def test_a_queue_sound_does_not_wait_for_a_looping_background(window, monkeypatch, calls):

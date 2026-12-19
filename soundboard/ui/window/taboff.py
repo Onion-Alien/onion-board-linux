@@ -17,7 +17,7 @@ from soundboard.mic import savedvoices
 # Sounds and Setup always stay. (Store is last in TAB_KEYS, so older
 # configs' saved tab numbers still point at the same tabs, but the rail shows it
 # before Setup: windowbuild)
-KEYS = ("radio", "apps", "triggers", "voice", "store", "pocket")
+KEYS = ("radio", "apps", "triggers", "voice", "store", "pocket", "autoplay")
 
 
 class TabOff(QWidget):
@@ -123,6 +123,30 @@ class TabLoading(TabOff):
         if not self.drawn:
             self.drawn = True
             self.painted.emit()
+
+
+class VoiceLoading(TabLoading):
+    """Report idle state to the remote and overlay without building Voice."""
+
+    def __init__(self, key: str):
+        super().__init__(key)
+        self.fx = _FxOff(self)
+
+    def voices_on(self):
+        return False
+
+    def back_keys(self):
+        return []
+
+    def on_keys(self):
+        return []
+
+
+def require_voice(mw):
+    """A voice action from outside the tab needs the panel immediately."""
+    if isinstance(mw.voice, VoiceLoading):
+        return mw.tabctl.load_tab("voice")
+    return mw.voice
 
 
 class VoiceOff(TabOff):

@@ -26,7 +26,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
 
-from soundboard.sounds import library, sourceinfo, thumbs, videos
+from soundboard.sounds import files, library, sourceinfo, thumbs, videos
 from soundboard.online import quality
 from soundboard.ui.kit import theme
 from soundboard.core import usage
@@ -89,6 +89,7 @@ class LinkBar(QFrame):
         # (ytdl.Cancelled), or after the look-up or import it's in, and everything it
         # sends after is dropped
         self._job = 0
+        self._skip_preview: tuple[int, str] | None = None
         self._stop: threading.Event | None = None   # the running job's cancel flag
         self._add_too: threading.Event | None = None   # Play promoted to Add+Play mid-download
         self._play_too: threading.Event | None = None   # Add with a Play waiting on it
@@ -112,6 +113,9 @@ class LinkBar(QFrame):
         # is one of the board's own songs playing? (MainWindow sets it): a Play waits
         # for it too, it never plays over it
         self.board_busy: Callable[[], bool] = lambda: False
+        # the player's Repeat song stops for a new Play (MainWindow sets it): it loops
+        # until it's stopped, so a Play waiting for it would wait for ever
+        self.make_way: Callable[[], None] = lambda: None
         # url -> its search card's picture (MainWindow sets it): an Add that reuses a
         # Play's download has no picture of its own (Play skips it)
         self.picture_for: Callable[[str], QPixmap | None] = lambda url: None
@@ -287,6 +291,8 @@ class LinkBar(QFrame):
         return url in self._preview_urls
 
     def _set_preview(self, url: str, on: bool):
+        if self._skip_preview == (self._job, url):
+            self._skip_preview = None   # a fresh click while Add is still running
         if on != self.is_preview(url):
             (self._preview_urls.add if on else self._preview_urls.discard)(url)
             self.preview_changed.emit(url)
@@ -294,6 +300,31 @@ class LinkBar(QFrame):
     def stop_preview(self):
         self.engine.stop(PREVIEW_ID)
         self.previewing = ""
+
+    def cancel_previews(self):
+        """Back to Sounds: leave ordinary Plays and Adds alone."""
+        if self.previewing:
+            self.stop_preview()
+        # Remove waiting previews first: cancelling the running one starts the next.
+        for pick in list(self._queue_list):
+            url = pick["url"]
+            if not self.is_preview(url):
+                continue
+            if pick["kind"] == "play":
+                self.cancel(url)
+            elif pick.pop("also_play", False):
+                self.queue_updated.emit(list(self._queue_list))
+                self.done.emit(url, "play", False)
+            self._preview_urls.discard(url)
+        url = self._busy_url
+        if self.is_preview(url):
+            if self._queued:
+                # A shared download must finish its Add. Keep it marked private
+                # until _play consumes it, even if the worker already sent audio.
+                self._skip_preview = (self._job, url)
+            elif self._busy == "play":
+                self.cancel(url)
+                self._preview_urls.discard(url)
 
     def _fetch_play(self) -> bool:
         # If already downloading this exact sound for play, don't restart
@@ -508,7 +539,7 @@ class LinkBar(QFrame):
             got = None
         picture = self.picture_for(self.url)
         args = (kind, self.url, got, self._color_for(), self._known_for(),
-                bool(self.cfg.ytdlp_auto_optin), direct, video, self.title, self._job,
+                bool(self.cfg.ytdlp_auto), direct, video, self.title, self._job,
                 self._stop, self._add_too, self._play_too,
                 picture.toImage() if picture is not None else None)
         what = netlog.quoted(self.title) if self.title else "a link"
@@ -529,10 +560,14 @@ class LinkBar(QFrame):
         url = url or self.url
         if url in self._preview_urls:   # a Preview: to you, now, never queued after a Play
             self._preview_urls.discard(url)
+            if self._skip_preview == (self._job, url):
+                self._skip_preview = None
+                return False
             return self._start_preview(data, gain, title, url)
         if url == self._now:   # (play_now) it takes the player's place at once
             solo, self._now, self._now_solo = self._now_solo, "", False
             return self._start_playing(data, gain, title, url, solo)
+        self.make_way()
         if self._in_player() or self._up_next or self.board_busy():
             # another link or one of your sounds is playing (or paused): never play over
             # it, play this after it
@@ -680,22 +715,30 @@ class LinkBar(QFrame):
                     keep = True
                     return
                 raise e
+            pic = thumbs.find_in(Path(path).parent)   # the video's thumbnail
             # named after the video, in a folder for the site: YouTube/<title>.flac
             meta, data = import_file(str(path), color, name=title or shown,
-                                     folder=site_folder(url))
+                                     # the song file's cover picture (in MP3s)
+                                     cover=(thumbs.cover_jpeg(pic) if pic and
+                                            quality.current.info_in_file else b""),
+                                     folder=site_folder(url),
+                                     # the video's link, channel and views: the pad
+                                     # menu's Open on YouTube
+                                     source=(sourceinfo.read_from(Path(path).parent)
+                                             if quality.current.keep_source else {}))
             try:
-                if (pic := thumbs.find_in(Path(path).parent)) is not None:
-                    meta.image = thumbs.store(pic, meta.id)   # the video's thumbnail
+                if pic is not None:
+                    meta.image = thumbs.store(pic, meta.id)
                 if not meta.image and picture is not None:
                     meta.image = thumbs.store(picture, meta.id)
                 if not meta.image:
                     meta.image = thumbs.youtube_cover(url, meta.id)
+                if pic is None and meta.image and quality.current.info_in_file:
+                    # Add after Preview: that download had no thumbnail, so the song
+                    # file's cover is the picture the pad just got
+                    files.give_cover(Path(meta.file), thumbs.cover_jpeg(meta.image))
             except OSError as e:
                 log.warning("couldn't keep the thumbnail of %s: %s", url, e)
-            # the video's link, channel and views: the pad menu's Open on YouTube
-            if quality.current.keep_source:
-                meta.source = sourceinfo.read_from(Path(path).parent)
-                sourceinfo.write(meta.file, meta.source)
             self.engine.prepare(meta.id, data)
             saved = ""
             if video:

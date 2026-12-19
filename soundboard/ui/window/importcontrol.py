@@ -20,7 +20,7 @@ from PySide6.QtCore import QFileSystemWatcher, Qt, QTimer, QUrl, QVariantAnimati
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from soundboard.core import errors, usage
+from soundboard.core import errors, trash, usage
 from soundboard.ui.bun import bunny
 from soundboard import otherboards
 from soundboard.sounds import (
@@ -135,6 +135,7 @@ class ImportControl(BackupImport, PackImport, Controller):
         self._loose_taken: set[Path] = set()   # imported or failed: not tried again
         self._loose_empty: dict[Path, tuple[tuple[int, int], int]] = {}   # sig, looks
         self._loose_looking = False   # the folder is being listed on a thread
+        self._edits_cleared = False   # files.clear_edits ran: once, as the app starts
         self._loose_timer = QTimer(mw)
         self._loose_timer.setSingleShot(True)
         self._loose_timer.setInterval(LOOSE_WAIT_MS)
@@ -172,10 +173,18 @@ class ImportControl(BackupImport, PackImport, Controller):
             return
         self._loose_looking = True
         cfg = library.Config(sounds=list(mw.cfg.sounds))   # (the board changes meanwhile)
+        clear, self._edits_cleared = not self._edits_cleared, True
 
         def look():
+            if clear:
+                library.files.clear_edits(cfg)
             found = []
-            for p in loose_sounds(cfg):
+            loose = loose_sounds(cfg)
+            # a removed sound's file on its way to Recently deleted isn't a new one
+            removed = trash.still_in_library() if loose else set()
+            for p in loose:
+                if os.path.normcase(str(p)) in removed:
+                    continue
                 try:
                     st = p.stat()
                 except OSError:
@@ -529,9 +538,7 @@ class ImportControl(BackupImport, PackImport, Controller):
         if short:
             mw.toast(_("A sound you added is very short, so it may be barely "
                          "heard."), "warn", on_window=True)
-        from soundboard.ui.sounds import libraryfull
-        libraryfull.after_add(mw, [m for m in mw.cfg.sounds if m.id in set(ids)],
-                              {i: f for i, f in sources.items() if i in set(ids)})
+        mw.soundctl.check_library_limit(ids, sources)
 
     def _show_board(self, name: str):
         """Another soundboard's sounds are on their way in: its category is made and
