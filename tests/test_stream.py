@@ -149,7 +149,7 @@ def test_an_mp3_is_indexed_once_it_plays_so_a_seek_far_in_is_instant(tmp_path):
     assert core._play._f is not None and not core._play.indexed
     at = core._play._f.tell()
     core.index()
-    assert core._play.indexed and core._play._f.tell() == at   # back where it was
+    assert core._play.indexed and at <= core._play._f.tell() <= at + stream.PIECE   # back where it was (or one piece ahead if the worker read)
     core.decode(2)                                # and it goes on with the same samples
     ref = stream.open_stream(meta_of(p))
     ref.warm(0)
