@@ -579,8 +579,9 @@ def test_an_unknown_device_is_refused():
         outputs = []
     if not outputs:   # (miniaudio falls back to its null device with no sound card)
         pytest.skip("no output device on this machine")
+    import inspect
     n = nativeengine.NativeEngine(LIBS)
-    real_open = nativeengine.NativeEngine.open.__wrapped__   # (conftest opens null devices)
+    real_open = inspect.unwrap(nativeengine.NativeEngine.open)   # (conftest opens null devices)
     try:
         assert not real_open(n, HEAR, "no such device anywhere 1234567890")
         assert n.device[HEAR] is None and not n.play(HEAR, tone(), 1.0)
@@ -589,6 +590,35 @@ def test_an_unknown_device_is_refused():
 
 
 # ------------------------------------------------------------------- pushed sources
+
+
+@needs_dll
+@pytest.mark.parametrize("ring,normal", [(nativeengine.RING_MIC, 2), (nativeengine.RING_SENT, 3)])
+def test_mic_backlog_clears_even_with_matching_clocks(nat, ring, normal):
+    """A brief stall leaves three extra blocks, then both devices run in lockstep."""
+    nat.params(HEAR, nativeengine.Params(mic=1.0, mic_on=1, sent=1.0))
+    block = np.full((B, 2), 0.25, np.float32)
+    for _ in range(normal + 3):
+        nat.write(HEAR, ring, block)
+    for _ in range(1200):
+        nat.write(HEAR, ring, block)
+        assert nat.render(HEAR, B)[-1, 0] > 0.1
+    under, over, left = nat.ring_stats(HEAR, ring)
+    assert (under, over) == (0, 0)
+    assert (normal - 0.5) * B <= left <= normal * B
+
+
+@needs_dll
+def test_paired_mic_blocks_keep_their_normal_cushion(nat):
+    """Writing twice every other callback is jitter, not a growing queue."""
+    ring = nativeengine.RING_MIC
+    pair = tone(0.02)
+    nat.write(HEAR, ring, pair)
+    for _ in range(250):
+        nat.write(HEAR, ring, pair)
+        nat.render(HEAR, B)
+        nat.render(HEAR, B)
+    assert nat.ring_stats(HEAR, ring) == (0, 0, 2 * B)
 
 
 @needs_dll

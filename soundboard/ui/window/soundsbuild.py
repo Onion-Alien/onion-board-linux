@@ -382,6 +382,7 @@ class SoundsPageBuild:
         mw.linkbar.already_have.connect(mw._show_existing)
         mw.linkbar.played.connect(mw.searchctl.on_link_played)
         mw.linkbar.board_busy = mw.playctl._board_song_playing
+        mw.linkbar.make_way = mw.playctl.repeat_makes_way
         mw.linkbar.picture_for = lambda url: mw.ytresults.thumb_for(url)   # (made below)
         mw.linkbar.up_next_changed.connect(
             lambda *__: mw.playctl._update_chips(mw.engine.playing()))
@@ -549,13 +550,13 @@ class SoundsPageBuild:
         pair = QHBoxLayout()   # the two side by side, closer than the bar's other gaps
         pair.setSpacing(4)
         pair.addWidget(mw.speed_btn)
-        # Repeat by the speed, one click away: the player's song loops until it's
-        # stopped, and goes off by itself once another song takes its place
+        # Repeat by the speed, one click away: the player's song loops, and so does
+        # each song that takes its place, until it's turned off
         mw.btn_repeat = QPushButton()
         mw.btn_repeat.setCheckable(True)
         mw.btn_repeat.setFixedSize(CONTROL_H, CONTROL_H)
-        tip = _("Repeat: the song playing starts again each time it ends, until you stop "
-                "it or play another song")
+        tip = _("Repeat: the song playing starts again each time it ends, and so does each "
+                "song you play after it, until you turn Repeat off")
         mw.btn_repeat.setToolTip(tip)
         mw.btn_repeat.setAccessibleName(_("Repeat"))
         icons.set_icon(mw.btn_repeat, "repeat", checked_color="on_accent", size=18)

@@ -252,3 +252,115 @@ def test_delete_info_clears_the_file_and_says_so_when_it_cant(window, qapp, tmp_
     window.srcctl.forget(m, was)
     _wait(qapp, lambda: said)
     assert m.source == SRC and "Song" in said[0]
+
+
+JPEG = b"\xff\xd8\xff\xe0" + bytes(range(256)) * 4 + b"\xff\xd9"   # (only stored, never shown)
+
+
+@pytest.mark.parametrize("ext", ["mp3", "wav", "aiff"])
+def test_cover_picture_added_once_and_kept(tmp_path, ext):
+    p = _sound(tmp_path / f"Song.{ext}", "My title")
+    audio, _sr = sf.read(p, dtype="float32")
+    origintag.write(p, SRC)
+    origintag.write_cover(p, JPEG)
+    assert p.read_bytes().count(b"APIC") == 1
+    assert b"image/jpeg\0\x03\0" + JPEG in p.read_bytes()   # the front cover, whole
+    assert origintag.read(p) == SRC
+    assert np.array_equal(sf.read(p, dtype="float32")[0], audio)
+    with sf.SoundFile(p) as f:
+        assert f.title == "My title"
+    origintag.write_cover(p, b"\xff\xd8 another \xff\xd9")   # one of its own stays
+    assert JPEG in p.read_bytes() and b"another" not in p.read_bytes()
+    origintag.write(p, {})   # Delete info: the picture isn't where it came from
+    assert origintag.read(p) == {} and JPEG in p.read_bytes()
+    assert [f.name for f in tmp_path.iterdir()] == [p.name]
+
+
+def test_no_cover_in_other_formats(tmp_path):
+    p = _sound(tmp_path / "Song.flac")
+    first = p.read_bytes()
+    with pytest.raises(origintag.Unsupported):
+        origintag.write_cover(p, JPEG)
+    assert p.read_bytes() == first
+
+
+def test_a_download_saved_as_mp3_gets_its_thumbnail_as_cover(app_dir, qapp, tmp_path, monkeypatch):
+    from PySide6.QtGui import QColor, QImage
+    from soundboard.sounds import thumbs
+    monkeypatch.setattr(quality.current, "save_format", "mp3")
+    pic = QImage(1920, 1080, QImage.Format.Format_RGB32)
+    pic.fill(QColor("#c04020"))
+    pic.save(str(tmp_path / "thumb.webp"))
+    cover = thumbs.cover_jpeg(tmp_path / "thumb.webp")
+    back = QImage.fromData(cover)
+    assert (back.width(), back.height()) == (thumbs.COVER_MAX, 720)
+    meta, _data = library.import_file(str(_sound(tmp_path / "dl.mp3", secs=40)), "#888",
+                                      name="Song", folder="YouTube", source=SRC, cover=cover)
+    assert meta.file.endswith(".mp3")
+    assert cover in open(meta.file, "rb").read() and origintag.read(meta.file) == SRC
+
+
+def test_add_after_preview_still_gets_a_cover_and_the_usual_tags(app_dir, qapp, tmp_path,
+                                                                 monkeypatch):
+    """Preview downloads without the thumbnail, and Add then imports that same file: the
+    song's cover is the picture the pad gets, and music players and Explorer see the
+    title, artist, year and the rest the text file used to have."""
+    from PySide6.QtGui import QColor, QImage
+    from soundboard.sounds.library import Config
+    from soundboard.sounds import sourceinfo, thumbs
+    from soundboard.ui.sounds import linkbar
+    from test_sourceinfo import INFO
+    monkeypatch.setattr(quality.current, "save_format", "mp3")
+    dl = tmp_path / "dl"
+    dl.mkdir()
+    path = _sound(dl / "dQw4w9WgXcQ.mp3", secs=40)
+    sourceinfo.save_for(dl, INFO, INFO["webpage_url"])   # (no thumbnail beside it)
+    pic = QImage(480, 360, QImage.Format.Format_RGB32)
+    pic.fill(QColor("#2050c0"))
+    monkeypatch.setattr(linkbar.thumbs, "youtube_cover", lambda url, sid: thumbs.store(pic, sid))
+    monkeypatch.setattr(linkbar, "fingerprint", lambda p: "")
+    added = []
+    monkeypatch.setattr(linkbar, "import_file",
+                        lambda *a, **kw: added.append(library.import_file(*a, **kw)) or added[-1])
+
+    class Eng:
+        def prepare(self, *a):
+            pass
+    bar = linkbar.LinkBar(engine=Eng(), cfg=Config(), color_for=lambda: "#fff", known_for=dict)
+    bar._work("add", INFO["webpage_url"], ("preview", path), "#fff", {}, False)
+    meta = added[0][0]
+    data = open(meta.file, "rb").read()
+    assert meta.image and b"APIC\0" in data and b"image/jpeg\0\x03\0\xff\xd8" in data
+    assert origintag.read(meta.file)["link"] == INFO["webpage_url"]
+    for frame in (b"TIT2", b"TPE1", b"TYER", b"TPUB", b"WOAS", b"WOAR", b"COMM",
+                  b"TIT3", b"TIT1", b"TENC"):
+        assert frame in data[:data.index(b"APIC")]
+    assert INFO["title"].encode() in data and b"Rick Astley" in data and b"Views:" in data
+
+
+@pytest.mark.parametrize("ext", ["mp3", "flac", "ogg", "opus"])   # (what libsndfile reads tags of)
+def test_the_usual_tags_are_written_and_taken_out_again(tmp_path, ext):
+    p = _sound(tmp_path / f"Song.{ext}")
+    first = p.read_bytes()
+    origintag.write(p, SRC)
+    with sf.SoundFile(p) as f:
+        assert (f.title, f.artist) == (SRC["title"], SRC["channel"])
+        assert f.date.startswith("2009") and f.comment == "https://youtu.be/dQw4w9WgXcQ"
+    origintag.write(p, {})
+    assert p.read_bytes() == first
+    with sf.SoundFile(p) as f:
+        assert (f.title, f.artist, f.comment) == ("", "", "")
+
+
+@pytest.mark.parametrize("ext", ["mp3", "flac"])
+def test_one_thing_a_tag_and_all_gone_again_in_another_language(tmp_path, monkeypatch, ext):
+    """Explorer's Properties shows one short line of a tag: each holds one thing."""
+    p = _sound(tmp_path / f"Song.{ext}")
+    first = p.read_bytes()
+    origintag.write(p, SRC)
+    for said in (b"Uploaded: 2009-10-25", b"Views: 1,700,000,000 (when added)",
+                 b"Added: 2026-10-11"):
+        assert p.read_bytes().count(said) == 1
+    monkeypatch.setattr(origintag, "_", lambda text, **kw: "日本 " + kw.get("n", ""))
+    origintag.write(p, {})   # tagged in English, taken out in another language
+    assert p.read_bytes() == first

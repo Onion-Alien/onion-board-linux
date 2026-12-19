@@ -252,8 +252,18 @@ class FitControl(Controller):
         self._settle_timer = QTimer(mw, singleShot=True)
         self._settle_timer.timeout.connect(self._settle)
         self._voice_fit = _BeforePaint(mw, self._fit_voice)
+        self._card_fit = _BeforePaint(mw, self._refit)
         mw._full.installEventFilter(_ContentWatch(mw, self._queue_settle))
         self._fit_ready = True
+
+    def rail_card_changed(self):
+        """The On Air card got a panel or a line (the voice changer went on, Tor, a proxy):
+        it needs more of the rail's height. Fitting only ever looked again for less room
+        (_settle), so in a short window the new panel stayed squashed, its words cut in
+        half, until the window was resized or another page opened. Before the paint, like
+        voice_room_changed."""
+        if self._fit_ready and not getattr(self, "_refitting", False):
+            self._card_fit.ask()
 
     def voice_room_changed(self):
         """Measure a voice change once its switches, labels and bars have all updated.
@@ -384,8 +394,16 @@ class FitControl(Controller):
         self._refitting = True
         self._fit.kept_ok = hop
         try:
-            with responsive.hold_updates(mw):
+            # settled: the rows' own layouts too (the player bar's buttons), not only the
+            # window's. Left queued, the first frame at a new size (maximised, restored)
+            # drew them at the old one, words cut off, then moved them a frame later
+            with responsive.settled(mw):
                 self._refit_layout()
+            # the card stands on what was just laid out: in the same frame, never a
+            # frame or more later at its old spot (MainWindow.resizeEvent's refit)
+            bar = getattr(mw, "download_bar", None)
+            if bar is not None:
+                bar.place_now()
         finally:
             self._refitting = False
             self._fit.kept_ok = False

@@ -655,6 +655,9 @@ def test_muted_rail_button_keeps_a_word_too_long_ones_give_way(window, monkeypat
     """A translation of "Muted" too wide for its half left no word on the button in
     either state: the shorter "Off" then."""
     rail = window.rail.output
+    # (a PC with a virtual cable sends your plain mic while muted: "Only your mic" then)
+    monkeypatch.setattr(window.routectl, "_main_name", lambda: "CABLE Input")
+    window.engine.mic_enabled = False
     fits = {"On", "Muted", "Off"}
     room = _rail_room(rail, rail.mute)
     monkeypatch.setattr(rail.mute, "fontMetrics", lambda: _Widths(room, fits))
@@ -929,7 +932,7 @@ def test_pad_menu_is_short_grouped_and_shows_the_hotkey(window, monkeypatch):
     w.padctl.pad_menu("s0", None)
     assert shown == ["Play next", "Audio", "---", "Edit", "Rename",
                      "Set hotkey", "Categories", "---", "Duplicate",
-                     "Export", "Open file location", "Remove"]
+                     "Combine with another sound", "Export", "Open file location", "Remove"]
     assert w.meta("s0").hotkey == "ctrl+alt+7"
     shown = menu_pick(monkeypatch, ["Hotkey: Ctrl+Alt+7", "Remove hotkey"])
     w.padctl.pad_menu("s0", None)

@@ -9,7 +9,7 @@ from __future__ import annotations
 import html
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QTabBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -48,6 +49,28 @@ class SnugTabBar(QTabBar):
     def minimumSizeHint(self) -> QSize:
         m = super().minimumSizeHint()
         return QSize(min(m.width(), self.sizeHint().width()), m.height())
+
+    wheel_scrolls = True   # AppStyle's filter leaves the wheel to wheelEvent
+    _wheel = 0             # how far it turned since the last step (touchpads send crumbs)
+
+    def wheelEvent(self, e):
+        """The wheel does what the < > arrows do: up = back, down = forward. The
+        category showing stays. No arrows (every tab fits): the wheel isn't ours."""
+        arrows = {b.objectName(): b for b in self.findChildren(QToolButton)}
+        back, on = arrows.get("ScrollLeftButton"), arrows.get("ScrollRightButton")
+        if back is None or on is None or back.isHidden():
+            e.ignore()
+            return
+        e.accept()   # at either end too, or the page under it would start to move
+        turn = e.angleDelta()
+        d = turn.y() if abs(turn.y()) >= abs(turn.x()) else turn.x()
+        if d * self._wheel < 0:
+            self._wheel = 0   # turned round: what was left over doesn't count
+        self._wheel += d
+        steps = int(self._wheel / 120)
+        self._wheel -= steps * 120
+        for _i in range(abs(steps)):
+            (back if steps > 0 else on).click()   # does nothing at the end (disabled)
 
     def childEvent(self, e):
         # A dragged tab is drawn twice: by the bar where it's being dragged to, and by
@@ -194,11 +217,12 @@ class CategoryControl(Controller):
         self._sub_row = QWidget()
         sv = QVBoxLayout(self._sub_row)   # Flow ignores margins: this one holds them
         sv.setContentsMargins(0, 6, 0, 0)   # the left one: _fit_toolbar
-        chips = QWidget()
+        chips = self._sub_chips = QWidget()
         self._sub_flow = Flow(chips, 6)
         sv.addWidget(chips)
         self._sub_row.hide()
         ov.addWidget(self._sub_row)
+        ov.addStretch(1)   # tabs stay at the top: never a gap above them while it resizes
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)   # the left one: _fit_toolbar
         h.setSpacing(4)
@@ -234,7 +258,8 @@ class CategoryControl(Controller):
 
     def _fill_subcategories(self):
         """The chips under the tabs: All, then each subcategory of the category showing,
-        then a dashed "+ Subcategory". Only a category that has some shows the row."""
+        then a dashed "+ Subcategory". Only a category that has some shows the row: an
+        empty row held open on All or a category without any is a hole above the pads."""
         mw = self.mw
         cfg = mw.cfg
         subs = cfg.subcategories.get(cfg.category, []) if cfg.category else []
@@ -251,6 +276,7 @@ class CategoryControl(Controller):
                 old.deleteLater()
         self._sub_row.setVisible(bool(subs) and not self._cat_row.isHidden())
         if not subs:
+            self._settle_now()
             return
         cat = cfg.category
         if getattr(mw, "_toolbar_hold", None) is not None:
@@ -263,6 +289,7 @@ class CategoryControl(Controller):
             b.setToolTip(tip)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             flow.addWidget(b)
+            b.show()   # now: Qt shows an added widget a frame later, a gap until then
             return b
 
         total = sum(1 for m in cfg.sounds if cat in m.tags)
@@ -288,6 +315,27 @@ class CategoryControl(Controller):
         box.named.connect(lambda text: self.new_subcategory(cat, name=text))
         flow.addWidget(box)
         flow.addWidget(add)
+        add.show()
+        self._settle_now()
+
+    def _settle_now(self):
+        """Lay the window out now, from the top down to the chips. Left to the event
+        loop, a tab switch painted one half-done frame first: the new chips not placed
+        yet (an empty gap), or the tabs dropped into the old, taller row's middle, then
+        everything snapped into place a frame later: a flash on every switch."""
+        layouts = []
+        w = self._sub_chips
+        while w is not None:
+            if w.layout() is not None:
+                layouts.append(w.layout())
+            w = w.parentWidget()
+        for lay in layouts:     # stale sizes up the chain: a row just hidden left a hole
+            lay.invalidate()
+        # twice: the first pass still sizes each row from its children's old size (the
+        # chip row just hidden kept its height, a hole above the pads for a frame)
+        for _pass in range(2):
+            for lay in reversed(layouts):
+                lay.activate()
 
     def set_subcategory(self, sub: str):
         """Show only one subcategory of the category showing ("" = all of it)."""
@@ -503,6 +551,12 @@ class CategoryControl(Controller):
             if mw.current and not mw.engine.state(mw.current):
                 mw.playctl.deselect()
             mw.searchctl.apply_filter(mw.search.text())
+            # the pads changed after the chips were laid out: settle again, and let the
+            # pads' scroll area decide on its scroll bar now (one frame with a stray
+            # scroll bar, from the last tab's pads, otherwise)
+            self._settle_now()
+            if (scroll := getattr(mw, "_pad_scroll", None)) is not None:
+                QCoreApplication.sendEvent(scroll, QEvent(QEvent.Type.LayoutRequest))
             mw._save_later()
             if mw.cfg.scoped_hotkeys:   # this category's set of sound hotkeys
                 mw.hkctl.register_hotkeys()

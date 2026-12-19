@@ -22,7 +22,9 @@ The full list. The [README](../README.md) has the short version and how to get s
   Click the sound beside *Private preview* in the player to reopen Audio, or use
   its stop button to end just the preview.
   The menu also has *Rename*, *Duplicate* (a second pad with its own file, for
-  its own effects or hotkey), *Play next* and *Open file location*.
+  its own effects or hotkey), *Combine with another sound* (pick one or more others, their
+  order and a name: a new sound that plays them one after another), *Play next* and
+  *Open file location*.
 - **Record a sound with your mic, or from what's playing:** **Add** → *Record*. Record your own voice, your voice through the voice changer while
   it's on, or *What's playing*: a bit of a sound, a web search result or the radio as
   you hear it (the window stays out of the way, so you can play it while it records);
@@ -97,8 +99,8 @@ The full list. The [README](../README.md) has the short version and how to get s
   Output Capture* (or, for a cable, *Audio Input Capture* of its Output end) and your
   sounds and screen triggers are their own track, with their own volume. Your voice
   goes with them unless you untick it.
-- **Player bar:** play/pause, stop, a seek slider, **Repeat** (loops the song playing
-  until you stop it or another takes its place), **Overlap** (sounds play over each
+- **Player bar:** play/pause, stop, a seek slider, **Repeat** (loops the song playing,
+  and each song you play after it, until you turn it off), **Overlap** (sounds play over each
   other instead of stopping the one playing) and *Sounds for others* (how loud others
   hear your sounds, with *Hear it myself*). **Speed, pitch and live effects while it
   plays:** the speed button (`1x`) or the *Live controls* pill above the bar: 0.25×–2×,
@@ -263,8 +265,8 @@ The full list. The [README](../README.md) has the short version and how to get s
   video instead.
   YouTube's m4a/webm audio needs FFmpeg, like a dropped m4a file does. Settings →
   Updates → *Helper programs* lists FFmpeg, yt-dlp, the JavaScript engine and Tor,
-  with *Update now* and *Reinstall* for when downloads start failing, and an
-  opt-in box to update yt-dlp automatically (off by default). A yt-dlp update only
+  with *Update now* and *Reinstall* for when downloads start failing, and a
+  box to update yt-dlp automatically (on by default). A yt-dlp update only
   installs a version this project approved (`pins/yt-dlp.json`, checked against
   yt-dlp's signed PyPI release and added by a reviewed pull request) once it has been
   out for 3 days, and never one older than the built-in copy. When a site breaks and

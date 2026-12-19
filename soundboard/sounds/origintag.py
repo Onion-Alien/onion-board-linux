@@ -1,14 +1,21 @@
 """Where a sound came from (sourceinfo), kept inside its own audio file: the info goes
 where the file goes, and the Sounds folder has nothing in it but sounds.
 
-Two tags are written: ONIONBOARD_SOURCE, every field as JSON (what `read` gives back),
-and the link as the file's comment, for other programs and Explorer's Properties (only
-when the file has no comment of its own). Everything else in the file stays byte for byte.
+ONIONBOARD_SOURCE holds every field as JSON (what `read` gives back). For music players
+and Explorer's Properties the same info goes in the usual tags too: the video's title as
+Title, the channel as Artist, the upload date as Year and Subtitle, the site as Publisher,
+the link as the comment, the channel's link as Author URL, the views as Group description
+and the day it was added as Encoded by. One thing a tag: Properties shows one short line
+of each, so a comment with all of it in is cut off after the title. A tag the
+file already has (a title or comment of its own) is never replaced, and taking the info out
+takes out only what was put in. Everything else in the file stays byte for byte.
 
   MP3              ID3v2.3 / 2.4 at the start
   FLAC             its Vorbis comment block
   OGG, Opus        the comment packet (Vorbis, Opus)
   WAV, AIFF        an "id3 " / "ID3 " chunk
+
+MP3, WAV and AIFF can also be given a cover picture (write_cover): the pad's picture.
 
 Other formats (m4a, wma, video) and files laid out in a way this doesn't know are left
 alone: Unsupported. A file is never changed in place: the new one is written beside it and
@@ -27,6 +34,7 @@ import uuid
 from pathlib import Path
 from typing import BinaryIO, Literal
 
+from soundboard.i18n import _
 from soundboard.sounds.saving import retry_locked
 
 log = logging.getLogger(__name__)
@@ -59,17 +67,37 @@ def write(path: str | Path, src: dict, wait_s: float = 1.0) -> None:
     """Put `src` in the file ({}: take it out). Raises Unsupported or OSError (in use,
     read-only, disk full), the file being as it was then. `wait_s`: how long a file
     something has open for a moment (a scanner) is tried again."""
-    path = Path(path)
     text = json.dumps(src, separators=(",", ":")) if src else ""   # (ASCII only)
+    _rewrite(Path(path), lambda was: None if _same(was.text, src)
+             else (text, str(src.get("link", ""))), wait_s)
+
+
+def write_cover(path: str | Path, jpeg: bytes, wait_s: float = 1.0) -> None:
+    """Give an MP3 (or a WAV / AIFF) a cover picture, the one its pad shows, for music
+    players and Explorer. A file with a picture of its own keeps it. Raises Unsupported
+    (other formats) or OSError, the file being as it was then."""
+    def change(was):
+        if not isinstance(was, (_Mp3, _Chunks)):
+            raise Unsupported(f"no cover in a {Path(path).suffix} file")
+        if not jpeg or was.tag.has_cover:
+            return None
+        was.tag.cover = jpeg
+        return was.text, _link(was.text)
+    _rewrite(Path(path), change, wait_s)
+
+
+def _rewrite(path: Path, change, wait_s: float) -> None:
+    """`change(the parsed file)` gives the (text, link) to save it with, or None: it's
+    left as it is. Written beside it, then takes its name."""
     try:
         with open(path, "rb") as f:
             was = _kind(path)(f)
-            if _same(was.text, src):
+            if (new := change(was)) is None:
                 return
             tmp = path.with_name(f"{path.name}{TMP}-{uuid.uuid4().hex[:4]}")
             try:
                 with open(tmp, "xb") as out:
-                    was.save(out, text, str(src.get("link", "")))
+                    was.save(out, *new)
                 st = os.fstat(f.fileno())
                 os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
             except BaseException:
@@ -183,7 +211,8 @@ class _Id3:
     """An ID3v2 tag's frames, kept as they are (b"" makes a new one)."""
 
     def __init__(self, tag: bytes = b""):
-        self.version, self.frames = 3, []
+        self.version, self.frames, self.cover = 3, [], b""   # cover: a JPEG to add
+        self.v1: set[bytes] = set()   # what an ID3v1 tag at the end already names
         if not tag:
             return
         self.version, flags = tag[3], tag[5]
@@ -207,6 +236,10 @@ class _Id3:
         return next((fr[10 + len(head):].decode("latin-1") for fr in self.frames
                      if fr[:4] == b"TXXX" and fr[10:].startswith(head)), "")
 
+    @property
+    def has_cover(self) -> bool:
+        return any(fr[:4] == b"APIC" for fr in self.frames)
+
     def _frame(self, name: bytes, body: bytes) -> bytes:
         size = _sync(len(body)) if self.version == 4 else len(body).to_bytes(4, "big")
         return name + size + b"\0\0" + body
@@ -217,16 +250,62 @@ class _Id3:
         except UnicodeEncodeError:   # UTF-16: what both versions read
             return self._frame(b"COMM", b"\1eng\xff\xfe\0\0" + link.encode("utf-16"))
 
+    def _text_frame(self, name: bytes, value: str) -> bytes:
+        try:
+            return self._frame(name, b"\0" + value.encode("latin-1"))
+        except UnicodeEncodeError:   # UTF-16: what both versions read
+            return self._frame(name, b"\1\xff\xfe" + value.encode("utf-16-le"))
+
+    def _ours(self, src: dict) -> list[bytes]:
+        """The usual frames written for `src` (_shown)."""
+        v = _shown(src)
+        out = []
+        for name, key in ((b"TIT2", "title"), (b"TPE1", "artist"), (b"TPUB", "publisher"),
+                          (b"TIT3", "uploaded"), (b"TIT1", "views"), (b"TENC", "added")):
+            if v.get(key):
+                out.append(self._text_frame(name, v[key]))
+        if v.get("date"):   # 2.3 has the year alone; 2.4 the whole date
+            out.append(self._text_frame(b"TDRC", v["date"]) if self.version == 4
+                       else self._text_frame(b"TYER", v["date"][:4]))
+        for name, key in ((b"WOAS", "link"), (b"WOAR", "artist_link")):
+            if v.get(key):
+                try:
+                    out.append(self._frame(name, v[key].encode("latin-1")))
+                except UnicodeEncodeError:
+                    pass
+        if v.get("comment"):
+            try:
+                out.append(self._frame(b"COMM", b"\0eng\0" + v["comment"].encode("latin-1")))
+            except UnicodeEncodeError:
+                out.append(self._frame(b"COMM", b"\1eng\xff\xfe\0\0\xff\xfe"
+                                       + v["comment"].encode("utf-16-le")))
+        return out
+
     def made(self, text: str, link: str) -> bytes:
-        """The whole tag, with `text` and `link` in it ("": without); b"" when empty."""
-        old = _link(self.text)
+        """The whole tag, with `text` (and the usual frames for it) in it ("": without);
+        b"" when empty."""
+        old_src = _src(self.text)
+        old, gone, said = _link(self.text), set(self._ours(old_src)), _said(old_src)
+        marks = [old.encode("latin-1", "ignore"), old.encode("utf-16-le")] if old else []
         frames = [fr for fr in self.frames
                   if not (fr[:4] == b"TXXX" and fr[10:].startswith(b"\0" + KEY.encode() + b"\0"))
-                  and not (old and fr == self._comment(old))]
+                  and fr not in gone
+                  # our comment, written by an older version or in another language
+                  and not (fr[:4] == b"COMM" and any(m and m in fr for m in marks))
+                  and not any(fr[:4] == name and (v.encode() in fr or v.encode("utf-16-le") in fr)
+                              for name, v in ((b"TIT3", said["uploaded"]), (b"TIT1", said["views"]),
+                                              (b"TENC", said["added"])) if v)]
         if text:
             frames.append(self._frame(b"TXXX", b"\0" + KEY.encode() + b"\0" + text.encode()))
-            if not any(fr[:4] == b"COMM" for fr in frames):
+            have = {fr[:4] for fr in frames} | self.v1
+            if have & {b"TYER", b"TDRC"}:
+                have |= {b"TYER", b"TDRC"}
+            ours = self._ours(_src(text))
+            frames += [fr for fr in ours if fr[:4] not in have]
+            if not any(fr[:4] == b"COMM" for fr in frames) and link:
                 frames.append(self._comment(link))
+        if self.cover and not self.has_cover:   # the front cover (picture type 3)
+            frames.append(self._frame(b"APIC", b"\0image/jpeg\0\x03\0" + self.cover))
         body = b"".join(frames)
         return b"ID3" + bytes((self.version, 0, 0)) + _sync(len(body)) + body if body else b""
 
@@ -237,6 +316,41 @@ def _link(text: str) -> str:
         return str(json.loads(text).get("link", "")) if text else ""
     except (ValueError, AttributeError):
         return ""
+
+
+def _src(text: str) -> dict:
+    try:
+        got = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _said(src: dict) -> dict[str, str]:
+    """The bare values _shown puts a label before: the same in every language, so a file
+    tagged while the app was in another one is still cleaned."""
+    views = src.get("views")
+    return {"uploaded": str(src.get("uploaded") or ""), "added": str(src.get("added") or ""),
+            "views": f"{views:,}" if isinstance(views, int) else ""}
+
+
+def _shown(src: dict) -> dict[str, str]:
+    """The usual tags for a stored source. "uploaded", "views" and "added" say what they
+    are ("Uploaded: 2021-09-13"), as the tags they go in are named after something else."""
+    from soundboard.sounds import sourceinfo   # (it imports this module)
+    src = sourceinfo.clean(src)
+    if not src:
+        return {}
+    out = {"title": src.get("title", ""), "artist": src.get("channel", ""),
+           "date": src.get("uploaded", ""), "publisher": sourceinfo.site_name(src),
+           "link": src.get("link", ""), "artist_link": src.get("channel_link", ""),
+           "comment": sourceinfo.short_link(src.get("link", ""))}
+    said, label = _said(src), {"uploaded": _("Uploaded"), "views": _("Views"),
+                               "added": _("Added")}
+    if said["views"]:
+        said["views"] = _("{n} (when added)", n=said["views"])
+    out |= {k: f"{label[k]}: {v}" for k, v in said.items() if v}
+    return {k: v for k, v in out.items() if v}
 
 
 class _Mp3:
@@ -250,6 +364,14 @@ class _Mp3:
         f.seek(self.audio)
         if f.read(3) == b"ID3":
             raise Unsupported("two ID3 tags")
+        size = os.fstat(f.fileno()).st_size
+        if size >= self.audio + 128:   # an ID3v1 tag: its title, artist... count as the file's own
+            f.seek(size - 128)
+            v1 = f.read(128)
+            if v1[:3] == b"TAG":
+                self.tag.v1 = {name for name, at, n in (
+                    (b"TIT2", 3, 30), (b"TPE1", 33, 30), (b"TYER", 93, 4), (b"COMM", 97, 28))
+                    if v1[at:at + n].strip(b"\0 ")}
         self.text = self.tag.text
 
     def save(self, out: BinaryIO, text: str, link: str) -> None:
@@ -336,13 +458,32 @@ class _Comments:
         k, _eq, v = item.decode("utf-8", "replace").partition("=")
         return k.upper(), v
 
+    @staticmethod
+    def _ours(src: dict) -> list[bytes]:
+        v = _shown(src)
+        return [f"{k}={v[key]}".encode() for k, key in (
+            ("TITLE", "title"), ("ARTIST", "artist"), ("DATE", "date"),
+            ("ORGANIZATION", "publisher"), ("CONTACT", "link"), ("COMMENT", "comment"),
+            ("SUBTITLE", "uploaded"), ("GROUPING", "views"), ("ENCODED-BY", "added"))
+            if v.get(key)]
+
     def made(self, text: str, link: str) -> bytes:
-        old = _link(self.text)
-        items = [i for i in self.items if self._split(i)[0] != KEY
-                 and not (old and self._split(i) == ("COMMENT", old))]
+        old, gone = _link(self.text), set(self._ours(_src(self.text)))
+        said = _said(_src(self.text))
+        ours = (("SUBTITLE", said["uploaded"]), ("GROUPING", said["views"]),
+                ("ENCODED-BY", said["added"]))
+        items = [i for i in self.items if self._split(i)[0] != KEY and i not in gone
+                 and not any(v and self._split(i)[0] == k and v in self._split(i)[1]
+                             for k, v in ours)
+                 and not (old and self._split(i)[0] in ("COMMENT", "DESCRIPTION")
+                          and old in self._split(i)[1])]
         if text:
             items.append(f"{KEY}={text}".encode())
-            if not any(self._split(i)[0] in ("COMMENT", "DESCRIPTION") for i in items):
+            have = {self._split(i)[0] for i in items}
+            if "DESCRIPTION" in have:
+                have.add("COMMENT")
+            items += [i for i in self._ours(_src(text)) if self._split(i)[0] not in have]
+            if not any(self._split(i)[0] in ("COMMENT", "DESCRIPTION") for i in items) and link:
                 items.append(f"COMMENT={link}".encode())
         return b"".join((struct.pack("<I", len(self.vendor)), self.vendor,
                          struct.pack("<I", len(items)),
