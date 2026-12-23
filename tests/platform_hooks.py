@@ -214,6 +214,10 @@ WINDOWS_ONLY = {
         "Windows' own speech voices (Linux: eSpeak, tests/test_linux_wording.py)",
     "tests/ui/test_theme_language_layout.py::test_translated_labels_fit_across_themes":
         "measured with Windows' fonts (Linux's fallback for Arabic in Comic Sans is 1 px taller)",
+    **{f"tests/ui/test_gamepad_settings.py::{name}": "shows the gamepad cards once one is "
+       "there: none is read on Linux yet, so they stay hidden (tests/test_linux_ui.py)"
+       for name in ("test_a_button_already_set_shows_them_and_so_does_searching",
+                    "test_nothing_about_gamepads_without_one")},
     "tests/ui/test_mainwindow.py::test_refit_leaves_widgets_alone_when_nothing_crosses_an_edge":
         "measured with Windows' fonts (with Linux's an edge is at 922 px, crossed once)",
     "tests/sounds/test_overlay.py::test_controls_hold_their_words_and_never_move":
