@@ -121,7 +121,7 @@ def test_an_install_leaves_no_mark_however_it_ends(tmp_path, seen):
 def test_update_only_reuses_a_working_environment(tmp_path, monkeypatch, usable):
     m = addon(tmp_path / "live-voice", [["{base_python}", "-m", "venv", "{dir}/.venv"],
                                        ["{python}", "-m", "pip", "install", "example"]])
-    exe = m.path / ".venv" / "Scripts" / "python.exe"
+    exe = modules.venv_python(m.path)
     exe.parent.mkdir(parents=True)
     exe.touch()
     ran = []

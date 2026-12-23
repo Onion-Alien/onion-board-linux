@@ -1,6 +1,7 @@
 """tools/prune_build_linux.py: what's cut from the Linux PyInstaller output, on a
 fake tree with a fake DT_NEEDED table, and its ELF reader on real libraries."""
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -247,3 +248,13 @@ def test_glibcs_own_libraries_come_from_the_system(tmp_path):
     needs = dict(NEEDED, **{"libQt6Core.so.6": ["libicuuc.so.73", "libc.so.6", "libutil.so.1"]})
     _drop, problems = pbl.plan(app, needed_of=lambda p: needs.get(p.name, []))
     assert problems == []
+
+
+def test_the_linux_build_ships_the_same_scipy_as_the_windows_one():
+    # upstream started shipping scipy.ndimage and the Linux build still left it out: the
+    # built app's own --selftest crashed, which nothing before the build itself showed
+    def flags(name):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        return {(kind, mod) for kind, mod in
+                re.findall(r"--(hidden-import|exclude-module) (scipy[\w.]*)", text)}
+    assert flags("build-linux.sh") == flags("tools/build.ps1") != set()

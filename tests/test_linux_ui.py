@@ -130,7 +130,6 @@ def test_settings_has_no_cable_download_switch(window):
         [hint] = [lb for lb in d.findChildren(QLabel)
                   if lb.text() == d.NET_HINTS["setup_downloads"]]   # its VB-Cable text
         assert hint.isHidden()
-        assert not d._addons_card_w.isVisibleTo(d)   # its card: no Triggers tab here
     finally:
         d.close()
         d.deleteLater()
@@ -419,6 +418,61 @@ def test_settings_hotkeys_says_when_the_desktop_limits_them(window, why, monkeyp
         d.deleteLater()
 
 
+def test_settings_never_offers_what_linux_has_not_got(window):
+    """Gamepad buttons (nothing reads one yet) and "Keys in games" (a grab always takes
+    the key): no card, a search for them finds none, and no empty card stays behind."""
+    from PySide6.QtWidgets import QCheckBox, QFrame
+
+    from soundboard.features.settings.settings import SettingsDialog
+    from soundboard.linux import ui
+    w, _toasts = window
+    d = SettingsDialog(w, "hotkeys")
+    try:
+        for words in ("", "gamepad", "xbox", "games get the key", ""):
+            d._apply_search(words)
+            assert d.pad_views.isHidden() or not d.pad_views.isVisibleTo(d), words
+            box = next(b for b in d.findChildren(QCheckBox) if ui._games_get_the_key(b))
+            card = box.parentWidget()
+            while not (isinstance(card, QFrame) and card.objectName() == "setcard"):
+                card = card.parentWidget()
+            assert card.isHidden(), words
+    finally:
+        d.close()
+        d.deleteLater()
+
+
+def test_the_add_ons_page_offers_onion_pocket_but_not_onion_watch(window):
+    """The whole card used to be hidden: Settings > Add-ons was a blank page."""
+    from soundboard.features.settings.settings import SettingsDialog
+    w, _toasts = window
+    d = SettingsDialog(w, "help")
+    try:
+        card = d._addons_card_w
+        for words in ("", "pocket", ""):
+            d._apply_search(words)
+            assert not card.isHidden(), words
+            assert d.pocket_buttons["report"].isVisibleTo(card), words
+            assert not any(b.isVisibleTo(card) for b in d.watch_buttons.values()), words
+        d._watch_refresh()   # (the Tabs page and Offline mode do)
+        assert not any(b.isVisibleTo(card) for b in d.watch_buttons.values())
+        assert "onion watch" not in d._words_of(card)
+    finally:
+        d.close()
+        d.deleteLater()
+
+
+def test_the_set_up_button_has_no_admin_shield(qapp, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    import soundboard.ui.window.mainwindow  # noqa: F401 - applies the Linux patches
+    from soundboard.features.setup.devices import micupdate
+    from soundboard.ui.kit.visuals import icons
+    drawn = []
+    monkeypatch.setattr(icons, "set_icon", lambda btn, name, *a, **k: drawn.append(name))
+    micupdate._shield(QPushButton())
+    assert drawn == ["mic"]
+
+
 # ---------------------------------------------------------------- patches that land
 
 def test_a_replaced_method_that_moved_upstream_stops_the_import():
@@ -457,7 +511,7 @@ def test_every_patch_is_on_the_method_upstream_calls(qapp):
                (SpeechPanel, "reader_name"),
                (setupwizard.SetupWizard, "recheck_cable"),
                (setupwizard.SetupWizard, "install_cable"), (RecoveryCard, "__init__"),
-               (PrivacyPage, "_switches_card"), (AddonsPage, "_addons_card"),
+               (PrivacyPage, "_switches_card"), (AddonsPage, "_watch_block"),
                (KeysPage, "_hotkeys")]
     # (each one's code object is linux/ui.py's: the name is where upstream looks)
     left = [f"{c.__name__}.{n}" for c, n in patched

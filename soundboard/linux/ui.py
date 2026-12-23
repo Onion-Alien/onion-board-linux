@@ -20,6 +20,8 @@ import html
 import logging
 import time
 
+from shiboken6 import isValid as qt_valid
+
 from soundboard.linux import portal, vcable, wording, x11
 
 log = logging.getLogger(__name__)
@@ -238,31 +240,41 @@ def patch_main_window(cls):
 
     orig_hotkeys_failed = HotkeyControl.on_hotkeys_failed
 
-    def on_hotkeys_failed(self, failed: dict[str, str]):
+    def on_hotkeys_failed(self, results: dict[str, str]):
         """Upstream says why a key can never fire; on Linux the desktop may not let
         apps have hotkeys at all, or only while an X11 window is in front, or another
-        program may already hold the key: say that instead (the X11-only note once a
-        session)."""
+        program may already hold the key: say that instead. As upstream, each key's
+        reason is said once, not at every register (a category shown, the overlay
+        opened), and again once the key has worked in between or is set anew."""
         mw = self.mw
+        said = self._failed_said
+        # upstream's own reasons (and the keys that work again) stay upstream's to say
+        orig_hotkeys_failed(self, {c: w for c, w in results.items()
+                                   if w not in ("taken", "failed")})
+        new = [c for c, w in results.items()
+               if w in ("taken", "failed") and said.get(c) != w]
         why = getattr(mw.hotkeys, "why", "")
         words = HOTKEY_WORDS.get(why)
-        bad = [c for c, w in failed.items() if w]
-        if words is not None and not (why == "x11-only" and getattr(mw, "_x11_only_told", False)):
-            if why == "x11-only" or bad:
-                mw._x11_only_told = True
-                log.warning("keyboard hotkeys (%s): %s", why, bad)
+        if why == "x11-only" and words is not None:   # (nothing fails: said once a session)
+            told, mw._x11_only_told = getattr(mw, "_x11_only_told", False), True
+            if not told:
+                log.warning("keyboard hotkeys (%s): %s", why, new)
                 mw.say(html.escape(words), "warn", key="hotkey")
-                return
-        taken = [c for c, w in failed.items() if w == "taken"]
+                return   # (a key another program holds: said at the next register)
+        said.update({c: results[c] for c in new})
+        if words is not None and why != "x11-only":
+            if new:
+                log.warning("keyboard hotkeys (%s): %s", why, new)
+                mw.say(html.escape(words), "warn", key="hotkey")
+            return
+        taken = [c for c in new if results[c] == "taken"]
         if taken:
             from soundboard.features.settings.settings import pretty_key
             from soundboard.ui.kit.appearance import theme
             log.warning("hotkeys that couldn't be claimed: %s", taken)
             keys = html.escape(", ".join(pretty_key(c) for c in taken))
-            mw.say(f"<span style='color:{theme.status("warn")}'>Another program is already "
+            mw.say(f"<span style='color:{theme.status('warn')}'>Another program is already "
                    f"using {keys}, pick a different hotkey.</span>", "warn", key="hotkey")
-            return
-        return orig_hotkeys_failed(self, failed)
 
     HotkeyControl.on_hotkeys_failed = on_hotkeys_failed
     cls.__init__ = __init__
@@ -293,6 +305,8 @@ def patch_main_window(cls):
     when_imported("soundboard.features.sounds.overlays.overlaywindow",
                   lambda m: patch_overlay(m.OverlayWindow))
     when_imported("soundboard.features.apps.appspanel", lambda m: patch_apps_tab(m.AppsTab))
+    when_imported("soundboard.features.setup.devices.micupdate", patch_shield)
+    when_imported("soundboard.features.voice.effects.cleanmicpanel", patch_clean_mic)
     from soundboard.ui.window.ffmpegcontrol import FfmpegControl
     patch_ffmpeg(FfmpegControl)
     patch_maximized(cls)
@@ -368,6 +382,13 @@ def patch_maximized(cls):
 
     _swap(cls, "showEvent", showEvent)
     _swap(cls, "changeEvent", changeEvent)
+
+
+def patch_shield(module):
+    """The set-up button has the mic on it, not Windows' admin shield: making Onion
+    Board's mic asks for no permission."""
+    from soundboard.ui.kit.visuals import icons
+    _swap(module, "_shield", lambda btn: icons.set_icon(btn, "mic", "on_accent"))
 
 
 def patch_ffmpeg(cls):
@@ -570,6 +591,43 @@ def _bad_colour() -> str:
     return _bad()
 
 
+def patch_clean_mic(module):
+    """Clean mic has no Strong: its download is DeepFilterNet's Windows plugin (50 MB that
+    Linux can't load). Strong and the presets that need it are hidden, as offline before
+    it's downloaded, and settings that came from Windows with it on go to Normal."""
+    cls = module.CleanMicPanel
+    orig_show, orig_follow = cls._show, cls.follow_offline
+
+    def _show(self):
+        if self.s["strength"] == "strong":
+            self.s["strength"] = "normal"
+        orig_show(self)
+
+    def follow_offline(self):
+        orig_follow(self)
+        needs = [b for key, b in self.settings.b_preset.items()
+                 if module.cleanmic.PRESETS[key].get("strength") == "strong"]
+        for b in (self.b_strength["strong"], *needs):
+            b.setProperty("no_search", True)
+            b.hide()
+
+    cls._show, cls.follow_offline = _show, follow_offline
+
+
+def _hide_card(card):
+    """Hide a Settings card for good: its search passes one marked route_hid over, as if
+    it weren't there (a card only hidden still counted as found, and an advanced one
+    came back)."""
+    card.setProperty("route_hid", True)
+    card.hide()
+
+
+def patch_gamepad(cls):
+    """`cls` is PadWatch: Settings' gamepad cards and rows never show, a search for them
+    either. No gamepad is read on Linux yet (hotkeys/pads._NoPads)."""
+    _swap(cls, "_show", lambda self, part: _hide_card(part) if qt_valid(part) else None)
+
+
 def _hide_option(box):
     """Hide a Settings checkbox and its explanation (the next widget in its layout)."""
     def find(layout):
@@ -592,7 +650,7 @@ def _hide_option(box):
 
 def patch_settings(cls):
     """Privacy & security: no "Virtual cable download" switch, the app makes its own
-    cable and downloads nothing for it. Add-ons & help: no Onion Watch card (there's
+    cable and downloads nothing for it. Add-ons & help: no Onion Watch row (there's
     no Triggers tab on Linux). Audio: no "Don't ask for admin each time" (the helper is
     Windows': linux/michelper.py). About: a card thanking the Linux beta
     testers by name (linux/testers.py). `cls` is SettingsDialog; its pages get the patches."""
@@ -602,6 +660,8 @@ def patch_settings(cls):
     from soundboard.features.settings.privacy import PrivacyPage
     from soundboard.features.setup.devices.audiorecovery import RecoveryCard
 
+    from soundboard.features.sounds.overlays.overlaypad import PadWatch
+    patch_gamepad(PadWatch)
     from soundboard.linux import testers
     testers.patch_about(HelpPage)   # About: the Linux beta testers, by name
     orig_tabs = cls._tabs
@@ -684,14 +744,21 @@ def patch_settings(cls):
 
     PrivacyPage._tools_card = _tools_card
     cls = AddonsPage
-    orig_addons = cls._addons_card
+    orig_watch = cls._watch_block
 
-    def _addons_card(self):   # Onion Watch: the Triggers tab's, hidden (patch_main_window)
-        card = orig_addons(self)
-        card.hide()
-        return card
+    def _watch_block(self, grid):   # the Triggers tab's, hidden (patch_main_window)
+        """Onion Watch's row goes into a grid nobody sees (upstream keeps refreshing its
+        labels and buttons), and a search doesn't find it. Onion Pocket's row stays: the
+        whole card hidden left a blank page, with no way to update or remove Pocket."""
+        from PySide6.QtWidgets import QWidget
+        unseen = type(grid)(grid.max_cols)
+        unseen.setParent(grid)
+        unseen.hide()
+        orig_watch(self, unseen)
+        for w in unseen.findChildren(QWidget):
+            w.setProperty("no_search", True)
 
-    cls._addons_card = _addons_card
+    cls._watch_block = _watch_block
     cls = KeysPage
     orig_hotkeys = cls._hotkeys
 
@@ -703,9 +770,9 @@ def patch_settings(cls):
         for box in w.findChildren(QCheckBox):   # "Keys in games": a grab always takes it
             if _games_get_the_key(box):
                 card = box
-                while card is not None and card.objectName() != "card":
+                while card is not None and card.objectName() != "setcard":
                     card = card.parentWidget()
-                (card or box).hide()
+                _hide_card(card or box)
         words = HOTKEY_WORDS.get(getattr(getattr(self.mw, "hotkeys", None), "why", ""))
         if words:
             from PySide6.QtWidgets import QLabel

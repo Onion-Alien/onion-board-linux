@@ -61,3 +61,26 @@ def test_the_cleaner_runs_on_linux():
     before, after = _db(noise[44100:]), _db(out[44100:])
     print(f"whole chain: {before:.1f} dBFS before, {after:.1f} dBFS after")
     assert before - after >= 15
+
+
+def test_strong_isnt_offered(qapp, monkeypatch):
+    """Its download is a Windows plugin: 50 MB that Linux can't load."""
+    from types import SimpleNamespace
+
+    import soundboard.ui.window.mainwindow  # noqa: F401 - applies the Linux patches
+    from soundboard.features.voice.effects.cleanmicpanel import CleanMicPanel
+    monkeypatch.setattr(cleanmic, "available", lambda: True)
+    asked = []
+    chain = SimpleNamespace(set_clean=lambda on, strength, opts: asked.append(strength),
+                            clean_error="", clean_fallback="", cleaner=None)
+    engine = SimpleNamespace(mic_peak=0.0)
+    p = CleanMicPanel(chain, engine, {"on": True, "strength": "strong"})   # from Windows
+    try:
+        assert p.s["strength"] == "normal" and asked == ["normal"]
+        p.follow_offline()   # (Offline mode switched, the tab shown)
+        shown = {k for k, b in p.b_strength.items() if not b.isHidden()}
+        assert "strong" not in shown and "normal" in shown
+        for key, b in p.settings.b_preset.items():
+            assert b.isHidden() == (cleanmic.PRESETS[key].get("strength") == "strong"), key
+    finally:
+        p.deleteLater()

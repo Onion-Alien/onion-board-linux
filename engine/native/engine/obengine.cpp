@@ -3939,7 +3939,9 @@ void *df_thread_main(void *) {
 #endif
     DeepWorker &w = g_deep;
     i64 cur_gen = 0;
+#if defined(_WIN32)
     bool timer_on = false;
+#endif
     float zero[CL_FRAME] = {0};
     while (!w.stop_th.load(std::memory_order_acquire)) {
         if (!w.active.load(std::memory_order_acquire)) {
@@ -4031,6 +4033,13 @@ bool df_stop_thread() {
         CloseHandle(w.th);
         w.th = nullptr;
     }
+#elif defined(__linux__)
+    // (the same 5 s: a plain join waited for ever for a plugin that hung, and the app with it)
+    timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 5;
+    if (pthread_timedjoin_np(w.th, nullptr, &until) != 0)
+        return false;
 #else
     pthread_join(w.th, nullptr);
 #endif

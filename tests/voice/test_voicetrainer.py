@@ -323,8 +323,10 @@ def test_a_trained_voice_that_doesnt_fit_takes_its_model_away(app_dir, monkeypat
 def fake_module(tmp_path, installed=True) -> mods.ModuleInfo:
     folder = tmp_path / "voice-trainer"
     if installed:
-        (folder / ".venv" / "Scripts").mkdir(parents=True)
-        (folder / ".venv" / "Scripts" / "python.exe").write_bytes(b"")
+        folder.mkdir(parents=True)   # (first: Linux asks if it can be written)
+        exe = mods.venv_python(folder)
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
     folder.mkdir(parents=True, exist_ok=True)
     return mods.ModuleInfo(id=vt.MODULE_ID, name="Voice trainer", version="0.1.0",
                            description="", kind="service", path=folder,

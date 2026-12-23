@@ -67,10 +67,10 @@ mkdir -p build
     --add-data "build/rnnoise/LICENSE.txt:rnnoise" \
     --copy-metadata yt-dlp --collect-all yt_dlp_ejs \
     --collect-all curl_cffi --hidden-import yt_dlp.networking._curlcffi \
-    --hidden-import scipy.fft \
+    --hidden-import scipy.fft --hidden-import scipy.ndimage \
     --runtime-hook tools/buildtools/rthook_scipy.py \
     --exclude-module scipy.special --exclude-module scipy.linalg \
-    --exclude-module scipy.signal --exclude-module scipy.ndimage \
+    --exclude-module scipy.signal \
     --exclude-module scipy.stats --exclude-module scipy.optimize \
     --exclude-module scipy.interpolate --exclude-module scipy.integrate \
     --exclude-module scipy.sparse --exclude-module scipy.spatial \

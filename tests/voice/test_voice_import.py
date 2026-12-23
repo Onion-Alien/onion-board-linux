@@ -297,8 +297,9 @@ def _panel(tmp_path, version="0.6.0"):
     (folder / "model").mkdir()
     for f in ("stream.onnx", "speaker.onnx", "voices.npz"):
         (folder / "model" / f).write_bytes(b"x")
-    (folder / ".venv" / "Scripts").mkdir(parents=True)
-    (folder / ".venv" / "Scripts" / "python.exe").write_bytes(b"x")
+    exe = modules.venv_python(folder)
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"x")
     vi = tmp_path / "mods" / "voice-import"
     vi.mkdir()
     (vi / "module.json").write_bytes((CONVERTER / "module.json").read_bytes())

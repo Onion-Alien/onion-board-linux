@@ -369,3 +369,30 @@ def test_the_window_says_why_hotkeys_dont_work(qapp):
     HotkeyControl.on_hotkeys_failed(ctl, {"f9": "taken"})
     assert "Another program is already using" in said[-1]
 
+
+def test_a_hotkey_that_fails_is_said_once_until_it_works_again(qapp):
+    from types import SimpleNamespace
+
+    import soundboard.ui.window.mainwindow  # noqa: F401 - applies the Linux patches
+    from soundboard.ui.window.hotkeycontrol import HotkeyControl
+    said = []
+    win = SimpleNamespace(hotkeys=SimpleNamespace(why=""),
+                          say=lambda text, kind="", *a, **k: said.append(text))
+    ctl = SimpleNamespace(mw=win, _failed_said={})
+
+    def results(**keys):
+        said.clear()
+        HotkeyControl.on_hotkeys_failed(ctl, keys)
+        return len(said)
+    assert results(f9="taken", f8="") == 1
+    assert results(f9="taken", f8="") == 0        # registered again: not said again
+    assert results(f9="taken", f8="taken") == 1 and "F8" in said[0] and "F9" not in said[0]
+    assert results(f9="", f8="taken") == 0        # let go by the other program...
+    assert results(f9="taken", f8="taken") == 1   # ...and taken again
+    # upstream's own reasons get upstream's words, in the same go as a taken key
+    assert results(foo="unreadable", f7="taken") == 2
+    # nothing works on this desktop: said once too
+    win.hotkeys.why = "no-portal"
+    assert results(f6="failed") == 1
+    assert results(f6="failed") == 0
+

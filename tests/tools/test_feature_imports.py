@@ -131,7 +131,11 @@ def app_modules(path):
             place = ROOT.joinpath(*name.split("."))
             if not (place.is_dir() or place.with_suffix(".py").is_file()):
                 name = name.rpartition(".")[0]
-            yield name
+            # (the Linux port's hooks, at the end of the modules they replace parts of:
+            # soundboard/linux/__init__.py. They bring no window with them: the test below
+            # loads the whole engine without Qt)
+            if name != "soundboard.linux" and not name.startswith("soundboard.linux."):
+                yield name
 
 
 def test_the_engine_is_headless_and_knows_no_screen():

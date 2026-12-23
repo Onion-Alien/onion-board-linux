@@ -4,6 +4,7 @@ run, and what the app was doing, all inside the count server's rules."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import threading
@@ -95,7 +96,7 @@ def test_another_programs_engine_folder_is_not_ours(file):
     assert not usagereports._OUR_FILE.search(file)
     for path in (file, file.replace("/", chr(92))):
         assert not usagereports._OUR_FRAME.search(f'  File "C:{chr(92)}{path}", line 7, in go')
-    code = compile("x", "D:/Jane Doe/" + file, "eval")
+    code = compile("x", os.path.abspath("/Jane Doe/" + file), "eval")
     assert usagetrace.code_frame(code, 7, "x") == usagetrace.OUTSIDE
 
 

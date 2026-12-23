@@ -9,8 +9,8 @@ part, or works but not yet checked where it matters) or `open` (nothing). The
 estimate is the weighted share that's done:
 
 ```
-python scripts/linux_progress.py              # prints the estimate and what's left
-python scripts/linux_progress.py --log "what changed"   # also adds a History line
+python tools/linux_progress.py              # prints the estimate and what's left
+python tools/linux_progress.py --log "what changed"   # also adds a History line
 ```
 
 **After every finished task**: change the status of the row(s) it moved (add a row
@@ -91,11 +91,11 @@ the number move: new work found means the number can go down, and that's fine.
 | upstream-282 | 2.8.2 merged (1093 upstream commits): every module imports, the hooks moved onto the split modules, whole suite run in parts. The rows set back to half or open by this merge worked before it, but their code changed and they haven't been run on a real desktop since | 1 | done |
 | ffmpeg-distro | FFmpeg is the distribution's: no download, the bar and Settings say to install it and look again, Updates says who keeps it current, in every language (tests and offscreen only) | 1 | half |
 | wording-languages | Non-English screens showed upstream's Windows words (the wording table was English-only): each catalog text the wording changes takes its translation from assets/lang/linux/<code>.json (linux/lang.py), 117 texts in all 32 languages, plus a translation that says Windows where the English doesn't ("Start when I sign in" in ru, uk, pt-BR); tests/test_linux_lang.py; main window, every tab and every Settings page rendered offscreen on Linux in German and Russian, no Windows words left in their texts | 4 | done |
-| clean-mic | Clean mic on Linux (RNNoise and DeepFilterNet's Linux builds): the card says it isn't there for now | 2 | open |
+| clean-mic | Clean mic on Linux: RNNoise built and shipped, cuts steady noise in its test (not yet tried with a real mic); Strong (DeepFilterNet) is hidden until its Linux build is wired in | 2 | half |
 | appimage-282 | An AppImage built from the 2.8.2 merge and run on a real desktop: mic route, cable, hotkeys, an add-on install, FFmpeg's bar | 2 | half |
 | upstream-2120 | 2.12.0 merged (1,209 upstream commits: playback moved into the C++ engine): hooks caught up, whole suite run on x86-64 (Debian, Python 3.13) and the Linux tests on ARM64 (Arch, PipeWire, Python 3.14); found + fixed: miniaudio refused every PulseAudio / PipeWire output whose own format is 24-bit in 32 (many sound cards: no sound at all on them), fades ended 2.6e-08 off zero on ARM64 (fused multiply-adds), the wording layer loaded Qt's widgets with the app, the overlay's patch loaded it with the main window, the cable check never switched its lane on. Open: five new tests xfailed as not looked into, test_radio.py crashed a worker on ARM64 (Qt, an object used after it was deleted), the app run on a real desktop | 2 | half |
 | upstream-2130 | 2.13.0 merged and obsolete auto push-to-talk wording removed. The x86-64 AppImage builds on Ubuntu 22.04 and passes its packaged self-test. ARM64 packaging and a real desktop audio and hotkey check are still open for this version. | 2 | half |
-| upstream-2151 | 2.15.1+ (main `f99b2c909`, 102 PRs including folder refactors) merged locally: hooks, Linux tests, CI, build script, and 32 Linux catalogs updated; native libraries built and Linux tests plus targeted upstream subset green. Full multi-part suite, AppImage build, and real desktop check are still open. | 2 | half |
+| upstream-2151 | 2.15.1+ (main `073f00f7e`: 102 PRs including folder refactors, then 5 commits) merged locally: hooks, Linux tests, CI, build script, and 32 Linux catalogs updated; native libraries built and the full suite run in 8 parts, the x86-64 AppImage built, self-tested and opened on Xvfb. The ARM64 build and a real desktop check are still open. | 2 | half |
 
 ## After launch (not counted)
 

@@ -78,6 +78,17 @@ WINDOWS_ONLY = {
         "test_what_waiting_cant_fix_isnt_tried_again[own-http-404]",
         "test_what_waiting_cant_fix_isnt_tried_again[own-still-err-193]",
         "test_what_waiting_cant_fix_isnt_tried_again[own-too-big]")},
+    **{f"tests/online/test_ffmpegget.py::{name}": "the app's own FFmpeg download (Linux installs "
+       "it from the distribution: tests/test_linux_ui.py)" for name in (
+        "test_a_disk_that_fills_up_mid_download_says_how_much_to_free",
+        "test_new_copy_rechecks_transient_start_failures_without_downloading_again",
+        "test_stop_ends_the_wait_for_a_held_new_copy")},
+    **{f"tests/routing/test_micstate.py::{name}": "the mic effect's registry values (no effect "
+       "on Linux: tests/test_linux_directmic.py)" for name in (
+        "test_voice_clarity_on_the_effects_mic_is_noted",
+        "test_enh_off_on_the_effects_mic_is_noted")},
+    "tests/setup/test_virtualmicbox.py::test_the_box_is_no_failed_set_up":
+        "the mic effect on a virtual mic (Linux's mic takes any: tests/test_linux_directmic.py)",
     **{f"tests/settings/test_quality.py::{name}": "Settings FFmpeg row offers a download (Windows) "
        "(Linux: what to install, tests/test_linux_ui.py)" for name in (
         "test_settings_always_shows_ffmpeg_and_what_to_do",
@@ -109,8 +120,13 @@ WINDOWS_ONLY = {
         "measured with Windows' fonts (Linux's wider one stacks the columns differently)",
     "tests/voice/test_voicepanel.py::test_voices_switch_is_visible_and_brings_the_same_voice_back":
         "measured with Windows' fonts (Linux's wider one wraps the bar a frame later)",
-    "tests/settings/test_settings.py::test_tab_moves_from_the_category_list_into_the_page_and_out_again":
-        "the Add-ons page's card: hidden on Linux, no Onion Watch yet (tests/test_linux_ui.py)",
+    **{name: "Clean mic's Strong: a Windows plugin, not offered on Linux "
+       "(tests/test_linux_cleanmic.py)" for name in (
+        "tests/engine/test_cleanmic.py::test_the_cog_opens_mic_settings_and_presets_set_them",
+        "tests/engine/test_cleanmic.py::test_a_strong_preset_offers_the_download_first",
+        "tests/online/test_offline_hides.py::test_clean_mics_strong_has_no_dead_download")},
+    "tests/settings/test_settings.py::test_sections_jump_and_details_follow_search":
+        "opens and searches the *Keys in games* card's details: no such card on Linux",
     "tests/ui/test_tab_switches.py::test_the_onion_watch_nudge_is_hooked_once":
         "the Triggers tab's nudge: off on Linux, no Onion Watch yet (tests/test_linux_ui.py)",
     "tests/downloads/test_scribebun.py::test_download_bar_in_a_narrow_window_drops_what_it_can":
@@ -198,6 +214,8 @@ WINDOWS_ONLY = {
         "Windows' own speech voices (Linux: eSpeak, tests/test_linux_wording.py)",
     "tests/ui/test_theme_language_layout.py::test_translated_labels_fit_across_themes":
         "measured with Windows' fonts (Linux's fallback for Arabic in Comic Sans is 1 px taller)",
+    "tests/sounds/test_overlay.py::test_controls_hold_their_words_and_never_move":
+        "measured with Windows' fonts (with Linux's the preset box gets 35 px wider, once)",
     "tests/ui/test_card_headings.py":
         "ink positions measured with Windows' fonts (Segoe UI's cap height; Linux's "
         "default font puts the ⓘ 1.5 px off with a 1 px limit)",
@@ -301,6 +319,10 @@ WINDOWS_ONLY = {
         "/releases/latest (Linux: tests/test_linux_updates.py)",
     "tests/core/test_trim_updates_autostart.py::test_a_settling_release_is_asked_for_again_once_it_has_settled":
         "/releases/latest (Linux: tests/test_linux_updates.py)",
+    "tests/addons/test_addon_cpp_runtime.py::test_every_runtime_file_is_there_to_give":
+        "Microsoft's C++ runtime, from Windows' own folder",
+    "tests/addons/test_addon_cpp_runtime.py::test_an_add_on_given_the_older_set_gets_the_new_file":
+        "Microsoft's C++ runtime for .pyd files; Linux add-ons don't use it",
     "tests/addons/test_addon_cpp_runtime.py::test_each_compiled_package_gets_the_runtime_once":
         "Microsoft's C++ runtime for .pyd files; Linux add-ons don't use it",
     "tests/addons/test_addon_cpp_runtime.py::test_a_pip_step_gives_the_runtime_before_the_next_step":

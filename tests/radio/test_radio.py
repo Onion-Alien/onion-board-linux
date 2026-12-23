@@ -1964,7 +1964,7 @@ def test_phone_remote_makes_the_radio_tab_if_it_was_never_opened(qapp, tab):
     before then has it made, rather than being told it's switched off."""
     from types import SimpleNamespace
 
-    from soundboard.control import remote
+    from soundboard.control.api import remote
     from soundboard.ui.window.taboff import TabLoading
     loading = TabLoading("radio")
     made = []
