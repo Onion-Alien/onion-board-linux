@@ -1232,6 +1232,50 @@ def test_starters_copy_visible_sounds_and_custom_can_start_blank(make, monkeypat
     card.deleteLater()
 
 
+def test_copy_sounds_tick_box_wraps_when_narrow(qapp):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from soundboard.features.sounds.overlays.presetparts import Starters
+    starters = Starters(True)
+    box = starters.populate
+    box.setText("Kopyahin ang mga tunog sa kategoryang ito")   # Filipino, the longest
+    starters.show()
+    one = box.sizeHint()
+    for width, wraps in ((one.width() + 20, False), (one.width() - 20, True)):
+        starters.resize(width, 600)
+        for _ in range(4):   # moved, then laid out
+            qapp.processEvents()
+        assert box.parentWidget().width() == width
+        assert box.geometry().right() < width   # never past the card's edge
+        assert (box.height() > one.height()) is wraps
+        assert box.height() >= box.heightForWidth(box.width())
+    was = box.isChecked()   # a click on the words of the second line ticks it too
+    QTest.mouseClick(box, Qt.MouseButton.LeftButton, pos=QPoint(40, box.height() - 6))
+    assert box.isChecked() is not was
+    starters.deleteLater()
+
+
+def test_pick_sounds_choice_goes_under_its_words_when_narrow(qapp):
+    from PySide6.QtWidgets import QLabel
+    from soundboard.features.settings.keys import _PickRows
+    from soundboard.ui.kit.controls.cutcombo import CutCombo
+    choice, auto = CutCombo(), CutCombo()
+    choice.addItem("Number row 1–9")
+    choice.setMinimumWidth(60)   # (as in Settings: it may be squeezed)
+    rows = _PickRows(QLabel("Pick sounds"), choice, QLabel("Q / E"), QLabel("Hide"), auto)
+    rows.show()
+    beside = (choice.sizeHint().width() + 60
+              + rows.words[0].fontMetrics().horizontalAdvance("Pick sounds"))
+    for width, under in ((beside, False), (choice.sizeHint().width() + 10, True),
+                         (beside, False)):
+        rows.resize(width, 200)
+        for _ in range(4):   # moved, then laid out
+            qapp.processEvents()
+        assert rows.under[0] is under
+        assert choice.width() >= choice.sizeHint().width()   # never cut
+    rows.deleteLater()
+
+
 def test_overlay_shared_settings_and_preset_overrides(window):  # noqa: F811
     from soundboard.features.settings.settings import SettingsDialog
     d = SettingsDialog(window, "overlay")
@@ -1245,10 +1289,12 @@ def test_overlay_shared_settings_and_preset_overrides(window):  # noqa: F811
         assert not card.looks.resets["opacity"].isEnabled()
         assert "Q / E" not in card.hint.text()
         assert d.keys.key_choice.currentText() == "Number row 1–9"
+        assert d.keys.key_extras.isHidden()   # a preset has no pages or categories
         card.looks.sliders["opacity"].setValue(92)
         assert ov.s.opacity == 73 and ov.opacity() == 92
         card.pick.setCurrentIndex(0)
-        assert "flip pages" in d.keys.key_choice.currentText()
+        assert d.keys.key_choice.currentText() == "Number row 1–9"
+        assert not d.keys.key_extras.isHidden() and "Q / E flip pages" in d.keys.key_extras.text()
         assert card.looks.sliders["opacity"].value() == 73
         card.looks.sliders["opacity"].setValue(65)
         card.pick.setCurrentIndex(1)

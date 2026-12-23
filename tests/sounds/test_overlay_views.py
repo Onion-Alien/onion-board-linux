@@ -843,3 +843,98 @@ def test_holding_a_hotkey_shows_the_overlay_until_its_let_go(window, monkeypatch
     press(key)                                  # a tap, over before it was up
     QTest.qWait(150)
     assert not ov.is_open
+
+
+@pytest.mark.parametrize("never,seconds", [("Nie", "Sekunden"), ("Ποτέ", "δευτερόλεπτα")])
+def test_auto_hide_shows_its_whole_choice(window, monkeypatch, never, seconds):  # noqa: F811
+    """Settings > Overlay > Auto-hide after: "4 Sekund…" at every window width, as the
+    dropdown stayed six letters wide."""
+    from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionComboBox
+    from soundboard import i18n
+    from soundboard.features.settings import keys
+    from soundboard.features.sounds.overlays import overlay as ovl
+    if never != "Nie":   # long words before it want the room too
+        monkeypatch.setattr(keys, "_", lambda s, **kw: "Αυτόματη απόκρυψη μετά από"
+                            if s == "Auto-hide after" else i18n._(s, **kw))
+    monkeypatch.setattr(ovl, "AUTOHIDE", [(0, never)] + [(s, f"{s} {seconds}")
+                                                         for s in (3, 4, 6, 10)])
+    window.resize(1180, 800)
+    window.show()
+    d = window.setctl.open_settings("overlay")
+    box = d.ov_toggle_only[1]
+    for width in (1180, 440):
+        window.resize(width, 800)
+        for __ in range(8):
+            QApplication.processEvents()
+        opt = QStyleOptionComboBox()
+        box.initStyleOption(opt)
+        room = box.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, opt,
+                                          QStyle.SubControl.SC_ComboBoxEditField, box).width()
+        for i in range(box.count()):
+            assert box.fontMetrics().horizontalAdvance(box.itemText(i)) <= room, (width, i)
+        rows = box.parentWidget()   # and it doesn't push past the card's padding
+        assert box.geometry().right() < rows.width()
+
+
+@pytest.mark.parametrize("label,follow", [("Nakładka pokazuje", "Jak w Dźwiękach"),
+                                          ("Оверлей показывает", "Как в «Звуках»")])
+def test_overlay_shows_fits_the_window_it_has_now(window, monkeypatch, label, follow):  # noqa: F811
+    """Settings > Overlay > Overlay shows: "Jak w Dźwięka…", as it stayed as wide as the
+    window it was first opened in let it be."""
+    from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionComboBox
+    from soundboard.features.sounds.overlays import presetedit
+    said = {"Overlay shows": label, "Follow Sounds": follow}
+    real = presetedit._
+    monkeypatch.setattr(presetedit, "_", lambda text, **kw: said.get(text) or real(text, **kw))
+    window.resize(440, 800)
+    window.show()
+    card = window.setctl.open_settings("overlay").ov_presets
+    pick, seen = card.pick, {}
+    assert pick.itemText(0) == follow
+    for width in (440, 560, 1180, 560, 440):
+        window.resize(width, 800)
+        for __ in range(8):
+            QApplication.processEvents()
+        opt = QStyleOptionComboBox()
+        pick.initStyleOption(opt)
+        room = pick.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, opt,
+                                           QStyle.SubControl.SC_ComboBoxEditField, pick).width()
+        assert pick.width() == pick.room, width
+        assert pick.fontMetrics().horizontalAdvance(follow) <= room, width
+        assert pick.mapTo(card, pick.rect().topRight()).x() < card.width(), width
+        assert seen.setdefault(width, pick.width()) == pick.width()   # whatever came before
+    assert seen[1180] == pick.WIDE
+
+
+def test_the_overlay_page_is_never_wider_than_its_view(request, monkeypatch):
+    """Settings > Overlay: in Greek, "Auto-hide after" and its choice side by side were
+    wider than a 560 px window's page, whose right edge was cut off."""
+    if uicheck.run_with_windows_fonts(request):   # (its stand-in letters are too wide)
+        return
+    window = request.getfixturevalue("window")  # noqa: F811
+    from PySide6.QtWidgets import QApplication, QScrollArea
+    from soundboard import i18n
+    from soundboard.features.settings import keys
+    from soundboard.features.sounds.overlays import overlay as ovl
+    monkeypatch.setattr(keys, "_", lambda s, **kw: "Αυτόματη απόκρυψη μετά από"
+                        if s == "Auto-hide after" else i18n._(s, **kw))
+    monkeypatch.setattr(ovl, "AUTOHIDE", [(0, "Ποτέ")] + [(s, f"{s} δευτερόλεπτα")
+                                                          for s in (3, 4, 6, 10)])
+    window.resize(1180, 800)
+    window.show()
+    d = window.setctl.open_settings("overlay")
+    auto = d.ov_toggle_only[1]
+    rows = auto.parentWidget()
+    area = rows.parentWidget()
+    while not isinstance(area, QScrollArea):
+        area = area.parentWidget()
+    seen = {}
+    for width in (1180, 700, 600, 580, 560, 540, 440, 540, 560, 580, 600, 700, 1180):
+        window.resize(width, 800)
+        for __ in range(8):
+            QApplication.processEvents()
+        assert area.widget().width() <= area.viewport().width(), width
+        assert auto.width() >= auto.sizeHint().width(), width   # and nothing is cut for it
+        assert auto.geometry().right() < rows.width(), width
+        assert seen.setdefault(width, rows.under) == rows.under   # whatever came before
+    assert seen[1180] == (False, False) and (True, True) in seen.values(), seen
