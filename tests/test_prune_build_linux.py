@@ -1,4 +1,4 @@
-"""scripts/prune_build_linux.py: what's cut from the Linux PyInstaller output, on a
+"""tools/prune_build_linux.py: what's cut from the Linux PyInstaller output, on a
 fake tree with a fake DT_NEEDED table, and its ELF reader on real libraries."""
 import os
 import sys
@@ -10,7 +10,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="the Linux build (its tree has symlinks)")
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tools"))
 import prune_build_linux as pbl  # noqa: E402
 
 # who needs whom, by file name, standing in for the ELF dynamic section
@@ -187,7 +187,7 @@ def test_every_qt_module_the_app_imports_is_kept():
 # ---------------------------------------------------------------- our own PortAudio
 
 def _pa_tree(tmp_path, jack_user=False):
-    import swap_portaudio  # noqa: F401 - scripts/ is on sys.path above
+    import swap_portaudio  # noqa: F401 - tools/ is on sys.path above
     internal = tmp_path / "OnionBoard" / "_internal"
     (internal / "_sounddevice").mkdir(parents=True)
     for name, body in (("libportaudio.so.2", b"old"), ("libjack.so.0", b"jack"),

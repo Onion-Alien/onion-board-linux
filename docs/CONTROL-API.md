@@ -5,6 +5,11 @@ Firebot, Touch Portal, Bitfocus Companion, SAMMI, Mix It Up, TikFinity, AutoHotk
 your own script. Turn it on in **Settings → Remote → Remote control**. The *Streamer
 guide* and *Copy AI prompt* buttons there help you set it up.
 
+Two things need no links at all: a Stream Deck with the
+[Onion Board plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin),
+and Twitch channel points, alerts and chat commands with **Settings → Remote → Connect
+Twitch**.
+
 `/api/help` always lists every endpoint with what it takes, straight from the app.
 
 ## The basics
@@ -26,19 +31,27 @@ guide* and *Copy AI prompt* buttons there help you set it up.
 
 | Endpoint | Does |
 |---|---|
-| `/api/status` | what's playing (`playing_progress`: how far each is, 0-1) and queued, the category, live / voice / mic / hear, `alerts_on`, `chat_on`, `voices_on` (what's changing your mic: `fx`, `ai`, `lang`), `setup_ok` (false: others can't hear your sounds yet), volume, live speed and effects, sound mode, radio |
+| `/api/status` | what's playing (`playing_progress`: how far each is, 0-1) and queued, the category, live / voice / mic / hear, `alerts_on`, `chat_on`, `voices_on` (what's changing your mic: `fx`, `ai`, `lang`), `ai_voice`, `clean_mic`, `hear_sounds`, `repeat`, `setup_ok` (false: others can't hear your sounds yet), `volume`, `mic_volume`, `headphones_volume`, live speed and effects, sound mode, radio, `language` (the one the app shows: `en`, `de`, `zh-CN`, …) |
 | `/api/sounds[?q=&category=]` | every sound with its hotkey, categories, colour, volume, loop, press mode, plays, length, effects, look |
 | `/api/key_image?id=…[&playing=1&progress=0.5&size=144]` | the sound's pad drawn as on the board (theme, picture, name), as a PNG `data:` URL for a Stream Deck key; `look` in `/api/sounds` changes when it would. `?control=stop`, `random`, `live`, `voice`, `mic`, `hotkeys`, … (a wrong name lists them all) `[&on=1\|0&label=…&sub=…&color=#rrggbb]` draws that key as the same card (`keys` in `/api/status` changes when those would) |
 | `/api/play?name=` / `?id=` | play a sound, as pressing its pad does (with *Press a sound again to stop it* on, a second one stops it) |
-| `/api/stop[?name=]` | stop one sound, or everything |
+| `/api/stop[?name=]` | stop one sound, or everything (the radio, programs and voices too) |
+| `/api/stop_sounds` | stop every sound and empty *Up next*; the radio, programs and voices carry on |
 | `/api/pause`, `/api/random[?category=]`, `/api/last`, `/api/queue` | pause, a random sound, the last one again, the play queue |
 | `/api/status?pads=1` | also returns the PC's `pad_sort`, `paused_ids`, and opaque `library_revision` and `queue_revision` values |
 | `/api/sounds?orders=1` | returns an object with `sounds` in custom order (including `name_rank` and `newest_rank`), `categories` and `library_revision`. Refresh when the revision changes. For `plays`, sort by descending play count, keeping ties in custom order. |
 | `/api/seek?id=…&at=0.5`, `/api/pause?id=…&on=1` | jump to a fraction from 0 to 1 or pause/resume one playing pad |
 | `/api/queue?edit=up&index=1&id=…&revision=…` | play now, move or remove one entry (`play`, `up`, `down`, `remove`). Use its zero-based index, sound id and the queue revision from the same status response. A stale edit returns 409. |
+| `/api/skip` | the player's next button: the next sound in *Up next* starts now; with nothing waiting, the one playing stops (404: nothing is playing or waiting) |
+| `/api/repeat` | the player's *Repeat*: the song playing loops, and so does each one after it |
 | `/api/category`, `/api/volume` | the category showing, the sounds' volume |
-| `/api/live`, `/api/mic`, `/api/hear`, `/api/mic_gate` | the Live / Muted panic switch, your mic, *Hear what they hear*, *Mute my mic while a sound plays* |
+| `/api/mic_volume`, `/api/headphones_volume` | *My mic* (how loud others hear you) and *My headphones* (how loud you hear everything): `?set=0-1000` or `?step=up` / `down`, as `/api/volume` |
+| `/api/hear_sounds` | *Hear it myself*: whether you hear your own sounds (others still do) |
+| `/api/live`, `/api/mic`, `/api/hear`, `/api/mic_gate` | the Live / Muted panic switch (Muted: others hear none of your sounds; your plain mic still goes out unless a voice changer is on or *Send my mic* is off), your mic, *Hear what they hear*, *Mute my mic while a sound plays* |
 | `/api/voice?name=` / `?random=1` `[&seconds=30]` | the voice changer: a voice, a random one, for a while or for good |
+| `/api/clean_mic` | *Clean mic*: takes background noise out of your mic; off while you play an instrument or sing (409: it isn't in this copy) |
+| `/api/all_voices` | every voice off at once (the voice changer, an AI voice, a language), and the same ones back on |
+| `/api/ai_voice?name=` / `?on=` | an AI voice, if the *AI voices* add-on is in (409 if not); alone: the voices there are and which one is on |
 | `/api/voices`, `/api/say?text=` | the voices, a line in the computer voice (several lines are said in turn; a POST can send the words as its body, plain text or JSON). `?clipboard=1` says what's copied on this PC, `?again=1` the last line again, `?stop=1` stops it |
 | `/api/setups`, `/api/setup?name=&tab=` | *My voice combos* on the Sounds, Radio or Apps live controls |
 | `/api/speed`, `/api/pitch`, `/api/effects`, `/api/reset` | live speed, pitch and effects on every sound |
@@ -87,6 +100,8 @@ Change the rules with `/api/chat_rules` (alone: what they are now):
 - `prefix=!`, `voice_seconds=30`, `reply_list=`, `reply_missing=`, `on=0` (all off),
   `reset=1`
 
+`on=` and `links=` take `toggle` too.
+
 ## Alerts and donations: `/api/event`
 
 Send each follow, sub, gift sub, cheer, raid, donation, channel-point redemption or
@@ -115,7 +130,7 @@ What each type does is set once with `/api/alerts`:
 (`{user}`, `{amount}`, `{currency}`, `{message}`, `{reward}`, `{months}`, `{count}`,
 `{tier}`), `voice=` turns a voice on for `voice_seconds`. With `min=` the rule only
 counts from that amount up; the highest one reached is used. `clear=1` removes a rule,
-`on=0` switches every alert off. `/api/alerts` alone lists every rule; `?type=raid` alone
+`on=0` switches every alert off, `?type=raid&on=0` (or `toggle`) that one rule. `/api/alerts` alone lists every rule; `?type=raid` alone
 lists that type's rules (an empty list when it has none). A request can also say it all itself
 (`/api/event?type=raid&sound=Airhorn`), which needs nothing set: put its `sound=`, `category=`,
 `say=` or `voice=` before `user=` and `message=`. After them they're not used, as a viewer's
@@ -129,6 +144,9 @@ A POST to `/api/event` may carry what these send, as it is: **Twitch EventSub**
 notifications, **StreamElements** (widget and socket events), **Streamlabs** socket
 events and **Ko-fi** webhooks (its `data=` form). Those services send to the internet,
 not to your PC, so let Streamer.bot or Firebot receive them and forward them here.
+Twitch sends a `channel.subscribe` for everyone who is given a sub, on top of the gift:
+those (`is_gift`) do nothing, so a gift is one `gift_sub` alert with its size in
+`{count}`.
 
 ### Where each tool sends a request
 
@@ -138,7 +156,7 @@ not to your PC, so let Streamer.bot or Firebot receive them and forward them her
 - **Firebot:** the *HTTP Request* effect on events and commands.
 - **TikFinity:** *Actions → Call webhook*: `/api/event?type=gift&user={nickname}&reward={giftname}&count={repeatcount}`.
 - **Mix It Up, SAMMI:** their web request command.
-- **Stream Deck:** the [Onion Board plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin) (`streamdeck/`,
+- **Stream Deck:** the [Onion Board plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin) (`addons/streamdeck/`,
   on every release) needs no links at all. Without it: *System → Website*, ticking *GET
   request in background*.
 

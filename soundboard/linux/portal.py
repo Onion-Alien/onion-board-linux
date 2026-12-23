@@ -119,7 +119,7 @@ def write_desktop_entry() -> bool:
 def trigger(combo: str) -> str:
     """A combo ("ctrl+shift+f1") as the portal's preferred trigger ("CTRL+SHIFT+F1"),
     or "" when it has no key the table knows."""
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     from soundboard.linux import x11
     parsed = winkeys.parse(combo)
     if not parsed:
@@ -230,7 +230,7 @@ class Shortcuts:
             self._ready.set()
             self._loop(conn)
         except Exception:  # noqa: BLE001
-            from soundboard.core import applog
+            from soundboard.core.diagnostics import applog
             applog.report(where="portal hotkey thread")
         finally:
             self.alive = False

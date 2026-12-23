@@ -140,7 +140,7 @@ class EspeakTTS:
                     self._load()
                     self.error = ""
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
-                    from soundboard.core import errors
+                    from soundboard.core.diagnostics import errors
                     self.error = errors.plain(e)
                     log.warning("text-to-speech unavailable: %s", e)
             return self.voices
@@ -168,7 +168,7 @@ class EspeakTTS:
         import soundfile as sf
         text = " ".join(text.split())
         if not text:
-            from soundboard.speech.tts import TTS_RATE
+            from soundboard.speech.voices.tts import TTS_RATE
             return np.zeros(0, np.float32), TTS_RATE
         self.warm_up()
         exe = _exe()

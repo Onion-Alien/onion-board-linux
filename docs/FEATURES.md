@@ -75,8 +75,12 @@ The full list. The [README](../README.md) has the short version and how to get s
   radio, Reversed. *Preview* plays it to you only; **Save** changes that pad,
   **Save ▾ → Save a copy** keeps the original and adds the edited version as its own
   pad. *Advanced* keeps the waveform on top and shows one section at a time under it
-  (Speed & loudness, Fades, Effects, Equalizer, Splices). Pads with effects show **FX**; *Reset* goes back to the original. The
-  original file is never changed.
+  (Speed & loudness, Fades, Effects, Equalizer, Splices). Splices can be named. Pads with
+  effects show **FX**; *Reset* goes back to the original. The original file is never
+  changed.
+- **History and Lock in Edit sound:** *History* lists every saved change to a sound, and
+  *Restore* takes it back to any of them (Save keeps it). The log stays on your PC, up to
+  50 MB for all sounds together. *Lock* stops anything in the editor changing by accident.
 - **Your mic on or off:** send your voice with the sounds, or sounds only.
 - **Where your sounds go** (Setup → Your mic → *How your sounds get in*, also in
   Settings → Audio): **straight into your mic** (the default: one click and one
@@ -118,22 +122,62 @@ The full list. The [README](../README.md) has the short version and how to get s
   One setting for all three cards, remembered.
 - **Any window size:** less important controls tuck away as it gets smaller and come
   back when it grows. Small enough (below roughly 440 × 380) it becomes a mini
-  player with your pads and the play / stop controls, down to 260 × 120.
+  player with your pads and the play / stop controls, down to 260 × 120. Its size,
+  position and monitor are remembered across restarts (including multi-monitor
+  horizontal and vertical setups), falling back on-screen if a monitor is unplugged
+  or resized.
 - **Global hotkeys** (set in **⚙ Settings → Hotkeys**, the overlay key in
   **⚙ Settings → Overlay**, the most-used ones from the keyboard button on the Sounds
   tab; all work in-game):
-  - Stop all, and pause/resume all.
+  - Stop everything (the voices and the radio too), stop only the sounds, and
+    pause/resume all.
   - A random sound (from the category showing), the last sound again, next /
     previous category (beeps tell you which), sounds louder / quieter, your mic on /
-    off, the voice changer on / off or only while a key is held, and **all hotkeys
-    off / on** for when you need to type.
+    off, Clean mic on / off, the voice changer on / off or only while a key is held,
+    and **all hotkeys off / on** for when you need to type.
   - **In-game overlay** (by default the key left of <kbd>1</kbd>: <kbd>`</kbd> on a
     US keyboard; where that key types a letter, like ö or ñ, it's Alt + that key):
-    a small panel of your sounds over the game. Number keys play them, L / M / V switch
+    a small panel of your sounds, with their pictures, over the game. Number keys play
+    them, L / M / V switch
     Live, your mic and your voice, and the game keeps your mouse
     and keyboard. Settings → Overlay: tap to open or hold to show, number row or
-    numpad, hide after picking or after a while, which monitor and where (or drag
-    it), its size and background, and *Show preview*.
+    numpad, hide after picking or after a while, which monitor (or the one the mouse
+    is on) and where (or next to the mouse, or drag it), its size (up to 300%) and
+    background, and *Preview*. **Edit overlay** there (or in the **Overlay** button's menu on
+    the Sounds tab) opens the overlay editor. Under *Layout*, drag the overlay's pieces to
+    move or resize them; they snap level with each other. Add more buttons from the list
+    beside it (random sound, skip, louder, page keys and more), or take pieces off (*Only
+    tiles* leaves just the sounds); a button's key still works without it. Under *Position*,
+    drag it to the spot where it should always open. **Views**, at the top (or *New view*
+    under Hotkeys): more looks for the same sounds, each with its own parts, size, spot and
+    hotkey; pressing another view's key while it's open switches to it.
+    **Overlay builder:** choose a starter grid or
+    **Custom** (1 × 1 to 10 × 10). Name it to create your own editable preset.
+    It copies as many sounds as fit from the current Sounds category in display order.
+    Uncheck **Copy sounds from this category** to start empty. Use **New preset**
+    to make another without changing the first. Pick a common shape with **Grid** or
+    enter columns and rows. **Fill empty slots** adds sounds in selection order without
+    replacing assigned tiles; **Add category** adds every sound in a category and grows
+    the grid to fit them (up to 100). Drag a tile onto another to swap them.
+    **Appearance** sets size, opacity and colours for the selected preset. Select
+    **Follow Sounds** to change the defaults. Use the reset arrows beside the sliders
+    or **Default** in a colour menu to inherit those settings again. **Hotkeys** and
+    **Position** apply to every preset. **Preview** shows it briefly without taking over the keys.
+    The first 9 tiles play with the
+    number keys, the rest you click. In a game P, or the arrows by the name at
+    the top, switch between them and *Follow Sounds* (the Sounds tab's pads, as before).
+    The **Overlay** button on the Sounds tab lets you open the overlay, go straight
+    to its editor or the builder, or switch presets.
+  - **The overlay with a gamepad:** in **⚙ Settings → Overlay → Gamepad**, pick a button
+    (or two: hold one, press the other) that opens it. The D-pad or left stick moves an
+    outline over the tiles, buttons and preset arrows, A plays, B closes; both can be
+    changed. Right-click a tile in the Overlay builder to give it its own button, which
+    plays it whenever the overlay is open. All of this shows up in Settings once a gamepad
+    is plugged in or a gamepad button is set (or search Settings for "gamepad"). The game
+    gets the same presses: Onion Board never hides input from a game.
+  - **A game in exclusive full screen** can cover the overlay. Opening it there gives a
+    low falling beep and a note in Onion Board that says to switch the game to borderless
+    or windowed if you can't see it; the overlay's keys and tile buttons play either way.
   - **Instant replay:** set its key and the last 30 seconds of everything your PC
     plays (a friend in Discord, the game, a video; not Onion Board's own sounds)
     are kept in memory. Press it after something funny and it becomes a pad.
@@ -213,9 +257,9 @@ The full list. The [README](../README.md) has the short version and how to get s
   press *Start the computer voice* and each sentence you say is spoken by a
   computer voice instead of yours. Speech recognition runs on your PC (the first time, the Voice tab's *Install speech
   recognition* button downloads it, about 300 MB; needs Python 3.12+).
-  *Speak in* makes the voice say it in one of 30 languages (Chinese, Spanish,
+  *Speak in* makes the voice say it in one of 31 languages (English, Chinese, Spanish,
   French, German, Japanese, Portuguese…): talk in your own language and it's translated on
-  your PC. Each language is an add-on you download only if you pick it (67–259 MB), and it needs that
+  your PC. Each language is an add-on you download only if you pick it (64–259 MB; English needs only its voice), and it needs that
   language's Windows voice (Settings → Speech → Add voices, free).
 - **Triggers tab:** plays a sound when a picture shows up in your game: a
   game's "YOU DIED", a rare spawn, a queue popping. It's the
@@ -312,7 +356,8 @@ The full list. The [README](../README.md) has the short version and how to get s
   - **Tabs:** switch the Radio, Apps, Triggers, Voice, Community or Pocket tab off so it
     doesn't load at all.
   - **Storage:** where your sound library is kept, a space limit, the quality sounds are
-    kept in, and *Shrink sounds I already have*.
+    kept in, *Shrink sounds I already have*, and whether the Apps tab's saved clips are
+    kept forever.
   - **Appearance:** 35 themes in four groups, switched live, the season's limited edition first (Halloween in
     October, Fireworks in November, Christmas in December): Classic (Dark, Light,
     true-black Midnight, High Contrast…), Colourful, Wild (Synthwave, Hacker, Amber
@@ -334,6 +379,12 @@ The full list. The [README](../README.md) has the short version and how to get s
   device at a time: if one is busy, Onion Board says so and picks it up once it's
   free. A cheap USB macro keypad works too: set its keys to F13–F24 (keys nothing
   else uses) and use those as hotkeys.
+- **Gamepads:** any hotkey can be a gamepad button, or two together, with the overlay
+  closed too. Xbox-type controllers and the others Windows lists as a game controller
+  (PlayStation, Switch, button boxes), by cable or Bluetooth. Ones it doesn't know show
+  numbered buttons ("Button 5"). Pads are only read while a hotkey or the overlay uses
+  one. A Bluetooth button box that types keys or acts as a MIDI pad works as those do; one
+  that only talks to its maker's own app doesn't.
 - **Stream Deck and scripts (optional, off by default):** Settings → Remote →
   *Remote control* lets programs on this PC play your sounds: a Stream Deck (with
   the [Onion Board plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin), a *Play sound* key per sound
@@ -343,16 +394,17 @@ The full list. The [README](../README.md) has the short version and how to get s
   ready-made "play a random sound" link). Besides playing and stopping sounds it can
   mute you (a panic button), switch the voice changer on or straight to a voice,
   say a typed line in the computer voice, queue sounds or play a whole category in
-  a row, turn the mic and *Hear what they hear* on or off, change the volume and
-  category, save the instant replay, change the live speed, pitch and effects,
+  a row, skip to the next one, repeat, turn the mic, *Clean mic* and *Hear what they
+  hear* on or off, turn every voice off and back on, pick an AI voice, change the
+  volumes (sounds, mic, headphones) and category, save the instant replay, change the live speed, pitch and effects,
   switch who's listening, run the radio, send a program from the Apps tab, put on one
   of *My voice combos*, switch every hotkey off while you type, and take **chat commands**
   (`!sound`, `!random`, `!say`… with cooldowns and who may use each) and **alerts and
   donations** (follows, subs, bits, raids, tips, channel points, TikTok gifts) from
   Streamer.bot, Firebot, TikFinity and the like; `/api/help` lists it all and
   [CONTROL-API.md](CONTROL-API.md) explains it. New to it? The
-  **Streamer guide** there walks through Stream Deck keys, channel points and chat
-  commands (Streamer.bot), and **Copy AI prompt** gives ChatGPT / Claude everything
+  **Streamer guide** there walks through Stream Deck keys, Twitch (*Connect Twitch*) and
+  YouTube or Kick chat (Streamer.bot), and **Copy AI prompt** gives ChatGPT / Claude everything
   it needs (the links, your sounds) to set up whatever tools you use with you.
 - **Your pads on your phone (Onion Pocket add-on, optional, off by default):**
   the Pocket tab (under **+ More tabs**) → *Get Onion Pocket* downloads and installs it
@@ -380,7 +432,9 @@ The full list. The [README](../README.md) has the short version and how to get s
   a new version (untick it in Settings → Updates). One found as it starts installs
   itself behind the loading screen (*Updating to X… 42%*): downloaded, checked against
   the file GitHub lists, installed, and the new version opens, keeping your sounds and
-  settings (untick *Install updates by themselves* to always be asked). Found later, *Update now* downloads it and *Restart now* installs it. An **important fix** (a release
+  settings (untick *Install updates by themselves* to always be asked). A download that
+  takes over 30 seconds doesn't keep you waiting: the app opens, it carries on in the
+  background, and it installs the next time you open Onion Board. Found later, *Update now* downloads it and *Restart now* installs it. An **important fix** (a release
   whose notes have an `Urgent: …` line, for Onion Board or Onion Watch) shows as a
   banner across the window with the reason and an *Update now* button; it can be
   hidden until the next start, but not skipped for good.

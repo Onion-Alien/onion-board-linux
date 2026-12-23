@@ -10,7 +10,7 @@ holds the add-on's code and the model; modules.install then makes its own Python
 environment (onnxruntime, sentencepiece).
 
 ONIONBOARD_POCKET_TTS_ZIP=<path to a PocketTts-module.zip> uses that file instead of
-GitHub, to try a build before it's released (scripts/buildtools/make_pocket_tts_zip.py
+GitHub, to try a build before it's released (tools/buildtools/make_pocket_tts_zip.py
 makes one). "Get and update add-ons" switched off in Settings > Privacy & security stops
 it (net.FeatureOff).
 """
@@ -23,9 +23,10 @@ from pathlib import Path
 
 from soundboard.addons import modules
 from soundboard.addons.modules import ModuleInfo
-from soundboard.core import errors, updates
+from soundboard.core.diagnostics import errors
+from soundboard.core.upkeep import updates
 from soundboard.i18n import _
-from soundboard.online import net
+from soundboard.online.network import net
 from soundboard.sounds import library
 
 log = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ MODULE_ID = "pocket-tts"
 KIND = "service"
 LOCAL_ENV = "ONIONBOARD_POCKET_TTS_ZIP"
 MAX_SIZE = 200 << 20     # the zip is ~90 MB, almost all model
-FEATURE = "addons"       # its switch in Settings > Privacy & security (soundboard.online.net)
+FEATURE = "addons"  # its switch in Settings > Privacy & security (soundboard.online.network.net)
 
 
 @dataclass
@@ -62,7 +63,7 @@ def local_zip() -> Path | None:
 
 def addon_dir() -> Path:
     """Where it's installed: %APPDATA%\\OnionBoard\\modules. It never ships with the app,
-    and the copy in the source tree's modules/ (no model) isn't one."""
+    and the copy in the source tree's addons/ (no model) isn't one."""
     return library.APP_DIR / "modules"
 
 

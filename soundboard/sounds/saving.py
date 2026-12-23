@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from soundboard.sounds import paths
+from soundboard.sounds.storage import edithistory
+from soundboard.win import filelock
 
 if TYPE_CHECKING:
     from soundboard.sounds.config import Config
@@ -139,7 +141,7 @@ def _write(snap: tuple[int, dict, str]) -> bool:
             paths.APP_DIR.mkdir(parents=True, exist_ok=True)
             text = json.dumps(raw, indent=2)
             _write_privacy(privacy)
-            damaged = False
+            damaged, was = False, None
             try:
                 old = paths.CONFIG_PATH.read_text(encoding="utf-8-sig")
                 if old == text:
@@ -147,7 +149,8 @@ def _write(snap: tuple[int, dict, str]) -> bool:
                     return True   # nothing changed: don't churn the backups
                 # a damaged file that couldn't be set aside isn't a backup: rotating it
                 # in would push out a good one
-                damaged = not isinstance(json.loads(old), dict)
+                was = json.loads(old)
+                damaged = not isinstance(was, dict)
             except ValueError:   # includes UnicodeDecodeError
                 damaged = True
             except OSError:
@@ -161,10 +164,15 @@ def _write(snap: tuple[int, dict, str]) -> bool:
                     except OSError:   # a backup locked for a moment mustn't block the save
                         log.warning("couldn't rotate the config backups", exc_info=True)
                 _replace(tmp, paths.CONFIG_PATH, CONFIG_LOCK_WAIT_S)
-            except BaseException:
+            except BaseException as e:
+                if isinstance(e, PermissionError):   # (asked now, while it's still open)
+                    log.warning("config.json is in use by: %s",
+                                ", ".join(filelock.holders(paths.CONFIG_PATH)) or "unknown")
                 _unlink_quiet(tmp)
                 raise
             _written_seq = seq
+            if isinstance(was, dict):   # (each sound's own log of changes: Edit sound's History)
+                edithistory.note(was, raw)
             return True
         except OSError:
             log.exception("couldn't save settings to %s", paths.CONFIG_PATH)

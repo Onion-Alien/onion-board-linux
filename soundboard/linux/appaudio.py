@@ -39,7 +39,7 @@ TIMEOUT_S = 5.0
 
 
 def _a():
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     return appaudio
 
 
@@ -93,7 +93,7 @@ def _ppid(pid: int) -> int:
 # Linux names of the shared helpers the Windows version folds into the program that
 # started them (Steam's store and overlay, Qt WebEngine's renderer)
 HELPERS = {"steamwebhelper", "qtwebengineprocess"}
-_upstream = sys.modules["soundboard.audio.appaudio"]   # this runs at its end
+_upstream = sys.modules["engine.capture.appaudio"]   # this runs at its end
 _upstream.HELPER_EXES.update(HELPERS)
 _upstream_root_pid = _upstream.root_pid
 
@@ -161,7 +161,7 @@ def pw_dump() -> list:
         p = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=TIMEOUT_S)
         if p.returncode != 0 or not p.stdout.strip():
             return []
-        from soundboard.online.radio import loads_gently
+        from soundboard.features.radio.radio import loads_gently
         dump = loads_gently(p.stdout)
         return dump if isinstance(dump, list) else []
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -506,7 +506,7 @@ class AppCapture:
                 except Exception:  # noqa: BLE001 - a bad block mustn't end the capture
                     log.exception("app capture %s: sink failed", self.name)
         except Exception as e:  # noqa: BLE001
-            from soundboard.core import errors
+            from soundboard.core.diagnostics import errors
             self.error = errors.plain(e)
             log.exception("app capture %s failed", self.name)
         finally:

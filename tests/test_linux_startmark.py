@@ -36,7 +36,7 @@ def test_the_start_breadcrumb_is_written_and_cleared_in_the_data_folder(tmp_path
     # main.py's order: the breadcrumb first, soundboard.linux (via app.py) later
     out = _fresh_python(tmp_path, (
         "import soundboard\n"
-        "from soundboard.core import bootmark\n"
+        "from soundboard.core.startup import bootmark\n"
         "print(bootmark.app_dir())\n"
         "bootmark.start(soundboard.__version__)\n"
         "import soundboard.linux\n"
@@ -58,7 +58,7 @@ def test_xdg_data_home_is_used_when_set(tmp_path):
         "import os\n"
         f"os.environ['XDG_DATA_HOME'] = {str(data)!r}\n"
         "import soundboard\n"
-        "from soundboard.core import bootmark\n"
+        "from soundboard.core.startup import bootmark\n"
         "print(bootmark.app_dir())\n"))
     assert Path(out.splitlines()[-1]) == data / "OnionBoard"
 

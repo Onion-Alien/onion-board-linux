@@ -1,7 +1,7 @@
 # Translating Onion Board
 
 People pick the language in **Settings → Appearance → Language**: a drop-down
-(`ui/settings/langpick.py`) with each language in its own name and a search on top; the card's
+(`ui/kit/appearance/langpick.py`) with each language in its own name and a search on top; the card's
 title is in Windows' language too. It's saved as config.json's
 `language` and takes effect after a restart. The board doesn't follow Windows by itself
 yet (`i18n.FOLLOW_WINDOWS`, for 2.0): until a language is picked, a bar in Windows'
@@ -22,11 +22,11 @@ ngettext("{n} sound", "{n} sounds", n)
 - `ngettext(singular, plural, n)` for text with a number in it; `{n}` is filled in.
 - Don't wrap log messages, settings keys, the control API's JSON or file names. The
   changelog stays in English, and so do the older What's new notes
-  (`ui/setup/whatsnew.py`); notes for 2.0 and later are wrapped.
+  (`features/setup/guides/whatsnew.py`); notes for 2.0 and later are wrapped.
 - Menus, pop-ups and text set later (status lines, toasts) don't show up in a
   screenshot sweep: check them in the code too.
 - Don't use `_` as a throwaway name (`path, _ = …`) in a function that calls `_()`:
-  write `path, __ = …`. `scripts/checks/i18n_extract.py` and the tests catch it.
+  write `path, __ = …`. `tools/checks/i18n_extract.py` and the tests catch it.
 
 ## The catalogs
 
@@ -51,7 +51,7 @@ ngettext("{n} sound", "{n} sounds", n)
 - Keep the app's tone: short, plain, friendly words. Keep `{placeholders}`, `<b>…</b>`
   and `&amp;` as they are.
 
-`python scripts/checks/i18n_extract.py` lists, per language, what's missing and what's no
+`python tools/checks/i18n_extract.py` lists, per language, what's missing and what's no
 longer used; `--update` adds the missing texts (empty) to every catalog and drops the
 unused ones; `--check` exits 1 if anything is off. The tests check that every
 translation keeps the placeholders and has the right plural forms. CI's pick job runs

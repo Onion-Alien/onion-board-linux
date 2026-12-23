@@ -10,17 +10,19 @@ from ctypes import c_uint, wintypes
 
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QSystemTrayIcon
 
-from soundboard.ui.kit import fit
-from soundboard.ui.kit import theme
-from soundboard.core import earlystart, exitwatch
-from soundboard.core import achievements, autostart
-from soundboard.control import adminfront
+from soundboard.ui.kit.layout import fit
+from soundboard.ui.kit.appearance import theme
+from soundboard.core.startup import earlystart
+from soundboard.core.diagnostics import exitwatch
+from soundboard.core.community import achievements
+from soundboard.core.startup import autostart
+from soundboard.control.hotkeys import adminfront
 from soundboard.sounds import library
-from soundboard.online import net
-from soundboard.core import usage, usagelog
-from soundboard.ui.kit import closeask
-from soundboard.ui.kit import icons
-from soundboard.ui.bun.logowidget import glow_icon
+from soundboard.online.network import net
+from soundboard.core.reports import usage, usagelog
+from soundboard.ui.kit.dialogs import closeask
+from soundboard.ui.kit.visuals import icons
+from soundboard.ui.bun.brand.logowidget import glow_icon
 from soundboard.i18n import _
 
 from soundboard.ui.window.windowparts import WindowParts
@@ -86,7 +88,7 @@ class WindowLife(WindowParts):
         t.setToolTip(self.title)
         menu = QMenu(self)
         icons.set_icon(menu.addAction(_("Open Onion Board"), self.show_from_tray), "sounds")
-        icons.set_icon(menu.addAction(_("Stop all sounds"), self.playctl.stop_all), "stop")
+        icons.set_icon(menu.addAction(_("Stop everything"), self.playctl.stop_all), "stop")
         self._tray_bun = menu.addAction(self.builder._bun_icon(), _("Turn into Bun"),
                                         self.bunctl.tray_bun)
         menu.aboutToShow.connect(self._name_tray_bun)
@@ -94,11 +96,12 @@ class WindowLife(WindowParts):
         icons.set_icon(self._tray_voices.menuAction(), "wave")
         self._tray_voices.aboutToShow.connect(self._fill_tray_voices)
         menu.addSeparator()
-        # the Discord opens in the browser (feedback.py); Send feedback asks first
-        from soundboard.core import feedback
+        # the Discord opens in the browser (feedback.py), the forms here
+        from soundboard.core.community import feedback
         icons.set_icon(menu.addAction(_("Join the Discord"), lambda: self.aboutctl._open_page(
-            feedback.DISCORD_URL)), "speech")
+            feedback.DISCORD_URL)), "discord")
         icons.set_icon(menu.addAction(_("Send feedback"), self.aboutctl.ask_feedback), "edit")
+        icons.set_icon(menu.addAction(_("Report a problem"), self.aboutctl.ask_report), "warn")
         menu.addSeparator()
         icons.set_icon(menu.addAction(_("Quit"), self.quit_app), "stop")
         t.setContextMenu(menu)
@@ -313,7 +316,7 @@ class WindowLife(WindowParts):
 
     def restart_app(self):
         """Quit and start again (a reset or restore point runs at start-up: see
-        soundboard.core.reset). The new copy waits for this one to be gone first."""
+        soundboard.core.userdata.reset). The new copy waits for this one to be gone first."""
         for w in QApplication.topLevelWidgets():   # Settings, the guide
             if isinstance(w, QDialog) and w.isVisible():
                 w.reject()
@@ -370,6 +373,10 @@ class WindowLife(WindowParts):
     def tick_usage(self):   # every usage.OPEN_TICK_S: how long the app has been open
         usage.open_tick(self.cfg)
         cfg = self.cfg
+        try:
+            self._tick_achievements()
+        except Exception:   # a check's bug never stops the usage tick
+            log.exception("achievements tick")
         if achievements.tick(tor=net.mode() == net.TOR, offline=net.offline(),
                              hotkeys=sum(1 for m in cfg.sounds if m.hotkey),
                              sounds=len(cfg.sounds),
@@ -380,6 +387,36 @@ class WindowLife(WindowParts):
                              looping=[s for s in self.engine.playing()
                                       if s in {m.id for m in cfg.sounds if m.loop}]):
             self._save_later()
+
+    def _tick_achievements(self):
+        """What the usage tick checks for achievements: Autoplay's longest run, Clean
+        mic and voices in use (timed between ticks), pictured sounds, kept themes."""
+        run = getattr(getattr(self, "autoplay", None), "run", None)
+        if run is not None:
+            achievements.at_least("autoplay_run_s",
+                                  max((a.ran for a in run.running()), default=0))
+        mic = bool(self.engine.mic_live())
+        clean = getattr(self, "clean_mic", None)
+        achievements.timed("clean_s", mic and clean is not None and clean._cleaning())
+        voice = getattr(self, "voice", None)
+        fx = getattr(voice, "fx", None)
+        talking = mic and voice is not None and hasattr(voice, "is_active") and voice.is_active()
+        achievements.timed("hear_self_s", talking and bool(self.engine.mic_check))
+        on = fx.preset if talking and fx is not None and fx.btn_power.isChecked() else ""
+        for name, stat in achievements.VOICE_TIME.items():
+            achievements.timed(stat, on == name)
+        speech = getattr(voice, "speech", None)
+        lang = speech.translating() if mic and speech is not None else None
+        achievements.timed("english_s", lang is not None and lang.language == "en")
+        achievements.at_least("pictured", sum(1 for m in self.cfg.sounds if m.image))
+        if any(n in theme.kept and not theme.on_offer(n) for n in theme.LIMITED):
+            achievements.at_least("limited_kept", 1)
+        if not getattr(self, "_sized_library", False) and not achievements.got("gigabyte_club"):
+            self._sized_library = True   # once a run, off the window's thread
+            import threading
+            from soundboard.sounds.storage import space
+            threading.Thread(target=lambda: achievements.at_least("library_bytes", space.used()),
+                             name="achievements-size", daemon=True).start()
 
     def _mark_stopped(self):
         usage.mark_stopped(library.APP_DIR)

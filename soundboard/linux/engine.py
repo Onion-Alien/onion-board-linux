@@ -25,7 +25,7 @@ def rescan() -> bool:
     """Re-read the sound server's devices (one was plugged in) and restart PortAudio,
     as the Windows version does. Kills open streams: reopen after."""
     import sounddevice
-    from soundboard.audio.engineparts import DEVICES
+    from engine.playback.engineparts import DEVICES
     audio.refresh()
     with DEVICES:   # (nothing opens a stream while PortAudio's list is being freed)
         try:
@@ -49,7 +49,7 @@ _STREAMS = (("main", "main_stream", "output"), ("mon", "mon_stream", "output"),
 
 
 def _device(name: str, kind: str) -> audio.Device | None:
-    from soundboard.mic import directmic
+    from engine.mic import directmic
     if name == directmic.DEVICE and kind == "output":   # straight into my mic: its sink
         return next((d for d in audio.devices() if d.pulse == directmic.SINK), None)
     return next((d for d in audio.devices() if d.name == name and d.kind == kind), None)
@@ -65,11 +65,11 @@ _SETTERS = (("main", "set_main_device"), ("mon", "set_mon_device"),
             ("mic", "set_mic_device"), ("obs", "set_obs_device"))
 # The mic's ring (mic -> what others hear) lives in the native engine now: its Linux
 # cushion (30 ms, growing to 60, for the sound server's 21 ms quantum) is set there
-# (native/engine/obengine.cpp, ring_setup). The same numbers, for the tests:
+# (engine/native/engine/obengine.cpp, ring_setup). The same numbers, for the tests:
 MIC_PREFILL_S, MIC_GROW_TO_S, MIC_MAX_S = 0.03, 0.06, 0.12
 
 
-# The native engine's outputs (native/engine: miniaudio, through PulseAudio's API on
+# The native engine's outputs (engine/native/engine: miniaudio, through PulseAudio's API on
 # PipeWire) ask for one block of buffering, and the sound server runs the whole graph at
 # a quarter of it: Windows' 10 ms block was a 128-frame (2.7 ms) quantum, which a busy PC
 # can't keep fed. With every CPU busy (a game running) a 20 s pad came out with ~100
@@ -117,7 +117,7 @@ class MicHighpass:
 
     def process(self, x, rate: int):
         import numpy as np
-        from soundboard.audio import dsp, nativedsp
+        from engine.dsp import dsp, nativedsp
         n = len(x)
         if not n:
             return x
@@ -196,7 +196,7 @@ def patch_engine(cls):
             watch.start()
         found, st["present"] = st["present"], None
         if found is not None:
-            from soundboard.core import errors
+            from soundboard.core.diagnostics import errors
             for key, attr, kind in _STREAMS:
                 name = self.names.get(key)
                 dev = _device(name, kind) if name and getattr(self, attr) is not None \
@@ -260,7 +260,7 @@ def patch_engine(cls):
         """Straight into my mic: what others hear plays into Onion Board's mic (linux/
         directmic.py), an output like the cable; the mic stays the board's own stream
         (upstream's Windows path takes the clean mic from its effect instead)."""
-        from soundboard.mic import directmic
+        from engine.mic import directmic
         if key != "main" or name != directmic.DEVICE:
             return orig_open_out(self, key, name)
         self.main_direct = False
@@ -285,7 +285,7 @@ def patch_engine(cls):
         while it was the default followed onto Onion Board's (the board heard itself,
         Discord lost the voice: found on Fedora). Reopened, its target isn't the
         default any more, so it stays (linux/audio.py: never "default" itself)."""
-        from soundboard.mic import directmic
+        from engine.mic import directmic
         orig_set_main(self, name)
         if (name == directmic.DEVICE and self.main_stream is not None
                 and self.mic_stream is not None
@@ -303,15 +303,15 @@ def patch_engine(cls):
     cls.shutdown = shutdown
 
 
-patch_engine(sys.modules["soundboard.audio.engine"].Engine)   # this runs at its end
-from soundboard.audio import nativeengine as _native  # noqa: E402
+patch_engine(sys.modules["engine.playback.engine"].Engine)   # this runs at its end
+from engine.playback import nativeengine as _native  # noqa: E402
 
 _native.PERIOD_MS = max(_native.PERIOD_MS, NATIVE_PERIOD_MS)
 # (the mic's chain makes its leveler in enginebus)
-_bus = sys.modules["soundboard.audio.enginebus"]
+_bus = sys.modules["engine.playback.enginebus"]
 _bus.VoiceLeveler = seeded_leveler(_bus.VoiceLeveler)  # pyright: ignore[reportAttributeAccessIssue]
 # the device side moved into enginedevices.py, which imports sounddevice itself (not a
 # part of engine's _Parts, so seat() doesn't reach it): its streams open through the
 # sound server's stand-in too (the mic: "Invalid number of channels" on PipeWire)
 # (a module's global, swapped as seat() swaps engine's; pyright sees only ModuleType)
-sys.modules["soundboard.audio.enginedevices"].sd = sd  # pyright: ignore[reportAttributeAccessIssue]
+sys.modules["engine.playback.enginedevices"].sd = sd  # pyright: ignore[reportAttributeAccessIssue]

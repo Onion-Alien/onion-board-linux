@@ -10,7 +10,7 @@ if sys.platform == "win32":   # (importing it patches the engine for the tests a
     pytest.skip("Linux only", allow_module_level=True)
 
 from soundboard.linux import ui
-from soundboard.ui.settings import lite
+from soundboard.ui.kit import lite
 from soundboard.ui.window.tickcontrol import TickControl
 
 

@@ -15,32 +15,32 @@ if TYPE_CHECKING:
     from PySide6.QtGui import QAction
     from PySide6.QtWidgets import QPushButton
     from soundboard.ui.kit.widgets import Meter
-    from soundboard.ui.radio.radiopanel import RadioOff, RadioTab
+    from soundboard.features.radio.radiopanel import RadioOff, RadioTab
     from soundboard.ui.window.taboff import TabLoading
-    from soundboard.ui.window import sidebar
+    from soundboard.ui.rail import sidebar
     from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout,
-                                   QLabel, QLineEdit, QProgressBar, QStackedWidget,
+                                   QLabel, QLineEdit, QProgressBar, QSlider, QStackedWidget,
                                    QVBoxLayout, QWidget)
-    from soundboard.ui.window import moretabs
-    from soundboard.ui.apps.appspanel import ElidedLabel
-    from soundboard.ui.setup.destpanel import DestPanel, ModeButton
-    from soundboard.ui.window.downloadbar import DownloadBar
+    from soundboard.ui.window.tabs import moretabs
+    from soundboard.features.apps.appspanel import ElidedLabel
+    from soundboard.features.setup.devices.destpanel import DestPanel, ModeButton
+    from soundboard.features.downloads.downloadbar import DownloadBar
     from soundboard.ui.window.dropveil import DropVeil
-    from soundboard.ui.window.playerbuild import CutPill
-    from soundboard.ui.sounds.linkbar import LinkBar
-    from soundboard.ui.bun.logowidget import LogoWidget
-    from soundboard.ui.sounds.padbatch import PadSelection
-    from soundboard.ui.kit.panel import EqPanel, Flow, ViewToggle, VolumeControl
-    from soundboard.ui.window.volpresets import VolumePresetsButton
-    from soundboard.ui.kit.failreport import FailReport
-    from soundboard.ui.kit.playbutton import PlayButton
+    from soundboard.ui.player.playerbuild import CutPill
+    from soundboard.features.sounds.linkbar import LinkBar
+    from soundboard.ui.bun.brand.logowidget import LogoWidget
+    from soundboard.features.sounds.library.padbatch import PadSelection
+    from soundboard.ui.kit.panels.panel import EqPanel, Flow, ViewToggle, VolumeControl
+    from soundboard.ui.kit.controls.volpresets import VolumePresetsButton
+    from soundboard.ui.kit.dialogs.failreport import FailReport
+    from soundboard.ui.kit.controls.playbutton import PlayButton
     from soundboard.ui.kit.topbar import TopBar
-    from soundboard.ui.setup.setupshow import SetupShow
-    from soundboard.ui.window.sidebar import SideTabs
-    from soundboard.ui.sounds.speedpitch import SpeedPitchButton
-    from soundboard.ui.kit.widgets import (DropdownMenu, EdgeMatch, NameAndSeek, PadGrid,
-                                           SeekSlider, WindowRoot)
-    from soundboard.ui.sounds.ytsearch import SearchResults
+    from soundboard.features.setup.setupshow import SetupShow
+    from soundboard.ui.rail.sidebar import SideTabs
+    from soundboard.features.effects.speedpitch import SpeedPitchButton
+    from soundboard.ui.kit.widgets import (DropdownMenu, EdgeMatch, EndMenu, NameAndSeek,
+                                           PadGrid, SeekSlider, WindowRoot)
+    from soundboard.features.sounds.youtube.ytsearch import SearchResults
 
 # WindowParts is a plain, empty class at run time
 _Window = QMainWindow if TYPE_CHECKING else object
@@ -52,6 +52,8 @@ class WindowParts(_Window):
     about_menu: DropdownMenu
     _act_export_cat: Any
     _add_menu: DropdownMenu
+    _keys_menu: EndMenu
+    _overlay_menu: EndMenu
     _add_link: QAction
     _packs_act: QAction
     also_rows: Any
@@ -71,8 +73,9 @@ class WindowParts(_Window):
     seg_mic: QPushButton
     btn_bin: QPushButton
     btn_cablefix: QPushButton
+    btn_cablemic: QPushButton
     _cable_started: bool   # Install the free virtual cable was clicked (check again shows)
-    install_glow: Any      # ui/kit/glow.py Glow on btn_install (the mic route's main button)
+    install_glow: Any      # glow.py Glow on btn_install (the mic route's main button)
     discord_card: Any
     btn_check: QPushButton
     btn_folder: QPushButton
@@ -80,6 +83,7 @@ class WindowParts(_Window):
     btn_guide: Any
     btn_install: QPushButton
     btn_keys: QPushButton
+    btn_overlay: QPushButton
     btn_meeting: QPushButton
     btn_michange: QPushButton
     btn_micoff: QPushButton
@@ -99,7 +103,7 @@ class WindowParts(_Window):
     btn_restart_pc: QPushButton
     btn_mic_cable: QPushButton
     btn_rmcable_on: QPushButton
-    btn_rows: QPushButton
+    btn_size: QPushButton
     btn_skip: QPushButton
     btn_st: QPushButton
     btn_update: sidebar.UpdateCard
@@ -198,7 +202,9 @@ class WindowParts(_Window):
     out_meter: Meter
     _packs_menu: Any
     _pad_scroll: Any
-    _pad_size: Any
+    _card_slider: QSlider
+    _cards_menu: EndMenu
+    _rows_menu: EndMenu
     _pad_size_wait: QTimer
     _pads_home: Any
     _pads_scroll: Any
@@ -210,7 +216,6 @@ class WindowParts(_Window):
     radio_page: QStackedWidget
     _radio_steps: list
     rail: sidebar.SideRail
-    _row_size: Any
     search: QLineEdit
     _search_tip: Any
     _search_typed: str | None
@@ -235,7 +240,6 @@ class WindowParts(_Window):
     setup_x: QPushButton
     setup_yes: QPushButton
     _site_menu: DropdownMenu
-    _size_tight: bool
     _sounds_lay: Any
     sounds_page: Any
     sounds_toolbar: QFrame
@@ -268,7 +272,7 @@ class WindowParts(_Window):
     _video_win: Any
     voice: Any
     voice_chain: Any   # voicefx.VoiceChain: the window's (Clean mic, the voices)
-    clean_mic: Any     # ui.voice.cleanmicpanel.CleanMicPanel, shown in Settings → Audio
+    clean_mic: Any     # features.voice.cleanmicpanel.CleanMicPanel, shown in Settings → Audio
     setup_clean_row: Any   # its switch on Setup, in Your mic (setupbuild._clean_line)
     setup_clean: Any
     setup_clean_cog: Any    # Mic settings: opens its settings as a pop-up
@@ -286,33 +290,34 @@ class WindowParts(_Window):
     wordmark: QLabel
     ytresults: SearchResults
 
-    # ---- kept by Settings → Remote across openings (ui/settings/addons.py)
+    # ---- kept by Settings → Remote across openings (features/settings/addons.py)
     pocket_card: Any
-    autoplay: Any   # the Autoplay tab (ui/autoplay/tab.py)
-    pocket: Any   # the Pocket tab (ui/pocket/pockettab.py), or its stand-in when off
+    autoplay: Any   # the Autoplay tab (features/autoplay/tab.py)
+    pocket: Any   # the Pocket tab (features/pocket/pockettab.py), or its stand-in when off
     pocket_offer: Any
 
     if TYPE_CHECKING:   # ---- what MainWindow itself provides (__init__ and its methods)
         from PySide6.QtCore import Signal
-        from soundboard.audio.engine import Engine
+        from engine.playback.engine import Engine
         from soundboard.sounds import library
         from soundboard.sounds.library import Config, SoundMeta
         from soundboard.win.thumbbar import ThumbBar
         from soundboard.ui.window.aboutcontrol import AboutControl
         from soundboard.ui.window.enjoycontrol import EnjoyControl
         from soundboard.ui.window.buncontrol import BunControl
-        from soundboard.ui.window.fitcontrol import FitControl
+        from soundboard.ui.window.appearance.fitcontrol import FitControl
         from soundboard.ui.window.netcontrol import NetControl
         from soundboard.ui.window.hotkeycontrol import HotkeyControl
-        from soundboard.ui.window.importcontrol import ImportControl
+        from soundboard.features.sounds.imports.importcontrol import ImportControl
         from soundboard.ui.window.mainwindow import Bridge
-        from soundboard.ui.window.playbackcontrol import PlaybackControl
-        from soundboard.ui.window.routecontrol import RouteControl
-        from soundboard.ui.window.settingscontrol import SettingsControl
-        from soundboard.ui.window.soundscontrol import SoundsControl
-        from soundboard.ui.window.tabcontrol import TabControl
+        from soundboard.ui.player.playbackcontrol import PlaybackControl
+        from soundboard.features.routing.routecontrol import RouteControl
+        from soundboard.features.settings.settingscontrol import SettingsControl
+        from soundboard.features.sounds.overlays.overlayeditor import OverlayEditor
+        from soundboard.features.sounds.soundscontrol import SoundsControl
+        from soundboard.ui.window.tabs.tabcontrol import TabControl
         from soundboard.ui.window.tickcontrol import TickControl
-        from soundboard.ui.window.transportcontrol import TransportControl
+        from soundboard.ui.player.transportcontrol import TransportControl
         from soundboard.ui.window.windowbuild import WindowBuilder
         cfg: Config
         engine: Engine
@@ -322,6 +327,9 @@ class WindowParts(_Window):
         _saver: library.Saver
         _save_timer: QTimer
         _quiet_save: QTimer
+        _save_again: QTimer
+        _save_fails: int
+        _quitting: bool
         _shut_down: bool
         _pill_long: str
         _pill_good: bool
@@ -337,6 +345,7 @@ class WindowParts(_Window):
         playctl: PlaybackControl
         routectl: RouteControl
         setctl: SettingsControl
+        _overlay_editor: OverlayEditor | None
         soundctl: SoundsControl
         tabctl: TabControl
         tickctl: TickControl

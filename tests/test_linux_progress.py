@@ -1,9 +1,9 @@
-"""docs/LINUX-PROGRESS.md stays readable by scripts/linux_progress.py."""
+"""docs/LINUX-PROGRESS.md stays readable by tools/linux_progress.py."""
 
 import importlib.util
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "linux_progress.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "tools" / "linux_progress.py"
 
 
 def _load():

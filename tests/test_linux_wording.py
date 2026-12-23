@@ -37,7 +37,7 @@ def test_short_texts_are_reworded_only_when_whole():
 
 def test_hotkeys_name_the_super_key():
     from soundboard.linux.wording import linux
-    from soundboard.ui.settings.settings import pretty_key
+    from soundboard.features.settings.settings import pretty_key
     assert linux(pretty_key("ctrl+windows+x")) == "Ctrl+Super+X"
     assert linux(pretty_key("left windows")) == "Left Super"
 
@@ -81,165 +81,220 @@ WORDS = re.compile(r"\bWindows\b|Task Manager|Recycle Bin|%APPDATA%|taskbar|VB-C
 
 # strings that say Windows but never reach the screen on Linux: (file, start) → why
 NOT_ON_LINUX = {
-    ("soundboard/audio/appaudio.py", ""): "Windows' capture (Linux: soundboard/linux/appaudio.py)",
-    ("soundboard/core/autostart.py", "Software\\Microsoft"): "registry keys",
-    ("soundboard/ui/setup/setupwizard.py", "Software\\Microsoft"): "registry keys",
-    ("soundboard/core/applog.py", "Windows:  "): "the log's header (the value says Linux)",
-    ("soundboard/online/ytdl.py", "Mozilla/5.0"): "the web user agent",
-    ("soundboard/speech/tts.py", ""): "Windows speech (Linux: eSpeak, soundboard/linux/tts.py)",
-    ("soundboard/speech/winvoices.py", ""): "Windows' voice installs",
-    ("soundboard/ui/voice/voicepanel.py", ""): "Windows' voice installs (hidden: linux/ui.py)",
-    ("soundboard/audio/engine.py", "vb-audio"): "a device-name hint for spotting cables",
-    ("soundboard/online/net.py", "Installing the virtual cable from the app is switched off"):
+    ("engine/capture/appaudio.py", ""): "Windows' capture (Linux: soundboard/linux/appaudio.py)",
+    ("soundboard/core/startup/autostart.py", "Software\\Microsoft"): "registry keys",
+    ("soundboard/features/setup/wizard/setupwizard.py", "Software\\Microsoft"): "registry keys",
+    ("soundboard/core/diagnostics/applog.py", "Windows:  "):
+        "the log's header (the value says Linux)",
+    ("soundboard/online/youtube/ytdl.py", "Mozilla/5.0"): "the web user agent",
+    ("soundboard/speech/voices/tts.py", ""):
+        "Windows speech (Linux: eSpeak, soundboard/linux/tts.py)",
+    ("soundboard/speech/voices/winvoices.py", ""): "Windows' voice installs",
+    ("soundboard/features/voice/voicepanel.py", ""):
+        "Windows' voice installs (hidden: linux/ui.py)",
+    ("engine/playback/engine.py", "vb-audio"): "a device-name hint for spotting cables",
+    ("soundboard/online/network/net.py",
+     "Installing the virtual cable from the app is switched off"):
         "the cable download's switch, hidden on Linux (linux/ui.py): nothing downloads",
-    ("soundboard/core/procdetail.py", "Windows thread pool"): "Windows' thread names "
+    ("soundboard/core/diagnostics/procdetail.py", "Windows thread pool"): "Windows' thread names "
         "(procdetail reads threads on Windows only)",
-    ("soundboard/online/aichat.py", "Windows Credential Manager"): "an OSError the Voice "
+    ("soundboard/online/services/aichat.py", "Windows Credential Manager"): "an OSError the Voice "
         "design dialog catches (the key just isn't remembered)",
-    ("soundboard/speech/voicetrainer.py", "C:\\Windows"): "Windows' nvidia-smi folder",
-    ("soundboard/ui/setup/virtualmicbox.py", ""): "the mic effect's virtual-mic warning: "
+    ("soundboard/speech/ai/voicetrainer.py", "C:\\Windows"): "Windows' nvidia-smi folder",
+    ("soundboard/features/setup/devices/virtualmicbox.py", ""):
+        "the mic effect's virtual-mic warning: "
         "Linux's mic is its own (linux/directmic.py), never a virtual mic's",
-    ("soundboard/ui/settings/settings.py", "The setup guide's Install button downloads VB-Cable"):
+    ("soundboard/features/settings/settings.py",
+     "The setup guide's Install button downloads VB-Cable"):
         "the cable download switch's hint, hidden on Linux (linux/ui.py)",
     # the setup guide's VB-Cable installer: its steps and outcomes (Linux makes its
     # cable: linux/ui.py's install_cable); the rest of the guide does show
-    ("soundboard/ui/setup/setupwizard.py", "Click Yes when Windows asks"): "installer step",
-    ("soundboard/ui/setup/setupwizard.py", "Click <b>Yes</b> when Windows asks"): "installer step",
-    ("soundboard/ui/setup/whatsnew.py", "On Windows, on a network it calls Public"):
+    ("soundboard/features/setup/wizard/setupwizard.py", "Click Yes when Windows asks"):
+        "installer step",
+    ("soundboard/features/setup/wizard/setupwizard.py", "Click <b>Yes</b> when Windows asks"):
+        "installer step",
+    ("soundboard/features/setup/guides/whatsnew.py", "On Windows, on a network it calls Public"):
         "a past release's note, said to be Windows' (Linux can't tell a Public network)",
-    ("soundboard/ui/setup/setupwizard.py", "<span style='color:{colour}'>The cable installer"):
+    ("soundboard/features/setup/wizard/setupwizard.py",
+     "<span style='color:{colour}'>The cable installer"):
         "installer outcome",
-    ("soundboard/ui/setup/setupwizard.py", "<span style='color:{colour}'>Couldn't start the cable"):
+    ("soundboard/features/setup/wizard/setupwizard.py",
+     "<span style='color:{colour}'>Couldn't start the cable"):
         "installer outcome",
-    ("soundboard/ui/setup/setupwizard.py", "<b style='color:{colour}'>✓ Installed.</b>"):
+    ("soundboard/features/setup/wizard/setupwizard.py",
+     "<b style='color:{colour}'>✓ Installed.</b>"):
         "installer outcome",
-    ("soundboard/ui/setup/setupwizard.py", "<b style='color:{colour}'>That didn't work.</b>"):
+    ("soundboard/features/setup/wizard/setupwizard.py",
+     "<b style='color:{colour}'>That didn't work.</b>"):
         "installer outcome",
-    ("soundboard/ui/setup/setupwizard.py", "<b style='color:{colour}'>It still isn't showing"):
+    ("soundboard/features/setup/wizard/setupwizard.py",
+     "<b style='color:{colour}'>It still isn't showing"):
         "installer outcome (no restart on Linux)",
-    ("soundboard/ui/window/miccontrol.py", "A window opened that downloads VB-Cable"):
+    ("soundboard/features/routing/miccontrol.py", "A window opened that downloads VB-Cable"):
         "the VB-Cable installer (linux/ui.py)",
-    ("soundboard/ui/window/miccontrol.py", "Windows wouldn't run PowerShell"):
+    ("soundboard/features/routing/miccontrol.py", "Windows wouldn't run PowerShell"):
         "the VB-Cable installer (linux/ui.py)",
-    ("soundboard/ui/window/miccontrol.py", "Some games just use Windows' main mic"):
+    ("soundboard/features/routing/miccontrol.py", "Some games just use Windows' main mic"):
         "the mic control panel (Linux sets the default mic: linux/ui.py)",
-    ("soundboard/ui/window/miccontrol.py", "(voice chat in many games asks Windows"):
+    ("soundboard/features/routing/miccontrol.py", "(voice chat in many games asks Windows"):
         "the mic control panel (Linux sets the default mic: linux/ui.py)",
-    ("soundboard/ui/window/miccontrol.py", "Windows' Smart App Control is blocking"):
+    ("soundboard/features/routing/miccontrol.py", "Windows' Smart App Control is blocking"):
         "Windows' Smart App Control on the mic effect (linux/directmic.py has no effect file)",
-    ("soundboard/mic/directmic.py", "Windows' Smart App Control is blocking"):
+    ("engine/mic/directmic.py", "Windows' Smart App Control is blocking"):
         "Windows' Smart App Control on the mic effect (linux/directmic.py has no effect file)",
-    ("soundboard/ui/window/statuscontrol.py", "Windows isn't running Onion Board on this mic"):
+    ("soundboard/ui/window/notices/statuscontrol.py",
+     "Windows isn't running Onion Board on this mic"):
         "the mic effect never ran (linux/directmic.py: installed_on() is empty, so never)",
-    ("soundboard/mic/micdiag.py", ""): "the mic effect's start log (Windows' mic effect only)",
-    ("soundboard/audio/appmics.py", "not Windows"): "a reason in the mic effect's start log",
-    ("soundboard/core/applog.py", "Windows-"): "the log's Windows version line (only on Windows)",
-    ("soundboard/ui/setup/whatsnew.py", "When Windows blocks Onion Board in your mic"):
+    ("engine/mic/micdiag.py", ""): "the mic effect's start log (Windows' mic effect only)",
+    ("engine/capture/appmics.py", "not Windows"): "a reason in the mic effect's start log",
+    ("soundboard/core/diagnostics/applog.py", "Windows-"):
+        "the log's Windows version line (only on Windows)",
+    ("soundboard/features/setup/guides/whatsnew.py", "When Windows blocks Onion Board in your mic"):
         "a past release's note, about Windows",
-    ("soundboard/ui/window/miccontrol.py", "You clicked <b>No</b>"):
+    ("soundboard/features/routing/miccontrol.py", "You clicked <b>No</b>"):
         "Windows' admin prompt answered No (Linux asks nothing)",
-    ("soundboard/ui/window/miccontrol.py", "Updating Onion Board's part of your mic"):
+    ("soundboard/features/routing/miccontrol.py", "Updating Onion Board's part of your mic"):
         "the mic effect's update (never 'outdated' here)",
     # VB-Cable's removal: offered only when its own setup program is on the PC
-    ("soundboard/mic/cableremove.py", ""): "VB-Cable's removal (its setup program: never on Linux)",
-    ("soundboard/ui/window/miccontrol.py", "Removing… click Yes"): "VB-Cable's removal",
-    ("soundboard/ui/window/miccontrol.py", "✓ The virtual cable is removed"): "VB-Cable's removal",
+    ("engine/mic/cableremove.py", ""): "VB-Cable's removal (its setup program: never on Linux)",
+    ("soundboard/features/routing/miccontrol.py", "Removing… click Yes"): "VB-Cable's removal",
+    ("soundboard/features/routing/miccontrol.py", "✓ The virtual cable is removed"):
+        "VB-Cable's removal",
     ("soundboard/ui/window/windowbuild.py", "Uninstalls VB-Cable"): "VB-Cable's removal",
     ("soundboard/ui/window/windowbuild.py", "<b>You don't need the virtual cable any more</b>"):
         "VB-Cable's removal",
     # moved or new upstream: the reason as for its neighbours above
-    ("soundboard/audio/devicelist.py", "vb-audio"): "a device-name hint for spotting cables",
-    ("soundboard/mic/cableformat.py", "vb-audio"): "a device-name hint for spotting cables",
-    ("soundboard/control/remote.py", "Windows couldn't say whether"):
+    ("engine/playback/devicelist.py", "vb-audio"): "a device-name hint for spotting cables",
+    ("engine/mic/cableformat.py", "vb-audio"): "a device-name hint for spotting cables",
+    ("soundboard/control/api/remote.py", "Windows couldn't say whether"):
         "Windows' network types (_network_refusal: Windows only)",
-    ("soundboard/core/exitwatch.py", "(?:Windows )"): "patterns read from a crash log",
-    ("soundboard/core/exitwatch.py", "Windows fatal"): "patterns read from a crash log",
-    ("soundboard/core/exitwatch.py", "Fatal Python error|"): "patterns read from a crash log",
-    ("soundboard/core/usagenames.py", "taskbar-buttons"): "a usage event's name, never shown",
-    ("soundboard/mic/micbase.py", "SOFTWARE\\Microsoft"): "registry keys",
-    ("soundboard/mic/micstate.py", "Software\\Microsoft"): "registry keys",
-    ("soundboard/online/netconfig.py", "Installing the virtual cable from the app is switched"):
+    ("soundboard/core/diagnostics/exitwatch.py", "(?:Windows )"): "patterns read from a crash log",
+    ("soundboard/core/diagnostics/exitwatch.py", "Windows fatal"): "patterns read from a crash log",
+    ("soundboard/core/diagnostics/exitwatch.py", "Fatal Python error|"):
+        "patterns read from a crash log",
+    ("soundboard/core/reports/usagenames.py", "taskbar-buttons"):
+        "a usage event's name, never shown",
+    ("engine/mic/micbase.py", "SOFTWARE\\Microsoft"): "registry keys",
+    ("engine/mic/micstate.py", "Software\\Microsoft"): "registry keys",
+    ("soundboard/online/network/netconfig.py",
+     "Installing the virtual cable from the app is switched"):
         "the cable download's switch, hidden on Linux (linux/ui.py): nothing downloads",
-    ("soundboard/online/ytsites.py", "Mozilla/5.0"): "the web user agent",
-    ("soundboard/sounds/packs.py", "Windows XP "): "a meme sound's own name",
-    ("soundboard/sounds/packs.py", "The 87 most-played meme sounds"): "a meme sound's own name",
+    ("soundboard/online/youtube/ytsites.py", "Mozilla/5.0"): "the web user agent",
+    ("soundboard/sounds/boards/packs.py", "Windows XP "): "a meme sound's own name",
+    ("soundboard/sounds/boards/packs.py", "The 87 most-played meme sounds"):
+        "a meme sound's own name",
     ("soundboard/ui/kit/failreport.py", "Windows {major}"):
         "only with feedback.windows_version(): empty off Windows",
-    ("soundboard/ui/setup/audiorecovery.py", "Onion Board adds a small helper to Windows"):
+    ("soundboard/features/setup/devices/audiorecovery.py",
+     "Onion Board adds a small helper to Windows"):
         "the mic helper's switch, hidden on Linux (linux/ui.py)",
-    ("soundboard/ui/setup/audiorecovery.py", "Off: Windows asks for permission"):
+    ("soundboard/features/setup/devices/audiorecovery.py", "Off: Windows asks for permission"):
         "the mic helper's switch, hidden on Linux (linux/ui.py)",
-    ("soundboard/ui/setup/cablestep.py", "Software\\Microsoft"): "registry keys",
-    ("soundboard/ui/setup/cablestep.py", "Click <b>Yes</b> when Windows asks"): "installer step",
-    ("soundboard/ui/setup/cablestep.py", "<span style='color:{colour}'>The cable installer"):
+    ("soundboard/features/setup/wizard/cablestep.py", "Software\\Microsoft"): "registry keys",
+    ("soundboard/features/setup/wizard/cablestep.py", "Click <b>Yes</b> when Windows asks"):
+        "installer step",
+    ("soundboard/features/setup/wizard/cablestep.py",
+     "<span style='color:{colour}'>The cable installer"):
         "installer outcome",
-    ("soundboard/ui/setup/cablestep.py", "<span style='color:{colour}'>Couldn't start the cable"):
+    ("soundboard/features/setup/wizard/cablestep.py",
+     "<span style='color:{colour}'>Couldn't start the cable"):
         "installer outcome",
-    ("soundboard/ui/setup/cablestep.py", "<b style='color:{colour}'>✓ Installed.</b>"):
+    ("soundboard/features/setup/wizard/cablestep.py", "<b style='color:{colour}'>✓ Installed.</b>"):
         "installer outcome",
-    ("soundboard/ui/setup/cablestep.py", "<b style='color:{colour}'>That didn't work.</b>"):
+    ("soundboard/features/setup/wizard/cablestep.py",
+     "<b style='color:{colour}'>That didn't work.</b>"):
         "installer outcome",
-    ("soundboard/ui/setup/cablestep.py", "<b style='color:{colour}'>It still isn't showing"):
+    ("soundboard/features/setup/wizard/cablestep.py",
+     "<b style='color:{colour}'>It still isn't showing"):
         "installer outcome (no restart on Linux)",
-    ("soundboard/ui/setup/whatsnew.py", "They install and start even when Windows"):
+    ("soundboard/features/setup/guides/whatsnew.py", "They install and start even when Windows"):
         "a past release's note, about Windows",
-    ("soundboard/ui/setup/whatsnew.py", "If Windows switches your sound"):
+    ("soundboard/features/setup/guides/whatsnew.py", "If Windows switches your sound"):
         "a past release's note, about Windows",
-    ("soundboard/ui/setup/whatsnew.py", "Windows' file window opens again"):
+    ("soundboard/features/setup/guides/whatsnew.py", "Windows' file window opens again"):
         "a past release's note, about Windows",
-    ("soundboard/ui/voice/speechlangs.py", "Installing the {language} voice"): "voice installs",
-    ("soundboard/ui/window/devicecontrol.py", "Windows plays your PC's sound"):
+    ("soundboard/features/voice/speech/speechlangs.py", "Installing the {language} voice"):
+        "voice installs",
+    ("soundboard/features/routing/devicecontrol.py", "Windows plays your PC's sound"):
         "VB-Cable as the default output (cableformat.is_cable_input: never Linux's cable)",
-    ("soundboard/ui/window/devicecontrol.py", "Windows had switched"):
+    ("soundboard/features/routing/devicecontrol.py", "Windows had switched"):
         "VB-Cable as the default output (cableformat.is_cable_input: never Linux's cable)",
-    ("soundboard/ui/window/miccontrol.py", "The helper is removed"):
+    ("soundboard/features/routing/miccontrol.py", "The helper is removed"):
         "the mic helper's switch, hidden on Linux (linux/ui.py)",
-    ("soundboard/ui/window/miccontrol.py", "The helper is still there"):
+    ("soundboard/features/routing/miccontrol.py", "The helper is still there"):
         "the mic helper's switch, hidden on Linux (linux/ui.py)",
-    ("soundboard/ui/window/setupbuild.py", "Uninstalls VB-Cable"): "VB-Cable's removal",
+    ("soundboard/features/setup/setupbuild.py", "Uninstalls VB-Cable"): "VB-Cable's removal",
     ("soundboard/win/systools.py", "C:\\Windows"): "a path, Windows' own tools",
     ("soundboard/ui/window/ffmpegcontrol.py", "Through Windows' winget"):
         "FFmpeg's download: never on Linux (linux/ui.py patch_ffmpeg)",
     # Windows-only parts
-    ("soundboard/core/cleanup.py", ""): "OnionBoardCleanup.exe, a Windows tool",
-    ("soundboard/mic/michelper.py", ""): "the mic effect's admin helper",
-    ("soundboard/mic/discordtalk.py", "not on Windows"): "an error for the log (Discord's lock)",
-    ("soundboard/ui/setup/micupdate.py", ""): "the mic effect's update (never 'outdated' here)",
-    ("soundboard/ui/window/statuscontrol.py", "<b style='color:{colour}'>Update your mic part"):
+    ("soundboard/core/upkeep/cleanup.py", ""): "OnionBoardCleanup.exe, a Windows tool",
+    ("engine/mic/michelper.py", ""): "the mic effect's admin helper",
+    ("soundboard/features/setup/discordtalk.py", "not on Windows"):
+        "an error for the log (Discord's lock)",
+    ("soundboard/features/setup/devices/micupdate.py", ""):
+        "the mic effect's update (never 'outdated' here)",
+    ("soundboard/ui/window/notices/statuscontrol.py",
+     "<b style='color:{colour}'>Update your mic part"):
         "the mic effect's update (never 'outdated' here)",
     ("soundboard/ui/window/hotkeycontrol.py", "The game runs as admin"):
         "a game running as admin (Windows' elevation; soundboard/control/adminfront.py)",
-    ("soundboard/control/remote.py", "Windows calls this network Public"):
+    ("soundboard/control/api/remote.py", "Windows calls this network Public"):
         "Windows' network types (soundboard/online/netcategory.py: none off Windows)",
-    ("soundboard/core/errors.py", "Windows won't follow"): "Windows' folder links (error 448)",
-    ("soundboard/core/exitwatch.py", "^"): "patterns read from a crash log",
-    ("soundboard/core/exitwatch.py", "Windows recorded it as crashed"): "Windows' event log",
-    ("soundboard/core/exitwatch.py", "It stopped responding and Windows closed it"):
+    ("soundboard/core/diagnostics/errors.py", "Windows won't follow"):
+        "Windows' folder links (error 448)",
+    ("soundboard/core/diagnostics/exitwatch.py", "^"): "patterns read from a crash log",
+    ("soundboard/core/diagnostics/exitwatch.py", "Windows recorded it as crashed"):
         "Windows' event log",
-    ("soundboard/core/exitwatch.py", "Windows log: "): "Windows' event log",
-    ("soundboard/core/usage.py", "taskbar-buttons"): "a usage event's name, never shown",
+    ("soundboard/core/diagnostics/exitwatch.py", "It stopped responding and Windows closed it"):
+        "Windows' event log",
+    ("soundboard/core/diagnostics/exitwatch.py", "Windows log: "): "Windows' event log",
+    ("soundboard/core/reports/usage.py", "taskbar-buttons"): "a usage event's name, never shown",
     ("soundboard/ui/window/mainwindow.py", "taskbar-buttons"): "a usage event's name, never shown",
     ("soundboard/ui/window/updatecontrol.py", "Windows: "):
         "a problem report's label (the value says Linux)",
-    ("soundboard/sounds/thumbs.py", "Mozilla/5.0"): "the web user agent",
+    ("soundboard/sounds/boards/thumbs.py", "Mozilla/5.0"): "the web user agent",
     ("soundboard/win/thumbbar.py", ""): "the taskbar's buttons (Windows only)",
     ("soundboard/win/recyclebin.py", ""): "Windows' Recycle Bin (never called on Linux)",
     # the Voice tab's Windows voice installs (hidden: linux/ui.py patch_speech_panel)
-    ("soundboard/ui/voice/speechinstall.py", "Windows asks for permission once"): "voice installs",
-    ("soundboard/ui/voice/speechinstall.py", "Windows settings"): "voice installs",
-    ("soundboard/ui/voice/speechinstall.py", "⚠ Couldn't install the {language} voice"):
+    ("soundboard/features/voice/speech/speechinstall.py", "Windows asks for permission once"):
         "voice installs",
-    ("soundboard/ui/voice/speechinstall.py", "Windows' permission prompt"): "voice installs",
-    ("soundboard/ui/voice/speechinstall.py", "✓ Opened Windows settings"): "voice installs",
-    ("soundboard/ui/voice/speechinstall.py", "Couldn't open Windows settings"): "voice installs",
-    ("soundboard/ui/voice/speechinstall.py", "The {language} voice is installed, but Windows"):
+    ("soundboard/features/voice/speech/speechinstall.py", "Windows settings"): "voice installs",
+    ("soundboard/features/voice/speech/speechinstall.py",
+     "⚠ Couldn't install the {language} voice"):
         "voice installs",
-    ("soundboard/ui/voice/speechpanel.py", "Installing the {language} voice"): "voice installs",
+    ("soundboard/features/voice/speech/speechinstall.py", "Windows' permission prompt"):
+        "voice installs",
+    ("soundboard/features/voice/speech/speechinstall.py", "✓ Opened Windows settings"):
+        "voice installs",
+    ("soundboard/features/voice/speech/speechinstall.py", "Couldn't open Windows settings"):
+        "voice installs",
+    ("soundboard/features/voice/speech/speechinstall.py",
+     "The {language} voice is installed, but Windows"):
+        "voice installs",
+    ("soundboard/features/voice/speech/speechpanel.py", "Installing the {language} voice"):
+        "voice installs",
     # "Straight into my mic" (1.9.0): Windows' mic effect (linux/directmic.py is the
     # Linux one); its failures that can't happen here, and its update
-    ("soundboard/mic/directmic.py", ""): "the mic effect (linux/directmic.py answers instead)",
-    ("soundboard/ui/window/statuscontrol.py", "Another app may have your mic to itself"):
+    ("engine/mic/directmic.py", ""): "the mic effect (linux/directmic.py answers instead)",
+    ("soundboard/ui/window/notices/statuscontrol.py", "Another app may have your mic to itself"):
         "the effect not running on the mic (no effect)",
+    ("soundboard/ui/window/notices/statuscontrol.py", "The cable's mic side is off in Windows"):
+        "Windows' cable endpoint check (Linux makes its own cable)",
+    ("soundboard/addons/modules.py", "C:\\Windows"): "Windows' System32 folder for C++ runtime",
+    ("soundboard/core/diagnostics/exitwatch.py", " (Task Manager's End task)"):
+        "Windows' event log reason",
+    ("soundboard/features/routing/miccontrol.py", "Windows' <b>Voice Clarity</b>"):
+        "the Windows mic effect's Voice Clarity warning (no effect on Linux)",
+    ("soundboard/features/routing/miccontrol.py", "Windows turned <b>Audio enhancements</b>"):
+        "the Windows mic effect's enhancements warning (no effect on Linux)",
+    ("soundboard/features/setup/guides/whatsnew.py", "A mic you plug in or switch on in Windows"):
+        "a past release's note, about Windows",
+    ("soundboard/features/setup/guides/whatsnew.py", "The Setup tab says when the virtual cable's"):
+        "a past release's note, about Windows",
+    ("soundboard/online/services/messages.py", "Windows: "):
+        "a problem report's label (the value says Linux)",
+    ("engine/capture/appmics.py", "SOFTWARE\\Microsoft"): "registry keys",
 }
 
 
@@ -247,23 +302,24 @@ def _shown_strings():
     """(file, line, text) of every string constant in the app that isn't a docstring
     or a log message, with Linux wording applied."""
     from soundboard.linux.wording import linux
-    for f in sorted((ROOT / "soundboard").rglob("*.py")):
-        if "linux" in f.parts:
-            continue
-        rel = f.relative_to(ROOT).as_posix()
-        tree = ast.parse(f.read_text(encoding="utf-8"))
-        skip = set()
-        for n in ast.walk(tree):
-            body = getattr(n, "body", None)
-            if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and \
-                    isinstance(body[0].value, ast.Constant):
-                skip.add(id(body[0].value))
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and \
-                    n.func.attr in ("debug", "info", "warning", "error", "exception"):
-                skip.update(id(a) for a in ast.walk(n))
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip:
-                yield rel, n.lineno, linux(n.value)
+    for base in ("soundboard", "engine"):
+        for f in sorted((ROOT / base).rglob("*.py")):
+            if "linux" in f.parts:
+                continue
+            rel = f.relative_to(ROOT).as_posix()
+            tree = ast.parse(f.read_text(encoding="utf-8"))
+            skip = set()
+            for n in ast.walk(tree):
+                body = getattr(n, "body", None)
+                if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and \
+                        isinstance(body[0].value, ast.Constant):
+                    skip.add(id(body[0].value))
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and \
+                        n.func.attr in ("debug", "info", "warning", "error", "exception"):
+                    skip.update(id(a) for a in ast.walk(n))
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip:
+                    yield rel, n.lineno, linux(n.value)
 
 
 def test_every_windows_string_is_reworded_or_never_shown_on_linux():
@@ -285,7 +341,7 @@ def test_a_missing_voice_points_at_espeak_not_windows_update(qapp, monkeypatch):
     from test_voicepanel import FakeEngine, _japanese_without_a_voice
 
     import soundboard.ui.window.mainwindow  # noqa: F401 - its Linux hook patches the Voice tab
-    from soundboard.ui.voice.voicepanel import VoicePanel
+    from soundboard.features.voice.voicepanel import VoicePanel
     p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}}, {"voice": "", "rate": 0})
     try:
         s = p.speech
@@ -302,7 +358,7 @@ def test_a_missing_voice_points_at_espeak_not_windows_update(qapp, monkeypatch):
 # ---------------------------------------------------------------- custom voices
 
 def test_piper_from_its_linux_download_is_found(tmp_path, monkeypatch):
-    from soundboard.speech import customvoices
+    from soundboard.speech.voices import customvoices
     monkeypatch.setattr(customvoices.shutil, "which", lambda name: None)
     assert customvoices._piper_exe(tmp_path) == ""
     exe = tmp_path / "piper" / "piper"   # piper_linux_x86_64.tar.gz unpacks to piper/piper
@@ -314,7 +370,7 @@ def test_piper_from_its_linux_download_is_found(tmp_path, monkeypatch):
 
 
 def test_voices_folder_readme_is_in_linux_terms():
-    from soundboard.speech import customvoices
+    from soundboard.speech.voices import customvoices
     assert "piper.exe" not in customvoices.README and "C:/" not in customvoices.README
     from soundboard.linux import customvoices as linux_customvoices
     assert linux_customvoices.piper_download() in customvoices.README
@@ -338,15 +394,16 @@ def test_every_rewording_still_matches_upstreams_text():
     and the Windows wording back on screen: each entry must still be in the source."""
     from soundboard.linux import wording
     consts = []
-    for f in ROOT.joinpath("soundboard").rglob("*.py"):
-        if "linux" in f.relative_to(ROOT).parts:
-            continue
-        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str):
-                consts.append(n.value)
-            elif isinstance(n, ast.JoinedStr):   # an f-string: its fixed parts
-                consts.append("".join(v.value if isinstance(v, ast.Constant) else "\0"
-                                      for v in n.values))
+    for base in ("soundboard", "engine"):
+        for f in ROOT.joinpath(base).rglob("*.py"):
+            if "linux" in f.relative_to(ROOT).parts:
+                continue
+            for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str):
+                    consts.append(n.value)
+                elif isinstance(n, ast.JoinedStr):   # an f-string: its fixed parts
+                    consts.append("".join(v.value if isinstance(v, ast.Constant) else "\0"
+                                          for v in n.values))
     text = "\n".join(consts)
     stale = [old for old, _ in wording.PHRASES if old not in text and old not in _BUILT]
     stale += [w for w in wording.WHOLE if w not in consts and w not in _BUILT]

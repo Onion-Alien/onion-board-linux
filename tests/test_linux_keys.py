@@ -80,14 +80,14 @@ class _NoMidi:
 
 
 def test_winkeys_is_the_linux_version():
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     from soundboard.linux import keys
     assert winkeys.Hotkeys is keys.Hotkeys
     assert winkeys.parse("ctrl+alt+s") == (0x3, 0x53)   # the portable parts stay
 
 
 def test_vk_keysym_round_trip():
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     from soundboard.linux import x11
     for name, vk in winkeys.VK.items():
         ks = x11.vk_to_keysym(vk)
@@ -96,7 +96,7 @@ def test_vk_keysym_round_trip():
 
 
 def test_hotkey_fires_and_releases(qapp, xserver):
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     hk = winkeys.Hotkeys(_NoMidi())
     assert hk.alive
     got = []
@@ -106,7 +106,7 @@ def test_hotkey_fires_and_releases(qapp, xserver):
     hk.failed_changed.connect(failed.append)
     hk.register({"ctrl+alt+s": "stop", "f9": "nine"})
     assert process_events(qapp, lambda: failed, 3)
-    assert failed[-1] == []
+    assert failed[-1] == {"ctrl+alt+s": "", "f9": ""}
 
     assert winkeys.press("ctrl+alt+s")
     assert process_events(qapp, lambda: ("fired", "stop") in got, 3)
@@ -130,7 +130,7 @@ def test_hotkey_fires_and_releases(qapp, xserver):
 
 
 def test_combo_another_program_holds_is_reported(qapp, xserver):
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     first = winkeys.Hotkeys(_NoMidi())
     second = winkeys.Hotkeys(_NoMidi())
     f1, f2 = [], []
@@ -140,7 +140,8 @@ def test_combo_another_program_holds_is_reported(qapp, xserver):
     assert process_events(qapp, lambda: f1, 3)
     second.register({"ctrl+shift+f5": "b", "ctrl+shift+f6": "c"})
     assert process_events(qapp, lambda: f2, 3)
-    assert f1[-1] == [] and f2[-1] == ["ctrl+shift+f5"]
+    assert f1[-1] == {"ctrl+shift+f5": ""} and f2[-1] == {
+        "ctrl+shift+f5": "taken", "ctrl+shift+f6": ""}
     first.stop()
     second.stop()
 
@@ -149,7 +150,7 @@ def test_wayland_with_no_portal_grabs_x11_keys_and_says_so(qapp, xserver, monkey
                                                            tmp_path):
     # Sway / older GNOME: XWayland but no GlobalShortcuts portal; the X11 grabs only
     # see keys while an X11 window (a game under XWayland) is in front
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-test")
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={tmp_path}/no-bus")
     hk = winkeys.Hotkeys(_NoMidi())
@@ -160,14 +161,14 @@ def test_wayland_with_no_portal_grabs_x11_keys_and_says_so(qapp, xserver, monkey
 
 
 def test_no_display_means_keys_fail_but_midi_works(qapp, monkeypatch):
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     from soundboard.linux import x11
     monkeypatch.setattr(x11, "available", lambda: False)
     hk = winkeys.Hotkeys(_NoMidi())
     failed = []
     hk.failed_changed.connect(failed.append)
     hk.register({"f9": "x", "midi:note 36:LPD8": "y"})
-    assert failed[-1] == ["f9"]
+    assert failed[-1] == {"f9": "failed"}
     got = []
     hk.fired.connect(got.append)
     hk.midi.pressed.emit("midi:note 36:LPD8")
@@ -175,7 +176,7 @@ def test_no_display_means_keys_fail_but_midi_works(qapp, monkeypatch):
 
 
 def test_event_vk_uses_the_unshifted_key(qapp, xserver):
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     from soundboard.linux import keys
 
     class E:
@@ -210,7 +211,7 @@ def test_the_x_server_going_away_doesnt_end_the_app(qapp, tmp_path):
         os.environ["DISPLAY"] = f":{{n}}"
         from PySide6.QtWidgets import QApplication
         app = QApplication([])
-        from soundboard.control import winkeys
+        from soundboard.control.hotkeys import winkeys
         hk = winkeys.Hotkeys()
         hk.register({{"f9": "x"}})
         winkeys.is_down(0x41)            # the shared connection too
@@ -229,7 +230,7 @@ def test_the_x_server_going_away_doesnt_end_the_app(qapp, tmp_path):
 
 def test_a_grab_never_shares_its_key():
     """Upstream's "Games get the key too": an X11 grab takes the key from the game."""
-    from soundboard.control.winkeys import Hotkeys
+    from soundboard.control.hotkeys.winkeys import Hotkeys
     hk = Hotkeys.__new__(Hotkeys)   # (no thread, no display)
     hk.share = True
     assert hk.share is False

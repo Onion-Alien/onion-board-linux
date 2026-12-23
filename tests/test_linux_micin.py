@@ -1,5 +1,5 @@
 """The mic's way in on Linux (soundboard/linux/engine.py and the mic ring's Linux branch in
-native/engine/obengine.cpp): a built-in mic handed over raw (an offset, a rumble, a hum),
+engine/native/engine/obengine.cpp): a built-in mic handed over raw (an offset, a rumble, a hum),
 the leveler's noise floor, and the sound server's bursts taken for a clock difference."""
 import sys
 
@@ -12,7 +12,7 @@ SR = 48000
 
 
 def _engine():
-    from soundboard.audio.engine import Engine
+    from engine.playback.engine import Engine
     from enginemix import fresh_lanes
 
     class Fake:
@@ -84,7 +84,7 @@ def test_the_high_pass_is_the_same_filter_and_does_no_lookups_per_block(monkeypa
     """The mic's high-pass gives what dsp.SosRun gives, and a block costs only the
     filter: the plan (found by its coefficients' bytes) is looked up once, not ~100
     times a second while the mic is open."""
-    from soundboard.audio import dsp
+    from engine.dsp import dsp
     from soundboard.linux import engine
     rng = np.random.default_rng(4)
     x = rng.normal(0, 0.1, (4800, 1)).astype(np.float32)
@@ -107,7 +107,8 @@ def test_the_levelers_floor_starts_at_the_mics_own_hiss():
     """A mic whose quiet room is -35 dB: from a floor of -60 dB the leveler took the first
     ~8 s for talking and turned the hiss up 15 dB, then held it there between words.
     Starting from the first block's level, the hiss stays where it is."""
-    from soundboard.audio import enginebus, sendfx
+    from engine.playback import enginebus
+    from engine.dsp import sendfx
     rng = np.random.default_rng(5)
     hiss = [rng.normal(0, 10 ** (-35 / 20), (480, 2)).astype(np.float32) for _ in range(1000)]
 
@@ -123,7 +124,7 @@ def test_the_levelers_floor_starts_at_the_mics_own_hiss():
 
 def test_the_leveler_still_levels_a_quiet_voice():
     """Seeded with a quiet room, a voice that comes in later is still brought up."""
-    from soundboard.audio import enginebus
+    from engine.playback import enginebus
     rng = np.random.default_rng(6)
     lv = enginebus.VoiceLeveler(SR)
     for _ in range(100):
@@ -163,7 +164,7 @@ def test_a_lost_quantum_isnt_taken_for_a_clock_difference():
 def test_upstreams_tests_get_upstreams_mic(monkeypatch):
     """MIC_CLEANUP off (tests/platform_hooks.py, for upstream's tests): the mic as it came."""
     from soundboard.linux import engine as linux_engine
-    from soundboard.audio import enginebus
+    from engine.playback import enginebus
     monkeypatch.setattr(linux_engine, "MIC_CLEANUP", False)
     e = _engine()
     seen = []
@@ -181,7 +182,7 @@ def test_the_mic_comes_in_10_ms_blocks_not_the_drivers_tiny_ones(monkeypatch):
     samples each, the same fixed cost every time: 9% of a core while idle). 10 ms, as
     Windows' drivers give, unless Lite mode asks for its own bigger block."""
     from test_engine import fake_devices
-    from soundboard.audio.engine import Engine
+    from engine.playback.engine import Engine
     made = fake_devices(monkeypatch, rate=48000)
     e = Engine()
     e.set_mic_device("mic")

@@ -87,7 +87,7 @@ def card(page, people: list[str] | None = None):
     from PySide6.QtWidgets import QWidget
 
     from soundboard.i18n import _
-    from soundboard.ui.kit.panellayouts import Flow
+    from soundboard.ui.kit.panels.panellayouts import Flow
     people = names() if people is None else people
     if people:
         hint = _("Thanks to everyone who tried Onion Board on Linux first and told me "

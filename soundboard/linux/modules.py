@@ -118,13 +118,13 @@ def remove_env(info) -> None:
     _upstream_remove_env(info)
 
 
-def _install(info, on_line, on_note=None) -> str:
+def _install(info, on_line, on_note=None, updating: bool = False) -> str:
     """Upstream's, which also clears a broken or half-made environment kept elsewhere."""
     env = _away(info)
     if env is not None and info.broken:
         shutil.rmtree(env, ignore_errors=True)
     fresh = not venv_python(info.path).exists()
-    why = _upstream_install(info, on_line, on_note)
+    why = _upstream_install(info, on_line, on_note, updating=updating)
     if env is not None and fresh and why and not why.startswith("download"):
         shutil.rmtree(env, ignore_errors=True)
     return why
@@ -141,7 +141,7 @@ def _patch(cls) -> None:
 
     def installed(self) -> bool:
         if self.kind == "translation":
-            from soundboard.speech import translation
+            from soundboard.speech.realtime import translation
             return translation.is_downloaded(self)
         if self.kind != "service" or not any("{python}" in a for a in self.command):
             return True

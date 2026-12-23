@@ -15,7 +15,7 @@ EXE = "tor"
 
 
 def _t():
-    from soundboard.online import tor
+    from soundboard.online.network import tor
     return tor
 
 

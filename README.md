@@ -35,9 +35,9 @@ Found a bug? Tell us in the [Discord](https://discord.gg/FhKGaWCWHM). See *On Li
 On Windows? [Download for Windows](https://github.com/Onion-Alien/onion-board/releases/latest/download/OnionBoardSetup.exe)
 
 <!-- release -->
-Version **2.15.0** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
+Version **2.15.1** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
 [VirusTotal: 65 of 65 clean](https://www.virustotal.com/gui/file/dd4971bf79c2e0e8a8724bb4a239afeae43878167cc150d8d79a21ef93b2639e) ·
-[what's new](CHANGELOG.md)
+[what's new](docs/CHANGELOG.md)
 <!-- /release -->
 
 Code signing: not signed yet. Free signing through SignPath Foundation is coming; until then, Windows may warn ·
@@ -61,7 +61,7 @@ If it helps you, a star helps other people find it. ⭐
 |---|---|
 | 🎤 **No virtual cable**<br>Sounds go straight into the mic you already use in Discord and games, with your voice or without it. | 🔎 **One-click sounds**<br>Search YouTube, SoundCloud and Myinstants in the app and add a sound in one click. Or drag in files. |
 | ⌨️ **Hotkeys that work in-game**<br>Plus an in-game overlay, MIDI pads and a [Stream Deck plugin](https://github.com/Onion-Alien/onion-board/releases/latest/download/com.onionalien.onionboard.streamDeckPlugin). Open your game and the board switches to its sounds. | 📦 **Bring your board over**<br>Coming from Soundpad, Resanance, Soundux or EXP Soundboard? Sounds, names and hotkeys come with you in one click. |
-| 🎛️ **Effects on any sound**<br>Trim, speed, pitch, bass boost, reverse. One-click *Deep fried*, *Nightcore*, *Slowed + reverb*. | 🤖 **Voice changer and text-to-speech**<br>Change your voice live, or type and a computer voice says it, in 30 languages. Optional AI voices: 12 characters, or blend your own. |
+| 🎛️ **Effects on any sound**<br>Trim, speed, pitch, bass boost, reverse. One-click *Deep fried*, *Nightcore*, *Slowed + reverb*. | 🤖 **Voice changer and text-to-speech**<br>Change your voice live, or type and a computer voice says it, in 31 languages. Optional AI voices: 12 characters, or blend your own. |
 | ✅ **Checks Discord for you**<br>Spots the Discord settings that would cut your sounds out and shows how to fix them. | 🧹 **Clean mic**<br>Takes fans, keyboards and room noise out of your voice before your sounds are mixed in, so they come through whole. |
 | 📱 **Your pads on your phone**<br>With the free [Onion Pocket](https://github.com/Onion-Alien/onion-pocket) add-on: scan a QR code, tap a pad, it plays on your PC. | 📻 **And more**<br>Instant replay (the last 30 seconds as a pad), recording with your mic, screen triggers, world radio, sharing a program's sound, a clean OBS output, 35 themes, 33 languages. |
 
@@ -239,8 +239,8 @@ Trust only the addresses on `github.com/Onion-Alien/onion-board`.
 
 ## For developers
 
-Run from source: double-click `scripts\install.bat` (finds Python 3.12+, makes `.venv`, adds shortcuts),
-then `scripts\run.bat`. Start with [docs/DEVELOPING.md](docs/DEVELOPING.md) (setup, checks, build,
+Run from source: double-click `tools\install.bat` (finds Python 3.12+, makes `.venv`, adds shortcuts),
+then `tools\run.bat`. Start with [docs/DEVELOPING.md](docs/DEVELOPING.md) (setup, checks, build,
 release) and [docs/CODE.md](docs/CODE.md) (code layout, installer, audio). Also:
-[CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [docs/PRIVACY.md](docs/PRIVACY.md) · [docs/BACKUP-FORMAT.md](docs/BACKUP-FORMAT.md) · [docs/CONTROL-API.md](docs/CONTROL-API.md).
-`scripts\docs.py` rebuilds the screenshots and this page's version line.
+[CONTRIBUTING.md](.github/CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [docs/PRIVACY.md](docs/PRIVACY.md) · [docs/BACKUP-FORMAT.md](docs/BACKUP-FORMAT.md) · [docs/CONTROL-API.md](docs/CONTROL-API.md).
+`tools\docs.py` rebuilds the screenshots and this page's version line.

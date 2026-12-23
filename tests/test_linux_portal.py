@@ -283,7 +283,7 @@ def test_linux_hotkeys_use_the_portal_on_wayland_without_x(bus, qapp):
         assert hk.alive and hk._portal is not None
         hk.register({"ctrl+f1": "play:boom"})
         from tests.conftest import process_events
-        assert process_events(qapp, lambda: failed == [[]], timeout=5)
+        assert process_events(qapp, lambda: failed == [{}], timeout=5)
         fired = []
         hk.fired.connect(fired.append)
         fake.press(fake.sessions[-1], "combo-ctrl_f1")
@@ -352,20 +352,20 @@ def test_the_window_says_why_hotkeys_dont_work(qapp):
         said = []
         win = SimpleNamespace(hotkeys=SimpleNamespace(why=why),
                               say=lambda text, kind="", *a, **k: said.append(text))
-        return SimpleNamespace(mw=win, _failed_logged=[]), said
+        return SimpleNamespace(mw=win, _failed_said={}), said
     for why in ("no-portal", "declined", "failed"):
         ctl, said = control(why)
-        HotkeyControl.on_hotkeys_failed(ctl, ["f9"])
+        HotkeyControl.on_hotkeys_failed(ctl, {"f9": "failed"})
         assert html.escape(ui.HOTKEY_WORDS[why]) in said[-1]
         assert "Another program" not in said[-1]
     # only once a session, and before any key fails: X11 grabs on Wayland with no portal
     ctl, said = control("x11-only")
-    HotkeyControl.on_hotkeys_failed(ctl, [])
+    HotkeyControl.on_hotkeys_failed(ctl, {})
     assert "X11 app is in front" in said[-1]
-    HotkeyControl.on_hotkeys_failed(ctl, [])
+    HotkeyControl.on_hotkeys_failed(ctl, {})
     assert len(said) == 1
     # nothing to say: upstream's words for a key another program holds
     ctl, said = control("")
-    HotkeyControl.on_hotkeys_failed(ctl, ["f9"])
+    HotkeyControl.on_hotkeys_failed(ctl, {"f9": "taken"})
     assert "Another program is already using" in said[-1]
 

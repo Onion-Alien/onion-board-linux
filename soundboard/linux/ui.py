@@ -84,7 +84,7 @@ def _games_get_the_key(box) -> bool:
 def describe_action(win, action: str) -> str:
     """A hotkey action as Settings words it ("Stop everything"), a sound as "Play
     <its name>", a category's random pick as "Random from <category>"."""
-    from soundboard.ui.settings.settings import HOTKEY_ACTIONS
+    from soundboard.features.settings.settings import HOTKEY_ACTIONS
     from soundboard.ui.window.hotkeycontrol import RANDOM
     for _attr, act, label, _desc in HOTKEY_ACTIONS:
         if act == action:
@@ -100,11 +100,11 @@ def describe_action(win, action: str) -> str:
 def patch_main_window(cls):
     """`cls` is MainWindow; the parts it hands to its controllers (devices, the route,
     the mic, hotkeys) are patched on those."""
-    from soundboard.ui.window.appsetupcontrol import AppSetupControl
-    from soundboard.ui.window.devicecontrol import DeviceControl
+    from soundboard.features.setup.appsetupcontrol import AppSetupControl
+    from soundboard.features.routing.devicecontrol import DeviceControl
     from soundboard.ui.window.hotkeycontrol import HotkeyControl
-    from soundboard.ui.window.miccontrol import MicControl
-    from soundboard.ui.window.routecontrol import RouteControl
+    from soundboard.features.routing.miccontrol import MicControl
+    from soundboard.features.routing.routecontrol import RouteControl
     orig_init = cls.__init__
     orig_init_devices = DeviceControl._init_devices
     orig_heard_device = AppSetupControl._heard_device
@@ -114,7 +114,7 @@ def patch_main_window(cls):
         # the desktop's "allow these shortcuts?" list (Wayland portal) in words; set
         # first: the window registers its hotkeys while it's being built
         portal.describe = lambda action, win=self: describe_action(win, action)
-        from soundboard.ui.bun import splash
+        from soundboard.ui.bun.brand import splash
         # the app starting (its splash is up; not a test's window): the outputs open
         # once the window is up, see _init_devices
         starting = splash._splash is not None
@@ -140,8 +140,8 @@ def patch_main_window(cls):
         self.tabs.setTabVisible(ti, False)
         if self.tabs.currentIndex() == ti:   # the last tab used, on Windows
             self.tabs.setCurrentIndex(0)
-        from soundboard.audio import appaudio
-        from soundboard.mic import voicesdk
+        from engine.capture import appaudio
+        from engine.mic import voicesdk
         from soundboard.ui.window import mainwindow
         # the game in front's voice engine (linux/voicesdk.py): needs X11 / XWayland
         if getattr(self, "voice_watch", 0) is None and x11.available():
@@ -161,9 +161,9 @@ def patch_main_window(cls):
         app pinned to it hears the voice alone)."""
         if self.mw.cfg.route != "mic":
             return orig_heard_device(self)
-        from soundboard.audio import engine as eng
+        from engine.playback import engine as eng
         from soundboard.linux import directmic
-        from soundboard.mic import directmic as dm
+        from engine.mic import directmic as dm
         e = self.mw.engine
         if e.main_stream is None or e.names.get("main") != dm.DEVICE:
             return None
@@ -238,20 +238,31 @@ def patch_main_window(cls):
 
     orig_hotkeys_failed = HotkeyControl.on_hotkeys_failed
 
-    def on_hotkeys_failed(self, failed: list[str]):
-        """Upstream says a failed key is another program's; on Linux the desktop may
-        not let apps have hotkeys at all, or only while an X11 window is in front:
-        say that instead (the X11-only note once a session)."""
+    def on_hotkeys_failed(self, failed: dict[str, str]):
+        """Upstream says why a key can never fire; on Linux the desktop may not let
+        apps have hotkeys at all, or only while an X11 window is in front, or another
+        program may already hold the key: say that instead (the X11-only note once a
+        session)."""
         mw = self.mw
         why = getattr(mw.hotkeys, "why", "")
         words = HOTKEY_WORDS.get(why)
-        if words is None or (why == "x11-only" and getattr(mw, "_x11_only_told", False)):
-            return orig_hotkeys_failed(self, failed)
-        if why != "x11-only" and not failed:
+        bad = [c for c, w in failed.items() if w]
+        if words is not None and not (why == "x11-only" and getattr(mw, "_x11_only_told", False)):
+            if why == "x11-only" or bad:
+                mw._x11_only_told = True
+                log.warning("keyboard hotkeys (%s): %s", why, bad)
+                mw.say(html.escape(words), "warn", key="hotkey")
+                return
+        taken = [c for c, w in failed.items() if w == "taken"]
+        if taken:
+            from soundboard.features.settings.settings import pretty_key
+            from soundboard.ui.kit.appearance import theme
+            log.warning("hotkeys that couldn't be claimed: %s", taken)
+            keys = html.escape(", ".join(pretty_key(c) for c in taken))
+            mw.say(f"<span style='color:{theme.status("warn")}'>Another program is already "
+                   f"using {keys}, pick a different hotkey.</span>", "warn", key="hotkey")
             return
-        mw._x11_only_told = True
-        log.warning("keyboard hotkeys (%s): %s", why, failed)
-        mw.say(html.escape(words), "warn", key="hotkey")
+        return orig_hotkeys_failed(self, failed)
 
     HotkeyControl.on_hotkeys_failed = on_hotkeys_failed
     cls.__init__ = __init__
@@ -266,7 +277,7 @@ def patch_main_window(cls):
     # ...and it never asks for attention (triggers brought over from Windows)
     _swap(cls, "_nudge_triggers", lambda self, index: None)
     # ...and + More tabs doesn't offer it
-    from soundboard.ui.window.tabcontrol import TabControl
+    from soundboard.ui.window.tabs.tabcontrol import TabControl
     orig_more_tabs = TabControl._more_tab_keys
     TabControl._more_tab_keys = lambda self: [k for k in orig_more_tabs(self) if k != "triggers"]
     _swap(MicControl, "install_cable", install_cable)
@@ -277,9 +288,11 @@ def patch_main_window(cls):
     # failure to open it is the engine's own error. Seen on a working mic route
     _swap(MicControl, "_direct_not_running", lambda self: False)
     from soundboard.linux import when_imported
-    when_imported("soundboard.ui.voice.voicepanel", lambda m: patch_speech_panel(m.SpeechPanel))
-    when_imported("soundboard.ui.sounds.overlaywindow", lambda m: patch_overlay(m.OverlayWindow))
-    when_imported("soundboard.ui.apps.appspanel", lambda m: patch_apps_tab(m.AppsTab))
+    when_imported("soundboard.features.voice.voicepanel",
+                  lambda m: patch_speech_panel(m.SpeechPanel))
+    when_imported("soundboard.features.sounds.overlays.overlaywindow",
+                  lambda m: patch_overlay(m.OverlayWindow))
+    when_imported("soundboard.features.apps.appspanel", lambda m: patch_apps_tab(m.AppsTab))
     from soundboard.ui.window.ffmpegcontrol import FfmpegControl
     patch_ffmpeg(FfmpegControl)
     patch_maximized(cls)
@@ -363,7 +376,7 @@ def patch_ffmpeg(cls):
     looks again. No try by itself at each start (a "Getting FFmpeg" flash, then a toast)."""
     from soundboard.i18n import _
     from soundboard.linux import ffmpegget as lffmpeg
-    from soundboard.online import ffmpegget
+    from soundboard.online.tools import ffmpegget
     from soundboard.ui.kit import busy, worker
     orig_show_bar = cls.show_bar
     orig_on_answer = cls.on_answer
@@ -417,7 +430,7 @@ def patch_apps_tab(cls):
     orig_prepare = cls.prepare
 
     def prepare(self, size):
-        from soundboard.audio import appaudio
+        from engine.capture import appaudio
         if appaudio.supported()[0]:
             yield from orig_prepare(self, size)
             return
@@ -435,8 +448,8 @@ def patch_overlay(cls):
 
     def _screen(self, follow_game: bool):
         from PySide6.QtGui import QGuiApplication
-        from soundboard.control import winkeys
-        from soundboard.ui.sounds import overlaywindow as overlay
+        from soundboard.control.hotkeys import winkeys
+        from soundboard.features.sounds.overlays import overlaywindow as overlay
         if follow_game and self.ov.s.monitor == overlay.MONITOR_GAME \
                 and QGuiApplication.platformName() == "xcb":
             name, rect = winkeys.foreground_monitor_info()
@@ -446,7 +459,7 @@ def patch_overlay(cls):
         return orig_screen(self, follow_game)
 
     cls._screen = _screen
-    from soundboard.ui.sounds.overlay import Overlay
+    from soundboard.features.sounds.overlays.overlay import Overlay
     patch_overlay_preview(Overlay)
 
 
@@ -511,7 +524,7 @@ def patch_setup_wizard(cls):
         self.btn_restart.hide()   # never needed on Linux
         # Offline mode: upstream hides the button (the installer is a download) and says
         # to use the mic instead; here it makes the cable with no network at all
-        from soundboard.online import net
+        from soundboard.online.network import net
         if (net.offline() and self.win.cfg.route == "cable" and self._proc is None
                 and not self.cable_ok()):
             self.btn_cable.setText(MAKE)
@@ -531,7 +544,7 @@ def patch_setup_wizard(cls):
         if vcable.install():
             self.recheck_cable(rescan=True)
         else:
-            from soundboard.ui.setup.setupwizard import _bad
+            from soundboard.features.setup.wizard.setupwizard import _bad
             self.cable_status.setText(f"<span style='color:{_bad()}'>{html.escape(FAILED)}"
                                       "</span>")
 
@@ -539,21 +552,21 @@ def patch_setup_wizard(cls):
     _swap(cls, "install_cable", install_cable)
     # Windows' RunOnce entry that reopens the guide after the cable's restart: no
     # restart here, and no registry
-    from soundboard.ui.setup import cablestep
+    from soundboard.features.setup.wizard import cablestep
     if not hasattr(cablestep, "resume_after_restart"):
         raise AttributeError("linux/ui.py replaces cablestep.resume_after_restart: gone upstream?")
     cablestep.resume_after_restart = lambda on: None
     # the guide's "Your tabs" switches: no Triggers (hidden: patch_main_window)
-    from soundboard.ui.setup import lookstep
+    from soundboard.features.setup.wizard import lookstep
     lookstep.OPTIONAL_TABS = tuple(k for k in lookstep.OPTIONAL_TABS if k != "triggers")
     # the guide's Discord check looks for Discord by its program's name: no .exe here
-    from soundboard.ui.setup import chatguide
+    from soundboard.features.setup.guides import chatguide
     chatguide.DISCORD_EXES = (*chatguide.DISCORD_EXES, "discord", "discordptb", "discordcanary",
                               "discorddevelopment")
 
 
 def _bad_colour() -> str:
-    from soundboard.ui.setup.setupwizard import _bad
+    from soundboard.features.setup.wizard.setupwizard import _bad
     return _bad()
 
 
@@ -583,11 +596,11 @@ def patch_settings(cls):
     no Triggers tab on Linux). Audio: no "Don't ask for admin each time" (the helper is
     Windows': linux/michelper.py). About: a card thanking the Linux beta
     testers by name (linux/testers.py). `cls` is SettingsDialog; its pages get the patches."""
-    from soundboard.ui.settings.addons import AddonsPage
-    from soundboard.ui.settings.help import HelpPage
-    from soundboard.ui.settings.keys import KeysPage
-    from soundboard.ui.settings.privacy import PrivacyPage
-    from soundboard.ui.setup.audiorecovery import RecoveryCard
+    from soundboard.features.settings.addons import AddonsPage
+    from soundboard.features.settings.help import HelpPage
+    from soundboard.features.settings.keys import KeysPage
+    from soundboard.features.settings.privacy import PrivacyPage
+    from soundboard.features.setup.devices.audiorecovery import RecoveryCard
 
     from soundboard.linux import testers
     testers.patch_about(HelpPage)   # About: the Linux beta testers, by name
@@ -628,8 +641,9 @@ def patch_settings(cls):
             return
         from soundboard.i18n import _
         from soundboard.linux import ffmpegget as lffmpeg
-        from soundboard.online import ffmpegget
-        from soundboard.ui.kit import busy, icons
+        from soundboard.online.tools import ffmpegget
+        from soundboard.ui.kit import busy
+        from soundboard.ui.kit.visuals import icons
         h = ffmpegget.last()
         if h is None:
             note = ""   # (being checked: the answer comes back here)
@@ -696,7 +710,7 @@ def patch_settings(cls):
         if words:
             from PySide6.QtWidgets import QLabel
 
-            from soundboard.ui.kit import theme
+            from soundboard.ui.kit.appearance import theme
             note = QLabel(words)
             note.setObjectName("hotkeyslimit")
             note.setWordWrap(True)

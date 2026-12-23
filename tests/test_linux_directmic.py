@@ -13,9 +13,9 @@ import pytest
 from platform_hooks import REAL
 from test_linux_ui import server, window  # noqa: F401 - fixtures
 
-from soundboard.mic import directmic
+from engine.mic import directmic
 from soundboard.sounds import library
-from soundboard.core import updates
+from soundboard.core.upkeep import updates
 from soundboard.linux import audio
 from soundboard.linux import directmic as ldm
 
@@ -178,7 +178,7 @@ def test_the_default_mic_is_pinned_so_it_never_follows_onto_ours(pa, monkeypatch
 
 
 def test_the_engine_sends_into_the_mic_as_an_output(pa, monkeypatch):
-    from soundboard.audio import engine
+    from engine.playback import engine
     directmic.install(None)
     devs = [audio.Device(100_000, "output", "alsa_output.speakers", "Speakers", 48000, 2),
             audio.Device(100_001, "output", ldm.SINK, ldm.SINK_DESC, 48000, 2)]
@@ -218,7 +218,7 @@ def test_a_working_mic_route_never_says_windows_isnt_running_it(window, pa, monk
     Windows effect = "Not running", Repair, Voice only, and a "not-running" mic report.
     There's no effect here (the engine plays into Onion Board Mic like any output): the
     ARM64 AppImage showed all of it while the sounds reached Onion Board Mic."""
-    from soundboard.online import micreport
+    from soundboard.online.services import micreport
     w, _ = window
     sent = []
     monkeypatch.setattr(micreport, "send", lambda *a, **k: sent.append(a) or True)
@@ -237,7 +237,7 @@ def test_the_guides_last_page_says_default_not_your_old_mic(window, pa):  # noqa
     """Windows apps keep the user's mic (the effect is on it); on Linux an app pinned
     to that mic by name doesn't hear the sounds: the guide's last page says Default,
     and names no Windows-only mixer (found on Fedora)."""
-    from soundboard.ui.setup import cablestep, setupwizard
+    from soundboard.features.setup.wizard import cablestep, setupwizard
     w, _ = window
     directmic.install(None)
     w.cfg.route, w.cfg.mic_device = "mic", "Headset Mic"
@@ -332,7 +332,7 @@ def test_update_now_never_takes_the_windows_update_copy(monkeypatch, with_update
 def test_made_as_the_engine_opens_it_it_takes_the_default(pa, monkeypatch):
     """Set up, then a quit took it away: the next start makes it and it's the default
     again (found on Fedora: it was made, but Default stayed on the real mic)."""
-    from soundboard.audio import engine
+    from engine.playback import engine
     directmic.install(None)
     ldm.release()
     assert pa.default == USER_MIC
@@ -356,7 +356,7 @@ def test_the_boards_mic_is_reopened_once_ours_is_the_default(pa, monkeypatch):
     (follow-default-target): the board's mic, opened on the user's mic while that was
     the default, followed onto Onion Board's on Fedora. It's opened again after the
     switch, aimed at the user's mic, which isn't the default any more."""
-    from soundboard.audio import engine
+    from engine.playback import engine
     devs = [audio.Device(100_001, "output", ldm.SINK, ldm.SINK_DESC, 48000, 2),
             audio.Device(100_002, "input", USER_MIC, "Headset Mic", 48000, 1)]
     monkeypatch.setattr(audio, "refresh", lambda: devs)
@@ -394,7 +394,7 @@ def test_nothing_of_windows_admin_step_can_start():
     and a subprocess or a Windows call anywhere in them would raise here."""
     import subprocess
     from unittest import mock
-    from soundboard.mic import cableremove, michelper
+    from engine.mic import cableremove, michelper
     with mock.patch.object(subprocess, "run", side_effect=AssertionError("ran a program")), \
             mock.patch.object(subprocess, "Popen", side_effect=AssertionError("ran a program")):
         assert ldm._elevated(["install", "{x}"]) is None   # (conftest guards upstream's name)
@@ -422,7 +422,7 @@ def test_what_the_setup_tab_asks_of_the_mic_on_linux():
 
 
 def test_markers_count_until_the_next_restart(tmp_path):
-    from soundboard.mic import cableremove
+    from engine.mic import cableremove
     marker = tmp_path / "marker"
     assert not cableremove.written_this_boot(marker)
     marker.write_text("x")

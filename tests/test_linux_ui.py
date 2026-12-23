@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from soundboard.audio import engine
+from engine.playback import engine
 from soundboard.linux import vcable
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
@@ -95,8 +95,8 @@ def test_game_with_no_mic_setting_gets_the_cable_as_default_mic(window, server):
 
 def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server,
                                                                 monkeypatch):
-    from soundboard.online import net
-    from soundboard.ui.setup import cablestep, setupwizard
+    from soundboard.online.network import net
+    from soundboard.features.setup.wizard import cablestep, setupwizard
     w, _ = window
     w.cfg.route = "cable"   # a cable user (a new one starts on the mic)
     monkeypatch.setattr(net, "allowed", lambda feature: feature != "setup_downloads")
@@ -121,7 +121,7 @@ def test_settings_has_no_cable_download_switch(window):
     """The cable is made, not downloaded: its switch and its explanation are hidden;
     Tor's download switch beside it stays."""
     from PySide6.QtWidgets import QLabel
-    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.features.settings.settings import SettingsDialog
     w, _ = window
     d = SettingsDialog(w, "privacy")
     try:
@@ -159,9 +159,12 @@ def test_no_triggers_tab_until_onion_watch_runs_on_linux(window, qapp):
 
 class _OverlayHost:
     def __init__(self):
+        from types import SimpleNamespace
         from soundboard.sounds.library import Config
         self.cfg = Config()
         self.audio = {}
+        self.engine = SimpleNamespace(sending=False)
+        self.tabctl = SimpleNamespace(tab_on=lambda _k: False)
         self.registered = 0
         self.hkctl = self
 
@@ -176,9 +179,9 @@ def test_overlay_preview_lets_clicks_through(qapp, monkeypatch):
     """Show preview is only to look at: upstream makes it click-through with a Windows
     window style, here it's Qt's flag, while the preview is up and no longer."""
     from PySide6.QtCore import Qt
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     from soundboard.ui.window import mainwindow  # noqa: F401  (applies the Linux patches)
-    from soundboard.ui.sounds.overlay import Overlay
+    from soundboard.features.sounds.overlays.overlay import Overlay
     monkeypatch.setattr(winkeys, "exclusive_fullscreen", lambda: False)
     ov = Overlay(_OverlayHost(), None)
     try:
@@ -199,9 +202,9 @@ XCB_CHECK = r"""
 import ctypes, sys, time
 from PySide6.QtWidgets import QApplication
 app = QApplication([])
-from soundboard.control import winkeys
+from soundboard.control.hotkeys import winkeys
 from soundboard.ui.window import mainwindow
-from soundboard.ui.sounds.overlay import Overlay
+from soundboard.features.sounds.overlays.overlay import Overlay
 sys.path.insert(0, "tests")
 from test_linux_ui import _OverlayHost
 winkeys.exclusive_fullscreen = lambda: False
@@ -267,7 +270,7 @@ def test_the_triggers_timer_firing_mid_build_is_no_crash(qapp, app_dir, server, 
     from PySide6.QtCore import QEvent
 
     from soundboard.ui.window import mainwindow
-    from soundboard.ui.bun import splash
+    from soundboard.ui.bun.brand import splash
 
     def slow_pump():
         time.sleep(0.07)   # past a 50 ms timer started while building
@@ -291,7 +294,7 @@ def _starting_window(qapp, monkeypatch, calls):
     import time
 
     from soundboard.ui.window import mainwindow
-    from soundboard.ui.bun import splash
+    from soundboard.ui.bun.brand import splash
     monkeypatch.setattr(splash, "_splash", object())   # (only looked at, never shown)
     for name in ("set_main_device", "set_mon_device", "set_mic_device",
                  "set_obs_device", "set_copy_devices"):
@@ -404,7 +407,7 @@ def test_settings_hotkeys_says_when_the_desktop_limits_them(window, why, monkeyp
     from PySide6.QtWidgets import QLabel
 
     from soundboard.linux import ui
-    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.features.settings.settings import SettingsDialog
     w, _toasts = window
     monkeypatch.setattr(type(w.hotkeys), "why", property(lambda self: why))
     d = SettingsDialog(w, "hotkeys")
@@ -430,21 +433,21 @@ def test_a_replaced_method_that_moved_upstream_stops_the_import():
 
 def test_every_patch_is_on_the_method_upstream_calls(qapp):
     from soundboard.linux import ui
-    from soundboard.ui.settings import settings  # noqa: F401 - its hook patches the pages
-    from soundboard.ui.settings.addons import AddonsPage
-    from soundboard.ui.settings.keys import KeysPage
-    from soundboard.ui.settings.privacy import PrivacyPage
-    from soundboard.ui.setup import cablestep, setupwizard
-    from soundboard.ui.setup.audiorecovery import RecoveryCard
-    from soundboard.ui.sounds.overlay import Overlay
-    from soundboard.ui.sounds.overlaywindow import OverlayWindow
-    from soundboard.ui.voice.voicepanel import SpeechPanel
+    from soundboard.features.settings import settings  # noqa: F401 - its hook patches the pages
+    from soundboard.features.settings.addons import AddonsPage
+    from soundboard.features.settings.keys import KeysPage
+    from soundboard.features.settings.privacy import PrivacyPage
+    from soundboard.features.setup.wizard import cablestep, setupwizard
+    from soundboard.features.setup.devices.audiorecovery import RecoveryCard
+    from soundboard.features.sounds.overlays.overlay import Overlay
+    from soundboard.features.sounds.overlays.overlaywindow import OverlayWindow
+    from soundboard.features.voice.voicepanel import SpeechPanel
     from soundboard.ui.window import mainwindow
-    from soundboard.ui.window.appsetupcontrol import AppSetupControl
-    from soundboard.ui.window.devicecontrol import DeviceControl
+    from soundboard.features.setup.appsetupcontrol import AppSetupControl
+    from soundboard.features.routing.devicecontrol import DeviceControl
     from soundboard.ui.window.hotkeycontrol import HotkeyControl
-    from soundboard.ui.window.miccontrol import MicControl
-    from soundboard.ui.window.routecontrol import RouteControl
+    from soundboard.features.routing.miccontrol import MicControl
+    from soundboard.features.routing.routecontrol import RouteControl
     patched = [(AppSetupControl, "_heard_device"), (DeviceControl, "_init_devices"),
                (HotkeyControl, "on_hotkeys_failed"), (RouteControl, "set_route"),
                (MicControl, "install_cable"), (MicControl, "open_windows_mic"),
@@ -467,8 +470,8 @@ def test_every_patch_is_on_the_method_upstream_calls(qapp):
 
 def test_settings_has_no_mic_helper_switch(window):
     """"Don't ask for admin each time": Windows' helper, and no admin step here."""
-    from soundboard.ui.settings.settings import SettingsDialog
-    from soundboard.ui.setup.audiorecovery import RecoveryCard
+    from soundboard.features.settings.settings import SettingsDialog
+    from soundboard.features.setup.devices.audiorecovery import RecoveryCard
     w, _ = window
     d = SettingsDialog(w, "audio")
     try:
@@ -481,8 +484,8 @@ def test_settings_has_no_mic_helper_switch(window):
 
 def test_offline_the_guide_still_makes_the_cable(window, server, monkeypatch):
     """Upstream hides the button offline: its installer is a download, this cable isn't."""
-    from soundboard.online import net
-    from soundboard.ui.setup import setupwizard
+    from soundboard.online.network import net
+    from soundboard.features.setup.wizard import setupwizard
     w, _ = window
     w.cfg.route = "cable"
     monkeypatch.setattr(net, "offline", lambda: True)
@@ -507,8 +510,8 @@ def test_the_mic_route_is_never_called_a_driver(window):
 
 def test_triggers_is_never_offered(window):
     """The tab is hidden until Onion Watch runs here: no switch, no + More tabs, no guide."""
-    from soundboard.ui.settings.settings import SettingsDialog
-    from soundboard.ui.setup import setupwizard
+    from soundboard.features.settings.settings import SettingsDialog
+    from soundboard.features.setup.wizard import setupwizard
     w, _ = window
     assert "triggers" not in w.tabctl._more_tab_keys()
     assert "radio" in w.tabctl._more_tab_keys()
@@ -526,7 +529,8 @@ def test_triggers_is_never_offered(window):
 
 
 def test_the_guides_discord_check_knows_discords_linux_name():
-    from soundboard.ui.setup import chatguide, setupwizard  # noqa: F401 - its hook adds them
+    from soundboard.features.setup.guides import chatguide
+    from soundboard.features.setup.wizard import setupwizard  # noqa: F401 - its hook adds them
     assert "discord" in chatguide.DISCORD_EXES and "discord.exe" in chatguide.DISCORD_EXES
 
 
@@ -555,7 +559,7 @@ def test_the_mixer_comes_back_after_the_mini_player_here(window, qapp):
 # ---------------------------------------------------------------- FFmpeg
 
 def _no_ffmpeg(monkeypatch, state="missing"):
-    from soundboard.online import ffmpegget
+    from soundboard.online.tools import ffmpegget
     h = ffmpegget.Health(state, why="" if state == "missing" else "bad build")
     monkeypatch.setattr(ffmpegget, "check", lambda: h)
     monkeypatch.setattr(ffmpegget, "last", lambda: h)
@@ -564,7 +568,7 @@ def _no_ffmpeg(monkeypatch, state="missing"):
 
 def test_the_ffmpeg_bar_says_what_to_install_and_looks_again(window, qapp, monkeypatch):
     """Nothing is downloaded on Linux, and nothing is tried by itself at each start."""
-    from soundboard.online import ffmpegget
+    from soundboard.online.tools import ffmpegget
     w, toasts = window
     ff = w.ffctl
     assert ff.may_get() is False
@@ -589,7 +593,8 @@ def test_the_ffmpeg_bar_says_what_to_install_and_looks_again(window, qapp, monke
 
 def test_offline_the_ffmpeg_button_still_looks(window, monkeypatch):
     """Looking on this PC isn't going online: upstream's button refuses in Offline mode."""
-    from soundboard.online import ffmpegget, net
+    from soundboard.online.tools import ffmpegget
+    from soundboard.online.network import net
     w, toasts = window
     monkeypatch.setattr(net, "offline", lambda: True)
     asked = []
@@ -601,7 +606,7 @@ def test_offline_the_ffmpeg_button_still_looks(window, monkeypatch):
 
 
 def test_settings_says_to_install_ffmpeg(window, monkeypatch):
-    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.features.settings.settings import SettingsDialog
     w, _ = window
     _no_ffmpeg(monkeypatch)
     d = SettingsDialog(w, "updates")
@@ -620,7 +625,7 @@ def test_settings_says_to_install_ffmpeg(window, monkeypatch):
 def test_settings_says_the_distribution_updates_ffmpeg(window):
     from PySide6.QtWidgets import QLabel
 
-    from soundboard.ui.settings.settings import SettingsDialog
+    from soundboard.features.settings.settings import SettingsDialog
     d = SettingsDialog(window[0], "updates")
     try:
         words = [x.text() for x in d.findChildren(QLabel) if "Only yt-dlp" in x.text()]
@@ -636,7 +641,7 @@ def test_read_by_never_names_windows(qapp):
     the default voice, not "Windows default"."""
     from types import SimpleNamespace
     from soundboard.i18n import _
-    from soundboard.ui.voice.voicepanel import SpeechPanel
+    from soundboard.features.voice.voicepanel import SpeechPanel
     loading = SimpleNamespace(cb_voice=SimpleNamespace(
         isEnabled=lambda: False, currentData=lambda: "", currentText=lambda: ""))
     name = SpeechPanel.reader_name(loading)
