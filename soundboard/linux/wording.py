@@ -427,7 +427,7 @@ _installed = False
 
 def install_with_qt() -> None:
     """install() once Qt's widgets are imported: the app's own import stays free of them
-    (tests/test_prewarm.py), and nothing can set a text before the wrapping is in."""
+    (tests/core/test_prewarm.py), and nothing can set a text before the wrapping is in."""
     from soundboard.linux import when_imported
     when_imported("PySide6.QtWidgets", lambda _module: install())
 
@@ -462,7 +462,7 @@ def install() -> None:
     _wrap(QTabWidget, "setTabText", (1,))
     _wrap(QTabWidget, "setTabToolTip", (1,))
     _wrap(QMessageBox, "__init__", (1, 2))   # (icon, title, text, …)
-    from soundboard.ui.kit.wrapbutton import _Wraps
+    from soundboard.ui.kit.controls.wrapbutton import _Wraps
     _wrap(_Wraps, "setText")   # (WrapButton, WrapCheck: their own setText keeps the words)
     _wrap(QSystemTrayIcon, "showMessage", (0, 1))
     _wrap(QSystemTrayIcon, "setToolTip")

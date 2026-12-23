@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux desktops'
 def test_the_first_icon_sets_up_the_desktop_file_and_icon(qapp, monkeypatch):
     from PySide6.QtGui import QGuiApplication
 
-    from soundboard.ui.kit import theme
+    from soundboard.ui.kit.appearance import theme
     monkeypatch.setattr(dockicon, "_done", False)
     theme.app_icon()   # wrapped at import: the app's first icon does the setup
     assert QGuiApplication.desktopFileName() == portal.APP_ID
@@ -25,7 +25,7 @@ def test_the_first_icon_sets_up_the_desktop_file_and_icon(qapp, monkeypatch):
 
 
 def test_it_is_done_once(qapp, monkeypatch):
-    from soundboard.ui.kit import theme
+    from soundboard.ui.kit.appearance import theme
     monkeypatch.setattr(dockicon, "_done", False)
     calls = []
     monkeypatch.setattr(portal, "write_desktop_entry", lambda: calls.append(1) or True)
@@ -35,7 +35,7 @@ def test_it_is_done_once(qapp, monkeypatch):
 
 
 def test_a_failure_never_stops_the_start(qapp, monkeypatch, caplog):
-    from soundboard.ui.kit import theme
+    from soundboard.ui.kit.appearance import theme
     monkeypatch.setattr(dockicon, "_done", False)
 
     def boom():

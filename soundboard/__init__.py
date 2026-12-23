@@ -1,7 +1,7 @@
 """Onion Board — gaming soundboard with virtual-mic output, mic passthrough and test mode."""
 import os as _os
 
-__version__ = "2.15.0"
+__version__ = "2.16.0"
 
 # Linux: %APPDATA% is the XDG data folder (soundboard/linux/__init__.py says why). Set here
 # too, before main.py's start breadcrumb (core/bootmark.py) and the loading screen read it:

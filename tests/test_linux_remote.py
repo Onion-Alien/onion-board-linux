@@ -6,7 +6,7 @@ import urllib.request
 
 import pytest
 
-from soundboard.control import remote
+from soundboard.control.api import remote
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
 TOKEN = "t" * 32

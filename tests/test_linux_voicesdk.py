@@ -61,7 +61,7 @@ def test_a_native_program_is_its_exe(child):
     ("/srv/steam/steamapps/common/Hunt/Hunt.exe", False),
     ("/srv/Games/native/game.x86_64", False), ("", False)])
 def test_system_programs_dont_count(path, system):
-    from soundboard.mic import voicesdk
+    from engine.mic import voicesdk
     assert voicesdk._is_system(path) is system
 
 
@@ -136,7 +136,7 @@ def test_the_window_in_front_names_its_game(xwm, child):
 
 
 def test_the_watcher_suggests_the_game_in_fronts_voice_engine(xwm, child):
-    from soundboard.mic import voicesdk
+    from engine.mic import voicesdk
     from soundboard.linux.voicesdk import foreground_process
     pid = child("Z:\\games\\Hunt\\Hunt.exe")
     xwm.activate(pid)
@@ -186,8 +186,8 @@ def test_the_games_monitor_is_the_one_its_middle_is_on(monkeypatch):
 def test_the_overlay_asks_where_the_game_is_on_x11(qapp, monkeypatch):
     import soundboard.ui.window.mainwindow  # noqa: F401 - applies the Linux patches
     from PySide6.QtGui import QGuiApplication
-    from soundboard.control import winkeys
-    from soundboard.ui.sounds import overlaywindow as overlay
+    from soundboard.control.hotkeys import winkeys
+    from soundboard.features.sounds.overlays import overlaywindow as overlay
     sc = QGuiApplication.primaryScreen()
     g, k = sc.geometry(), sc.devicePixelRatio()
     asked = []

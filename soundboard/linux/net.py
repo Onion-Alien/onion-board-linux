@@ -31,7 +31,7 @@ __all__ = ["_set_env", "child_env", "select"]
 
 # upstream's, kept for child_env() below: this module is imported by the last line of
 # soundboard.online.net, which has defined it by then
-_upstream_child_env = sys.modules["soundboard.online.net"].child_env
+_upstream_child_env = sys.modules["soundboard.online.network.net"].child_env
 
 
 def child_env(feature: str, env: dict[str, str] | None = None) -> dict[str, str]:
@@ -40,7 +40,7 @@ def child_env(feature: str, env: dict[str, str] | None = None) -> dict[str, str]
 
 
 def _set_env():
-    from soundboard.online import net
+    from soundboard.online.network import net
     if net._env_saved is None:
         keys = list(net.ENV_KEYS) + [k.upper() for k in net.ENV_KEYS]
         # a copy started by an earlier one (a restart) may have its relay's address in

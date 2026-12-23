@@ -283,7 +283,7 @@ def test_linux_hotkeys_use_the_portal_on_wayland_without_x(bus, qapp):
         assert hk.alive and hk._portal is not None
         hk.register({"ctrl+f1": "play:boom"})
         from tests.conftest import process_events
-        assert process_events(qapp, lambda: failed == [[]], timeout=5)
+        assert process_events(qapp, lambda: failed == [{}], timeout=5)
         fired = []
         hk.fired.connect(fired.append)
         fake.press(fake.sessions[-1], "combo-ctrl_f1")
@@ -352,20 +352,47 @@ def test_the_window_says_why_hotkeys_dont_work(qapp):
         said = []
         win = SimpleNamespace(hotkeys=SimpleNamespace(why=why),
                               say=lambda text, kind="", *a, **k: said.append(text))
-        return SimpleNamespace(mw=win, _failed_logged=[]), said
+        return SimpleNamespace(mw=win, _failed_said={}), said
     for why in ("no-portal", "declined", "failed"):
         ctl, said = control(why)
-        HotkeyControl.on_hotkeys_failed(ctl, ["f9"])
+        HotkeyControl.on_hotkeys_failed(ctl, {"f9": "failed"})
         assert html.escape(ui.HOTKEY_WORDS[why]) in said[-1]
         assert "Another program" not in said[-1]
     # only once a session, and before any key fails: X11 grabs on Wayland with no portal
     ctl, said = control("x11-only")
-    HotkeyControl.on_hotkeys_failed(ctl, [])
+    HotkeyControl.on_hotkeys_failed(ctl, {})
     assert "X11 app is in front" in said[-1]
-    HotkeyControl.on_hotkeys_failed(ctl, [])
+    HotkeyControl.on_hotkeys_failed(ctl, {})
     assert len(said) == 1
     # nothing to say: upstream's words for a key another program holds
     ctl, said = control("")
-    HotkeyControl.on_hotkeys_failed(ctl, ["f9"])
+    HotkeyControl.on_hotkeys_failed(ctl, {"f9": "taken"})
     assert "Another program is already using" in said[-1]
+
+
+def test_a_hotkey_that_fails_is_said_once_until_it_works_again(qapp):
+    from types import SimpleNamespace
+
+    import soundboard.ui.window.mainwindow  # noqa: F401 - applies the Linux patches
+    from soundboard.ui.window.hotkeycontrol import HotkeyControl
+    said = []
+    win = SimpleNamespace(hotkeys=SimpleNamespace(why=""),
+                          say=lambda text, kind="", *a, **k: said.append(text))
+    ctl = SimpleNamespace(mw=win, _failed_said={})
+
+    def results(**keys):
+        said.clear()
+        HotkeyControl.on_hotkeys_failed(ctl, keys)
+        return len(said)
+    assert results(f9="taken", f8="") == 1
+    assert results(f9="taken", f8="") == 0        # registered again: not said again
+    assert results(f9="taken", f8="taken") == 1 and "F8" in said[0] and "F9" not in said[0]
+    assert results(f9="", f8="taken") == 0        # let go by the other program...
+    assert results(f9="taken", f8="taken") == 1   # ...and taken again
+    # upstream's own reasons get upstream's words, in the same go as a taken key
+    assert results(foo="unreadable", f7="taken") == 2
+    # nothing works on this desktop: said once too
+    win.hotkeys.why = "no-portal"
+    assert results(f6="failed") == 1
+    assert results(f6="failed") == 0
 

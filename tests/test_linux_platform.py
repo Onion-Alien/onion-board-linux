@@ -11,7 +11,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
 
 # ------------------------------------------------------------------ MIDI
 def test_parser_packs_messages_like_winmm():
-    from soundboard.control import midi
+    from soundboard.control.hotkeys import midi
     from soundboard.linux.midi import Parser
     p = Parser()
     msgs = p.feed(bytes([0x90, 36, 100, 0x80, 36, 0]))
@@ -19,7 +19,7 @@ def test_parser_packs_messages_like_winmm():
 
 
 def test_parser_running_status_realtime_and_sysex():
-    from soundboard.control import midi
+    from soundboard.control.hotkeys import midi
     from soundboard.linux.midi import Parser
     p = Parser()
     # running status (a second note with no status byte), a clock byte in the middle,
@@ -33,7 +33,7 @@ def test_parser_running_status_realtime_and_sysex():
 
 def test_device_list_and_busy(tmp_path, qapp):
     """A fake /dev/snd: FIFOs stand in for the raw MIDI devices."""
-    from soundboard.control import midi
+    from soundboard.control.hotkeys import midi
     from soundboard.linux.midi import AlsaRawMidi
     (tmp_path / "controlC0").touch()
     os.mkfifo(tmp_path / "midiC1D0")
@@ -63,7 +63,7 @@ def test_device_list_and_busy(tmp_path, qapp):
 
 def test_midiin_uses_the_alsa_backend(qapp, monkeypatch):
     from platform_hooks import REAL
-    from soundboard.control import midi
+    from soundboard.control.hotkeys import midi
     from soundboard.linux.midi import AlsaRawMidi
     assert isinstance(REAL["midi_backend"](), AlsaRawMidi)
     monkeypatch.setattr(midi, "_linux_backend", REAL["midi_backend"])
@@ -74,7 +74,7 @@ def test_midiin_uses_the_alsa_backend(qapp, monkeypatch):
 def test_autostart_entry(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.delenv("APPIMAGE", raising=False)
-    from soundboard.core import autostart
+    from soundboard.core.startup import autostart
     assert autostart.available()
     assert not autostart.is_enabled() and autostart.current() is None
     assert autostart.set_enabled(True, hidden=True)
@@ -91,7 +91,7 @@ def test_autostart_entry(tmp_path, monkeypatch):
 def test_autostart_runs_the_appimage(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setenv("APPIMAGE", "/opt/apps/Onion Board.AppImage")
-    from soundboard.core import autostart
+    from soundboard.core.startup import autostart
     assert autostart.command(False) == "'/opt/apps/Onion Board.AppImage'"
 
 
@@ -99,7 +99,7 @@ def test_autostart_runs_the_appimage(tmp_path, monkeypatch):
 def test_lock_is_exclusive_and_freed(tmp_path, monkeypatch, qapp):
     import fcntl
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    from soundboard.core import singleinstance
+    from soundboard.core.startup import singleinstance
     from soundboard.linux import singleinstance as lsi
     monkeypatch.setattr(lsi, "_si", lambda: singleinstance)
     monkeypatch.setattr(singleinstance, "CONNECT_SECONDS", 0.2)
@@ -122,7 +122,7 @@ def test_a_runtime_folder_thats_gone_still_gets_a_lock(tmp_path, monkeypatch):
     # made and every copy carried on as the only one
     import tempfile
 
-    from soundboard.core import singleinstance
+    from soundboard.core.startup import singleinstance
     from soundboard.linux import singleinstance as lsi
     monkeypatch.setattr(lsi, "_si", lambda: singleinstance)
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
@@ -232,7 +232,7 @@ def test_ffmpeg_gets_the_relay_in_both_spellings_and_no_no_proxy(monkeypatch):
     neither no_proxy may be left (upstream 1.6.8 took no_proxy out so a radio
     station redirecting to 127.0.0.1 can't step around the relay; a NO_PROXY the
     port set did just that)."""
-    from soundboard.online import net
+    from soundboard.online.network import net
     keys = list(net.ENV_KEYS) + [k.upper() for k in net.ENV_KEYS]
     for k in keys:   # monkeypatch puts every one back afterwards
         monkeypatch.setenv(k, "")
@@ -253,7 +253,7 @@ def test_ffmpeg_gets_the_relay_in_both_spellings_and_no_no_proxy(monkeypatch):
 
 # ------------------------------------------------------------------ Tor
 def test_torrc_bridges_use_linux_paths():
-    from soundboard.online import tor
+    from soundboard.online.network import tor
     pt = {"pluggableTransports": {"lyrebird": "ClientTransportPlugin obfs4 exec "
                                               "${pt_path}lyrebird"},
           "bridges": {"obfs4": ["obfs4 1.2.3.4:443 X"]}}
@@ -264,7 +264,8 @@ def test_torrc_bridges_use_linux_paths():
 
 
 def test_tor_is_found_as_tor_and_runs_with_its_libraries(tmp_path, monkeypatch):
-    from soundboard.online import tor, torget
+    from soundboard.online.network import tor
+    from soundboard.online.tools import torget
     monkeypatch.setattr(tor, "bundle_dirs", lambda: [tmp_path])
     monkeypatch.setattr("shutil.which", lambda name: None)
     assert tor.tor_exe() is None and not tor.available()
@@ -280,7 +281,7 @@ def test_tor_is_found_as_tor_and_runs_with_its_libraries(tmp_path, monkeypatch):
 def test_torget_unpack_keeps_the_execute_bit(tmp_path, monkeypatch):
     import io
     import tarfile
-    from soundboard.online import torget
+    from soundboard.online.tools import torget
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for name in torget.KEEP:
@@ -356,7 +357,7 @@ def test_no_espeak_is_a_readable_error(monkeypatch, real_warm_up):
 
 @pytest.mark.skipif(not __import__("shutil").which("espeak-ng"), reason="needs espeak-ng")
 def test_espeak_speaks():
-    from soundboard.speech import tts
+    from soundboard.speech.voices import tts
     t = tts.SapiTTS()
     t._load()   # conftest stubs warm_up outside test_speech.py
     mono, sr = t.synth("--help me", t.voice_for("en"))   # text is never an option
@@ -395,7 +396,7 @@ def test_a_built_copy_brings_its_own_pactl_where_the_system_has_none(tmp_path, m
 
 
 def test_the_bundled_quickjs_is_the_linux_build(tmp_path, monkeypatch):
-    from soundboard.online import jsengine
+    from soundboard.online.youtube import jsengine
     assert jsengine.QJS_EXE == "qjs"
     monkeypatch.setattr(jsengine, "QJS_DIR", tmp_path)
     assert jsengine.bundled_qjs() is None
@@ -405,7 +406,7 @@ def test_the_bundled_quickjs_is_the_linux_build(tmp_path, monkeypatch):
 
 # ------------------------------------------------------------------ after upstream's split
 def test_the_relay_of_a_restarted_copy_isnt_kept_as_the_users_own(monkeypatch):
-    from soundboard.online import net, netrelay
+    from soundboard.online.network import net, netrelay
     for k in (*net.ENV_KEYS, *(k.upper() for k in net.ENV_KEYS)):
         monkeypatch.setenv(k, "")
         monkeypatch.delenv(k)
@@ -424,8 +425,9 @@ def test_the_relay_of_a_restarted_copy_isnt_kept_as_the_users_own(monkeypatch):
 
 def test_the_parts_of_net_and_library_have_the_linux_functions():
     from soundboard.linux import library as linux_library, net as linux_net
-    from soundboard.online import netrelay
-    from soundboard.sounds import files, library
+    from soundboard.online.network import netrelay
+    from soundboard.sounds.soundfiles import files
+    from soundboard.sounds import library
     assert netrelay.child_env is linux_net.child_env and netrelay._set_env is linux_net._set_env
     assert files.recycle is library.recycle is linux_library.recycle
 
@@ -437,7 +439,7 @@ def test_the_relay_waits_on_files_numbered_past_1024():
     import resource
     import select
     import socket
-    from soundboard.online import nethttp, netrelay
+    from soundboard.online.network import nethttp, netrelay
     from soundboard.linux import poll_select
     assert netrelay.select.select is nethttp.select.select is poll_select
     assert netrelay.select.POLLIN == select.POLLIN   # the rest is the real module
@@ -469,7 +471,7 @@ def test_the_relay_waits_on_files_numbered_past_1024():
 
 
 def test_a_folder_goes_to_the_trash_as_the_uninstaller_asks(tmp_path, monkeypatch):
-    from soundboard.sounds import files
+    from soundboard.sounds.soundfiles import files
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     d = tmp_path / "sounds"
     d.mkdir()
@@ -480,7 +482,7 @@ def test_a_folder_goes_to_the_trash_as_the_uninstaller_asks(tmp_path, monkeypatc
 def test_tors_download_is_the_linux_bundle_of_upstreams_version():
     """A new upstream Tor needs its Linux hash here (sha256sums-signed-build.txt of that
     release): a stale one failed every download."""
-    from soundboard.online import torget   # (first: its last line imports the Linux one)
+    from soundboard.online.tools import torget   # (first: its last line imports the Linux one)
     linux_torget = sys.modules["soundboard.linux.torget"]
     assert linux_torget.SHA256_FOR == torget.VERSION
     assert torget.ARCH == linux_torget.bundle_arch()
@@ -497,7 +499,7 @@ def test_tors_download_is_the_linux_bundle_of_upstreams_version():
 def test_tors_bundle_is_the_one_for_the_machine(machine, arch):
     """ARM64 gets the Tor Project's linux-aarch64 bundle (an x86-64 tor can't run there),
     each with its own signed hash."""
-    from soundboard.online import torget  # noqa: F401 - imports the Linux one
+    from soundboard.online.tools import torget  # noqa: F401 - imports the Linux one
     linux_torget = sys.modules["soundboard.linux.torget"]
     assert linux_torget.bundle_arch(machine) == arch
     assert set(linux_torget.SHA256S) == {"x86_64", "aarch64"}
@@ -505,7 +507,8 @@ def test_tors_bundle_is_the_one_for_the_machine(machine, arch):
     assert len(set(linux_torget.SHA256S.values())) == 2
 
 
-@pytest.mark.parametrize("module", ["soundboard.online.torget", "soundboard.speech.customvoices"])
+@pytest.mark.parametrize("module", ["soundboard.online.tools.torget",
+                                    "soundboard.speech.voices.customvoices"])
 def test_picking_the_machine_s_download_imports_on_its_own(module):
     """`--get-tor` imports torget before anything else: picking the bundle there once
     imported linux.updates directly, which needs core.updates first, and the app died."""
@@ -517,7 +520,8 @@ def test_picking_the_machine_s_download_imports_on_its_own(module):
 
 def test_getting_ffmpeg_never_downloads_the_windows_build(monkeypatch):
     from soundboard.linux import ffmpegget as linux_ffmpegget
-    from soundboard.online import ffmpegget, net
+    from soundboard.online.tools import ffmpegget
+    from soundboard.online.network import net
     # (conftest stubs it for every other test)
     monkeypatch.setattr(ffmpegget, "_own_copy", linux_ffmpegget._own_copy)
     monkeypatch.setattr(ffmpegget, "check", lambda: ffmpegget.Health(ffmpegget.MISSING))
@@ -546,7 +550,7 @@ def test_take_lock_is_the_lock_and_running_sees_it(tmp_path, monkeypatch):
     """core/earlystart.py takes the lock before the loading screen, with no Qt: upstream's
     is Windows' mutex, so the early loading screen never came up here."""
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    from soundboard.core import singleinstance
+    from soundboard.core.startup import singleinstance
     from soundboard.linux import singleinstance as lsi
     monkeypatch.setattr(lsi, "_si", lambda: singleinstance)
     monkeypatch.setattr(lsi.take_lock, "fd", None, raising=False)
@@ -584,7 +588,7 @@ def test_a_restart_waits_for_the_old_copy(monkeypatch):
 def test_a_file_outside_the_install_is_only_outside_on_linux():
     """Upstream's test uses a path on drive D:, which isn't absolute here: the same with a
     Linux one. A script of the user's names no file, folder or function."""
-    from soundboard.core import usagetrace
+    from soundboard.core.reports import usagetrace
     code = compile("x = 1", "/srv/scripts/my_script.py", "exec")
     assert usagetrace.code_frame(code, 3, "my_script") == usagetrace.OUTSIDE
     code = compile("x", "numpy/core/fromnumeric.py", "eval")   # a frozen copy's own file

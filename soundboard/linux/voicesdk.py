@@ -48,7 +48,7 @@ LINUX_VOICE_APPS = {
                      "teamspeak3", "teamspeak-client"), ("game", "TeamSpeak")),
     "mumble": ("game", "Mumble"),
 }
-_up = __import__("sys").modules.get("soundboard.mic.voicesdk")   # this runs at its end
+_up = __import__("sys").modules.get("engine.mic.voicesdk")   # this runs at its end
 if _up is not None:
     # 1.9.4+: VOICE_APPS translates the names each time it's read, from _VOICE_APPS
     raw = getattr(_up, "_VOICE_APPS", None)

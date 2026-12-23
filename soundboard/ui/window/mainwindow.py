@@ -6,93 +6,105 @@ import sys
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QRect, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QApplication, QMainWindow, QPushButton,
                                QSystemTrayIcon)
 from PySide6.QtWidgets import QMenu  # noqa: F401  (tests swap menus in here)
 from shiboken6 import isValid as qt_valid
 
-from soundboard.ui.kit import theme
-from soundboard.online import ytworker
-from soundboard.audio.engine import Engine
-from soundboard.audio.engineparts import LITE_BLOCK_S
-from soundboard.core import exitwatch
-from soundboard.audio import appaudio, nativedsp, nativeengine
-from soundboard.mic import directmic, voicesdk
-from soundboard.core import achievements, autostart, reset, trash
+from soundboard.ui.kit.appearance import theme
+from soundboard.online.youtube import ytworker
+from engine.playback.engine import Engine
+from engine.playback.engineparts import LITE_BLOCK_S
+from soundboard.core.diagnostics import exitwatch
+from engine.capture import appaudio
+from engine.dsp import nativedsp
+from engine.playback import nativeengine
+from engine.mic import directmic, voicesdk
+from soundboard.core.community import achievements
+from soundboard.core.startup import autostart
+from soundboard.core.userdata import reset, trash
 from soundboard.sounds import library
-from soundboard import voicefx
-from soundboard.control import remote
-from soundboard.online import ffmpegget, net, netlog
-from soundboard.mic import profiles
-from soundboard.online import quality
-from soundboard.core import usage
+from engine.dsp import voicefx
+from soundboard.control.api import remote
+from soundboard.online.tools import ffmpegget
+from soundboard.online.network import net, netlog
+from engine.mic import profiles
+from soundboard.online.network import quality
+from soundboard.core.reports import usage
 from soundboard.win import shellicon, thumbbar
 from soundboard.addons import watchaddon
-from soundboard.audio.replay import InstantReplay
+from soundboard.features.apps.replay import InstantReplay
 from soundboard.sounds.library import Config, SoundMeta
-from soundboard.ui.kit.crashdialog import free_dialog
-from soundboard.ui.kit import restyled, worker
-from soundboard.ui.window.achievepop import AchievementPops
+from soundboard.ui.kit.dialogs.crashdialog import free_dialog
+from soundboard.ui.kit.appearance import restyled
+from soundboard.ui.kit import worker
+from soundboard.ui.window.notices.achievepop import AchievementPops
 from soundboard.ui.window.ffmpegcontrol import FfmpegControl
 from soundboard.ui.window import invitecontrol
 from soundboard.ui.window.netcontrol import NetControl
-from soundboard.ui.window.soundscontrol import SoundsControl
-from soundboard.ui.window.cachecontrol import CacheControl
-from soundboard.ui.window.windowbuild import (WindowBuilder, version_text)  # noqa: F401  (settings imports it here)
-from soundboard.ui.window.fitcontrol import FitControl
-from soundboard.ui.window.transportcontrol import TransportControl
+from soundboard.features.sounds.soundscontrol import SoundsControl
+from soundboard.features.sounds.library.cachecontrol import CacheControl
+from soundboard.ui.window.windowbuild import WindowBuilder
+from soundboard.ui.window.appearance.fitcontrol import FitControl
+from soundboard.ui.player.transportcontrol import TransportControl
 from soundboard.ui.window.tickcontrol import TickControl
 from soundboard.ui.window.tickcontrol import TICK_MS
-from soundboard.ui.window.searchcontrol import SearchControl
-from soundboard.ui.window.playbackcontrol import PlaybackControl
-from soundboard.ui.window.appsetupcontrol import AppSetupControl
-from soundboard.ui.window.languagecontrol import LanguageControl
-from soundboard.ui.window.tipcontrol import TipControl
+from soundboard.features.sounds.library.searchcontrol import SearchControl
+from soundboard.ui.player.playbackcontrol import PlaybackControl
+from soundboard.features.setup.appsetupcontrol import AppSetupControl
+from soundboard.ui.window.appearance.languagecontrol import LanguageControl
+from soundboard.ui.window.notices.tipcontrol import TipControl
 from soundboard.ui.window.hotkeycontrol import HotkeyControl
 from soundboard.ui.window.aboutcontrol import AboutControl
 from soundboard.ui.window.enjoycontrol import EnjoyControl
-from soundboard.ui.window.themecontrol import ThemeControl
-from soundboard.ui.window.settingscontrol import SettingsControl
-from soundboard.ui.window.tabcontrol import TAB_INDEX, TabControl
-from soundboard.ui.window.statuscontrol import StatusControl
-from soundboard.ui.window.miccontrol import MicControl
-from soundboard.ui.window.routecontrol import RouteControl
-from soundboard.ui.window.devicecontrol import DeviceControl
-from soundboard.ui.window.editcontrol import EditControl
-from soundboard.ui.window.lockcontrol import LockControl
-from soundboard.ui.window.sourcecontrol import SourceControl
-from soundboard.ui.window.addonnotice import AddonNotice
-from soundboard.ui.window.removecontrol import RemoveControl
-from soundboard.ui.window.movecontrol import MoveControl
-from soundboard.ui.window.padcontrol import PadControl
-from soundboard.ui.window.remoteaccess import RemoteAccess
+from soundboard.ui.window.appearance.themecontrol import ThemeControl
+from soundboard.features.settings.settingscontrol import SettingsControl
+from soundboard.ui.rail.tabinfo import TAB_INDEX
+from soundboard.ui.window.tabs.tabcontrol import TabControl
+from soundboard.ui.window.notices.statuscontrol import StatusControl
+from soundboard.features.routing.miccontrol import MicControl
+from soundboard.features.routing.routecontrol import RouteControl
+from soundboard.features.routing.devicecontrol import DeviceControl
+from soundboard.features.sounds.editor.editcontrol import EditControl
+from soundboard.features.sounds.library.lockcontrol import LockControl
+from soundboard.features.sounds.sourcecontrol import SourceControl
+from soundboard.ui.window.notices.addonnotice import AddonNotice
+from soundboard.features.sounds.library.removecontrol import RemoveControl
+from soundboard.features.sounds.library.movecontrol import MoveControl
+from soundboard.features.sounds.library.padcontrol import PadControl
+from soundboard.features.settings.remoteaccess import RemoteAccess
 from soundboard.ui.window.buncontrol import BunControl
-from soundboard.ui.window.alertcontrol import AlertControl
-from soundboard.ui.window.categorycontrol import CategoryControl
-from soundboard.ui.window.importcontrol import ImportControl
+from soundboard.ui.window.notices.alertcontrol import AlertControl
+from soundboard.features.sounds.library.categorycontrol import CategoryControl
+from soundboard.features.sounds.imports.importcontrol import ImportControl
 from soundboard.ui.window.updatecontrol import UpdateControl
 from soundboard.ui.window.hearcheck import HearCheck
 from soundboard.ui.window.windowlife import WindowLife, closing, from_task_manager
-from soundboard.ui.window.windowoptions import QUIET_SAVE_MS, WindowOptions
-from soundboard.ui.window.windowtabs import WindowTabs
-from soundboard.ui.window.windowtoasts import (TOAST_EXPAND, _TONE_SPAN,  # noqa: F401  (moved)
+from soundboard.ui.window.windowoptions import QUIET_SAVE_MS, SAVE_AGAIN_MS, WindowOptions
+from soundboard.ui.window.tabs.windowtabs import WindowTabs
+from soundboard.ui.window.notices.windowtoasts import (TOAST_EXPAND, _TONE_SPAN,  # noqa: F401  (moved)
                                               WindowToasts)
-from soundboard.ui.kit import a11y, busy, fit, icons, modalframe
+from soundboard.ui.kit import a11y, busy
+from soundboard.ui.kit.layout import fit
+from soundboard.ui.kit.visuals import icons
+from soundboard.ui.kit.dialogs import modalframe
 from soundboard.ui.kit import reveal as reveal_kit
 from soundboard.ui.kit.plaintext import plain_tip
-from soundboard.ui.settings import lite
-from soundboard.ui.window import livesize, responsive
-from soundboard.ui.window import sidebar  # noqa: F401  (tests read it here)
-from soundboard.ui.sounds.linkbar import PLAY_ID as LINK_ID
+from soundboard.ui.kit import lite
+from soundboard.ui.window.appearance import livesize
+from soundboard.ui.kit.layout import responsive
+from soundboard.ui.rail import sidebar  # noqa: F401  (tests read it here)
+from soundboard.sounds.linkids import PLAY_ID as LINK_ID
 from soundboard.ui.window import konami, mouseback
-from soundboard.ui.window.newsounds import NewSounds
+from soundboard.features.sounds.library.newsounds import NewSounds
 from soundboard.ui.window.spacekey import SpaceKey
 from soundboard.ui.window import winwatch
-from soundboard.ui.sounds.overlay import Overlay
-from soundboard.ui.voice import voicefxpanel
+from soundboard.features.sounds.overlays.overlay import Overlay
+from soundboard.features.voice.effects import voicefxpanel
 from soundboard.ui.kit.widgets import Pad
-from soundboard.control.winkeys import Hotkeys
+from soundboard.control.hotkeys.winkeys import Hotkeys
 from soundboard.i18n import _
 
 log = logging.getLogger(__name__)
@@ -103,7 +115,7 @@ DISCORD_POLL_MS = 10000  # how often Discord's voice settings are looked at (dis
 RAW_POLL_MS = 2000       # how often the apps recording the mic are counted (rawmic)
 TLS_WARM_MS = 2500     # Qt's TLS is set up this long after the start (_warm_tls)
 FF_CHECK_MS = 1500     # the FFmpeg check's answer is taken this long after the start
-VOICE_POLL_MS = 3000  # how often the game in front is looked at (soundboard.mic.voicesdk)
+VOICE_POLL_MS = 3000  # how often the game in front is looked at (engine.mic.voicesdk)
 
 
 class Bridge(QObject):
@@ -133,6 +145,10 @@ class Bridge(QObject):
 START_W, START_H = 1180, 720   # the window's first size, on a screen with room for it
 FRAME_ROOM = 48   # the title bar and borders, which the size doesn't count
 FRAME_SIDES = 16  # the left and right borders
+MIN_VISIBLE_W = 120   # px of a restored window that must sit on a connected screen
+MIN_VISIBLE_H = 80
+GRAB_BAND_H = 40      # px along the top of the client area (keeps dragging reachable)
+GRAB_MIN_H = 20
 
 
 def start_size(screen) -> tuple[int, int]:
@@ -145,6 +161,91 @@ def start_size(screen) -> tuple[int, int]:
     room = screen.availableGeometry()
     return (max(1, min(START_W, room.width() - FRAME_SIDES)),
             max(1, min(START_H, room.height() - FRAME_ROOM)))
+
+
+def _clamp_window_to_room(rect: QRect, room: QRect, min_size, title_h: int) -> QRect:
+    """Fit `rect` (client coords) inside `room` (availableGeometry), keeping its size when
+    it fits and keeping the title bar (`title_h` above `rect.top()`) on screen."""
+    max_w = max(min_size.width(), room.width())
+    max_h = max(min_size.height(), room.height() - title_h)
+    w = min(max(rect.width(), min_size.width()), max_w)
+    h = min(max(rect.height(), min_size.height()), max_h)
+    top_min = room.top() + title_h
+    x = min(max(rect.left(), room.left()), room.right() + 1 - w)
+    y = min(max(rect.top(), top_min), room.bottom() + 1 - h)
+    return QRect(x, y, w, h)
+
+
+def _center_on_room(rect: QRect, room: QRect, min_size, title_h: int) -> QRect:
+    """Keep `rect`'s size if it fits `room` (minus frame room), centered on `room`."""
+    max_w = max(min_size.width(), room.width() - FRAME_SIDES)
+    max_h = max(min_size.height(), room.height() - max(FRAME_ROOM, title_h))
+    w = min(max(rect.width(), min_size.width()), max_w)
+    h = min(max(rect.height(), min_size.height()), max_h)
+    x = room.left() + (room.width() - w) // 2
+    y = room.top() + max(title_h, (room.height() - h) // 2)
+    if y + h > room.bottom() + 1:
+        y = max(room.top() + title_h, room.bottom() + 1 - h)
+    return QRect(x, y, w, h)
+
+
+def place_window_rect(bounds, screens, primary, *, maximized: bool = False,
+                      min_size=responsive.MIN_SIZE,
+                      title_h: int = 0) -> tuple[QRect, Any] | None:
+    """Turn saved `window_bounds` (as config.clean_window_bounds leaves them) into
+    `(client_rect, target_screen)`, or None to use start_size(). Handles horizontal +
+    vertical dual monitors, negative coords, and disconnected or resized monitors while
+    leaving a window that already fits untouched."""
+    if not bounds:
+        return None
+    x, y, w, h = bounds["x"], bounds["y"], bounds["w"], bounds["h"]
+    if w < min_size.width() or h < min_size.height():
+        return None
+    title_h = bounds.get("top", title_h)
+    rooms = []
+    for s in screens or ():
+        if s is None:
+            continue
+        r = s.availableGeometry()
+        if not r.isEmpty():
+            rooms.append((s, r))
+    if not rooms:
+        return None
+    rect = QRect(x, y, w, h)
+    need_w = min(w, MIN_VISIBLE_W)
+    need_h = min(h, MIN_VISIBLE_H)
+    fallback = (primary if primary is not None and not primary.availableGeometry().isEmpty()
+                else rooms[0][0])
+    best_s, best_room, best_area = None, None, 0
+    for s, r in rooms:
+        inter = r.intersected(rect)
+        area = max(0, inter.width()) * max(0, inter.height())
+        if area > best_area:
+            best_s, best_room, best_area = s, r, area
+    # A maximized window moved to another monitor (e.g. Win+Shift+Arrow): reopen maximized
+    # on that monitor even if normalGeometry() still sits mostly on the previous one.
+    max_name = bounds.get("screen", "") if maximized else ""
+    if max_name:
+        max_entry = next(((s, r) for s, r in rooms if s.name() == max_name), None)
+        if max_entry is not None:
+            max_s, max_room = max_entry
+            if best_s is not max_s:
+                return _center_on_room(rect, max_room, min_size, title_h), max_s
+    if best_s is None or best_room is None:
+        return _center_on_room(rect, fallback.availableGeometry(), min_size, title_h), fallback
+    inter = best_room.intersected(rect)
+    if inter.width() < need_w or inter.height() < need_h:
+        return _center_on_room(rect, fallback.availableGeometry(), min_size, title_h), fallback
+    top_band = QRect(rect.left(), rect.top(), w, min(h, GRAB_BAND_H))
+    grab_ok = any(
+        (ti := r.intersected(top_band)).width() >= need_w
+        and ti.height() >= min(top_band.height(), GRAB_MIN_H)
+        and rect.top() - title_h >= r.top()
+        for _s, r in rooms
+    )
+    if not grab_ok or w > best_room.width() or h > best_room.height() - title_h:
+        return _clamp_window_to_room(rect, best_room, min_size, title_h), best_s
+    return rect, best_s
 
 
 class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
@@ -176,9 +277,9 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
     TOP_BARS = ("urgent_bar", "setup_bar", "ff_bar", "addon_bar")
 
     def __init__(self):
-        from soundboard.ui.bun import splash
-        from soundboard.ui.window.resourcemonitor import ResourceControl
-        from soundboard.online import tor
+        from soundboard.ui.bun.brand import splash
+        from soundboard.ui.window.resources.resourcemonitor import ResourceControl
+        from soundboard.online.network import tor
         super().__init__()
         self.netctl = NetControl(self)
         self.soundctl = SoundsControl(self)
@@ -200,6 +301,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.enjoyctl = EnjoyControl(self)   # *Enjoying Onion Board?* (enjoycontrol.py)
         self.themectl = ThemeControl(self)
         self.setctl = SettingsControl(self)
+        self._overlay_editor = None   # its page, while it's open (overlayeditor.py)
         self.tabctl = TabControl(self)
         self.statusctl = StatusControl(self)
         self.micctl = MicControl(self)
@@ -266,6 +368,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self._meta: dict[str, SoundMeta] = {}   # id -> meta, rebuilt when the list changes
         self._index()
         self.hotkeys = Hotkeys()
+        self.hotkeys.fired.connect(self.hkctl.count_key)
         self.hotkeys.fired.connect(self.hkctl.on_hotkey)
         self.hotkeys.released.connect(self.hkctl.on_hotkey_released)
         self.hotkeys.failed_changed.connect(self.hkctl.on_hotkeys_failed)
@@ -285,7 +388,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self._radio_paused = None   # the station Pause stopped, for Play to turn back on
         self.replay.state_changed.connect(self.hkctl.on_replay_state)
         self.overlay = Overlay(self, self.cfg.overlay)
-        self._save_failed_shown = False
+        self._save_failed_shown, self._save_fails = False, 0
         self.bridge = Bridge()
         self.bridge.loaded.connect(self.soundctl.on_loaded)
         self.bridge.loaded.connect(self.editctl._on_loaded)   # after: the pad is ready
@@ -312,6 +415,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         Pad.single_click = self.cfg.single_click
         Pad.drag_to_reorder = self.cfg.pad_sort == "custom"
         self._quitting = False            # a real quit (not "close to the tray")
+        self._window_bounds_ready = False # start saving bounds once the window has shown
         self._tray_told = False           # the "still running in the tray" note was shown
         self._close_ask = None            # the first ✕'s question, while it's open
         self.tray: QSystemTrayIcon | None = None
@@ -335,6 +439,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self._save_timer.timeout.connect(self._save_now)
         self._quiet_save = QTimer(self, singleShot=True, interval=QUIET_SAVE_MS)
         self._quiet_save.timeout.connect(self._save_now)
+        self._save_again = QTimer(self, singleShot=True, interval=SAVE_AGAIN_MS)
+        self._save_again.timeout.connect(self._save_now)   # after one that failed
         # written on a background thread: a slow disk froze the window for seconds
         self._saver = library.Saver(self.cfg, done=self.config_saved.emit)
         self.config_saved.connect(self._on_saved)
@@ -346,7 +452,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         with theme.styled_after(QApplication.instance()):
             self.builder._build_ui()
         restyled.again()   # what measured text, in the theme's fonts now
-        from soundboard.ui.voice.livesetups import LiveSetups
+        from soundboard.features.voice.presets.livesetups import LiveSetups
         self.livesetups = LiveSetups(self)   # My voice combos in the three Live controls
         splash.pump()
         self.devctl._init_devices()
@@ -379,7 +485,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.remctl.apply_remote()
         self.remctl.remote_addons = self.remctl._load_remote_addons()
         # Settings → Remote's Connect Twitch: listens only once the streamer has connected
-        from soundboard.control.twitchlink import TwitchLink
+        from soundboard.control.api.twitchlink import TwitchLink
         self.twitch = TwitchLink(self)
         self.twitch.apply()
         self.remctl._pocket_card()   # its card on Setup (if it's installed) and its tab
@@ -418,15 +524,15 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self._default_timer = QTimer(self)
         self._default_timer.timeout.connect(self.devctl._default_tick)
         self._default_timer.timeout.connect(self.devctl._recover_devices)
+        self._default_timer.timeout.connect(self.devctl._cable_mic_tick)
+        self._default_timer.timeout.connect(self.devctl._inputs_tick)   # a mic plugged in
         self.default_found.connect(self.devctl._on_default_found)
         self.device_step.connect(lambda step: step())
         if sys.platform == "win32":
             self._default_timer.start(DEFAULT_POLL_MS)
         self.fitctl._init_fit()
         self.resourcectl.schedule()
-        self.resize(*start_size(QApplication.primaryScreen()))
-        if self.cfg.window_maximized:   # shows maximised, as it was when it closed
-            self.setWindowState(Qt.WindowState.WindowMaximized)
+        self._restore_window_bounds()
         self._init_tray()
         if autostart.available():
             autostart.refresh(self.cfg.autostart_hidden)   # the app may have moved
@@ -631,7 +737,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         done (nothing behind the guide but the theme and the logo). Put up before the
         window first shows (app.py), so the app never flashes up before the guide."""
         if self._backdrop is None and not self.cfg.use_mode:
-            from soundboard.ui.setup.setupbackdrop import Backdrop
+            from soundboard.features.setup.wizard.setupbackdrop import Backdrop
             self._backdrop = Backdrop(self)
         return self._backdrop
 
@@ -640,8 +746,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         `resumed`: reopened by itself after the restart the virtual cable needed.
         `install_cable`: opened on the cable step, installing it (quietly, with its
         checklist)."""
-        from soundboard.ui.setup.setupbackdrop import Backdrop
-        from soundboard.ui.setup.setupwizard import SetupWizard
+        from soundboard.features.setup.wizard.setupbackdrop import Backdrop
+        from soundboard.features.setup.wizard.setupwizard import SetupWizard
         backdrop = self.setup_backdrop()
         if backdrop is None:   # opened again: the guide's a card in the window, so the
             backdrop = Backdrop(self, logo=False)   # board behind it goes plain too
@@ -659,8 +765,13 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         QTimer.singleShot(500, lambda: invitecontrol.welcome(self))   # "{name} invited you"
 
 
-    QUICK_HOTKEYS = ("stop_hotkey", "pause_hotkey", "skip_hotkey", "random_hotkey",
-                     "last_hotkey", "mic_hotkey", "hotkeys_off_hotkey", "overlay_hotkey")
+    # the Sounds tab's quick hotkeys menu: Config's name for each, and its icon there
+    QUICK_HOTKEYS = {"stop_hotkey": "stop_all", "stop_sounds_hotkey": "stop",
+                     "pause_hotkey": "pause", "skip_hotkey": "next",
+                     "random_hotkey": "shuffle", "last_hotkey": "history",
+                     "mic_hotkey": "mic", "clean_hotkey": "wave",
+                     "hotkeys_off_hotkey": "live_off",
+                     "overlay_hotkey": "gamepad"}
 
     # ------------------------------------------------------------------ FFmpeg
     # (ui/window/ffmpegcontrol.py: the check, getting it, and its bar)
@@ -678,13 +789,14 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
     # ------------------------------------------------------------------ language
     # ------------------------------------------------------------------ tips
     # Settings pages showing state from outside the config (downloads, add-ons, Tor,
-    # updates, the remote's add-ons): refreshed in a kept Settings when shown again
+    # updates, the remote's add-ons) or the order the tabs are in: refreshed in a kept
+    # Settings when shown again
     SETTINGS_LIVE_PAGES = ("data", "connection", "help", "updates", "remote", "about",
-                           "achievements")
+                           "achievements", "tabs")
     # config that changes without Settings showing it (counts, tips, the tab shown, the
     # Voice tab's speech, what you pick and drag about on the tabs and in the levels strip)
     # or that it keeps up to date itself (app_setup_changed). A change to the rest builds a
-    # new Settings on the next click (6x an open that keeps it): tests/test_tab_hop_work.py
+    # new Settings on the next click (6x an open that keeps it): tests/ui/test_tab_hop_work.py
     # checks a whole Settings reads none of these, but for the ones named there.
     SETTINGS_PRINT_SKIP = ("sounds", "tab", "category", "tip_day", "tips_seen",
                            "update_checked", "update_auto_tried", "whats_new_seen", "load_note",
@@ -699,8 +811,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
                            "subcategory", "subcategories",
                            "app_view", "app_card_width", "app_clip_group", "app_clip_height",
                            "app_clips_expanded", "apps_paths", "apps_hidden", "apps_categories",
-                           "sidebar_open", "sidebar_order", "window_maximized", "screen",
-                           "store_seen")
+                           "sidebar_open", "sidebar_order", "window_maximized", "window_bounds",
+                           "screen", "store_seen")
 
     CUES = {"start": (660, 990), "stop": (990, 660), "saved": (880, 880, 1320), "fail": (330, 247)}
 
@@ -796,6 +908,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         shellicon.cloak_until_drawn(self)   # back from the tray: never a white window first
         winwatch.watch(self).attach()   # Space and the drop veil, on the QWindow as it is now
         super().showEvent(ev)
+        self._window_bounds_ready = True
         if not getattr(self, "_start_focus_set", False):
             # (again here: start-up can still switch the tab after __init__, to Setup)
             self._start_focus_set = True
@@ -838,7 +951,76 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if ev.type() == QEvent.Type.WindowStateChange:
             self.tickctl._set_tick_rate()
             if self.isVisible() and not self.isMinimized():   # (minimised keeps what it was)
+                was_max = self.cfg.window_maximized
                 self.cfg.window_maximized = self.isMaximized()
+                self._remember_window_bounds(changed=self.cfg.window_maximized != was_max)
+
+    def _window_frame_top(self) -> int:
+        """Height of the title bar above the client area, in logical px."""
+        return max(0, self.geometry().top() - self.frameGeometry().top())
+
+    def _restore_window_bounds(self) -> None:
+        """Restore the saved normal size/position (or maximized state on its monitor)."""
+        primary = QApplication.primaryScreen()
+        target = place_window_rect(self.cfg.window_bounds, QGuiApplication.screens(), primary,
+                                   maximized=self.cfg.window_maximized)
+        if target is not None:
+            # Only its place, before Windows makes the window: made first (create(), then
+            # setScreen()), it kept the main screen's title bar and borders, and on a screen
+            # with another scaling it opened 2 px wider at every start
+            rect, _screen = target
+            self.setGeometry(rect)
+        else:
+            self.resize(*start_size(primary))
+        if self.cfg.window_maximized:   # shows maximised, as it was when it closed
+            self.setWindowState(Qt.WindowState.WindowMaximized)
+
+    def _remember_window_bounds(self, *, save: bool | None = False, changed: bool = False) -> None:
+        """Save the window's normal client bounds (and screen while maximized)."""
+        if (not getattr(self, "_window_bounds_ready", False)
+                or getattr(self, "_shut_down", False)
+                or not self.isVisible()
+                or self.isMinimized()
+                or self.isFullScreen()):
+            return
+        old = self.cfg.window_bounds if isinstance(self.cfg.window_bounds, dict) else {}
+        min_w, min_h = responsive.MIN_SIZE.width(), responsive.MIN_SIZE.height()
+        if self.isMaximized():
+            g = self.normalGeometry()
+            if g.isValid() and g.width() >= min_w and g.height() >= min_h:
+                new: dict[str, int | str] = {
+                    "x": int(g.x()), "y": int(g.y()),
+                    "w": int(g.width()), "h": int(g.height()),
+                }
+                old_top = old.get("top")
+                top = (old_top if isinstance(old_top, int) and not isinstance(old_top, bool)
+                       and old_top > 0 else self._window_frame_top())
+                if top > 0:
+                    new["top"] = int(top)
+            elif old:
+                new = {k: v for k, v in old.items() if k != "screen"}
+            else:
+                return
+            screen = fit.screen_of(self)
+            if screen is not None and screen.name():
+                new["screen"] = screen.name()
+        else:
+            g = self.geometry()
+            if not g.isValid() or g.width() < min_w or g.height() < min_h:
+                return
+            new = {"x": int(g.x()), "y": int(g.y()), "w": int(g.width()), "h": int(g.height())}
+            top = self._window_frame_top()
+            if top > 0:
+                new["top"] = int(top)
+        if new != old:
+            self.cfg.window_bounds = new
+            changed = True
+        if changed and save is not None:
+            self._save_later() if save else self._save_quietly()
+
+    def moveEvent(self, ev):
+        super().moveEvent(ev)
+        self._remember_window_bounds()
 
     # ------------------------------------------------------------------ small windows
     def _show_pill(self):
@@ -858,6 +1040,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
             # right away, before the frame is painted: a queued refit let each frame
             # paint twice, before and after, which made parts of the window flash
             self.fitctl._refit()
+        self._remember_window_bounds()
 
     # Files dropped anywhere else on the window (the toolbar, another tab, the edge of
     # the pad area) are added just like ones dropped on the pads.
@@ -891,6 +1074,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if self.tray is not None and self.tray.isVisible() and self.cfg.tray \
                 and not self._quitting:
             ev.ignore()   # keep running in the tray: hotkeys, overlay and sounds go on
+            self._remember_window_bounds(save=True)
             self.hide()
             if not self._tray_told:
                 self._tray_told = True
@@ -917,6 +1101,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         its tray icon stays for up to minutes. So no tray and no question: save, and end
         here, not after the event loops of any open dialogs."""
         log.info("closed from Task Manager")
+        exitwatch.task_manager()   # (the reason for a hang Windows logs from here on)
         self._quitting = True
         if self.tray is not None:
             self.tray.hide()   # (Windows leaves the icon of an app that just ends)
@@ -928,9 +1113,10 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         """Everything a real quit must do, once: from closeEvent, or from aboutToQuit
         when Windows ends the session while the window is hidden in the tray. Each
         step runs even if an earlier one failed, so settings are always saved."""
-        from soundboard.online import tor
+        from soundboard.online.network import tor
         if self._shut_down:
             return
+        self._remember_window_bounds(save=None)
         self._shut_down = True
         # the steps below block the window by design (some wait a little each, and
         # exitwatch.quitting writes to disk): stop hangwatch first so a slow quit

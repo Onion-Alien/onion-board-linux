@@ -9,8 +9,8 @@ import sys
 
 import pytest
 
-from soundboard.audio import appaudio  # noqa: F401 - appaudio first
-from soundboard.mic import voicesdk  # noqa: F401 - appaudio first
+from engine.capture import appaudio  # noqa: F401 - appaudio first
+from engine.mic import voicesdk  # noqa: F401 - appaudio first
 from soundboard.linux import appaudio as lappaudio
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
@@ -146,7 +146,7 @@ def test_a_failed_pw_dump_is_no_listeners(monkeypatch):
 def test_pw_dump_is_decoded_gently(monkeypatch):
     """(one json.loads of a few hundred kB holds Python's lock: the audio waits)"""
     import subprocess
-    from soundboard.online import radio
+    from soundboard.features.radio import radio
     calls = []
     real = radio.loads_gently
     monkeypatch.setattr(radio, "loads_gently", lambda s: calls.append(1) or real(s))
@@ -177,8 +177,8 @@ def test_the_window_watches_who_listens(window):
 
 
 def test_straight_into_my_mic_watches_onion_board_mic_not_the_users(window, monkeypatch):
-    from soundboard.mic import directmic as dm
-    from soundboard.audio import engine as eng
+    from engine.mic import directmic as dm
+    from engine.playback import engine as eng
     e = window.engine
     window.cfg.route = "mic"
     window.cfg.mic_device = "Blue Yeti Analog Stereo"

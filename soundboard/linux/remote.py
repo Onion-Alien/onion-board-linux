@@ -14,5 +14,5 @@ import sys
 __all__ = ["_Server"]
 
 
-class _Server(sys.modules["soundboard.control.remote"]._Server):   # this runs at its end
+class _Server(sys.modules["soundboard.control.api.remote"]._Server):   # this runs at its end
     allow_reuse_address = True

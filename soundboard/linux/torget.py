@@ -12,7 +12,7 @@ __all__ = ["ARCH", "TARBALL", "URL", "ARCHIVE_URL", "SHA256", "KEEP", "unpack"]
 
 
 def _g():
-    from soundboard.online import torget
+    from soundboard.online.tools import torget
     return torget
 
 
@@ -27,7 +27,7 @@ SHA256S = {
 
 def bundle_arch(machine: str | None = None) -> str:
     """The bundle for this machine (or `machine`): aarch64 on ARM64, x86_64 otherwise."""
-    from soundboard.core import updates   # (never linux.updates directly: it patches this)
+    from soundboard.core.upkeep import updates   # (never linux.updates directly: it patches this)
     arch = updates.appimage_arch(machine)
     return arch if arch in SHA256S else "x86_64"
 

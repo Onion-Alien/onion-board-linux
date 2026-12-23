@@ -1,6 +1,6 @@
 """soundboard/linux/modules.py: an add-on's own environment on Linux (.venv/bin, or
 the data folder when the add-on's folder is read-only, as inside the AppImage), and
-the python3 it's made from; modules/live-voice/install.sh."""
+the python3 it's made from; addons/live-voice/install.sh."""
 import json
 import os
 import subprocess
@@ -73,7 +73,7 @@ def test_programs_of_the_system_get_its_own_library_path(monkeypatch):
     """PyInstaller points LD_LIBRARY_PATH at the bundle; Fedora's python3 then loaded
     the bundle's libraries and `python3 -m venv` failed setting up pip (AI voices
     didn't install). Add-on installs and the voice helpers get the user's own path."""
-    from soundboard.online import net
+    from soundboard.online.network import net
     from soundboard.linux import host_env
     bundle = "/tmp/_MEI123"
     monkeypatch.setattr(sys, "_MEIPASS", bundle, raising=False)
@@ -110,7 +110,7 @@ def test_install_sh_makes_the_environment_where_the_app_looks(tmp_path, name, do
     addon = tmp_path / name
     addon.mkdir()
     for f in ("install.sh", "requirements.txt"):
-        (addon / f).write_bytes((ROOT / "modules" / name / f).read_bytes())
+        (addon / f).write_bytes((ROOT / "addons" / name / f).read_bytes())
     (addon / "install.sh").chmod(0o755)
     calls = tmp_path / "calls.txt"
     fake_bin = tmp_path / "bin"
@@ -140,20 +140,20 @@ exit 0
 
 
 def test_every_add_on_with_an_install_bat_has_an_install_sh():
-    for bat in (ROOT / "modules").glob("*/install.bat"):
+    for bat in (ROOT / "addons").glob("*/install.bat"):
         sh = bat.with_name("install.sh")
         assert sh.is_file() and os.access(sh, os.X_OK), sh
 
 
 def test_ai_voices_card_lists_the_voices_once_installed(qapp, tmp_path):
     """test_aivoice.py's card test with the Linux environment (.venv/bin/python)."""
-    from soundboard.speech.aivoice import AiVoiceController
-    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
-    from soundboard.voicefx import VoiceChain
+    from soundboard.speech.ai.aivoice import AiVoiceController
+    from soundboard.features.voice.ai.aivoicepanel import AiVoicePanel
+    from engine.dsp.voicefx import VoiceChain
     folder = tmp_path / "ai-voices"
     folder.mkdir()
     for f in ("module.json", "voices.json"):
-        (folder / f).write_bytes((ROOT / "modules" / "ai-voices" / f).read_bytes())
+        (folder / f).write_bytes((ROOT / "addons" / "ai-voices" / f).read_bytes())
     _python(folder / ".venv")
     (folder / "model").mkdir()
     for f in ("stream.onnx", "speaker.onnx", "voices.npz"):
@@ -171,7 +171,7 @@ def test_ai_voices_card_lists_the_voices_once_installed(qapp, tmp_path):
 def test_an_addon_is_made_from_the_systems_python_never_a_download(monkeypatch, tmp_path):
     """Upstream gets a Python from nuget.org when the PC has none: a Windows one."""
     from soundboard.linux import modules as linux_modules
-    from soundboard.online import pyget
+    from soundboard.online.tools import pyget
     monkeypatch.setattr(pyget, "get", lambda *a: pytest.fail("downloaded a Python"))
     monkeypatch.setattr(linux_modules, "base_python", lambda: "/usr/bin/python3")
     assert pyget.for_module(tmp_path, print) == "/usr/bin/python3"
@@ -241,8 +241,8 @@ FAIL = "import sys; sys.exit(1)"
 
 @pytest.fixture
 def online(monkeypatch):
-    from soundboard.core import usage
-    from soundboard.online import net
+    from soundboard.core.reports import usage
+    from soundboard.online.network import net
     monkeypatch.setattr(usage, "used", lambda *a: None)
     monkeypatch.setattr(net, "allowed", lambda feature: True)
     monkeypatch.setattr(modules, "STEP_RETRY_WAIT_S", (0, 0), raising=False)
@@ -307,7 +307,7 @@ def test_removing_an_environment_kept_elsewhere_removes_it(tmp_path, monkeypatch
 
 
 def test_the_ai_voice_preview_runs_the_environments_own_python(tmp_path):
-    from soundboard.speech import aipreview
+    from soundboard.speech.ai import aipreview
     info = _info(_service(tmp_path / "mods" / "s"))
     assert aipreview._venv_python(info) == info.path / ".venv" / "bin" / "python"
 
@@ -324,9 +324,9 @@ def test_install_repairs_a_broken_environment(tmp_path, online):
 
 
 def test_the_voice_card_offers_repair_for_a_broken_addon(qapp, tmp_path):
-    from soundboard.speech.aivoice import AiVoiceController
-    from soundboard.ui.voice.aivoicepanel import AiVoicePanel
-    from soundboard.voicefx import VoiceChain
+    from soundboard.speech.ai.aivoice import AiVoiceController
+    from soundboard.features.voice.ai.aivoicepanel import AiVoicePanel
+    from engine.dsp.voicefx import VoiceChain
     info = _info(_service(tmp_path / "mods" / "ai-voices"))
     info.id = "ai-voices"
     _python(info.path / ".venv")
@@ -340,7 +340,7 @@ def test_the_voice_card_offers_repair_for_a_broken_addon(qapp, tmp_path):
 
 def test_ai_voices_with_its_piper_can_read_the_language_voices(tmp_path):
     """bin/python's layout: lib/python3.x/site-packages."""
-    from soundboard.speech import piper
+    from soundboard.speech.voices import piper
     info = _info(_service(tmp_path / "mods" / "ai-voices"))
     (info.path / "reader.py").write_text("")
     _python(info.path / ".venv")

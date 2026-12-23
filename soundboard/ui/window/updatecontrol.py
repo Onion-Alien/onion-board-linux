@@ -20,14 +20,17 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QPushButton, QSystemTrayIcon
 from shiboken6 import isValid as qt_valid
 
-from soundboard.core import errors, exitwatch, updates, usage
-from soundboard.online import net, netlog
-from soundboard.control import remote
+from soundboard.core.diagnostics import errors, exitwatch
+from soundboard.core.upkeep import updates
+from soundboard.core.reports import usage
+from soundboard.online.network import net, netlog
+from soundboard.control.api import remote
 from soundboard.addons import autoupdate, watchaddon
 from soundboard.i18n import _
-from soundboard.ui.kit import busy, modalframe, worker
+from soundboard.ui.kit import busy, worker
+from soundboard.ui.kit.dialogs import modalframe
 from soundboard.ui.window.controller import Controller
-from soundboard.ui.kit.crashdialog import free_dialog
+from soundboard.ui.kit.dialogs.crashdialog import free_dialog
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
@@ -35,7 +38,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 START_CHECK_S = 4.0   # how long the loading screen waits for GitHub's answer
-STALL_S = 30.0        # ...and for a download that stopped moving
+START_DOWNLOAD_S = 30.0   # ...and for the download: a slower one goes on in the window
 
 
 def _card(parent, title: str, text: str = "", *, subtitle: str = "", icon: str = "",
@@ -84,6 +87,7 @@ class UpdateControl(Controller):
         self._auto = False
         self.start_checked = False   # update_at_start had GitHub's answer
         self._auto_install = False   # this download was started by itself: install it too
+        self._next_start = False     # it was too slow for the loading screen: installs next time
         self._installing = False     # the installer is being started (start_install's thread)
         self._addons_auto = False    # the start's check: newer add-ons install themselves
         self._early: dict | None = None   # check_early's answer ("rel"/"err"), once asked
@@ -197,7 +201,7 @@ class UpdateControl(Controller):
         is built (a few seconds on a slower PC) instead of after it, when the loading
         screen used to wait up to START_CHECK_S more for it. Not for a start into the
         tray (no loading screen: the check after the window is up asks)."""
-        from soundboard.core.autostart import TRAY_ARG
+        from soundboard.core.startup.autostart import TRAY_ARG
         if TRAY_ARG in sys.argv or not self._start_wanted():
             return
         netlog.cause(updates.FEATURE, "Update check as the app starts")
@@ -220,14 +224,15 @@ class UpdateControl(Controller):
         out? Then download it there, the percentage under Bun, and start its installer.
         True when the installer was started: the app closes instead of opening, and the
         installer opens the new version ("Updated to X" on its loading screen). Waits
-        START_CHECK_S at most for GitHub's answer, and gives up on a download that
-        stops moving for STALL_S; anything else (nothing new, offline, unticked, from
-        source) opens the app as usual, and the check's answer goes to _on_update."""
+        START_CHECK_S at most for GitHub's answer and START_DOWNLOAD_S for the download:
+        a slower one carries on in the window (_carry_on) and installs the next time the
+        app starts. Anything else (nothing new, offline, unticked, from source) opens the
+        app as usual, and the check's answer goes to _on_update."""
         mw = self.mw
         cfg = mw.cfg
         if not self._start_wanted():
             return False
-        from soundboard.ui.bun import splash
+        from soundboard.ui.bun.brand import splash
         if self._early is None or self._early_done is None:   # not asked yet (check_early)
             self.check_early()
         got, done = self._early, self._early_done
@@ -255,28 +260,32 @@ class UpdateControl(Controller):
                      f"Installing Onion Board {rel.version} by itself (found as the app started)")
         text = _("Updating to {version}…", version=rel.version)
         splash.set_status(text, 0.0)
-        moved = [time.monotonic()]
+        slow = threading.Event()   # the loading screen stopped waiting for it
+        end = time.monotonic() + START_DOWNLOAD_S
 
         def progress(done, total):
-            moved[0] = time.monotonic()
-            if total:
+            got["bytes"] = (done, total)
+            if total and not slow.is_set():
                 splash.set_status(_("Updating to {version}… {pct}%", version=rel.version,
                                     pct=min(done * 100 // total, 100)), done / total)
 
         def fetch():
             try:
-                got["path"] = updates.download(
-                    rel, progress, lambda: time.monotonic() - moved[0] > STALL_S)
+                got["path"] = updates.download(rel, progress, slow.is_set)
             except Exception as e:  # noqa: BLE001 - open as usual, offered on the card
                 got["error"] = e
                 log.info("the update at start didn't download: %s", e)
-        self._wait(fetch, lambda: False, "update-start-download")
+        if not self._wait(fetch, lambda: time.monotonic() > end, "update-start-download"):
+            slow.set()   # it stops at its next chunk, and _carry_on's goes on from there
+            splash.set_status()
+            log.info("the update at start is slow (%s bytes of %s): opening the app",
+                     *got.get("bytes", (0, rel.size)))
+            self._carry_on(rel, got.get("bytes", (0, rel.size or 0)))
+            return False
         path = got.get("path")
         if path is None:
             if (error := got.get("error")) is not None:
-                reason = updates.failure_reason(error)   # (cancelled: it was STALL_S)
-                self._remember_failure(rel.version, "download",
-                                       "stalled" if reason == "cancelled" else reason)
+                self._remember_failure(rel.version, "download", updates.failure_reason(error))
                 usage.used("update-download-failed")
             splash.set_status()
             QTimer.singleShot(0, mw, lambda: self._on_update(rel, "", False))
@@ -311,6 +320,17 @@ class UpdateControl(Controller):
         log.info("installing %s as the app starts", rel.version)
         return True
 
+    def _carry_on(self, rel, got: tuple[int, int]) -> None:
+        """update_at_start's download was too slow to wait for: go on with it behind the
+        window (from where it stopped), the card showing how far it is. It never restarts
+        the app by itself then: it installs the next time the app starts, or on a click."""
+        self._auto = False
+        self.mw._save_later()   # update_checked
+        self.release = rel   # (not _on_update: the window isn't up, so it'd tell the tray)
+        self.download_update(next_start=True)
+        if self._downloading:
+            self._on_update_progress(*got)
+
     @staticmethod
     def _wait(fn, give_up, name: str) -> bool:
         """Run `fn` on a thread, keeping the loading screen moving and the control API
@@ -330,7 +350,7 @@ class UpdateControl(Controller):
     @staticmethod
     def _wait_for(done: threading.Event, give_up) -> bool:
         """_wait's loop: until `done` is set (True) or `give_up()` (False)."""
-        from soundboard.ui.bun import splash
+        from soundboard.ui.bun.brand import splash
         while not done.is_set():
             if give_up():
                 return False
@@ -378,7 +398,7 @@ class UpdateControl(Controller):
         voice = getattr(mw, "voice", None)
         if isinstance(voice, VoiceLoading):
             from soundboard.addons import modules
-            from soundboard.speech import translation
+            from soundboard.speech.realtime import translation
             if (found.ai is not None or found.trainer is not None
                     or any(m.kind == "translation" and m.voice and translation.is_downloaded(m)
                            and not translation.voice_ready(m) for m in modules.discover())):
@@ -414,7 +434,7 @@ class UpdateControl(Controller):
         kept[version] = [tries, time.time() + updates.retry_delay(tries)]
         while len(kept) > 8:
             kept.pop(next(iter(kept)))
-        self.mw.cfg.save()
+        self.mw._save_now()
         updates.report_failure("board", version, stage, reason)
 
     def _launch_failed(self, rel, e: BaseException) -> None:
@@ -583,7 +603,7 @@ class UpdateControl(Controller):
         from datetime import UTC, datetime
 
         from soundboard import __version__
-        from soundboard.core.applog import windows_name
+        from soundboard.core.diagnostics.applog import windows_name
         done, total = self._update_got
         lines = [
             f"Onion Board update failed ({step}), try {self._update_fails + 1}",
@@ -599,9 +619,10 @@ class UpdateControl(Controller):
             lines += ["", trace.strip()]
         return "\n".join(lines)
 
-    def download_update(self, auto: bool = False):
+    def download_update(self, auto: bool = False, next_start: bool = False):
         """Fetch the new version's installer on a thread (updates.download). `auto`:
-        found as the app started, it installs itself once it's here (_on_update_ready)."""
+        found as the app started, it installs itself once it's here (_on_update_ready).
+        `next_start`: the loading screen's download going on (_carry_on), counted then."""
         mw = self.mw
         rel = self.release
         if rel is None or self._downloading:
@@ -609,7 +630,7 @@ class UpdateControl(Controller):
         if not net.allowed(updates.FEATURE):   # switched off since it was found
             mw.toast(html.escape(net.off_message(updates.FEATURE)), "warn")
             return
-        self._auto_install = auto
+        self._auto_install, self._next_start = auto, next_start
         if auto:
             mw.toast(_("Onion Board {version} is out: downloading it now. The app restarts "
                        "by itself to install it when it's done.", version=rel.version),
@@ -620,8 +641,10 @@ class UpdateControl(Controller):
         self._update_got = (0, rel.size or 0)
         netlog.cause(updates.FEATURE,
                      f"Installing Onion Board {rel.version} by itself (found as the app started)"
-                     if auto else f"You clicked to download Onion Board {rel.version}")
-        usage.maybe_send(mw.cfg, one=usage.update_event(rel.version))
+                     if auto or next_start
+                     else f"You clicked to download Onion Board {rel.version}")
+        if not next_start:
+            usage.maybe_send(mw.cfg, one=usage.update_event(rel.version))
         self._show_update_state()
         last = [-1]
 
@@ -675,6 +698,8 @@ class UpdateControl(Controller):
             usage.used("update-download-failed")
             self._remember_failure(rel.version, "download", self._update_reason)
             self._show_update_state()
+            if self._next_start:   # nobody asked for it: the card says so, no message
+                return
             url = rel.url
             mw.tell(_("Couldn't update"),
                       _("Onion Board {version} couldn't be downloaded: {rstrip}.",
@@ -685,6 +710,8 @@ class UpdateControl(Controller):
         self._update_file = path
         self._update_err, self._update_fails = "", 0
         self._show_update_state()
+        if self._next_start:
+            return   # too slow for the loading screen: the card says it, or the next start
         if mw.tray is not None and not mw.isVisible():
             # hidden in the tray, maybe mid-game: don't pop a question, just say so
             mw.tray.showMessage("Onion Board", _("Version {version} is ready to install: "
@@ -776,6 +803,9 @@ class UpdateControl(Controller):
         mw = self.mw
         pending, mw.cfg.update_pending = mw.cfg.update_pending, ""
         updates.cleanup_later()   # off the UI thread: a scanner can hold it
+        if self._next_start and self._downloading:   # (_carry_on; the window is up now)
+            mw.toast(_("The update is downloading slowly, so it carries on in the background. "
+                       "It installs the next time you open Onion Board."), "ok", 8000)
         from soundboard import __version__
         if pending:
             mw._save_later()
@@ -789,21 +819,21 @@ class UpdateControl(Controller):
     def show_whats_new(self):
         """The header's version, clicked: the newest release's notes, any time."""
         mw = self.mw
-        from soundboard.ui.setup import whatsnew
+        from soundboard.features.setup.guides import whatsnew
         dlg = whatsnew.WhatsNewDialog(mw, [whatsnew.current()])
         dlg.exec()
         page = dlg.page
         free_dialog(dlg)
         if page:
-            mw.setctl.open_settings(page)
+            mw.setctl.show_settings(page)
 
     def whats_new(self, updated: bool = False):
-        """What's new in this version (ui/setup/whatsnew.py), if they haven't seen it: once,
+        """What's new in this version (whatsnew.py), if they haven't seen it: once,
         as a toast whose button opens it. Waits while the window is in the tray
         or the setup guide is about to run. `updated`: the app updated itself."""
         mw = self.mw
         from soundboard import __version__
-        from soundboard.ui.setup import whatsnew
+        from soundboard.features.setup.guides import whatsnew
         if not mw.cfg.setup_done:   # the guide comes first; this waits for next time
             return
         if not mw.isVisible():   # started with Windows, in the tray: when it's opened
@@ -829,14 +859,14 @@ class UpdateControl(Controller):
     def _open_whats_new(self, notes, updated: bool):
         """The toast's What's new button: the window, with its button to the settings."""
         mw = self.mw
-        from soundboard.ui.setup import whatsnew
+        from soundboard.features.setup.guides import whatsnew
         dlg = whatsnew.WhatsNewDialog(mw, notes, updated)
         dlg.exec()
         page = dlg.page
         free_dialog(dlg)
         if page:
             usage.used("whats-new-page")
-            mw.setctl.open_settings(page)
+            mw.setctl.show_settings(page)
 
     def _update_failed(self, pending: str):
         mw = self.mw

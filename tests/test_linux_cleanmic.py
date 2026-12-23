@@ -1,5 +1,5 @@
 """Linux: Clean mic loads RNNoise as librnnoise.so (soundboard/linux/cleanmic.py,
-built by scripts/fetch_rnnoise_linux.py) and it takes steady noise out of the mic.
+built by tools/fetch_rnnoise_linux.py) and it takes steady noise out of the mic.
 
 The library is built by build-linux.sh (CI's AppImage job runs this file against it on
 x86-64 and ARM64); where it isn't built, the noise test is skipped."""
@@ -9,12 +9,12 @@ import numpy as np
 import pytest
 
 import soundboard.linux  # noqa: F401 - its hooks, as the app has them before Clean mic loads
-from soundboard.voicefx import cleanmic
+from engine.dsp.voicefx import cleanmic
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
 
 needs_lib = pytest.mark.skipif(not (cleanmic.DIR / "librnnoise.so").is_file(),
-                               reason="librnnoise.so isn't built (scripts/fetch_rnnoise_linux.py)")
+                               reason="librnnoise.so isn't built (tools/fetch_rnnoise_linux.py)")
 
 
 def _db(x: np.ndarray) -> float:
@@ -61,3 +61,27 @@ def test_the_cleaner_runs_on_linux():
     before, after = _db(noise[44100:]), _db(out[44100:])
     print(f"whole chain: {before:.1f} dBFS before, {after:.1f} dBFS after")
     assert before - after >= 15
+
+
+def test_strong_isnt_offered(qapp, monkeypatch):
+    """Its download is a Windows plugin: 50 MB that Linux can't load."""
+    from types import SimpleNamespace
+
+    import soundboard.ui.window.mainwindow  # noqa: F401 - applies the Linux patches
+    from soundboard.features.voice.effects.cleanmicpanel import CleanMicPanel
+    monkeypatch.setattr(cleanmic, "available", lambda: True)
+    asked = []
+    chain = SimpleNamespace(set_clean=lambda on, strength, opts: asked.append(strength),
+                            clean_error="", clean_note=lambda: "")
+    engine = SimpleNamespace(mic_peak=0.0)
+    p = CleanMicPanel(chain, engine, {"on": True, "strength": "strong"})   # from Windows
+    try:
+        assert p.s["strength"] == "normal" and asked == ["normal"]
+        p.follow_offline()   # (Offline mode switched, the tab shown)
+        shown = {k for k, b in p.b_strength.items() if not b.isHidden()}
+        assert "strong" not in shown and "normal" in shown
+        for key, b in p.settings.b_preset.items():
+            assert b.isHidden() == (cleanmic.PRESETS[key].get("strength") == "strong"), key
+    finally:
+        p.shutdown()
+        p.deleteLater()

@@ -6,7 +6,7 @@ Catalogs are JSON files, one per language, in `assets/lang/<code>.json` (shipped
 `lang/` beside the app): English text → translation. A text with a number in it
 (`ngettext`) maps to a list of forms, in the order the language's plural rule
 (PLURALS) numbers them. `_meta` holds the language's own name. See
-docs/TRANSLATING.md; `scripts/checks/i18n_extract.py` lists what's missing or unused.
+docs/TRANSLATING.md; `tools/checks/i18n_extract.py` lists what's missing or unused.
 
 `{name}` placeholders are filled from keyword arguments after the lookup, so a
 translation can move them around: `_("Added “{name}”", name=m.name)`.
@@ -29,11 +29,12 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
+from soundboard.core.assets import asset_root
+
 log = logging.getLogger(__name__)
 
 # _MEIPASS: set by PyInstaller in the frozen app
-LANG_DIR = (Path(sys._MEIPASS) / "lang" if hasattr(sys, "_MEIPASS")   # pyright: ignore[reportAttributeAccessIssue]
-            else Path(__file__).resolve().parent.parent / "assets" / "lang")
+LANG_DIR = asset_root() / "lang"
 ENGLISH = "en"
 PSEUDO = "xx"
 WINDOWS = ""     # Config.language: follow Windows' display language

@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from soundboard.sounds import paths
+from soundboard.sounds.storage import edithistory
+from soundboard.win import filelock
 
 if TYPE_CHECKING:
     from soundboard.sounds.config import Config
@@ -139,7 +141,7 @@ def _write(snap: tuple[int, dict, str]) -> bool:
             paths.APP_DIR.mkdir(parents=True, exist_ok=True)
             text = json.dumps(raw, indent=2)
             _write_privacy(privacy)
-            damaged = False
+            damaged, was = False, None
             try:
                 old = paths.CONFIG_PATH.read_text(encoding="utf-8-sig")
                 if old == text:
@@ -147,7 +149,8 @@ def _write(snap: tuple[int, dict, str]) -> bool:
                     return True   # nothing changed: don't churn the backups
                 # a damaged file that couldn't be set aside isn't a backup: rotating it
                 # in would push out a good one
-                damaged = not isinstance(json.loads(old), dict)
+                was = json.loads(old)
+                damaged = not isinstance(was, dict)
             except ValueError:   # includes UnicodeDecodeError
                 damaged = True
             except OSError:
@@ -161,10 +164,15 @@ def _write(snap: tuple[int, dict, str]) -> bool:
                     except OSError:   # a backup locked for a moment mustn't block the save
                         log.warning("couldn't rotate the config backups", exc_info=True)
                 _replace(tmp, paths.CONFIG_PATH, CONFIG_LOCK_WAIT_S)
-            except BaseException:
+            except BaseException as e:
+                if isinstance(e, PermissionError):   # (asked now, while it's still open)
+                    log.warning("config.json is in use by: %s",
+                                ", ".join(filelock.holders(paths.CONFIG_PATH)) or "unknown")
                 _unlink_quiet(tmp)
                 raise
             _written_seq = seq
+            if isinstance(was, dict):   # (each sound's own log of changes: Edit sound's History)
+                edithistory.note(was, raw)
             return True
         except OSError:
             log.exception("couldn't save settings to %s", paths.CONFIG_PATH)
@@ -189,6 +197,7 @@ class Saver:
         self._written: collections.deque[tuple[int, bool]] = collections.deque(maxlen=64)
         self._busy = False
         self._thread: threading.Thread | None = None
+        self._ending = False
 
     def save(self, then: Callable[[bool], None] | None = None):
         with self._cond:
@@ -206,6 +215,7 @@ class Saver:
         snap = self.cfg.snapshot()
         with self._cond:
             self._pending, self._pending_n = snap, n
+            self._ending = False
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._run, name="config-save",
                                                 daemon=True)
@@ -219,6 +229,9 @@ class Saver:
                     # idle for good, never ended: starting a thread waits for it to
                     # run, and a new one per save (after 30 s idle) held the window on
                     # a PC short of memory (freeze reports at save()'s start())
+                    if self._ending:
+                        self._thread = None   # (a later save() starts a new one)
+                        return
                     self._cond.wait()
                 snap, n, self._pending, self._busy = self._pending, self._pending_n, None, True
             try:
@@ -235,6 +248,14 @@ class Saver:
                     self._done(ok)
                 except Exception:  # noqa: BLE001
                     log.exception("after saving settings")
+
+    def stop(self):
+        """The thread ends once everything handed to save() is written (without waiting
+        for it). The app never needs it, its one saver lasts as long as it does: the
+        tests make hundreds."""
+        with self._cond:
+            self._ending = True
+            self._cond.notify_all()
 
     def finished(self) -> list[tuple[Callable[[bool], None], bool]]:
         """The save(then)s whose copy (or a newer one) has been written since, each with

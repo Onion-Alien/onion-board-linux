@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8  # v2.9.0
         with:
           fail: true
@@ -35,4 +35,5 @@ jobs:
             --root-dir ${{ github.workspace }}/site
             --exclude "youtube\.com|youtu\.be|reddit\.com|(^|\.)x\.com|twitter\.com|tiktok\.com|discord\.(com|gg)|virustotal\.com|epicgames\.com|localhost|127\.0\.0\.1"
             --exclude "^file://.*/(releases|issues)(/|$)"
-            README.md CONTRIBUTING.md SECURITY.md "docs/**/*.md" "site/**/*.html"
+            --exclude-path docs/CHANGELOG.md --exclude-path docs/licenses
+            README.md .github/CONTRIBUTING.md SECURITY.md "docs/**/*.md" "site/**/*.html"

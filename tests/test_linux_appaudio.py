@@ -48,7 +48,7 @@ def test_stream_nodes_are_players_only():
 
 
 def test_list_apps_groups_a_program_and_leaves_us_out(procs, monkeypatch):
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     apps = appaudio.list_apps()
     assert [(a.pid, a.name, a.active) for a in apps] == [(9001000, "Firefox", True),
                                                          (9002000, "Spotify", False)]
@@ -56,7 +56,7 @@ def test_list_apps_groups_a_program_and_leaves_us_out(procs, monkeypatch):
 
 
 def test_a_capture_takes_its_programs_streams(procs):
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     assert appaudio.AppCapture(9001000, None)._wanted() == {"10", "11"}
     assert appaudio.AppCapture(9002000, None)._wanted() == {"12"}
     # everything but Firefox (instant replay passes its own pid this way)
@@ -82,7 +82,7 @@ def test_reader_primes_pads_and_drops_what_runs_ahead():
 
 
 def test_no_pipewire_is_explained(monkeypatch):
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     from soundboard.linux import appaudio as la
     monkeypatch.setattr(la.shutil, "which", lambda name: None)
     ok, why = appaudio.supported()
@@ -92,7 +92,7 @@ def test_no_pipewire_is_explained(monkeypatch):
 
 
 def test_a_program_that_closed_is_said_so(monkeypatch):
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     from soundboard.linux import appaudio as la
     monkeypatch.setattr(la.shutil, "which", lambda name: "/usr/bin/" + name)
     cap = appaudio.AppCapture(2 ** 22 + 12345, lambda x: None)   # no such process
@@ -101,7 +101,7 @@ def test_a_program_that_closed_is_said_so(monkeypatch):
 
 def test_a_shared_helper_goes_to_the_program_that_started_it_on_linux(monkeypatch):
     # Linux's helpers by their Linux names, and nothing is folded into systemd
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     from soundboard.linux import appaudio as la
     procs = {1: (0, "/usr/lib/systemd/systemd"), 900: (1, "/usr/lib/systemd/systemd"),
              40: (900, "/opt/steam/ubuntu12_32/steam"),
@@ -118,7 +118,7 @@ def test_a_shared_helper_goes_to_the_program_that_started_it_on_linux(monkeypatc
 
 def test_a_program_thats_gone_says_so_even_without_pipewire(monkeypatch):
     # CI's runner has no pw-dump: "not running" is still the answer that helps
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     from soundboard.linux import appaudio as la
     monkeypatch.setattr(la.shutil, "which", lambda name: None)
     cap = appaudio.AppCapture(4_000_000_000 - 1, lambda x: None, name="nobody")
@@ -131,7 +131,7 @@ def test_a_program_thats_gone_says_so_even_without_pipewire(monkeypatch):
 def test_running_names_every_process_so_a_quiet_program_isnt_closed():
     """1.9's Apps tab keeps a quiet program's row when its process still runs
     (appaudio.running(); upstream's is {} off Windows: every quiet one looked closed)."""
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     alive = appaudio.running()
     assert alive.get(os.getpid()) == os.path.basename(os.path.realpath(sys.executable)).lower()
     assert 9001000 not in alive
@@ -175,7 +175,7 @@ def test_stop_without_waiting_returns_at_once_and_feeds_nothing_more(monkeypatch
 def test_the_apps_tabs_listing_call(monkeypatch, procs):
     """applister calls list_apps(strict=True, alive=alive): every running process comes
     back in `alive`, and a pw-dump that fails is an error, not "nothing plays"."""
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     from soundboard.linux import appaudio as la
     monkeypatch.setattr(la, "pw_dump", lambda: DUMP)
     alive = {}
@@ -189,7 +189,7 @@ def test_the_apps_tabs_listing_call(monkeypatch, procs):
 
 def test_a_process_is_known_by_its_start_time():
     """voicesdk and catswitch keep (pid, started): a reused pid isn't the same program."""
-    from soundboard.audio import appaudio
+    from engine.capture import appaudio
     me = os.getpid()
     started = appaudio.process_started(me)
     assert started is not None

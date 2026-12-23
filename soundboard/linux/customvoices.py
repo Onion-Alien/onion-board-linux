@@ -19,7 +19,7 @@ PIPER_DOWNLOADS = {"x86_64": "piper_linux_x86_64.tar.gz",
 
 def piper_download(machine: str | None = None) -> str:
     """Piper's release file for this machine (or `machine`): x86_64's elsewhere."""
-    from soundboard.core import updates   # (never linux.updates directly: it patches this)
+    from soundboard.core.upkeep import updates   # (never linux.updates directly: it patches this)
     return PIPER_DOWNLOADS.get(updates.appimage_arch(machine), PIPER_DOWNLOADS["x86_64"])
 
 
@@ -38,7 +38,7 @@ def _piper_exe(d: Path) -> str:
 
 
 def _readme() -> str:
-    from soundboard.speech import customvoices   # this runs at the end of its import
+    from soundboard.speech.voices import customvoices   # this runs at the end of its import
     text = customvoices.README
     for old, new in (
             ('"C:/tools/tts.exe"', '"/usr/local/bin/mytts"'),

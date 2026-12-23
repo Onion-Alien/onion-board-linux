@@ -22,7 +22,7 @@ import threading
 
 from PySide6.QtCore import QObject, Signal
 
-from soundboard.control import midi
+from soundboard.control.hotkeys import midi, pads
 from soundboard.linux import poll_select, portal, x11
 
 log = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 def _w():
     """soundboard.control.winkeys, looked up when needed: it star-imports this module at its
     end, so importing it from up here would hand it a half-loaded copy."""
-    from soundboard.control import winkeys
+    from soundboard.control.hotkeys import winkeys
     return winkeys
 
 __all__ = ["Hotkeys", "close_shared", "event_vk", "key_char", "press", "release", "is_down",
@@ -43,11 +43,11 @@ _RELEVANT = (x11.ShiftMask | x11.ControlMask | x11.Mod1Mask | x11.Mod4Mask)
 
 class Hotkeys(QObject):
     """X11 key grabs on a private thread; same interface as winkeys.Hotkeys:
-    `fired(action)` / `released(action)` on the Qt thread, `failed_changed(list)` after
+    `fired(action)` / `released(action)` on the Qt thread, `failed_changed(dict)` after
     every `register` with the combos that couldn't be had."""
     fired = Signal(str)
     released = Signal(str)
-    failed_changed = Signal(list)
+    failed_changed = Signal(object)
     # upstream's "the hotkey thread keeps dying, hotkeys are off this session"
     # (winkeys.Hotkeys.broken): the window connects to it; the X11 thread survives the
     # X server going away (it waits for it), so it never fires here
@@ -56,13 +56,22 @@ class Hotkeys(QObject):
     # from every other program, the game too, so it's off here whatever it's set to
     share = property(lambda self: False, lambda self, on: None)
 
-    def __init__(self, midi_in: midi.MidiIn | None = None):
+    def __init__(self, midi_in: midi.MidiIn | None = None,
+                 pads_in: pads.PadIn | None = None):
         super().__init__()
         self.failed: list[str] = []
         self.midi = midi_in or midi.MidiIn()
         self._midi_map: dict[str, str] = {}
         self.midi.pressed.connect(self._midi_pressed)
         self.midi.released.connect(self._midi_released)
+        self.pads = pads_in or pads.PadIn()
+        self.pads.pressed.connect(self._pad_pressed)
+        self.pads.released.connect(self._pad_released)
+        self._pad_match = pads.Matcher()
+        self.holds: set[str] = set()
+        self.pads_fast = False
+        self.from_pad = False
+        self.text_focus = False
         self._pending: dict[str, str] | None = None
         self._lock = threading.Lock()
         self._wake_r, self._wake_w = os.pipe()
@@ -110,19 +119,23 @@ class Hotkeys(QObject):
 
     def _portal_failed(self, combos: list):
         self.failed = list(combos)
-        self.failed_changed.emit(list(combos))
+        self.failed_changed.emit({c: "failed" for c in combos})
 
     def register(self, mapping: dict[str, str]):
         """mapping: combo -> action. Replaces all current hotkeys."""
         self._midi_map = {c: a for c, a in mapping.items() if midi.is_midi(c)}
         self.midi.want({p[2] for p in map(midi.parse, self._midi_map) if p})
-        keys = {c: a for c, a in mapping.items() if not midi.is_midi(c)}
+        pad_map = {c: a for c, a in mapping.items() if pads.is_pad(c)}
+        self._pad_match.set(pad_map, self.holds)
+        self.pads.want(bool(pad_map), self.pads_fast)
+        keys = {c: a for c, a in mapping.items()
+                if not midi.is_midi(c) and not pads.is_pad(c)}
         if self._portal is not None and self._portal.alive:
             self._portal.register(keys)
             return
         if not self._alive:
             self.failed = [c for c in keys if c]
-            self.failed_changed.emit(list(self.failed))
+            self.failed_changed.emit({c: "failed" for c in self.failed})
             return
         with self._lock:
             self._pending = keys
@@ -134,6 +147,7 @@ class Hotkeys(QObject):
     def stop(self, wait: float = 0.0):
         """Let every hotkey go; `wait` seconds for the thread to have done so."""
         self.midi.close_all()
+        self.pads.close_all()
         self._quit = True
         self._wake()
         if self._portal is not None:
@@ -156,6 +170,23 @@ class Hotkeys(QObject):
         act = self._midi_map.get(combo)
         if act:
             self.released.emit(act)
+
+    def _pad_pressed(self, button: str):
+        self._pad_fire(self._pad_match.press(button))
+
+    def _pad_released(self, button: str):
+        late, gone = self._pad_match.release(button)
+        self._pad_fire(late)
+        for act in gone:
+            self.released.emit(act)
+
+    def _pad_fire(self, acts: list[str]):
+        for act in acts:
+            self.from_pad = True
+            try:
+                self.fired.emit(act)
+            finally:
+                self.from_pad = False
 
     # -- the hotkey thread
     def _loop(self):
@@ -195,7 +226,7 @@ class Hotkeys(QObject):
                             del held[kc]
                             self.released.emit(act)
         except Exception:  # noqa: BLE001
-            from soundboard.core import applog
+            from soundboard.core.diagnostics import applog
             applog.report(where="hotkey thread")
         finally:
             self._alive = False
@@ -231,7 +262,9 @@ class Hotkeys(QObject):
             else:
                 failed.append(combo)
         self.failed = failed
-        self.failed_changed.emit(list(failed))
+        failed_set = set(failed)
+        self.failed_changed.emit(
+            {c: ("taken" if c in failed_set else "") for c in mapping if c})
 
 
 # ---------------------------------------------------------------- key events

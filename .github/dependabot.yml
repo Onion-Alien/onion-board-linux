@@ -5,28 +5,31 @@
 version: 2
 updates:
   - package-ecosystem: pip
-    directory: /
+    directory: /tools/requirements
     schedule:
       interval: weekly
     open-pull-requests-limit: 0
     # Pins (==) still get bumped; ranges like setuptools>=77 are left alone
     # while the newest release already satisfies them.
     versioning-strategy: increase-if-necessary
+    groups:
+      yt-dlp:    # each yt-dlp needs its own yt-dlp-ejs version
+        patterns: ["yt-dlp*"]
   - package-ecosystem: pip
-    directory: /modules/live-voice
+    directory: /addons/live-voice
     schedule:
       interval: monthly
     open-pull-requests-limit: 0
   - package-ecosystem: pip
-    directory: /modules/ai-voices
+    directory: /addons/ai-voices
     schedule:
       interval: monthly
   - package-ecosystem: pip
-    directory: /modules/clip-voices
+    directory: /addons/clip-voices
     schedule:
       interval: monthly
   - package-ecosystem: pip
-    directory: /scripts/pinbump    # the pin bumpers' attestation checker
+    directory: /tools/pinbump    # the pin bumpers' attestation checker
     schedule:
       interval: monthly
     open-pull-requests-limit: 0
@@ -35,3 +38,6 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 0
+    groups:
+      codeql:    # its steps only work together at the same version
+        patterns: ["github/codeql-action*"]

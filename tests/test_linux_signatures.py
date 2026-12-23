@@ -11,15 +11,16 @@ import pytest
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux only")
 
-ROOT = Path(__file__).resolve().parents[1] / "soundboard"
+ROOT = Path(__file__).resolve().parents[1]
 PAIRS = {
-    "soundboard.linux.appaudio": ("audio/appaudio.py", "audio/appprocs.py", "audio/appmics.py",
-                                  "audio/appcom.py"),
-    "soundboard.linux.directmic": ("mic/directmic.py", "mic/micbase.py", "mic/micring.py",
-                                   "mic/micstate.py", "mic/micadmin.py"),
-    "soundboard.linux.engine": ("audio/devicelist.py",),
-    "soundboard.linux.michelper": ("mic/michelper.py",),
-    "soundboard.linux.cableremove": ("mic/cableremove.py",),
+    "soundboard.linux.appaudio": ("engine/capture/appaudio.py", "engine/capture/appprocs.py",
+                                  "engine/capture/appmics.py", "engine/capture/appcom.py"),
+    "soundboard.linux.directmic": ("engine/mic/directmic.py", "engine/mic/micbase.py",
+                                   "engine/mic/micring.py", "engine/mic/micstate.py",
+                                   "engine/mic/micadmin.py"),
+    "soundboard.linux.engine": ("engine/playback/devicelist.py",),
+    "soundboard.linux.michelper": ("engine/mic/michelper.py",),
+    "soundboard.linux.cableremove": ("engine/mic/cableremove.py",),
 }
 
 
@@ -67,9 +68,9 @@ def _replaced(module_name):
     """(name, the Linux object) of what the module puts in place (its __all__)."""
     import importlib
     # the upstream module first: its last line is what imports the Linux one
-    upstream = {"appaudio": "soundboard.audio.appaudio", "directmic": "soundboard.mic.directmic",
-                "engine": "soundboard.audio.engine", "michelper": "soundboard.mic.michelper",
-                "cableremove": "soundboard.mic.cableremove"}[module_name.rsplit(".", 1)[1]]
+    upstream = {"appaudio": "engine.capture.appaudio", "directmic": "engine.mic.directmic",
+                "engine": "engine.playback.engine", "michelper": "engine.mic.michelper",
+                "cableremove": "engine.mic.cableremove"}[module_name.rsplit(".", 1)[1]]
     importlib.import_module(upstream)
     mod = sys.modules[module_name]
     return [(n, getattr(mod, n)) for n in mod.__all__]

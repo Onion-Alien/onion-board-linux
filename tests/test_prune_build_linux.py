@@ -1,6 +1,7 @@
-"""scripts/prune_build_linux.py: what's cut from the Linux PyInstaller output, on a
+"""tools/prune_build_linux.py: what's cut from the Linux PyInstaller output, on a
 fake tree with a fake DT_NEEDED table, and its ELF reader on real libraries."""
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -10,7 +11,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32",
                                 reason="the Linux build (its tree has symlinks)")
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tools"))
 import prune_build_linux as pbl  # noqa: E402
 
 # who needs whom, by file name, standing in for the ELF dynamic section
@@ -187,7 +188,7 @@ def test_every_qt_module_the_app_imports_is_kept():
 # ---------------------------------------------------------------- our own PortAudio
 
 def _pa_tree(tmp_path, jack_user=False):
-    import swap_portaudio  # noqa: F401 - scripts/ is on sys.path above
+    import swap_portaudio  # noqa: F401 - tools/ is on sys.path above
     internal = tmp_path / "OnionBoard" / "_internal"
     (internal / "_sounddevice").mkdir(parents=True)
     for name, body in (("libportaudio.so.2", b"old"), ("libjack.so.0", b"jack"),
@@ -247,3 +248,13 @@ def test_glibcs_own_libraries_come_from_the_system(tmp_path):
     needs = dict(NEEDED, **{"libQt6Core.so.6": ["libicuuc.so.73", "libc.so.6", "libutil.so.1"]})
     _drop, problems = pbl.plan(app, needed_of=lambda p: needs.get(p.name, []))
     assert problems == []
+
+
+def test_the_linux_build_ships_the_same_scipy_as_the_windows_one():
+    # upstream started shipping scipy.ndimage and the Linux build still left it out: the
+    # built app's own --selftest crashed, which nothing before the build itself showed
+    def flags(name):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        return {(kind, mod) for kind, mod in
+                re.findall(r"--(hidden-import|exclude-module) (scipy[\w.]*)", text)}
+    assert flags("build-linux.sh") == flags("tools/build.ps1") != set()

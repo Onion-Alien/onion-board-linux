@@ -63,15 +63,15 @@ APPIMAGE_VARS = ("APPDIR", "APPIMAGE", "ARGV0", "OWD")
 
 
 def _u():
-    from soundboard.core import updates
+    from soundboard.core.upkeep import updates
     return updates
 
 
 # Windows' version, kept for installer_env() below: this module is imported by the last
 # line of soundboard.core.updates (import that one, never this directly), which has defined
 # it by then and replaces it with this module's names right after
-_upstream_installer_env = sys.modules["soundboard.core.updates"].installer_env
-_upstream_newer = sys.modules["soundboard.core.updates"].newer
+_upstream_installer_env = sys.modules["soundboard.core.upkeep.updates"].installer_env
+_upstream_newer = sys.modules["soundboard.core.upkeep.updates"].newer
 
 # The release this copy was built for ("linux-2.12.0-beta.3"): the release build writes
 # soundboard/linux/_build.py (linux.yml); a source checkout or a PR build has none.

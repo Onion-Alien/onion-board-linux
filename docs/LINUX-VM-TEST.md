@@ -57,11 +57,11 @@ Ground rules:
           --appimage-extract-and-run --selftest
       Expect "OK: Onion Board … self-test passed".
    b. The cable on plain PulseAudio (WSLg's sound server):
-      .venv/bin/python scripts/linux_audio_check.py --remove      -> expect PASS
+      .venv/bin/python tools/linux_audio_check.py --remove      -> expect PASS
    c. The cable on PipeWire (most desktops today), in a private session so WSLg's
       sound isn't touched:
       dbus-run-session -- sh -c 'pipewire & sleep 1; wireplumber & pipewire-pulse &
-          sleep 2; env -u PULSE_SERVER .venv/bin/python scripts/linux_audio_check.py --remove'
+          sleep 2; env -u PULSE_SERVER .venv/bin/python tools/linux_audio_check.py --remove'
       -> expect PASS.
    d. The unit tests here too (a third machine):
       .venv/bin/pip install -r requirements-dev.txt pytest-timeout
@@ -105,7 +105,7 @@ Ground rules:
      (7475 if you changed it). Also try /api/status and /api/stop.
    - Check heard.wav isn't silent (python: RMS of the samples, or listen with
      ffplay) and that it sounds like the sound, not chopped or robotic. Optional,
-     numbers for the codec on its own: `.venv/bin/python scripts/voicetests/codec_bench.py
+     numbers for the codec on its own: `.venv/bin/python tools/voicetests/codec_bench.py
      --profiles discord` in WSL.
 
 6. Report

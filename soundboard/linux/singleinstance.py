@@ -20,7 +20,7 @@ __all__ = ["claim_single_instance", "lock_path", "running", "take_lock"]
 
 def _si():
     """soundboard.core.singleinstance (it star-imports this module at its end)."""
-    from soundboard.core import singleinstance
+    from soundboard.core.startup import singleinstance
     return singleinstance
 
 

@@ -99,7 +99,7 @@ class AlsaRawMidi:
         return [_name(c, d) for c, d, _p in found]
 
     def open(self, index: int, key: int):
-        from soundboard.control.midi import Busy
+        from soundboard.control.hotkeys.midi import Busy
         if not self._paths:
             self.devices()
         try:

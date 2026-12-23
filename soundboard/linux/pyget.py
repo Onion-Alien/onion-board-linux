@@ -21,5 +21,5 @@ def for_module(module_dir: Path, on_line: Callable[[str], object]) -> str:
     """The python3 to make the add-on's environment from. Raises GetError."""
     py = linux_modules.base_python()
     if py is None:
-        raise sys.modules["soundboard.online.pyget"].GetError(NO_PYTHON)
+        raise sys.modules["soundboard.online.tools.pyget"].GetError(NO_PYTHON)
     return py

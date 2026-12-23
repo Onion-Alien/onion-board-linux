@@ -99,7 +99,7 @@ def test_create_makes_both_ends_once(pactl):
 
 
 def test_the_names_are_what_the_app_calls_a_cable():
-    from soundboard.audio import engine
+    from engine.playback import engine
     from soundboard.linux import vcable
     assert engine.is_virtual(vcable.SINK_DESC) and engine.is_virtual(vcable.SOURCE_DESC)
     assert vcable.SINK_DESC.replace("Input", "Output") == vcable.SOURCE_DESC

@@ -11,13 +11,20 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from soundboard.i18n import _
-from soundboard.mic import savedvoices
+from soundboard.voices import savedvoices
+from soundboard.ui.rail.tabinfo import OPTIONAL_KEYS
 
-# the tabs that can be switched off, by key (the main window's attribute for each);
-# Sounds and Setup always stay. (Store is last in TAB_KEYS, so older
-# configs' saved tab numbers still point at the same tabs, but the rail shows it
-# before Setup: windowbuild)
-KEYS = ("radio", "apps", "triggers", "voice", "store", "pocket", "autoplay")
+# What's made behind a TabLoading circle (a tab's first open, Settings') begins once the
+# circle is drawn; this long at most if no frame comes (a hidden window)
+LAZY_WAIT_MS = 200
+# It's made a piece at a time, about this long a frame, so the circle keeps turning and
+# the window keeps answering. In one go, Radio held the window for half a second on a
+# fast PC and over 4 s on a busy one.
+STEP_S = 0.012
+# The circle shows at least this long, so something made in a moment doesn't flash it
+MIN_LOADING_S = 0.4
+
+KEYS = OPTIONAL_KEYS
 
 
 class TabOff(QWidget):

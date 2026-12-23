@@ -13,7 +13,6 @@
   "Couldn't change starting at sign-in, see the log in {folder}.": "無法變更登入時啟動，請查看 {folder} 裡的記錄。",
   "Delete this restore point? You won't be able to go back to it. Sounds kept in it go to the Trash.": "要刪除這個還原點嗎？你將無法回到它。保留在裡面的音效會移到垃圾桶。",
   "Discord and games on <b>Default</b> hear “Onion Board Mic”: your voice from<p style='font-size:15pt; font-weight:800; color:{colour}'>{mic}</p>with your sounds in it. An app set to your mic by name: pick <b>Default</b> or <b>Onion Board Mic</b> there.<br><br><b>One thing worth doing in Discord:</b> ⚙ User Settings → <b>Voice &amp; Video</b> → <b>Input Profile</b> → <b>Custom</b>, <b>Noise Suppression</b> → <b>None</b>, and <b>Echo Cancellation</b> off (not Studio: Studio skips Onion Board). Left on, its noise suppression treats your sounds as background noise and wipes them out. <b>In a game:</b> turn off its noise suppression if your sounds cut out.": "設成<b>預設</b>的 Discord 和遊戲會聽到「Onion Board Mic」：來自<p style='font-size:15pt; font-weight:800; color:{colour}'>{mic}</p>的你的聲音，再加上你的音效。用名稱指定麥克風的程式：請在那裡選<b>預設</b>或<b>Onion Board Mic</b>。<br><br><b>Discord 裡值得做的一件事：</b>⚙ 使用者設定 → <b>語音 &amp; 視訊</b> → <b>輸入設定檔</b> → <b>自訂</b>，<b>噪音抑制</b> → <b>無</b>，並關掉<b>回音消除</b>（不要選錄音室：錄音室會跳過 Onion Board）。如果開著，它的噪音抑制會把你的音效當成背景噪音消掉。<b>在遊戲裡：</b>如果音效會中斷，就關掉遊戲的噪音抑制。",
-  "Not covered by these: links you open in your own browser (Support, Report a problem, release pages).": "這些不包括：你在自己瀏覽器開啟的連結（支援、回報問題、版本頁面）。",
   "Not in the list? Close Steam completely (right-click its tray icon → Exit Steam) and open it again.": "清單裡沒有？請完全關閉 Steam（在它的系統匣圖示上按右鍵 → 結束 Steam），然後重新開啟。",
   "Onion Board sends your sounds (and your voice, if you send it) to:<p style='font-size:15pt; font-weight:800; color:{colour}'>{device}</p><b>In OBS:</b> Sources → + → <b>Audio Output Capture</b> → pick it. <b>In a mixer or a patchbay (qpwgraph):</b> send that input on to wherever it should go (Discord, your stream, a recording).": "Onion Board 會把你的音效（以及你的聲音，如果有傳送的話）送到：<p style='font-size:15pt; font-weight:800; color:{colour}'>{device}</p><b>在 OBS：</b>來源 → + → <b>音訊輸出擷取</b> → 選擇它。<b>在混音器或接線面板（qpwgraph）：</b>把那個輸入送到它該去的地方（Discord、你的直播、錄音）。",
   "Onion Board's mic isn't there any more: <b>one click</b> makes it again.": "Onion Board 的麥克風不見了：<b>一鍵</b>就能重新建立。",
@@ -123,5 +122,9 @@
   "Saved over “{name}” as an MP3. The old file is in the Trash.": "已用 MP3 覆寫「{name}」。舊檔案在垃圾桶裡。",
   "The old file couldn't be moved to the Trash, so it wasn't replaced.": "沒能把舊檔案移到垃圾桶，所以沒有取代。",
   "Saving replaces your file with the part between the handles, as an MP3. The old file goes to the Trash.": "儲存會用兩個把手之間的部分取代你的檔案，格式為 MP3。舊檔案會移到垃圾桶。",
-  "Version 2.14.0 saved damaged, crackling files. If you saved over a sound with it, restore the old file from the Trash and save the edit again.": "2.14.0 版會儲存損壞、有爆音的檔案。如果你用它覆寫過音效，請從垃圾桶還原舊檔案，再重新儲存編輯。"
+  "Version 2.14.0 saved damaged, crackling files. If you saved over a sound with it, restore the old file from the Trash and save the edit again.": "2.14.0 版會儲存損壞、有爆音的檔案。如果你用它覆寫過音效，請從垃圾桶還原舊檔案，再重新儲存編輯。",
+  "Not covered by these: links you open in your own browser (Support, Discord, GitHub, release pages).": "這些不包括：你在自己瀏覽器開啟的連結（支援、Discord, GitHub、版本頁面）。",
+  "Remove {start} to {end} from the file itself (saves as MP3; the old file goes to the Trash)": "從檔案本身移除 {start} 至 {end}（儲存為 MP3；舊檔案移至資源回收筒）",
+  "Removed {length} from “{name}”. The old file is in the Trash.": "已從「{name}」中移除 {length}。舊檔案在資源回收筒裡。",
+  "{start} to {end} ({length}) will be removed from “{name}”'s file itself. The file will be saved as an MP3, and the old file goes to the Trash.\n\nOther cuts and unsaved effects stay as drafts.": "{start} 至 {end}（{length}）將從「{name}」的檔案本身中移除。檔案將儲存為 MP3，舊檔案移至資源回收筒。\n\n其他剪除與未儲存的效果會保留為草稿。"
 }

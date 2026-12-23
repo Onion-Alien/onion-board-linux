@@ -20,13 +20,15 @@ from pathlib import Path
 from typing import ClassVar
 
 from soundboard import __version__
-from soundboard.sounds import paths, saving, sourceinfo, tags
-from soundboard.audio import volumeline
-from soundboard.audio.eq import BANDS as EQ_BANDS
-from soundboard.audio.eq import MAX_DB as EQ_MAX_DB
+from soundboard.sounds import paths, saving
+from soundboard.sounds.soundfiles import sourceinfo
+from soundboard.sounds.boards import tags
+from engine.dsp import volumeline
+from engine.dsp.eq import BANDS as EQ_BANDS
+from engine.dsp.eq import MAX_DB as EQ_MAX_DB
 from soundboard.i18n import _, ngettext
 from soundboard.sounds.saving import CONFIG_BACKUPS, _privacy_path
-from soundboard.sounds.tags import SUB_SEP, clean_tags
+from soundboard.sounds.boards.tags import SUB_SEP, clean_tags
 
 log = logging.getLogger("soundboard.sounds.library")
 
@@ -154,14 +156,14 @@ VOLUME_MAX = 10.0             # the mixer's volume boxes take up to 1000 %
 PAD_WIDTH_RANGE = (110, 240)  # the Sounds tab's pad-size slider
 # settings shown on a control with a fixed range: a value from a hand-edited config or
 # someone's backup is brought into it (Qt raises OverflowError on one past an int)
-NET_MODES = ("direct", "proxy", "tor")   # soundboard.online.net.MODES
-TOR_BRIDGES = ("", "snowflake", "obfs4")   # soundboard.online.tor.BRIDGES
+NET_MODES = ("direct", "proxy", "tor")   # soundboard.online.network.net.MODES
+TOR_BRIDGES = ("", "snowflake", "obfs4")   # soundboard.online.network.tor.BRIDGES
 # where what others hear goes (Config.route; Setup -> Your mic -> How your sounds get in):
 #   cable  - a virtual cable, whose other end Discord / the game uses as its mic
 #   device - any output picked by hand (Voicemeeter, a mixer, a second sound card, a
 #            device OBS captures): no cable needed, and none is picked in its place
 #   off    - nowhere: sounds play in your headphones (and the stream output) only
-#   mic    - straight into your real mic (the mic effect, soundboard.mic.directmic): Discord
+#   mic    - straight into your real mic (the mic effect, engine.mic.directmic): Discord
 #            and games keep their normal mic, no cable. New users start with it
 #            (Config.first_start); the cable is the fallback.
 ROUTES = ("cable", "device", "off", "mic")
@@ -202,11 +204,45 @@ def clean_hotkey(combo: str, what: str) -> str:
     versions saved any text. It stays as written otherwise, for older versions."""
     if not combo:
         return ""
-    from soundboard.control import winkeys  # Win32; only needed once there's a key
+    from soundboard.control.hotkeys import winkeys  # Win32; only needed once there's a key
     if winkeys.check(combo)[1]:
         log.warning("dropped the hotkey %r of %s: invalid binding", combo[:80], what)
         return ""
     return combo
+
+
+WINDOW_COORD_MAX = 100_000
+WINDOW_SIZE_MIN = (260, 120)   # matches responsive.MIN_SIZE
+WINDOW_SIZE_MAX = 32_768
+WINDOW_TOP_MAX = 256
+WINDOW_SCREEN_MAX = 256
+
+
+def clean_window_bounds(v):
+    """Saved window bounds {"x", "y", "w", "h"[, "top", "screen"]}, or None if bad."""
+    if not isinstance(v, dict):
+        return None
+    if not v:
+        return {}
+    nums: dict[str, int] = {}
+    for key in ("x", "y", "w", "h"):
+        val = v.get(key)
+        if not isinstance(val, int) or isinstance(val, bool):
+            return None
+        nums[key] = val
+    if not (abs(nums["x"]) <= WINDOW_COORD_MAX and abs(nums["y"]) <= WINDOW_COORD_MAX):
+        return None
+    min_w, min_h = WINDOW_SIZE_MIN
+    if not (min_w <= nums["w"] <= WINDOW_SIZE_MAX and min_h <= nums["h"] <= WINDOW_SIZE_MAX):
+        return None
+    out: dict[str, int | str] = dict(nums)
+    top = v.get("top")
+    if isinstance(top, int) and not isinstance(top, bool) and 0 < top <= WINDOW_TOP_MAX:
+        out["top"] = top
+    screen = v.get("screen")
+    if isinstance(screen, str) and 0 < len(screen) <= WINDOW_SCREEN_MAX:
+        out["screen"] = screen
+    return out
 
 
 def clean_setting(k: str, v):
@@ -260,6 +296,8 @@ def clean_setting(k: str, v):
     if k == "category_colors":   # {category: "#rrggbb"}; anything else is dropped
         return {c: col for c, col in v.items() if isinstance(c, str) and isinstance(col, str)
                 and re.fullmatch(r"#[0-9a-fA-F]{6}", col)}
+    if k == "window_bounds":   # {"x", "y", "w", "h"[, "top", "screen"]}; dropped if bad
+        return clean_window_bounds(v)
     if k == "tor_bridges":   # an unknown kind: still hide Tor, with the default bridge
         return v if v in TOR_BRIDGES else "snowflake"
     if k == "eq_gains":   # one finite gain per band, within the EQ's sliders
@@ -268,7 +306,7 @@ def clean_setting(k: str, v):
                 for g in v):
             return None
         return [min(max(float(g), -EQ_MAX_DB), EQ_MAX_DB) for g in v]
-    if k == "dest":   # {"mode": key, "custom": [mode dicts]} (soundboard.mic.destination)
+    if k == "dest":   # {"mode": key, "custom": [mode dicts]} (engine.mic.destination)
         v = dict(v)
         if not isinstance(v.get("mode", ""), str):
             v.pop("mode")
@@ -383,7 +421,7 @@ class SoundMeta:
     level_gain: float = 1.0   # computed loudness-levelling gain
     duration: float = 0.0
     fingerprint: str = ""     # of the source file, to notice a re-import of the same file
-    fx: dict = field(default_factory=dict)   # speed, pitch, EQ, boost… (soundboard.audio.soundfx)
+    fx: dict = field(default_factory=dict)   # speed, pitch, EQ, boost… (engine.dsp.soundfx)
     image: str = ""           # pad picture, absolute path (usually inside THUMBS_DIR)
     tags: list[str] = field(default_factory=list)   # the categories it's in (Config.categories)
     fade_in: float = 0.0      # seconds: rises from silence when it starts
@@ -402,6 +440,7 @@ class SoundMeta:
     source: dict = field(default_factory=dict)   # the video it came from (sourceinfo)
     headphone_volume: float = 1.0  # 0..2, independent of the send volume
     origin: str = ""          # the library folder it came from ("YouTube"): movejobs.origin_of
+    edit_locked: bool = False   # Edit sound's Lock: nothing in it changes until it's unlocked
 
 
 @dataclass
@@ -453,9 +492,11 @@ class Config:
     press_again_stops: bool = False   # a Solo sound's second press stops it (playctl.press)
     level_volumes: bool = True
     stop_hotkey: str = "ctrl+alt+s"
+    stop_sounds_hotkey: str = ""      # only the sounds: the radio, programs, voices carry on
     pause_hotkey: str = ""
     skip_hotkey: str = ""             # the player's ⏭: the next sound in Up next
     overlay_hotkey: str = "`"         # in-game overlay (see ui.overlay)
+    overlay_pad_hotkey: str = ""      # a gamepad's button that opens it as well
     overlay_key_checked: bool = False   # "`" looked at against the keyboard layout once
     cue_sounds: bool = True           # beep in the headphones when a hotkey records / saves
     hotkeys_share: bool = True        # the game still gets a hotkey's key (winkeys.Hotkeys.share)
@@ -472,25 +513,25 @@ class Config:
     # True = each theme's own pattern on the panels (new installs); False = Plain. Every
     # saved config has it, so changing this default only reaches new installs
     theme_texture: bool = True
-    # Lite mode (ui/settings/lite.py): animations, Bun's idle moves and the textures off
+    # Lite mode (ui/kit/lite.py): animations, Bun's idle moves and the textures off
     lite_mode: bool = False
     ram_release_interval: int = 0   # seconds between automatic cleanups (0 is Off)
     lite_hint_done: bool = False   # a slower PC was told about lite mode once
     # how much room the unpacked copies of sounds took, before long sounds played from
-    # their files (soundboard.sounds.cachelimit): "fast", "lite" (long ones up to
+    # their files (soundboard.sounds.storage.cachelimit): "fast", "lite" (long ones up to
     # cache_cap_gb), "off". No longer used; kept so an older version finds them as it left them
     cache_mode: str = "fast"
     cache_cap_gb: int = 2
     cache_big_asked: bool = False   # the "your sounds take a lot of space" pop-up was answered
     store_seen: bool = False   # the Community tab was opened once: its "New" mark is gone
     # Use less CPU for the voice features (the voice changer card): "on", "off", or
-    # "auto" = on while lite mode is (soundboard.voicefx.set_light)
+    # "auto" = on while lite mode is (engine.dsp.voicefx.set_light)
     light_voice: str = "auto"
     eq_enabled: bool = False
     eq_target: str = "voice"          # voice | sounds | all
     eq_preset: str = "Flat (off)"
     eq_gains: list[float] = field(default_factory=lambda: [0.0] * 7)
-    dest: dict = field(default_factory=dict)   # who's listening (soundboard.mic.destination)
+    dest: dict = field(default_factory=dict)   # who's listening (engine.mic.destination)
     send_mono: bool = True    # phase-aware mono for the send device (sendfx.SmartMono)
     duck_db: float = 0.0      # lower the sounds this much while you talk; 0 = off
     duck_on: bool = False     # older versions switch ducking on once unless this is set
@@ -537,20 +578,20 @@ class Config:
     # Settings > Tabs: the tabs switched off ("radio", "apps", "triggers", "voice"), gone
     # from the window and never built (a new user starts with BASIC_TABS_OFF)
     tabs_off: list[str] = field(default_factory=list)
-    # the Store tab's random id for this install (soundboard.online.store: one vote per sound);
-    # "" until the store is first used
+    # the Store tab's random id for this install (soundboard.online.services.store: one vote
+    # per sound); "" until the store is first used
     store_id: str = ""
     # the Chat tab's rules version this user accepted, from 2.3.0 and 2.3.1 (the tab is gone
     # now): kept so a config saved here still tells those versions chat was dealt with
     chat_rules: int = 0
     # fetch newer yt-dlp versions by itself: on, since YouTube soon refuses an old one, but
-    # only approved ones that are 3 days old (online/ytupdate.py). A new name, so configs
+    # only approved ones that are 3 days old (online/youtube/ytupdate.py). A new name, so configs
     # saved while it defaulted to off (ytdlp_auto_optin) get it on too
     ytdlp_auto: bool = True
     latency: str = "low"              # audio buffering: 'low' | 'high' (safer on flaky devices)
     setup_done: bool = False          # the quick-setup guide has been completed
     # what the quick-setup guide's first page was told the app is for (USES in
-    # ui/setup/setupwizard.py). "" = not asked yet: only a brand-new install starts so
+    # features/setup/wizard/setupwizard.py). "" = not asked yet: only a brand-new install starts so
     # (first_start), so the question comes once, on the first launch
     use_mode: str = "normal"
     # the old "Did you know?" tips' switch and day (no longer shown; kept so settings from
@@ -558,14 +599,17 @@ class Config:
     tips_on: bool = True
     tips_seen: list = field(default_factory=list)
     tip_day: str = ""
-    # set up for the app you're using (soundboard.mic.appsetup): ask, apps {exe: simple mode},
-    # never [exe]. Older versions keep it untouched
+    # set up for the app you're using (soundboard.features.setup.appsetup): ask,
+    # apps {exe: simple mode}, never [exe]. Older versions keep it untouched
     app_setup: dict = field(default_factory=dict)
     voice_fx: dict = field(default_factory=dict)   # voice changer (see ui.voicepanel)
     speech: dict = field(default_factory=dict)     # text-to-speech / live voice settings
     overlay: dict = field(default_factory=dict)    # in-game overlay (ui.overlay.OverlaySettings)
     bun: dict = field(default_factory=dict)        # Bun mode: on, size, pos (ui.bunmode)
     window_maximized: bool = False   # the window was maximised last time: it opens that way
+    # last normal window bounds on this PC: {"x", "y", "w", "h"} (client coords), plus
+    # optional "top" (title-bar height) and "screen" (monitor while maximised)
+    window_bounds: dict = field(default_factory=dict)
     radio: dict = field(default_factory=dict)      # Radio tab: vol, monitor, favorites, last
     data: dict = field(default_factory=dict)       # Settings > Data & quality (online.quality)
     apps: dict = field(default_factory=dict)       # Apps tab: exe -> {vol, monitor, to, path}
@@ -578,7 +622,7 @@ class Config:
     # Triggers tab: on, interval_ms, monitor (the screen for triggers that don't pick
     # their own), triggers (the Onion Watch add-on's Trigger.to_raw)
     screen: dict = field(default_factory=dict)
-    autoplays: list[dict] = field(default_factory=list)   # Autoplay tab (ui/autoplay/model.py)
+    autoplays: list[dict] = field(default_factory=list)   # features/autoplay/model.py
     categories: list[str] = field(default_factory=list)   # pad categories, in tab order
     category: str = ""                # the category the Sounds tab shows; "" = all
     # subcategories: {category: [names]}. A sound in one carries the tags "Cat" and
@@ -590,7 +634,8 @@ class Config:
     tray: bool = True                 # closing the window keeps the app in the tray
     close_asked: bool = False         # the first ✕ asked "keep running or close fully?"
     autostart_hidden: bool = True     # started with Windows: straight to the tray
-    # look at GitHub Releases for a newer version, at most every 6 hours (soundboard.core.updates).
+    # look at GitHub Releases for a newer version, at most every 6 hours
+    # (soundboard.core.upkeep.updates).
     # Was the opt-in update_check_optin, off by default: renamed so every config starts on
     update_check: bool = True
     update_checked: float = 0.0       # time.time() of the last check
@@ -601,12 +646,12 @@ class Config:
     # a new version found as the app starts installs itself (UpdateControl, "auto")
     update_auto: bool = True
     update_auto_tried: str = ""       # ...once per version: a failed one isn't retried
-    # the newest version whose What's new (ui/setup/whatsnew.py) was shown; a first start has
+    # the newest version whose What's new (whatsnew.py) was shown; a first start has
     # nothing to catch up on, a config without it is from an older version
     whats_new_seen: str = __version__
-    # invites (soundboard.core.invite): invite_name is no longer set (it was the name on the
-    # About page's invite links, kept so old settings load); invited_by is who invited them
-    # (from the installer, greeted once on the first start)
+    # invites (soundboard.core.community.invite): invite_name is no longer set (it was the
+    # name on the About page's invite links, kept so old settings load); invited_by is who
+    # invited them (from the installer, greeted once on the first start)
     invite_name: str = ""
     invited_by: str = ""
     # the version that last moved an older mic part on by itself (ui: _auto_mic_update),
@@ -619,6 +664,7 @@ class Config:
     vol_up_hotkey: str = ""           # sounds 10 % louder
     vol_down_hotkey: str = ""         # sounds 10 % quieter
     mic_hotkey: str = ""              # send my mic on / off
+    clean_hotkey: str = ""            # Clean mic on / off
     voice_hotkey: str = ""            # the voice changer on / off
     voices_hotkey: str = ""           # every voice off (remembered) / back on (Voice tab)
     voice_hold_hotkey: str = ""       # the voice changer on only while held
@@ -633,24 +679,25 @@ class Config:
                                       # saved configs keep theirs)
     category_hotkeys: dict = field(default_factory=dict)   # category -> its random-sound key
     voice_hotkeys: dict = field(default_factory=dict)      # voice name -> the key that picks it
-    # Switch category when a program is in front (soundboard.sounds.catswitch): {"game.exe":
+    # Switch category when a program is in front (soundboard.sounds.boards.catswitch): {"game.exe":
     # category}, set by the user from a category's menu; and the switch for all of it
     category_programs: dict = field(default_factory=dict)
     category_programs_on: bool = True
-    # instant replay (soundboard.audio.replay): while this hotkey is set, the last
+    # instant replay (engine.capture.replay): while this hotkey is set, the last
     # replay_seconds of everything you hear (except Onion Board's own sounds) are kept
     # in memory, and the key saves them as a new pad
     replay_hotkey: str = ""
     replay_seconds: int = 30
-    # local control API for Stream Deck / scripts (soundboard.control.remote): off unless turned on
+    # local control API for Stream Deck / scripts (soundboard.control.api.remote): off unless
+    # turned on
     api_enabled: bool = False
     api_port: int = 7474
     api_token: str = ""
-    # the control API's chat commands and alerts (soundboard.control.streamapi): {"chat": {...},
+    # the control API's chat commands and alerts (soundboard.control.api.streamapi): {"chat": {...},
     # "alerts": {type: [rule, ...]}, "alerts_on": bool}; set through /api/chat_rules
     # and /api/alerts
     api_stream: dict = field(default_factory=dict)
-    # Settings → Remote's *Connect Twitch* (soundboard.control.twitchlink): the sign-in, empty
+    # Settings → Remote's *Connect Twitch* (soundboard.control.api.twitchlink): the sign-in, empty
     # when not connected. The tokens are passwords: never exported with a backup or logged
     twitch_token: str = ""
     twitch_refresh: str = ""
@@ -658,26 +705,27 @@ class Config:
     twitch_user_id: str = ""
     # the card's "let the developer see this channel's name" box (off until ticked; reset
     # on Disconnect, so a new account is asked again): the daily usage count adds
-    # twitch-channel/<login> while connected (soundboard.core.usage.hits)
+    # twitch-channel/<login> while connected (soundboard.core.reports.usage.hits)
     twitch_share: bool = False
-    # "remote" add-ons' own settings (soundboard.ui.settings.remotehost), by add-on id: Onion
+    # "remote" add-ons' own settings (soundboard.features.settings.remotehost), by add-on id: Onion
     # Pocket's on / off, port and key
     remote_addons: dict = field(default_factory=dict)
-    # Settings > Connection (soundboard.online.net): "direct", "proxy" through
-    # net_proxy (socks5h://host:port or http://host:port), or "tor" (soundboard.online.tor)
+    # Settings > Connection (soundboard.online.network.net): "direct", "proxy" through
+    # net_proxy (socks5h://host:port or http://host:port), or "tor" (soundboard.online.network.tor)
     net_mode: str = "direct"
     net_proxy: str = ""
-    # Settings > Privacy & security, the switches (soundboard.online.net.FEATURES): the
+    # Settings > Privacy & security, the switches (soundboard.online.network.net.FEATURES): the
     # features switched off (opt-out: everything's on by default), and Offline mode
     net_off: list[str] = field(default_factory=list)
     net_offline: bool = False
-    # Network activity's "Keep a history" (soundboard.online.netlog.keep): off = memory only
+    # Network activity's "Keep a history" (soundboard.online.network.netlog.keep): off = memory only
     netlog_keep: bool = False
-    # "Keep an app log" (soundboard.core.applog.keep): off = onionboard.log isn't written
+    # "Keep an app log" (soundboard.core.diagnostics.applog.keep): off = onionboard.log isn't
+    # written
     app_log: bool = True
     # "Hide that I'm using Tor": "" (off), "snowflake" or "obfs4" bridges
     tor_bridges: str = ""
-    # the anonymous usage count (soundboard.core.usage; its switch is "usage_stats" in
+    # the anonymous usage count (soundboard.core.reports.usage; its switch is "usage_stats" in
     # net_off): this PC's random ID, made on the first send, and when the last daily
     # one went. A config without stats_id is from before the count existed.
     stats_id: str = ""
@@ -703,9 +751,9 @@ class Config:
     stats_plays: int = 0
     # seconds the app was open since the last daily count (usage.open_tick)
     stats_open_s: float = 0.0
-    # *Enjoying Onion Board?* (soundboard.core.enjoy): things done in all, times shown, the
-    # total and time when last shown, words sent (never again); "done" once shown and the
-    # per-date counts are what older versions read and wrote
+    # *Enjoying Onion Board?* (soundboard.core.community.enjoy): things done in all, times
+    # shown, the total and time when last shown, words sent (never again); "done" once shown
+    # and the per-date counts are what older versions read and wrote
     enjoy_total: int = 0
     enjoy_asks: int = 0
     enjoy_at: int = 0
@@ -723,8 +771,8 @@ class Config:
     stats_events: list[dict] = field(default_factory=list)   # one-off events waiting to be sent
     # an observed FFmpeg startup/get failure awaiting a verified working copy
     stats_ffmpeg_failed: bool = False
-    # Settings > Achievements' counts, sets and what's earned (soundboard.core.achievements):
-    # this PC's own, never sent or exported
+    # Settings > Achievements' counts, sets and what's earned
+    # (soundboard.core.community.achievements): this PC's own, never sent or exported
     achievements: dict = field(default_factory=dict)
     # Settings > Achievements: the "Achievement unlocked" pop-up, and its chime (both
     # off unless turned on)

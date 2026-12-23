@@ -19,4 +19,4 @@ def install_words() -> str:
 
 def _own_copy(progress=None, stop=None):
     # (a fault that isn't "own-...": worth_retrying won't try again by itself)
-    raise sys.modules["soundboard.online.ffmpegget"].GetError(install_words(), "distro")
+    raise sys.modules["soundboard.online.tools.ffmpegget"].GetError(install_words(), "distro")

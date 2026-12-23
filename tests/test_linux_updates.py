@@ -9,7 +9,7 @@ import time
 import pytest
 from platform_hooks import REAL
 
-from soundboard.core import updates
+from soundboard.core.upkeep import updates
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Linux self-update")
 
@@ -150,7 +150,7 @@ def test_cleanup_removes_downloaded_appimages():
 def test_the_release_check_reads_the_linux_repos_releases():
     """The AppImage comes from the Linux repo's releases; Windows' releases have none.
     Sound packs and yt-dlp pins still come from the main project."""
-    from soundboard.core import updates
+    from soundboard.core.upkeep import updates
     assert "onion-board-linux/releases" in updates.API
     assert "onion-board-linux/releases" in updates.RECENT
     assert "onion-board-linux/releases" in updates.RELEASES

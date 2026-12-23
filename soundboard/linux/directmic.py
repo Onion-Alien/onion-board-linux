@@ -257,7 +257,7 @@ def release():
 # ------------------------------------------------------------------ upstream's API
 def forget_status():
     """Upstream's (its 2 s cache), and what the sound server said last."""
-    sys.modules["soundboard.mic.directmic"]._status_cache.clear()
+    sys.modules["engine.mic.directmic"]._status_cache.clear()
     _seen.update(at=None)
 
 
