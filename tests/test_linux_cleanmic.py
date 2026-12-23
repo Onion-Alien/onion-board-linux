@@ -72,7 +72,7 @@ def test_strong_isnt_offered(qapp, monkeypatch):
     monkeypatch.setattr(cleanmic, "available", lambda: True)
     asked = []
     chain = SimpleNamespace(set_clean=lambda on, strength, opts: asked.append(strength),
-                            clean_error="", clean_fallback="", cleaner=None)
+                            clean_error="", clean_note=lambda: "")
     engine = SimpleNamespace(mic_peak=0.0)
     p = CleanMicPanel(chain, engine, {"on": True, "strength": "strong"})   # from Windows
     try:
@@ -83,4 +83,5 @@ def test_strong_isnt_offered(qapp, monkeypatch):
         for key, b in p.settings.b_preset.items():
             assert b.isHidden() == (cleanmic.PRESETS[key].get("strength") == "strong"), key
     finally:
+        p.shutdown()
         p.deleteLater()

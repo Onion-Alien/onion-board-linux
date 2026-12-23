@@ -214,6 +214,8 @@ WINDOWS_ONLY = {
         "Windows' own speech voices (Linux: eSpeak, tests/test_linux_wording.py)",
     "tests/ui/test_theme_language_layout.py::test_translated_labels_fit_across_themes":
         "measured with Windows' fonts (Linux's fallback for Arabic in Comic Sans is 1 px taller)",
+    "tests/ui/test_mainwindow.py::test_refit_leaves_widgets_alone_when_nothing_crosses_an_edge":
+        "measured with Windows' fonts (with Linux's an edge is at 922 px, crossed once)",
     "tests/sounds/test_overlay.py::test_controls_hold_their_words_and_never_move":
         "measured with Windows' fonts (with Linux's the preset box gets 35 px wider, once)",
     "tests/ui/test_card_headings.py":
