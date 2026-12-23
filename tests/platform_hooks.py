@@ -38,7 +38,21 @@ if sys.platform != "win32":
     from soundboard.core.upkeep import updates as _updates
     REAL["start_install"] = _updates.start_install   # conftest's guard replaces it
 
+
+def venv_python(folder):
+    """An add-on's own Python, where this system keeps it."""
+    if sys.platform == "win32":
+        return folder / ".venv" / "Scripts" / "python.exe"
+    from soundboard.linux import modules
+    return modules.venv_python(folder)
+
+
 WINDOWS_ONLY = {
+    **{f"tests/engine/test_deepfilter.py::{name}": "Clean mic's Strong: hidden on Linux, its "
+       "download is a Windows plugin (tests/test_linux_ui.py, test_linux_cleanmic.py)" for name in (
+        "test_picking_strong_offers_the_download_then_uses_it",
+        "test_when_strong_stops_the_card_says_so_and_shows_normal",
+        "test_when_strong_stops_in_the_mic_pump_the_card_says_so")},
     **{f"tests/core/test_hangwatch.py::{name}": "Windows' Sleep and its per-thread CPU times "
        "(off Windows hangwatch has none: cpu_times gives {})" for name in (
         "test_a_freeze_nobody_used_the_cpu_in_says_so",

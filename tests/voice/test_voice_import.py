@@ -6,6 +6,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+import platform_hooks
 import pytest
 
 from soundboard.addons import modules
@@ -297,7 +298,7 @@ def _panel(tmp_path, version="0.6.0"):
     (folder / "model").mkdir()
     for f in ("stream.onnx", "speaker.onnx", "voices.npz"):
         (folder / "model" / f).write_bytes(b"x")
-    exe = modules.venv_python(folder)
+    exe = platform_hooks.venv_python(folder)
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"x")
     vi = tmp_path / "mods" / "voice-import"

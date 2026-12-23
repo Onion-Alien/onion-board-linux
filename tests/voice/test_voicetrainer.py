@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import platform_hooks
 import pytest
 
 from soundboard.addons import modules as mods
@@ -324,7 +325,7 @@ def fake_module(tmp_path, installed=True) -> mods.ModuleInfo:
     folder = tmp_path / "voice-trainer"
     if installed:
         folder.mkdir(parents=True)   # (first: Linux asks if it can be written)
-        exe = mods.venv_python(folder)
+        exe = platform_hooks.venv_python(folder)
         exe.parent.mkdir(parents=True)
         exe.write_bytes(b"")
     folder.mkdir(parents=True, exist_ok=True)
