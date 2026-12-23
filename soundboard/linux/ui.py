@@ -299,6 +299,15 @@ def patch_main_window(cls):
     # there's no effect: the engine plays into Onion Board Mic like any output, and a
     # failure to open it is the engine's own error. Seen on a working mic route
     _swap(MicControl, "_direct_not_running", lambda self: False)
+    # "Starting…" after the set-up: Windows needs up to 20 s to load the effect; here the
+    # mic works as soon as the engine has opened it
+    cls.SETTLE_S = MIC_SETTLE_S
+    # ...and it ends by the clock. Upstream's one redraw is a coarse timer, which can come
+    # before the wait is over, and what redraws it after that is the effect running: here
+    # the card stayed on "Starting…" with a working mic
+    orig_health = MicControl._direct_health
+    _swap(MicControl, "_direct_health", lambda self: (
+        *orig_health(self), time.monotonic() < self.mw._settle_until))
     from soundboard.linux import when_imported
     when_imported("soundboard.features.voice.voicepanel",
                   lambda m: patch_speech_panel(m.SpeechPanel))
@@ -353,6 +362,7 @@ def patch_tick(cls):
 
 # how long after the window first shows a desktop's un-maximise counts as its own
 MAX_SETTLE_S = 2.0
+MIC_SETTLE_S = 3.0   # the Setup card's "Starting…" after Onion Board Mic is made
 
 
 def patch_maximized(cls):

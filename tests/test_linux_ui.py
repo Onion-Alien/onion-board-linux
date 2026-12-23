@@ -461,6 +461,18 @@ def test_the_add_ons_page_offers_onion_pocket_but_not_onion_watch(window):
         d.deleteLater()
 
 
+def test_the_mic_cards_starting_ends_by_the_clock(window):
+    """It stayed on "Starting…" with a working mic: the one redraw came early, and the
+    effect that redraws it on Windows never runs here."""
+    import time
+    win, _ = window
+    assert win.SETTLE_S <= 5   # nothing to load
+    win._settle_until = time.monotonic() + 60
+    waiting = win.micctl._direct_health()
+    win._settle_until = 0.0
+    assert win.micctl._direct_health() != waiting   # so the tick redraws the card
+
+
 def test_the_set_up_button_has_no_admin_shield(qapp, monkeypatch):
     from PySide6.QtWidgets import QPushButton
 
