@@ -23,6 +23,8 @@ from soundboard.win import systools
 log = logging.getLogger(__name__)
 
 SCHEMES = ("http", "https", "mailto")
+if sys.platform.startswith("linux"):   # folders too: the file manager got the app's Qt paths
+    SCHEMES += ("file",)
 
 
 def opener(url: str) -> list[str]:

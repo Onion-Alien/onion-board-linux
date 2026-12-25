@@ -172,13 +172,44 @@ def config_home() -> str:
     return os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
 
 
+RESET = "PYINSTALLER_RESET_ENVIRONMENT"   # PyInstaller's: a copy started with it begins afresh
+
+
+def free_library_path() -> None:
+    """In a built copy: put the library path back as the user had it, in this process's
+    own environment, so for every program started from here (also by Qt and yt-dlp).
+
+    PyInstaller's loader points LD_LIBRARY_PATH at the bundle before it starts Python.
+    The PC's own programs then loaded the bundle's older libraries: Arch's ffmpeg stopped
+    with exit 127 ("symbol lookup error: libass.so.9: undefined symbol
+    FcConfigSetDefaultSubstitute"), so the app called a good FFmpeg broken; node and gio
+    too. The app itself needs the variable no longer: the system's loader read it once,
+    when the process started, and keeps using that.
+
+    The app's own copies (the helpers, a restart) do need the bundle's path. Started from
+    a running copy, PyInstaller's loader takes it as already set; RESET makes it set
+    everything up afresh. LD_LIBRARY_PATH_ORIG stays when the user had a path: yt-dlp puts
+    that one back for the programs it starts."""
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not getattr(sys, "frozen", False) or not bundle:
+        return
+    path = host_env().get("LD_LIBRARY_PATH")
+    if path is None:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+    else:
+        os.environ["LD_LIBRARY_PATH"] = path
+    os.environ[RESET] = "1"
+
+
 def host_env(env: dict[str, str] | None = None,
              bundle: str | None = None) -> dict[str, str]:
     """`env` (default: this process's) for a program of the user's own system started
     from a built copy: the library path PyInstaller's loader pointed at the bundle is
     put back as it was. With the bundle's path, Fedora's python3 loaded the bundle's
     older libraries and `python3 -m venv` couldn't set up pip, so add-ons (AI voices)
-    didn't install from the AppImage. From source: `env` as it is."""
+    didn't install from the AppImage. The Qt folders PyInstaller's PySide6 hook set go too:
+    the desktop's own Qt programs would look for their plugins in the bundle. From source:
+    `env` as it is."""
     import os
     env = dict(os.environ if env is None else env)
     bundle = bundle if bundle is not None else getattr(sys, "_MEIPASS", None)
@@ -192,6 +223,9 @@ def host_env(env: dict[str, str] | None = None,
             env["LD_LIBRARY_PATH"] = os.pathsep.join(keep)
         else:
             del env["LD_LIBRARY_PATH"]
+    for k in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+        if bundle and os.path.abspath(env.get(k) or "/").startswith(os.path.abspath(bundle)):
+            del env[k]
     return env
 
 
@@ -219,8 +253,8 @@ def pactl() -> str | None:
 
 def pactl_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """The environment for pactl, and for shells that call it by name: the system's
-    own pactl gets the system's libraries (host_env); the bundle's keeps the bundle's
-    library path (its libpulse) and has its folder on PATH."""
+    own pactl gets the system's libraries (host_env); the bundle's gets the bundle's
+    (its libpulse) and has its folder on PATH."""
     import os
     import shutil
     env = dict(os.environ if env is None else env)
@@ -229,6 +263,8 @@ def pactl_env(env: dict[str, str] | None = None) -> dict[str, str]:
     exe = bundled_pactl()
     if exe:
         env["PATH"] = os.path.dirname(exe) + os.pathsep + env.get("PATH", "")
+        # (this process's own has it no longer: free_library_path)
+        env["LD_LIBRARY_PATH"] = os.path.dirname(os.path.dirname(exe))
     return env
 
 
@@ -315,6 +351,7 @@ def selftest_problems() -> list[str]:
 
 
 if not WIN:
+    free_library_path()   # before the app starts any other program
     use_bundled_portaudio()
     use_system_certificates()
     # Every "%APPDATA%\OnionBoard" in the app (library, splash, tor, ytdl…) reads the

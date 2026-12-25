@@ -8,9 +8,10 @@ own_env), and neither no_proxy is: FFmpeg would connect straight to what it list
 so a radio station redirecting to 127.0.0.1 would step around the relay (upstream
 took no_proxy out in 1.6.8; on Linux NO_PROXY has to go too).
 
-child_env() (pip for add-ons, the voice helpers) also gets the user's own library
-path back in a built copy (soundboard.linux.host_env): the system's python3 with the
-bundle's libraries couldn't make an add-on's environment.
+child_env() (pip for add-ons, the voice helpers) and own_env() (links and folders opened
+in the user's own programs) also get the user's own library path back in a built copy
+(soundboard.linux.host_env): the system's python3 with the bundle's libraries couldn't
+make an add-on's environment.
 
 The relay's pump and the kept-connection check (netrelay, nethttp) wait with
 select.select(), which on Linux takes no file number of 1024 or more (ValueError):
@@ -27,16 +28,22 @@ import types
 
 from soundboard.linux import poll_select
 
-__all__ = ["_set_env", "child_env", "select"]
+__all__ = ["_set_env", "child_env", "own_env", "select"]
 
-# upstream's, kept for child_env() below: this module is imported by the last line of
+# upstream's, kept for the two below: this module is imported by the last line of
 # soundboard.online.net, which has defined it by then
 _upstream_child_env = sys.modules["soundboard.online.network.net"].child_env
+_upstream_own_env = sys.modules["soundboard.online.network.net"].own_env
 
 
 def child_env(feature: str, env: dict[str, str] | None = None) -> dict[str, str]:
     from soundboard.linux import host_env
     return _upstream_child_env(feature, host_env(env))
+
+
+def own_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    from soundboard.linux import host_env
+    return _upstream_own_env(host_env(env))
 
 
 def _set_env():
