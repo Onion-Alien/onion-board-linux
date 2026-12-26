@@ -31,6 +31,9 @@ MAKE = "✚  Make it now (free, no download)"
 FAILED = ("Couldn't make the virtual cable: Onion Board needs PipeWire or PulseAudio, "
           "and their pactl tool (the pulseaudio-utils package). The log has the details.")
 OUTPUTS_AFTER_MS = 800   # at start-up, the outputs open this long after the window is built
+# an overlay that hasn't got the keyboard this long after it opened doesn't get it
+# (Wayland: a desktop set to leave the focus alone)
+KEYBOARD_MS = 1000
 # at start-up, the hotkeys go to the desktop this long after the window is built: after
 # it shows and after the first start's setup guide (app.py, 400 ms), so the desktop's
 # "allow these shortcuts?" dialog opens on top of them (portal.may_bind)
@@ -528,7 +531,9 @@ def patch_apps_tab(cls):
 
 def patch_overlay(cls):
     """"The one the game is on" follows the game on X11 too: upstream asks only on
-    Windows; linux/keys.py's foreground_monitor_info finds the window in front."""
+    Windows; linux/keys.py's foreground_monitor_info finds the window in front. On
+    Wayland its keys come from its own window (patch_overlay_keys)."""
+    patch_overlay_keys(cls)
     orig_screen = cls._screen
 
     def _screen(self, follow_game: bool):
@@ -546,6 +551,47 @@ def patch_overlay(cls):
     cls._screen = _screen
     from soundboard.features.sounds.overlays.overlay import Overlay
     patch_overlay_preview(Overlay)
+
+
+def patch_overlay_keys(cls):
+    """A Wayland desktop gives the overlay's window the keyboard when it opens (Qt's "does
+    not accept focus" means nothing there), so it reads its keys itself: claimed as global
+    hotkeys, the desktop asks the user about them (GNOME 50: each time it opens)."""
+    from PySide6.QtCore import QEvent, Qt, QTimer
+    from PySide6.QtGui import QGuiApplication
+    from soundboard.control.hotkeys import winkeys
+    orig_present, orig_change = cls.present, cls.changeEvent
+    held = ((Qt.KeyboardModifier.ControlModifier, winkeys.MOD_CONTROL),
+            (Qt.KeyboardModifier.AltModifier, winkeys.MOD_ALT),
+            (Qt.KeyboardModifier.ShiftModifier, winkeys.MOD_SHIFT),
+            (Qt.KeyboardModifier.MetaModifier, winkeys.MOD_WIN))
+
+    def present(self, *a, **k):
+        if not self.isVisible():   # (else it's open already, or still fading out)
+            self._had_keyboard = False
+            self._opened += 1
+        if self.ov.is_open and QGuiApplication.platformName() == "wayland":
+            QTimer.singleShot(KEYBOARD_MS, self, lambda n=self._opened: check(self, n))
+        orig_present(self, *a, **k)
+
+    def check(self, opened: int):   # (not for an opening that's over: it was reopened)
+        if self.ov.is_open and opened == self._opened and not self._had_keyboard:
+            self.ov.host.hotkeys.window_deaf()
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._had_keyboard = True
+        orig_change(self, e)
+
+    def key(self, e, down: bool):
+        mods = sum(bit for m, bit in held if e.modifiers() & m)
+        if not e.isAutoRepeat():
+            self.ov.host.hotkeys.window_key(mods, winkeys.event_vk(e), down)
+
+    cls._had_keyboard, cls._opened = False, 0
+    cls.present, cls.changeEvent = present, changeEvent
+    cls.keyPressEvent = lambda self, e: key(self, e, True)
+    cls.keyReleaseEvent = lambda self, e: key(self, e, False)
 
 
 def patch_overlay_preview(cls):

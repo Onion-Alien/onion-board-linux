@@ -720,3 +720,176 @@ def test_a_key_that_fails_again_after_working_is_said_again(bus, qapp, monkeypat
     finally:
         hk.stop(5)
         fake.close()
+
+
+def test_the_same_keys_doing_other_things_are_not_bound_again(hotkeys):
+    """Every bind may ask the user something (Plasma before 6.5: its settings open)."""
+    fake = FakePortal()
+    try:
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed == [[]])
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s")
+        assert _until(lambda: s.fired == ["__stop__"])
+        s.register({**BASE, "ctrl+alt+s": "other"})
+        assert _until(lambda: s.failed == [[], []])
+        assert len(fake.bound) == 1 and fake.closed == []
+        # the key was down meanwhile: what it set off is let go
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s", down=False)
+        assert _until(lambda: s.released == ["__stop__"])
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s")
+        assert _until(lambda: s.fired == ["__stop__", "other"])
+    finally:
+        fake.close()
+
+
+class _Board:
+    """A main window for the overlay with real hotkeys: "2" and Stop everything are hotkeys
+    too, `did` is what the keys set off."""
+
+    def __init__(self, hotkeys):
+        from types import SimpleNamespace
+        from soundboard.sounds.library import Config
+        self.cfg, self.audio = Config(), {}
+        self.engine = SimpleNamespace(sending=False)
+        self.tabctl = SimpleNamespace(tab_on=lambda _k: False)
+        self.hotkeys, self.hkctl = hotkeys, self
+        self.did, self.ov = [], None
+        hotkeys.fired.connect(self.on_hotkey)
+
+    def register_hotkeys(self):   # (as HotkeyControl's)
+        layer = self.ov.layer()
+        self.hotkeys.grab = set(layer)
+        self.hotkeys.register({**BASE, "2": "__random__", **layer})
+
+    def on_hotkey(self, action):
+        self.did.append(action)
+        self.ov.handle(action)
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+@pytest.fixture
+def overlay(bus, qapp, monkeypatch):
+    """`make(platform)`: (the board, its closed overlay, the stand-in portal), the hotkeys
+    bound and Qt saying it's on `platform`."""
+    from PySide6.QtGui import QGuiApplication
+    from soundboard.control.hotkeys import winkeys
+    from soundboard.features.sounds.overlays.overlay import Overlay
+    from soundboard.features.sounds.overlays.overlaywindow import OverlayWindow
+    from soundboard.linux import keys, ui
+    from soundboard.ui.window import mainwindow  # noqa: F401 - applies the Linux patches
+    from tests.conftest import process_events
+    monkeypatch.setattr(portal, "QUICK_S", 0.0)
+    monkeypatch.setattr(ui, "KEYBOARD_MS", 300, raising=False)
+    monkeypatch.setattr(winkeys, "event_vk", lambda e: e.nativeVirtualKey())
+    monkeypatch.setattr(OverlayWindow, "paintEvent", lambda self, e: None)   # only its keys
+    made = []
+
+    def make(platform):
+        fake = FakePortal()
+        board = _Board(keys.Hotkeys())
+        board.ov = ov = Overlay(board, None)
+        made.extend([ov.shutdown, lambda: board.hotkeys.stop(5), fake.close])
+        monkeypatch.setattr(QGuiApplication, "platformName", lambda: platform)
+        board.register_hotkeys()
+        assert process_events(qapp, lambda: fake.known == ids(BASE, "2"), timeout=5)
+        return board, ov, fake
+    yield make
+    for end in made:
+        end()
+
+
+def ids(*combos):
+    return {portal.shortcut_id(c) for some in combos
+            for c in ([some] if isinstance(some, str) else some)}
+
+
+def _key(window, vk, mods=None, down=True):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+    QApplication.sendEvent(window, QKeyEvent(
+        QEvent.Type.KeyPress if down else QEvent.Type.KeyRelease, 0,
+        mods or Qt.KeyboardModifier.NoModifier, 0, vk, 0))
+
+
+def test_the_overlay_reads_its_own_keys_and_the_desktop_asks_nothing(overlay, qapp, monkeypatch):
+    """GNOME 50 asked about the overlay's keys each time it opened, Plasma 6.8 the first
+    time; both give its window the keyboard, also above a full-screen game."""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtWidgets import QApplication
+    from tests.conftest import process_events
+    board, ov, fake = overlay("wayland")
+    monkeypatch.setattr(ov.window, "isActiveWindow", lambda: True)
+    session = fake.sessions[-1]
+    for _ in range(2):
+        board.did.clear()
+        ov.open()
+        QApplication.sendEvent(ov.window, QEvent(QEvent.Type.ActivationChange))
+        process_events(qapp, lambda: False, timeout=0.6)               # (past KEYBOARD_MS)
+        assert len(fake.asked) == 1 and len(fake.bound) == 1
+        _key(ov.window, ord("1"))
+        _key(ov.window, ord("1"), down=False)
+        _key(ov.window, ord("1"), Qt.KeyboardModifier.ControlModifier)   # not the overlay's
+        _key(ov.window, ord("W"))
+        assert board.did == ["__ov:slot:0"]
+        # the user's own hotkeys work with it open; one that's the overlay's too is its
+        fake.press(session, "combo-ctrl_alt_s")
+        fake.press(session, "combo-2")
+        assert process_events(qapp, lambda: len(board.did) == 3, timeout=5)
+        assert board.did[1:] == ["__stop__", "__ov:slot:1"]
+        for sid in ("combo-ctrl_alt_s", "combo-2"):
+            fake.press(session, sid, down=False)
+        _key(ov.window, 0x1B)
+        assert not ov.is_open
+        _key(ov.window, ord("1"))                         # closed: not its key any more
+        assert board.did[3:] == ["__ov:close"]
+        process_events(qapp, lambda: False, timeout=0.4)
+        fake.press(session, "combo-2")
+        assert process_events(qapp, lambda: board.did[4:] == ["__random__"], timeout=5)
+        fake.press(session, "combo-2", down=False)
+    assert fake.sessions == [session] and fake.closed == []
+
+
+def test_an_overlay_opened_again_quickly_gets_its_own_time(overlay, qapp, monkeypatch):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+    from tests.conftest import process_events
+    _board, ov, fake = overlay("wayland")
+    active = []
+    monkeypatch.setattr(ov.window, "isActiveWindow", lambda: bool(active))
+    ov.open()
+    process_events(qapp, lambda: False, timeout=0.2)
+    ov.close()
+    ov.window.hide()
+    ov.open()
+    process_events(qapp, lambda: False, timeout=0.2)   # (past the first opening's time)
+    active.append(True)
+    QApplication.sendEvent(ov.window, QEvent(QEvent.Type.ActivationChange))
+    process_events(qapp, lambda: False, timeout=0.4)
+    assert len(fake.asked) == 1 and len(fake.bound) == 1
+
+
+def test_an_overlay_without_the_keyboard_gets_its_keys_from_the_portal(
+        overlay, qapp, monkeypatch):
+    """A desktop set to leave the focus where it is: better asked than dead keys."""
+    from tests.conftest import process_events
+    board, ov, fake = overlay("wayland")
+    monkeypatch.setattr(ov.window, "isActiveWindow", lambda: False)
+    ov.open()
+    assert len(fake.bound) == 1
+    assert process_events(qapp, lambda: ids("1", "esc", BASE) <= fake.known, timeout=5)
+    fake.press(fake.sessions[-1], "combo-1")
+    assert process_events(qapp, lambda: board.did == ["__ov:slot:0"], timeout=5)
+    ov.close()
+    assert process_events(qapp, lambda: fake.known == ids(BASE, "2"), timeout=5)
+
+
+def test_the_overlay_on_xwayland_keeps_its_keys_in_the_portal(overlay, qapp):
+    """Qt on X11 there: its "does not accept focus" holds, the window gets no key."""
+    from tests.conftest import process_events
+    _board, ov, fake = overlay("xcb")
+    ov.open()
+    assert process_events(qapp, lambda: ids("1", "esc", BASE) <= fake.known, timeout=5)
