@@ -6420,5 +6420,8 @@
   "Open Overlay": "Abrir Superposición",
   "Search Myinstants, Freesound and SoundBible right in the app, and add what you like.": "Busca en Myinstants, Freesound y SoundBible desde la app y añade lo que te guste.",
   "Smoother when your PC is busy": "Más fluido cuando tu PC está ocupado",
-  "Songs no longer go silent when your drive is busy, and the window holds up less.": "Las canciones ya no se quedan en silencio cuando el disco está ocupado, y la ventana se atasca menos."
+  "Songs no longer go silent when your drive is busy, and the window holds up less.": "Las canciones ya no se quedan en silencio cuando el disco está ocupado, y la ventana se atasca menos.",
+  "Hotkeys are off for now: your desktop's shortcut service has a problem. Onion Board keeps trying by itself.": "Los atajos están desactivados por ahora: el servicio de atajos de tu escritorio tiene un problema. Onion Board sigue intentándolo por su cuenta.",
+  "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Tu escritorio aún no ha respondido, así que los atajos están desactivados por ahora. Si está abierta su ventana que pregunta por los atajos de Onion Board, responde ahí.",
+  "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Tu escritorio ha rechazado uno o más atajos de Onion Board. Vuelve a configurar ese atajo y di que sí cuando tu escritorio pregunte, o asígnale una tecla en los ajustes de atajos de teclado de tu escritorio."
 }

@@ -6420,5 +6420,8 @@
   "Open Overlay": "Overlay openen",
   "Search Myinstants, Freesound and SoundBible right in the app, and add what you like.": "Zoek in de app zelf op Myinstants, Freesound en SoundBible, en voeg toe wat je leuk vindt.",
   "Smoother when your PC is busy": "Soepeler als je pc het druk heeft",
-  "Songs no longer go silent when your drive is busy, and the window holds up less.": "Nummers vallen niet meer stil als je schijf het druk heeft, en het venster hapert minder."
+  "Songs no longer go silent when your drive is busy, and the window holds up less.": "Nummers vallen niet meer stil als je schijf het druk heeft, en het venster hapert minder.",
+  "Hotkeys are off for now: your desktop's shortcut service has a problem. Onion Board keeps trying by itself.": "Sneltoetsen staan voorlopig uit: de sneltoetsdienst van je desktop heeft een probleem. Onion Board blijft het vanzelf proberen.",
+  "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Je desktop heeft nog niet geantwoord, dus sneltoetsen staan voorlopig uit. Als het venster met de vraag over de sneltoetsen van Onion Board open is, antwoord dan daar.",
+  "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Je desktop heeft een of meer sneltoetsen van Onion Board geweigerd. Stel die sneltoets opnieuw in en zeg ja als je desktop het vraagt, of geef hem een toets in de sneltoetsinstellingen van je desktop."
 }

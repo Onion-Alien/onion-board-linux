@@ -27,8 +27,10 @@ from soundboard.core.reports.usagetags import open_bucket
 
 MAX_PLACES = 20   # different places per run: fewer than a send's MAX_PROBLEMS, so reports fit
 OUR_LOGGERS = ("crash",)   # ours besides soundboard.* and engine.*; `qt` says only that Qt spoke
-# the words a line may give as its `why`: a hotkey that doesn't work (winkeys)
-WHYS = frozenset(("unreadable", "windows"))
+# the words a line may give as its `why`: a hotkey that doesn't work (winkeys), and why a
+# Linux desktop didn't turn the hotkeys on (linux/portal.py's PortalError)
+WHYS = frozenset(("unreadable", "windows",
+                  "declined", "failed", "error", "no-session", "no-answer"))
 _LOGGER = re.compile(r"[A-Za-z_][\w.\-]{0,60}", re.ASCII)
 _WORD = re.compile(r"[A-Za-z_<][\w<>.]{0,60}", re.ASCII)
 

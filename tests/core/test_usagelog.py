@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import types
+from pathlib import Path
 
 import pytest
 
@@ -360,3 +361,15 @@ def test_a_line_can_add_one_of_our_own_words_and_nothing_else(counting):
     whys = [e["attrs"].get("why") for e in counting.waiting.values()]
     assert whys == ["windows", None] and SECRET_NAME not in json.dumps(whys)
     assert SECRET_NAME not in str(list(counting.waiting.values()))
+
+
+def test_why_a_linux_desktop_refused_the_hotkeys_is_one_of_five_words(counting):
+    from soundboard.core.reports.usagelog import WHYS
+    words = ("declined", "failed", "error", "no-session", "no-answer")
+    assert set(words) <= WHYS
+    text = (Path(__file__).resolve().parents[2] / "SECURITY.md").read_text(encoding="utf-8")
+    assert all(f"`{w}`" in text for w in words)
+    r = record(msg="portal hotkeys: %s", args=(SECRET_NAME,))
+    r.why = "An app id is required"   # the desktop's own text: never sent
+    counting.emit(r)
+    assert [e["attrs"].get("why") for e in counting.waiting.values()] == [None]

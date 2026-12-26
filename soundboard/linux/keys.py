@@ -80,6 +80,7 @@ class Hotkeys(QObject):
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
         self._portal = None
+        self._portal_keys: dict[str, str] = {}   # the keys it was last given
         wayland = portal.wayland()
         # a Wayland desktop: its GlobalShortcuts portal, even with XWayland there (X11
         # grabs only see keys while an X11 window is in front); X11 grabs on X11, or
@@ -87,8 +88,8 @@ class Hotkeys(QObject):
         if wayland and (not x11.available() or portal.available()):
             self._portal = portal.Shortcuts(self.fired.emit, self.released.emit,
                                             self._portal_failed)
-            if not self._portal.wait_ready(2):
-                log.error("portal hotkey thread didn't start")
+            if not self._portal.wait_ready(2):   # (it binds what's registered once it's up)
+                log.info("the desktop's portal hasn't answered yet")
         elif x11.available():
             if wayland:
                 log.warning("no GlobalShortcuts portal: hotkeys only reach the app while "
@@ -110,16 +111,18 @@ class Hotkeys(QObject):
         """Why keyboard hotkeys don't work everywhere, for linux/ui.py's words: "" (they
         do, or a key is another program's), "x11-only" (a Wayland desktop with no
         portal: only while an X11 window is in front), "no-portal" (nothing at all),
-        "declined" (the user said no to the desktop's dialog), "failed"."""
+        or why the portal didn't bind them (portal.PortalError)."""
         if self._portal is not None:
-            return self._portal.why if self._portal.alive else (self._portal.why or "no-portal")
+            return self._portal.why or ("no-portal" if self._portal.ended else "")
         if self._wayland:
             return "x11-only" if self._alive else "no-portal"
         return ""
 
     def _portal_failed(self, combos: list):
         self.failed = list(combos)
-        self.failed_changed.emit({c: "failed" for c in combos})
+        # (the ones that work too, as "": a key that fails later is said again)
+        self.failed_changed.emit({**dict.fromkeys(self._portal_keys, ""),
+                                  **dict.fromkeys(combos, "failed")})
 
     def register(self, mapping: dict[str, str]):
         """mapping: combo -> action. Replaces all current hotkeys."""
@@ -130,7 +133,8 @@ class Hotkeys(QObject):
         self.pads.want(bool(pad_map), self.pads_fast)
         keys = {c: a for c, a in mapping.items()
                 if not midi.is_midi(c) and not pads.is_pad(c)}
-        if self._portal is not None and self._portal.alive:
+        if self._portal is not None and not self._portal.ended:
+            self._portal_keys = keys
             self._portal.register(keys)
             return
         if not self._alive:

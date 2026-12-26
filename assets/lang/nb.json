@@ -6420,5 +6420,8 @@
   "Open Overlay": "Åpne Overlay",
   "Search Myinstants, Freesound and SoundBible right in the app, and add what you like.": "Søk på Myinstants, Freesound og SoundBible rett i appen, og legg til det du liker.",
   "Smoother when your PC is busy": "Jevnere når PC-en er travel",
-  "Songs no longer go silent when your drive is busy, and the window holds up less.": "Sanger blir ikke lenger stille når disken er travel, og vinduet henger mindre."
+  "Songs no longer go silent when your drive is busy, and the window holds up less.": "Sanger blir ikke lenger stille når disken er travel, og vinduet henger mindre.",
+  "Hotkeys are off for now: your desktop's shortcut service has a problem. Onion Board keeps trying by itself.": "Hurtigtastene er av inntil videre: skrivebordets hurtigtasttjeneste har et problem. Onion Board fortsetter å prøve av seg selv.",
+  "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Skrivebordet ditt har ikke svart ennå, så hurtigtastene er av inntil videre. Hvis vinduet som spør om Onion Boards hurtigtaster er åpent, svar der.",
+  "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Skrivebordet ditt avslo én eller flere av Onion Boards hurtigtaster. Velg hurtigtasten på nytt og si ja når skrivebordet spør, eller gi den en tast i skrivebordets innstillinger for hurtigtaster."
 }

@@ -15,7 +15,13 @@ window is in front (GNOME 50: nothing reached them with the app's own window or 
 terminal in front).
 
 Shortcuts belong to a session; a changed set of hotkeys closes the session and
-binds the new set in a fresh one.
+binds the new set in a fresh one. A bind is all or nothing (GNOME: Cancel on the keys
+the overlay adds took Stop everything with it), so when a changed set is turned down,
+the keys that worked before are bound again without the new ones, and those aren't asked
+for again until a hotkey is set (`register({})`: the capture pauses them).
+
+A portal that restarts (an update, a crash) has forgotten the session and which app this
+connection is ("An app id is required"): everything starts over on a new connection.
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ import collections
 import logging
 import secrets
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -31,13 +38,20 @@ log = logging.getLogger(__name__)
 BUS_NAME = "org.freedesktop.portal.Desktop"
 PATH = "/org/freedesktop/portal/desktop"
 IFACE = "org.freedesktop.portal.GlobalShortcuts"
+# the desktops' own halves of it: when one restarts the keys are gone too, and nobody says
+HALVES = tuple(f"org.freedesktop.impl.portal.desktop.{d}" for d in ("gnome", "kde", "hyprland"))
 # The id the portal knows the app by. It must be a valid GApplication id (reverse
 # DNS, with dots): GNOME's shortcuts provider throws the bind away otherwise
 # ("invalid app_id >onionboard<", GNOME 50) where Plasma took the bare name.
 APP_ID = "io.github.Onion_Alien.OnionBoard"
 OLD_APP_IDS = ("onionboard",)   # hidden .desktop files earlier versions wrote
 TIMEOUT_S = 5.0         # a portal call's reply (not the user's answer to the dialog)
-ANSWER_S = 300.0        # the user answering the desktop's "allow these shortcuts?" dialog
+ANSWER_S = 300.0        # the desktop's "allow these shortcuts?" dialog open this long: say so
+QUICK_S = 0.7           # an answer faster than this is the desktop's own, nobody read a dialog
+# the portal has a problem (nobody said no): the waits before each new try; the last repeats
+RETRY_S = (0.5, 5.0, 15.0, 60.0, 300.0)
+STEADY_S = 60.0         # hotkeys that worked this long: the next problem is a new one
+GONE_S = 5.0            # a portal that went away may come back by itself; then it's called
 POLL_S = 0.25           # how often the thread looks for a changed set of hotkeys
 # action -> the words the desktop shows for it ("Stop everything", "Play Airhorn");
 # linux/ui.py sets it from the main window, which knows the sounds' names
@@ -133,9 +147,20 @@ def trigger(combo: str) -> str:
     return "+".join([n for bit, n in _MODS if parsed[0] & bit] + [name])
 
 
+# ` stays "_", as in earlier versions: it's the overlay's default key, and a new id is
+# asked for again
+_ID_NAMES = {";": "semicolon", "=": "equal", ",": "comma", "-": "minus", ".": "period",
+             "/": "slash", "\\": "backslash", "[": "bracketleft", "]": "bracketright",
+             "'": "apostrophe", "*": "asterisk"}
+
+
 def shortcut_id(combo: str) -> str:
-    """A stable id for a combo: the desktop remembers what the user bound per id."""
-    return "combo-" + "".join(c if c.isalnum() else "_" for c in combo.lower())
+    """A stable id for a combo: the desktop remembers what the user bound per id. Every
+    combo has its own: ctrl+[ and ctrl+] were one, and only the last of them worked."""
+    combo = combo.lower()
+    if combo[-1:] in _ID_NAMES:
+        combo = combo[:-1] + _ID_NAMES[combo[-1]]
+    return "combo-" + "".join(c if c.isalnum() else "_" for c in combo)
 
 
 def wayland() -> bool:
@@ -153,9 +178,18 @@ def available() -> bool:
     except Exception:  # noqa: BLE001 - no session bus, no jeepney
         return False
     try:
-        return _version(conn) > 0
+        version = _version(conn)
+        # (no answer yet: still starting, at login)
+        return _known_desktop() if version is None else version > 0
     finally:
         conn.close()
+
+
+def _known_desktop() -> bool:
+    """GNOME or Plasma: they have the portal, and say which key each shortcut got."""
+    import os
+    names = os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+    return "GNOME" in names or "KDE" in names
 
 
 def _connect():
@@ -163,11 +197,14 @@ def _connect():
     return open_dbus_connection(bus="SESSION")
 
 
-def _version(conn) -> int:
+def _version(conn) -> int | None:
+    """The portal's GlobalShortcuts version, 0: it has none, None: no answer in time."""
     from jeepney import DBusAddress, Properties
     try:
         reply = conn.send_and_get_reply(
             Properties(DBusAddress(PATH, BUS_NAME, IFACE)).get("version"), timeout=TIMEOUT_S)
+    except TimeoutError:
+        return None
     except Exception:  # noqa: BLE001
         return 0
     body = reply.body[0] if reply.body else None
@@ -175,26 +212,45 @@ def _version(conn) -> int:
 
 
 class PortalError(Exception):
-    pass
+    """A set of hotkeys that wasn't bound. `why` is one word, for the window's words and
+    the usage count (usagelog.WHYS): "declined" (the user said no), "failed" (the desktop
+    said no; GNOME says this for its dialog's Cancel too), "error" (the call was refused),
+    "no-session" (it gave none), "no-answer"."""
+
+    def __init__(self, why: str, text: str):
+        super().__init__(text)
+        self.why = why
+        self.quick = False       # answered before anyone could have read a dialog
+        self.newer = False       # given up on for a newer set of hotkeys
 
 
 class Shortcuts:
     """The portal's shortcuts on a private thread. `on_fired(action)` /
     `on_released(action)` when a bound one goes down / up, `on_failed(combos)` after
-    each set is bound with the ones the desktop didn't bind (all of them when there's
-    no portal or the user said no). Callbacks run on this object's thread."""
+    each set is bound with the ones that don't work (all of them when there's no portal).
+    Callbacks run on this object's thread."""
 
     def __init__(self, on_fired: Callable[[str], None], on_released: Callable[[str], None],
                  on_failed: Callable[[list[str]], None]):
         self.on_fired, self.on_released, self.on_failed = on_fired, on_released, on_failed
         self._lock = threading.Lock()
         self._pending: dict[str, str] | None = None
+        self._paused = False                 # register({}) since the thread last looked
         self._quit = threading.Event()
         self._ready = threading.Event()
         self.alive = False
-        # why the last set wasn't bound, for the window's words: "" (it was, or only some
-        # keys weren't), "no-portal", "declined" (the user said no) or "failed"
+        self.ended = False      # the thread is over: no hotkeys through the portal any more
+        # why hotkeys don't work, for the window's words: "" (they all do), "no-portal",
+        # or a PortalError's word
         self.why = ""
+        # the thread's own
+        self._want: dict[str, str] | None = None   # the set asked for last
+        self._had: set[str] = set()          # the combos the desktop bound last
+        self._keyless: set[str] = set()      # ids it bound without a key
+        self._refused: dict[str, str] = {}   # combo -> why: not asked for again for now
+        self._tries = 0                      # problems in a row
+        self._bound_at = 0.0
+        self._owners = collections.deque()   # the portal came or went (this connection)
         self._thread = threading.Thread(target=self._run, daemon=True, name="portal-hotkeys")
         self._thread.start()
 
@@ -202,9 +258,11 @@ class Shortcuts:
         return self._ready.wait(timeout)
 
     def register(self, mapping: dict[str, str]):
-        """combo -> action; replaces the current set."""
+        """combo -> action; replaces the current set. An empty one pauses them, as setting
+        a hotkey does: what the user turned down before may be asked for again after it."""
         with self._lock:
             self._pending = {c: a for c, a in mapping.items() if c}
+            self._paused = self._paused or not self._pending
 
     def stop(self, wait: float = 0.0):
         self._quit.set()
@@ -214,28 +272,73 @@ class Shortcuts:
     # -- the thread
     def _run(self):
         try:
-            conn = _connect()
-        except Exception:  # noqa: BLE001
-            log.warning("no D-Bus session bus: keyboard hotkeys are off this session")
-            self._ready.set()
-            return
-        try:
-            if _version(conn) <= 0:
-                self.why = "no-portal"
-                log.warning("the desktop has no GlobalShortcuts portal: keyboard hotkeys "
-                            "are off this session (MIDI pads work)")
-                return
-            self._register_app(conn)
-            self.alive = True
-            self._ready.set()
-            self._loop(conn)
+            while not self._quit.is_set() and self._connected():
+                pass
         except Exception:  # noqa: BLE001
             from soundboard.core.diagnostics import applog
             applog.report(where="portal hotkey thread")
         finally:
-            self.alive = False
+            with self._lock:
+                self.alive, self.ended = False, True
+                left = self._pending or self._want
             self._ready.set()
+            if left and not self._quit.is_set():
+                self.on_failed(sorted(left))
+
+    def _connected(self) -> bool:
+        """The hotkeys over one D-Bus connection; True if they need a new one."""
+        try:
+            conn = _connect()
+        except Exception:  # noqa: BLE001
+            log.warning("no D-Bus session bus: keyboard hotkeys are off this session")
+            return False
+        try:
+            version = _version(conn)
+            if version == 0 and not self.alive:
+                self.why = "no-portal"
+                log.warning("the desktop has no GlobalShortcuts portal: keyboard hotkeys "
+                            "are off this session (MIDI pads work)")
+                return False
+            if version:
+                self._register_app(conn)
+            self.alive = True
+            self._ready.set()
+            if version:
+                return self._loop(conn)
+            return self._trouble(PortalError("no-answer", "the portal doesn't answer")
+                                 if version is None else
+                                 PortalError("error", "the portal has no GlobalShortcuts now"))
+        finally:
             conn.close()
+
+    def _trouble(self, e: PortalError, quiet: bool = False) -> bool:
+        """The portal has a problem and nobody said no: say so (`quiet`: not the first
+        time, it's most likely fixed by the next try), wait, and try again (True)."""
+        if self._bound_at and time.monotonic() - self._bound_at > STEADY_S:
+            self._tries = 0
+        self._bound_at = 0.0
+        wait = RETRY_S[min(self._tries, len(RETRY_S) - 1)]
+        self._tries += 1
+        if quiet and self._tries == 1:
+            log.info("portal hotkeys: %s, starting over", e)
+        else:
+            told = self.why == e.why
+            (log.info if told else log.warning)("portal hotkeys: %s", e, extra={"why": e.why})
+            self.why = e.why
+            if self._want and not told:
+                self.on_failed(sorted(self._want))
+        end = time.monotonic() + wait
+        while time.monotonic() < end and self._pending is None:
+            if self._quit.wait(min(POLL_S, wait)):
+                break
+        return True
+
+    def _call(self, conn, msg):
+        """A D-Bus call's reply, or PortalError when none comes in time."""
+        try:
+            return conn.send_and_get_reply(msg, timeout=TIMEOUT_S)
+        except TimeoutError:
+            raise PortalError("no-answer", "a call got no answer") from None
 
     def _register_app(self, conn):
         """Tell the portal which app this is (xdg-desktop-portal 1.19+, for apps that
@@ -265,77 +368,143 @@ class Shortcuts:
             else:
                 self._quit.wait(REGISTER_WAIT_S)
 
-    def _loop(self, conn):
+    def _take(self) -> dict[str, str] | None:
+        """The newest set of hotkeys, if there's one to bind."""
+        with self._lock:
+            if self._pending is None or not may_bind.is_set():
+                return None
+            mapping, self._pending = self._pending, None
+            if self._paused:
+                self._paused = False
+                self._refused.clear()
+        self._want = mapping
+        return mapping
+
+    def _loop(self, conn) -> bool:
+        """Bind each new set and pass its keys on; True if it takes a new connection."""
         from jeepney import HeaderFields, MatchRule, message_bus
         session = ""
         actions: dict[str, str] = {}     # shortcut id -> action
         down: set[str] = set()
         signals = collections.deque()
+        self._owners = collections.deque()
         handles = []   # kept: a filter lasts as long as its handle
-        for member in ("Activated", "Deactivated"):
-            rule = MatchRule(type="signal", interface=IFACE, member=member, path=PATH)
-            conn.send_and_get_reply(message_bus.AddMatch(rule), timeout=TIMEOUT_S)
-            handles.append(conn.filter(rule, queue=signals))
+
+        def listen(rule, queue):
+            self._call(conn, message_bus.AddMatch(rule))
+            handles.append(conn.filter(rule, queue=queue))
+
+        def let_go():   # a key held across a change
+            for sid in list(down):
+                if sid in actions:
+                    self.on_released(actions[sid])
+            down.clear()
+
+        try:
+            for member in ("Activated", "Deactivated"):
+                listen(MatchRule(type="signal", interface=IFACE, member=member, path=PATH),
+                       signals)
+            listen(MatchRule(type="signal", interface="org.freedesktop.portal.Session",
+                             member="Closed"), signals)
+            for name in (BUS_NAME, *HALVES):
+                owner = MatchRule(type="signal", sender="org.freedesktop.DBus",
+                                  interface="org.freedesktop.DBus", member="NameOwnerChanged")
+                owner.add_arg_condition(0, name)
+                listen(owner, self._owners)
+        except PortalError as e:
+            return self._trouble(e)
+        mapping = self._take() or self._want   # (a new connection: the set there was)
+        back_by = 0.0   # the portal went away: when to stop waiting for it
         while not self._quit.is_set():
-            with self._lock:
-                if may_bind.is_set():
-                    mapping, self._pending = self._pending, None
-                else:
-                    mapping = None
+            while self._owners:
+                _name, was, now = self._owners.popleft().body
+                if was or back_by:   # (one that only starts now was never lost)
+                    let_go()
+                    back_by = time.monotonic() + (0 if now else GONE_S)
+            if back_by and (mapping is not None or time.monotonic() >= back_by):
+                if session:
+                    self._close(conn, session)
+                return self._trouble(PortalError("error", "the portal restarted"), quiet=True)
             if mapping is not None:
-                for sid in list(down):   # a key held across a change: let it go
-                    if sid in actions:
-                        self.on_released(actions[sid])
-                down.clear()
+                let_go()
                 if session:
                     self._close(conn, session)
                 session, actions = "", {}
-                if mapping:
-                    session, actions = self._bind(conn, mapping)
+                try:
+                    session, actions = self._bind_set(conn, mapping)
+                except PortalError as e:
+                    if not e.newer:
+                        return self._trouble(e)
             try:
                 signals.appendleft(conn.recv_until_filtered(signals, timeout=POLL_S))
             except TimeoutError:
                 pass
             while signals:
                 msg = signals.popleft()
+                member = msg.header.fields.get(HeaderFields.member)
+                if member == "Closed":
+                    if session and msg.header.fields.get(HeaderFields.path) == session:
+                        let_go()
+                        return self._trouble(PortalError(
+                            "error", "the desktop closed the session"), quiet=True)
+                    continue
                 sess, sid = msg.body[0], msg.body[1]
                 if sess != session or sid not in actions:
                     continue
-                if msg.header.fields.get(HeaderFields.member) == "Activated":
+                if member == "Activated":
                     if sid not in down:
                         down.add(sid)
                         self.on_fired(actions[sid])
                 elif sid in down:
                     down.discard(sid)
                     self.on_released(actions[sid])
+            mapping = self._take()
         if session:
             self._close(conn, session)
+        return False
 
     def _request(self, conn, method: str, signature: str, args: tuple, token: str,
-                 wait: float) -> dict:
+                 late: Callable[[], None] | None = None) -> dict:
         """Call a portal method that answers through a Request object's Response
-        signal; its results, or PortalError."""
+        signal; its results, or PortalError. `late` (the user has a dialog to answer) is
+        called after ANSWER_S; the answer still counts until there's a newer set."""
         from jeepney import DBusAddress, MatchRule, MessageType, message_bus, new_method_call
         sender = conn.unique_name.lstrip(":").replace(".", "_")
         path = f"{PATH}/request/{sender}/{token}"
         rule = MatchRule(type="signal", interface="org.freedesktop.portal.Request",
                          member="Response", path=path)
-        conn.send_and_get_reply(message_bus.AddMatch(rule), timeout=TIMEOUT_S)
+        self._call(conn, message_bus.AddMatch(rule))
+        began = time.monotonic()
         try:
             with conn.filter(rule, bufsize=4) as answers:
-                reply = conn.send_and_get_reply(
-                    new_method_call(DBusAddress(PATH, BUS_NAME, IFACE), method, signature, args),
-                    timeout=TIMEOUT_S)
+                reply = self._call(conn, new_method_call(
+                    DBusAddress(PATH, BUS_NAME, IFACE), method, signature, args))
                 if reply.header.message_type == MessageType.error:
-                    raise PortalError(f"{method}: {reply.body[0] if reply.body else 'error'}")
-                answer, left = None, wait
-                while answer is None and left > 0 and not self._quit.is_set():
+                    raise PortalError("error",
+                                      f"{method}: {reply.body[0] if reply.body else 'error'}")
+                answer, end, told = None, began + (ANSWER_S if late else TIMEOUT_S), False
+                while answer is None:
                     try:
-                        answer = conn.recv_until_filtered(answers, timeout=min(POLL_S, left))
+                        answer = conn.recv_until_filtered(answers, timeout=POLL_S)
+                        break
                     except TimeoutError:
-                        left -= POLL_S
-                if answer is None:
-                    raise PortalError(f"{method}: no answer")
+                        pass
+                    if self._quit.is_set():
+                        raise PortalError("no-answer", f"{method}: stopped")
+                    if any(m.body[1] for m in self._owners):   # it can't answer any more
+                        raise PortalError("error", f"{method}: the portal went away")
+                    if time.monotonic() < end:
+                        continue
+                    if late is None:
+                        raise PortalError("no-answer", f"{method}: no answer")
+                    if not told:
+                        told = True
+                        late()
+                    if self._pending is not None:
+                        self._close(conn, path, "org.freedesktop.portal.Request")
+                        e = PortalError("no-answer", f"{method}: a newer set")
+                        e.newer = True
+                        raise e
                 code, results = answer.body
         finally:
             try:
@@ -343,53 +512,102 @@ class Shortcuts:
             except Exception:  # noqa: BLE001
                 pass
         if code != 0:   # 1: the user said no, 2: something else
-            raise PortalError(f"{method}: {'declined' if code == 1 else 'failed'}")
+            e = PortalError("declined" if code == 1 else "failed",
+                            f"{method}: {'declined' if code == 1 else 'failed'}")
+            e.quick = time.monotonic() - began < QUICK_S
+            raise e
         return {k: v[1] for k, v in results.items()}
+    def _bind_set(self, conn, mapping: dict[str, str]) -> tuple[str, dict[str, str]]:
+        """`mapping` bound, or as much of it as the desktop lets us have: (session handle,
+        shortcut id -> action). PortalError when it's the portal's own problem."""
+        ask = {c: a for c, a in mapping.items() if c not in self._refused}
+        session, actions = "", {}
+        while ask:
+            old = {c: a for c, a in ask.items() if c in self._had}
+            new = ask.keys() - old.keys()
+            try:
+                session, actions = self._bind(conn, ask)
+                break
+            except PortalError as e:
+                if e.why not in ("declined", "failed") or (
+                        e.why == "failed" and e.quick and not (old and new)):
+                    raise
+                log.warning("portal hotkeys: %s (%d of %d were new)", e, len(new), len(ask),
+                            extra={"why": e.why})
+                self._refused.update(dict.fromkeys(new if old else ask, e.why))
+                ask = old if new else {}
+        self._bound_at = time.monotonic()
+        works = {c for c in mapping if shortcut_id(c) in actions.keys() - self._keyless}
+        log.info("portal bound %d of %d hotkeys", len(works), len(mapping))
+        failed = sorted(mapping.keys() - works)
+        self.why = next((self._refused[c] for c in failed if c in self._refused),
+                        "declined" if failed else "")
+        self.on_failed(failed)
+        return session, actions
 
     def _bind(self, conn, mapping: dict[str, str]) -> tuple[str, dict[str, str]]:
         """A session with `mapping` bound: (session handle, shortcut id -> action)."""
         ids = {shortcut_id(c): (c, a) for c, a in mapping.items()}
+
+        def late():
+            log.warning("portal hotkeys: BindShortcuts: no answer yet",
+                        extra={"why": "no-answer"})
+            self.why = "no-answer"
+            self.on_failed(sorted(mapping))
+
+        token = "onionboard_" + secrets.token_hex(6)
+        res = self._request(conn, "CreateSession", "a{sv}",
+                            ({"handle_token": ("s", token),
+                              "session_handle_token": ("s", "onionboard_s" + token[11:])},),
+                            token)
+        session = str(res.get("session_handle", ""))
+        if not session:
+            raise PortalError("no-session", "CreateSession: no session")
+        shortcuts = []
+        for sid, (combo, action) in ids.items():
+            try:
+                what = describe(action) or action
+            except Exception:  # noqa: BLE001 - only words
+                what = action
+            opts = {"description": ("s", f"Onion Board: {what}")}
+            pref = trigger(combo)
+            if pref:
+                opts["preferred_trigger"] = ("s", pref)
+            shortcuts.append((sid, opts))
+        token = "onionboard_" + secrets.token_hex(6)
         try:
-            token = "onionboard_" + secrets.token_hex(6)
-            res = self._request(conn, "CreateSession", "a{sv}",
-                                ({"handle_token": ("s", token),
-                                  "session_handle_token": ("s", "onionboard_s" + token[11:])},),
-                                token, TIMEOUT_S)
-            session = str(res.get("session_handle", ""))
-            if not session:
-                raise PortalError("CreateSession: no session")
-            shortcuts = []
-            for sid, (combo, action) in ids.items():
-                try:
-                    what = describe(action) or action
-                except Exception:  # noqa: BLE001 - only words
-                    what = action
-                opts = {"description": ("s", f"Onion Board: {what}")}
-                pref = trigger(combo)
-                if pref:
-                    opts["preferred_trigger"] = ("s", pref)
-                shortcuts.append((sid, opts))
-            token = "onionboard_" + secrets.token_hex(6)
             res = self._request(conn, "BindShortcuts", "oa(sa{sv})sa{sv}",
                                 (session, shortcuts, "", {"handle_token": ("s", token)}),
-                                token, ANSWER_S)
-        except PortalError as e:
-            log.warning("portal hotkeys: %s", e)
-            self.why = "declined" if str(e).endswith("declined") else "failed"
-            self.on_failed(sorted(mapping))
-            return "", {}
-        bound = {sid for sid, _opts in res.get("shortcuts", [])}
-        failed = sorted(c for sid, (c, _a) in ids.items() if sid not in bound)
-        log.info("portal bound %d of %d hotkeys", len(bound & set(ids)), len(ids))
-        self.why = ""
-        self.on_failed(failed)
-        return session, {sid: a for sid, (_c, a) in ids.items() if sid in bound}
+                                token, late)
+        except PortalError:
+            self._close(conn, session)
+            raise
+        bound = {sid: opts for sid, opts in res.get("shortcuts", []) if sid in ids}
+        self._had = {ids[sid][0] for sid in bound}
+        # a shortcut the user took the key off in the desktop's dialog or settings: it's
+        # said, and works once they give it one there (elsewhere no key named means
+        # nothing: Hyprland's are in its own config)
+        self._keyless = {sid for sid, opts in bound.items() if _known_desktop()
+                         and not opts.get("trigger_description", ("s", ""))[1]}
+        return session, {sid: ids[sid][1] for sid in bound}
 
-    def _close(self, conn, session: str):
-        from jeepney import DBusAddress, new_method_call
-        try:
-            conn.send_and_get_reply(new_method_call(
-                DBusAddress(session, BUS_NAME, "org.freedesktop.portal.Session"), "Close"),
-                timeout=TIMEOUT_S)
-        except Exception:  # noqa: BLE001
-            log.debug("closing the portal session failed", exc_info=True)
+    def _close(self, conn, path: str, iface: str = "org.freedesktop.portal.Session"):
+        """Close a session or request of ours. A portal that restarted doesn't know the
+        session, but the desktop's half of it still does, and its keys go to that one
+        until it's closed there (seen on GNOME 50)."""
+        from jeepney import DBusAddress, MessageFlag, MessageType, new_method_call
+        impl = "org.freedesktop.impl.portal.Session"
+        ways = [(BUS_NAME, iface)]
+        if iface == "org.freedesktop.portal.Session":
+            ways += [(half, impl) for half in HALVES]
+        for name, face in ways:
+            msg = new_method_call(DBusAddress(path, name, face), "Close")
+            if face == impl:
+                msg.header.flags |= MessageFlag.no_auto_start
+            try:
+                reply = conn.send_and_get_reply(msg, timeout=TIMEOUT_S)
+            except Exception:  # noqa: BLE001
+                log.debug("closing the portal's %s failed", face, exc_info=True)
+                return
+            if reply.header.message_type != MessageType.error:
+                return

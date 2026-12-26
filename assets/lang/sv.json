@@ -6420,5 +6420,8 @@
   "Open Overlay": "Öppna Overlay",
   "Search Myinstants, Freesound and SoundBible right in the app, and add what you like.": "Sök på Myinstants, Freesound och SoundBible direkt i appen, och lägg till det du gillar.",
   "Smoother when your PC is busy": "Smidigare när datorn är upptagen",
-  "Songs no longer go silent when your drive is busy, and the window holds up less.": "Låtar tystnar inte längre när disken är upptagen, och fönstret hänger sig mindre."
+  "Songs no longer go silent when your drive is busy, and the window holds up less.": "Låtar tystnar inte längre när disken är upptagen, och fönstret hänger sig mindre.",
+  "Hotkeys are off for now: your desktop's shortcut service has a problem. Onion Board keeps trying by itself.": "Snabbtangenterna är av tills vidare: skrivbordets tjänst för kortkommandon har ett problem. Onion Board fortsätter att försöka av sig själv.",
+  "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Ditt skrivbord har inte svarat än, så snabbtangenterna är av tills vidare. Om dess fönster som frågar om Onion Boards kortkommandon är öppet, svara där.",
+  "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Ditt skrivbord nekade en eller flera av Onion Boards snabbtangenter. Ställ in snabbtangenten igen och säg ja när skrivbordet frågar, eller ge den en tangent i skrivbordets inställningar för kortkommandon."
 }
