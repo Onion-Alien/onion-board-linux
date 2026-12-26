@@ -6425,5 +6425,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Tu escritorio todavía no respondió, así que los atajos están desactivados por ahora. Si está abierta su ventana que pregunta por los atajos de Onion Board, responde ahí.",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Tu escritorio rechazó uno o más atajos de Onion Board. Vuelve a configurar ese atajo y di que sí cuando tu escritorio pregunte, o asígnale una tecla en los ajustes de atajos de teclado de tu escritorio.",
   "Next preset": "Preajuste siguiente",
-  "Overlay: {what}": "Superposición: {what}"
+  "Overlay: {what}": "Superposición: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "Tu escritorio no deja que la superposición lea el teclado, así que no puede quedarse abierta mientras mantienes su tecla. En los ajustes de la superposición, elige “{choice}”."
 }

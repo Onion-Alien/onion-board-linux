@@ -6425,5 +6425,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Je desktop heeft nog niet geantwoord, dus sneltoetsen staan voorlopig uit. Als het venster met de vraag over de sneltoetsen van Onion Board open is, antwoord dan daar.",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Je desktop heeft een of meer sneltoetsen van Onion Board geweigerd. Stel die sneltoets opnieuw in en zeg ja als je desktop het vraagt, of geef hem een toets in de sneltoetsinstellingen van je desktop.",
   "Next preset": "Volgende voorinstelling",
-  "Overlay: {what}": "Overlay: {what}"
+  "Overlay: {what}": "Overlay: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "Je desktop laat de overlay het toetsenbord niet lezen, dus die blijft niet open terwijl je de toets ingedrukt houdt. Kies in de instellingen van de overlay “{choice}”."
 }

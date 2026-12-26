@@ -6425,5 +6425,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Il tuo desktop non ha ancora risposto, quindi per ora le scorciatoie sono disattivate. Se è aperta la sua finestra che chiede delle scorciatoie di Onion Board, rispondi lì.",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Il tuo desktop ha rifiutato una o più scorciatoie di Onion Board. Imposta di nuovo quella scorciatoia e accetta quando il desktop te lo chiede, oppure assegnale un tasto nelle impostazioni delle scorciatoie da tastiera del desktop.",
   "Next preset": "Preset successivo",
-  "Overlay: {what}": "Overlay: {what}"
+  "Overlay: {what}": "Overlay: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "Il tuo desktop non lascia leggere la tastiera all'overlay, quindi non può restare aperto mentre tieni premuto il suo tasto. Nelle impostazioni dell'overlay scegli “{choice}”."
 }

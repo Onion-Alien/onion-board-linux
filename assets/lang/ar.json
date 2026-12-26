@@ -6897,5 +6897,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "لم يُجب سطح المكتب بعد، لذلك الاختصارات متوقفة حاليًا. إذا كانت نافذته التي تسأل عن اختصارات Onion Board مفتوحة، فأجب عنها هناك.",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "رفض سطح المكتب اختصارًا واحدًا أو أكثر من اختصارات Onion Board. عيّن ذلك الاختصار مجددًا ووافق عندما يسألك سطح المكتب، أو امنحه مفتاحًا في إعدادات اختصارات لوحة المفاتيح في سطح المكتب.",
   "Next preset": "الإعداد المسبق التالي",
-  "Overlay: {what}": "التراكب: {what}"
+  "Overlay: {what}": "التراكب: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "سطح المكتب لا يسمح للتراكب بقراءة لوحة المفاتيح، لذلك لا يمكن إبقاؤه مفتوحًا بالضغط المستمر على مفتاحه. في إعدادات التراكب، اختر «{choice}»."
 }

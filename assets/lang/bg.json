@@ -6425,5 +6425,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Работният плот още не е отговорил, затова бързите клавиши засега са изключени. Ако прозорецът му с въпрос за клавишите на Onion Board е отворен, отговори там.",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Работният плот отказа един или повече бързи клавиши на Onion Board. Задай този бърз клавиш отново и се съгласи, когато работният плот попита, или му дай клавиш в настройките на работния плот за клавишни комбинации.",
   "Next preset": "Следваща настройка",
-  "Overlay: {what}": "Овърлей: {what}"
+  "Overlay: {what}": "Овърлей: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "Работният плот не позволява на овърлея да чете клавиатурата, затова задържането на клавиша му не може да го държи отворен. В настройките на овърлея избери „{choice}“."
 }

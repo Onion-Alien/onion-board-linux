@@ -6543,5 +6543,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Twoje środowisko pulpitu jeszcze nie odpowiedziało, więc skróty są na razie wyłączone. Jeśli jest otwarte jego okno z pytaniem o skróty Onion Board, odpowiedz w nim.",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Twoje środowisko pulpitu odrzuciło co najmniej jeden skrót Onion Board. Ustaw ten skrót ponownie i zgódź się, gdy środowisko zapyta, albo przypisz mu klawisz w ustawieniach skrótów klawiszowych pulpitu.",
   "Next preset": "Następny preset",
-  "Overlay: {what}": "Nakładka: {what}"
+  "Overlay: {what}": "Nakładka: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "Twoje środowisko pulpitu nie pozwala nakładce czytać klawiatury, więc przytrzymanie jej klawisza nie utrzyma jej otwartej. W ustawieniach nakładki wybierz „{choice}”."
 }

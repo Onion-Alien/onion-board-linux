@@ -174,6 +174,10 @@ class Hotkeys(QObject):
 
     def window_key(self, mods: int, vk: int, down: bool) -> bool:
         """A key the overlay's window got (linux/ui.py). True if it was one of its own."""
+        if not down and self._portal is not None:   # (the desktop may not say it's up)
+            for combo in self._portal_keys:
+                if (p := _w().parse(combo)) and p[1] == vk and self._portal.holds(combo):
+                    self._portal.let_go(combo)
         act = self._own.get((mods, vk)) if down else self._own_down.pop(vk, None)
         if act is None:
             return False
@@ -188,6 +192,19 @@ class Hotkeys(QObject):
             log.info("the overlay didn't get the keyboard: asking the desktop for its keys")
             self._deaf = True
             self.register(self._given)
+
+    def holding(self, combo: str) -> bool | None:
+        """Is this hotkey down? None: it isn't one of the portal's, so ask the X server
+        (`is_down`). For the portal's, X can't say: XWayland hears of no key while a
+        Wayland window, like the open overlay, has the keyboard."""
+        if self._portal is None or self._portal.ended or combo not in self._portal_keys:
+            return None
+        return self._portal.holds(combo)
+
+    def let_go(self, combo: str):
+        """The app found out that this one of the portal's is up."""
+        if self._portal is not None:
+            self._portal.let_go(combo)
 
     def pause(self):
         self.register({})
