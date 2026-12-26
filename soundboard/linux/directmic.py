@@ -246,7 +246,8 @@ def _drop_holder(p: subprocess.Popen):
     numbers its modules afresh) without its last job: it would unload whatever has those
     ids now."""
     try:
-        os.killpg(p.pid, signal.SIGKILL)   # (a session of its own: the shell and its cat)
+        # (a session of its own: the shell and its cat; pyright reads this as Windows)
+        os.killpg(p.pid, signal.SIGKILL)  # pyright: ignore[reportAttributeAccessIssue]
     except OSError:
         pass
     _end_holder(p)

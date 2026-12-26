@@ -230,7 +230,8 @@ class DeviceWatch:
                     self._proc = None
                     log.info("pactl subscribe ended: polling for unplugged devices")
                     try:
-                        proc.stdin.close()   # (the shell's own wait for the app's end)
+                        if proc.stdin is not None:
+                            proc.stdin.close()   # (the shell's own wait for the app's end)
                         proc.wait(timeout=2)
                     except (OSError, subprocess.TimeoutExpired):
                         proc.kill()
