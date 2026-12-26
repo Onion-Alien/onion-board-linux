@@ -714,6 +714,9 @@ def _linux_never_touches_the_real_desktop(request, monkeypatch, tmp_path):
     if not request.node.module.__name__.rsplit(".", 1)[-1].startswith("test_linux_"):
         from soundboard.linux import wording
         monkeypatch.setattr(wording, "active", False)
+        # ...and upstream's log of a failed mic set-up (Windows' registry, services)
+        from soundboard.linux import micreport as linux_micreport
+        monkeypatch.setattr(linux_micreport, "active", False)
         # ...and upstream's mic: its tests feed exact blocks (DC ones too) and compare
         # what's sent; the Linux mic's high-pass and leveler floor have their own tests
         from soundboard.linux import engine as linux_engine

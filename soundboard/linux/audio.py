@@ -164,8 +164,11 @@ _SERVER_EVENT = re.compile(r"^Event 'change' on server\b")
 
 
 # pactl subscribe only notices the app is gone when it next writes, which may be never:
-# a shell holds it and ends it once the app's end of its stdin closes (a crash too)
-_WATCH_SH = 'pactl subscribe </dev/null & p=$!; cat >/dev/null; kill $p 2>/dev/null'
+# a shell holds it and ends it once the app's end of its stdin closes (a crash too). And
+# the shell ends with pactl (the sound server restarted): waiting for the app only, it
+# kept the pipe open, so the watcher counted as alive and never heard a thing again
+_WATCH_SH = ('exec 3<&0; pactl subscribe </dev/null 3<&- & p=$!; '
+             '{ cat <&3; kill $p; } >/dev/null 2>&1 & exec 3<&-; wait $p')
 
 
 def _watch_cmd() -> list[str] | None:
@@ -226,6 +229,11 @@ class DeviceWatch:
                     self.alive = False
                     self._proc = None
                     log.info("pactl subscribe ended: polling for unplugged devices")
+                    try:
+                        proc.stdin.close()   # (the shell's own wait for the app's end)
+                        proc.wait(timeout=2)
+                    except (OSError, subprocess.TimeoutExpired):
+                        proc.kill()
 
     def stop(self):
         with self._lock:

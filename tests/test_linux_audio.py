@@ -352,6 +352,30 @@ echo "Event 'change' on server #-1"
     assert w.server_gen == 2   # starting, and the server's own change (a new default)
 
 
+def test_device_watch_ends_with_the_sound_server(tmp_path, monkeypatch):
+    """The shell around `pactl subscribe` ends with it: it waited for the app only, so
+    after a sound server restart the watcher was "alive" for ever and heard nothing (no
+    unplugged headset, no new default)."""
+    import time
+    from soundboard.linux import audio
+    fake = tmp_path / "pactl"
+    fake.write_text("#!/bin/sh\necho \"Event 'new' on source #9\"\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{__import__('os').environ['PATH']}")
+    monkeypatch.setattr(audio, "_watch_cmd", lambda: ["sh", "-c", audio._WATCH_SH])
+    w = audio.DeviceWatch()
+    assert w.start()
+    proc = w._proc
+    try:
+        deadline = time.monotonic() + 5
+        while (w.alive or proc.poll() is None) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not w.alive and w.generation == 2 and proc.poll() is not None
+        assert w.start()   # ...and it can be started again
+    finally:
+        w.stop()
+
+
 def test_device_watch_ends_pactl_when_the_app_is_gone(tmp_path, monkeypatch):
     """A crashed app can't stop() it: pactl subscribe would wait forever for an event
     to write. The shell around it ends it once the app's end of its stdin closes."""
