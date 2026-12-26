@@ -57,7 +57,7 @@ RETRY_S = (0.5, 5.0, 15.0, 60.0, 300.0)
 STEADY_S = 60.0         # hotkeys that worked this long: the next problem is a new one
 GONE_S = 5.0            # a portal that went away may come back by itself; then it's called
 POLL_S = 0.25           # how often the thread looks for a changed set of hotkeys
-# action -> the words the desktop shows for it ("Stop everything", "Play Airhorn");
+# action -> the words the desktop shows for it ("Stop everything", a sound's name);
 # linux/ui.py sets it from the main window, which knows the sounds' names
 describe: Callable[[str], str] = str
 REGISTER_TRIES = 5      # the portal may not have noticed a just-written .desktop file
