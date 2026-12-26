@@ -936,3 +936,134 @@ def test_the_overlay_on_xwayland_keeps_its_keys_in_the_portal(overlay, qapp):
     _board, ov, fake = overlay("xcb")
     ov.open()
     assert process_events(qapp, lambda: ids("1", "esc", BASE) <= fake.known, timeout=5)
+
+
+# ---------------------------------------------------------------- the overlay in hold mode
+HOLD = "ctrl+alt+x"
+CTRL_ALT = "ControlModifier", "AltModifier"
+
+
+def _mods(*names):
+    from PySide6.QtCore import Qt
+    out = Qt.KeyboardModifier.NoModifier
+    for n in names:
+        out |= getattr(Qt.KeyboardModifier, n)
+    return out
+
+
+@pytest.fixture
+def held(overlay, qapp, monkeypatch):
+    """A hold-mode overlay on ctrl+alt+x: .press() is its key on the desktop, .focus(on, *mods)
+    its window getting or losing the keyboard with those held, .wait(cond), .told: toasts."""
+    from types import SimpleNamespace
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication
+    from soundboard.control.hotkeys import winkeys
+    from tests.conftest import process_events
+    board, ov, fake = overlay("wayland")
+    ov.s.mode, board.cfg.overlay_hotkey = "hold", HOLD
+    monkeypatch.setitem(BASE, HOLD, ov.ACTION)
+    monkeypatch.setattr(winkeys, "is_down", lambda _vk: False)   # XWayland isn't told of it
+    told, active, mods = [], [], []
+    board.toast = lambda text, *a, **k: told.append(text)
+    monkeypatch.setattr(ov.window, "isActiveWindow", lambda: bool(active))
+    monkeypatch.setattr(QGuiApplication, "queryKeyboardModifiers", lambda: _mods(*mods))
+    board.hotkeys.released.connect(lambda a: board.did.append("^" + a))
+    board.register_hotkeys()
+
+    def wait(cond=lambda: False, timeout=5.0):
+        return process_events(qapp, cond, timeout=timeout)
+
+    def focus(on, *names):
+        active[:], mods[:] = [1] * on, names
+        QApplication.sendEvent(ov.window, QEvent(QEvent.Type.ActivationChange))
+
+    assert wait(lambda: portal.shortcut_id(HOLD) in fake.known)
+    return SimpleNamespace(
+        board=board, ov=ov, fake=fake, told=told, focus=focus, wait=wait,
+        press=lambda down=True: fake.press(fake.sessions[-1], portal.shortcut_id(HOLD), down))
+
+
+def test_a_held_overlay_stays_open_until_its_key_comes_up(held):
+    """GNOME 50, Plasma 6: it closed at once, the X server taking the held key for up."""
+    for _ in range(2):
+        held.press()
+        assert held.wait(lambda: held.ov.is_open)
+        held.focus(True, *CTRL_ALT)
+        for _n in range(3):
+            held.press()                                  # (GNOME repeats it)
+        held.wait(timeout=0.4)
+        assert held.ov.is_open
+        _key(held.ov.window, ord("1"), _mods(*CTRL_ALT))
+        assert held.board.did == ["__overlay__", "__ov:slot:0"]
+        held.press(down=False)
+        assert held.wait(lambda: not held.ov.is_open)
+        held.focus(False)
+        held.wait(lambda: len(held.board.did) == 3)
+        assert held.board.did.pop() == "^__overlay__"
+        held.board.did.clear()
+    assert len(held.fake.sessions) == 2 and not held.told    # (the set-up's; nothing asked)
+
+
+def test_a_short_tap_leaves_no_overlay_open(held):
+    held.press()
+    held.press(down=False)
+    assert held.wait(lambda: held.board.did == ["__overlay__", "^__overlay__"])
+    assert held.wait(lambda: not held.ov.is_open)
+
+
+def test_a_held_overlay_closes_when_ctrl_comes_up_before_its_key(held):
+    """GNOME 50 never says the key came up then: the overlay's window sees it."""
+    for _ in range(2):   # (and the next press isn't taken for a repeat)
+        held.board.did.clear()
+        held.press()
+        assert held.wait(lambda: held.ov.is_open)
+        held.focus(True, *CTRL_ALT)
+        held.wait(timeout=0.2)
+        _key(held.ov.window, 0x11, _mods("AltModifier"), down=False)
+        _key(held.ov.window, 0x12, down=False)
+        held.wait(timeout=0.1)
+        assert held.ov.is_open                            # the key itself is still held
+        _key(held.ov.window, ord("X"), down=False)
+        held.press()                                      # a repeat that was on its way
+        assert held.wait(lambda: not held.ov.is_open)
+        held.focus(False)
+        held.wait(timeout=0.2)
+        assert not held.ov.is_open
+        assert held.board.did == ["__overlay__", "^__overlay__"]
+
+
+def test_a_tap_over_before_the_overlay_had_the_keyboard_closes_it(held):
+    """Ctrl first again, and too quick for the window: it gets the keyboard, no key down."""
+    held.press()
+    assert held.wait(lambda: held.ov.is_open)
+    held.focus(True)
+    assert held.wait(lambda: not held.ov.is_open, timeout=2)
+    held.wait(timeout=0.1)
+    held.press()
+    assert held.wait(lambda: held.ov.is_open)
+
+
+def test_a_held_overlay_that_loses_the_keyboard_closes(held):
+    held.press()
+    assert held.wait(lambda: held.ov.is_open)
+    held.focus(True, *CTRL_ALT)
+    held.wait(timeout=0.2)
+    assert held.ov.is_open
+    held.focus(False, *CTRL_ALT)                          # a click into the game
+    assert held.wait(lambda: not held.ov.is_open, timeout=2)
+
+
+def test_a_held_overlay_without_the_keyboard_closes_and_says_why(held):
+    """Not asked for its keys through the portal: GNOME would ask at each hold, and binding
+    them lets go of the key that's held."""
+    asked = len(held.fake.asked)
+    for _ in range(2):
+        held.press()
+        assert held.wait(lambda: held.ov.is_open)
+        assert held.wait(lambda: not held.ov.is_open, timeout=2)
+        held.press(down=False)
+        held.wait(timeout=0.2)
+    assert len(held.fake.asked) == asked
+    assert len(held.told) == 1 and "Tap to open, tap again to close" in held.told[0]

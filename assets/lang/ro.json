@@ -6543,5 +6543,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Desktopul tău nu a răspuns încă, așa că tastele rapide sunt oprite deocamdată. Dacă fereastra lui care întreabă despre scurtăturile Onion Board e deschisă, răspunde acolo.",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Desktopul tău a refuzat una sau mai multe taste rapide Onion Board. Setează din nou acea tastă rapidă și acceptă când desktopul întreabă sau dă-i o tastă în setările de scurtături de tastatură ale desktopului.",
   "Next preset": "Presetarea următoare",
-  "Overlay: {what}": "Overlay: {what}"
+  "Overlay: {what}": "Overlay: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "Desktopul tău nu lasă overlay-ul să citească tastatura, așa că nu poate rămâne deschis cât îi ții tasta apăsată. În setările overlay-ului, alege „{choice}”."
 }

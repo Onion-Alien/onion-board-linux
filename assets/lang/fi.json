@@ -6425,5 +6425,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Työpöytäsi ei ole vielä vastannut, joten pikanäppäimet ovat toistaiseksi pois päältä. Jos sen ikkuna, joka kysyy Onion Boardin pikanäppäimistä, on auki, vastaa siinä.",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Työpöytäsi hylkäsi yhden tai useamman Onion Boardin pikanäppäimen. Aseta pikanäppäin uudelleen ja hyväksy se, kun työpöytä kysyy, tai anna sille näppäin työpöydän pikanäppäinasetuksissa.",
   "Next preset": "Seuraava esiasetus",
-  "Overlay: {what}": "Overlay: {what}"
+  "Overlay: {what}": "Overlay: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "Työpöytäsi ei anna overlayn lukea näppäimistöä, joten se ei pysy auki näppäintä pitämällä. Valitse overlayn asetuksista ”{choice}”."
 }

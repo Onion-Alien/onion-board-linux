@@ -6307,5 +6307,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "เดสก์ท็อปของคุณยังไม่ตอบ ปุ่มลัดจึงปิดอยู่ชั่วคราว ถ้าหน้าต่างที่ถามเรื่องปุ่มลัดของ Onion Board เปิดอยู่ ให้ตอบที่นั่น",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "เดสก์ท็อปของคุณปฏิเสธปุ่มลัดของ Onion Board อย่างน้อยหนึ่งปุ่ม ตั้งปุ่มลัดนั้นอีกครั้งแล้วตอบตกลงเมื่อเดสก์ท็อปถาม หรือกำหนดปุ่มให้ในการตั้งค่าคีย์ลัดของเดสก์ท็อป",
   "Next preset": "พรีเซ็ตถัดไป",
-  "Overlay: {what}": "โอเวอร์เลย์: {what}"
+  "Overlay: {what}": "โอเวอร์เลย์: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "เดสก์ท็อปของคุณไม่ยอมให้โอเวอร์เลย์อ่านแป้นพิมพ์ การกดปุ่มค้างไว้จึงทำให้โอเวอร์เลย์เปิดค้างไม่ได้ ในการตั้งค่าโอเวอร์เลย์ ให้เลือก “{choice}”"
 }

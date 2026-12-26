@@ -62,6 +62,7 @@ POLL_S = 0.25           # how often the thread looks for a changed set of hotkey
 describe: Callable[[str], str] = str
 REGISTER_TRIES = 5      # the portal may not have noticed a just-written .desktop file
 REGISTER_WAIT_S = 0.4
+LATE_S = 0.05           # a press this soon after the app saw the key come up is an old one
 # Set = binding may start. linux/ui.py clears it while the app starts and sets it once
 # its windows are up: GNOME's "allow these shortcuts?" dialog has no parent, so one
 # opened before the window (and the first start's setup guide) ended up under them,
@@ -255,6 +256,8 @@ class Shortcuts:
         self._refused: dict[str, str] = {}   # combo -> why: not asked for again for now
         self._tries = 0                      # problems in a row
         self._bound_at = 0.0
+        self._down: dict[str, str] = {}      # ids of the keys held -> what they set off
+        self._let_go: dict[str, float] = {}  # ids the app saw come up itself, and when
         self._owners = collections.deque()   # the portal came or went (this connection)
         self._thread = threading.Thread(target=self._run, daemon=True, name="portal-hotkeys")
         self._thread.start()
@@ -268,6 +271,21 @@ class Shortcuts:
         with self._lock:
             self._pending = {c: a for c, a in mapping.items() if c}
             self._paused = self._paused or not self._pending
+
+    def holds(self, combo: str) -> bool:
+        """Is this one down, as far as anyone has said?"""
+        return shortcut_id(combo) in self._down
+
+    def let_go(self, combo: str):
+        """The app saw this one come up itself (any thread). GNOME says nothing when Ctrl
+        or Alt comes up before the key, and it would count as held from then on."""
+        self._let_go[shortcut_id(combo)] = time.monotonic()
+        self._up(shortcut_id(combo))
+
+    def _up(self, sid: str):
+        act = self._down.pop(sid, None)
+        if act is not None:
+            self.on_released(act)
 
     def stop(self, wait: float = 0.0):
         self._quit.set()
@@ -390,7 +408,7 @@ class Shortcuts:
         from jeepney import HeaderFields, MatchRule, message_bus
         session = ""
         actions: dict[str, str] = {}     # shortcut id -> action
-        down: dict[str, str] = {}        # ...of the keys held: what they set off
+        down = self._down = {}           # (`let_go` takes from it too)
         signals = collections.deque()
         self._owners = collections.deque()
         handles = []   # kept: a filter lasts as long as its handle
@@ -401,7 +419,7 @@ class Shortcuts:
 
         def let_go():   # a key held across a change
             for sid in list(down):
-                self.on_released(down.pop(sid))
+                self._up(sid)
 
         try:
             for member in ("Activated", "Deactivated"):
@@ -459,11 +477,13 @@ class Shortcuts:
                 if sess != session or sid not in actions:
                     continue
                 if member == "Activated":
-                    if sid not in down:
+                    # (GNOME repeats it while the key is held: one may still be on its way)
+                    if sid not in down and \
+                            time.monotonic() - self._let_go.get(sid, 0.0) > LATE_S:
                         down[sid] = actions[sid]
                         self.on_fired(actions[sid])
-                elif sid in down:
-                    self.on_released(down.pop(sid))
+                else:
+                    self._up(sid)
             mapping = self._take()
         if session:
             self._close(conn, session)

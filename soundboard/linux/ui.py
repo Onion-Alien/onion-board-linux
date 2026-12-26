@@ -34,6 +34,8 @@ OUTPUTS_AFTER_MS = 800   # at start-up, the outputs open this long after the win
 # an overlay that hasn't got the keyboard this long after it opened doesn't get it
 # (Wayland: a desktop set to leave the focus alone)
 KEYBOARD_MS = 1000
+# the desktop says which of Ctrl, Alt... are down just after it gave the window the keyboard
+SETTLE_MS = 60
 # at start-up, the hotkeys go to the desktop this long after the window is built: after
 # it shows and after the first start's setup guide (app.py, 400 ms), so the desktop's
 # "allow these shortcuts?" dialog opens on top of them (portal.may_bind)
@@ -580,6 +582,7 @@ def patch_overlay(cls):
     cls._screen = _screen
     from soundboard.features.sounds.overlays.overlay import Overlay
     patch_overlay_preview(Overlay)
+    patch_overlay_hold(Overlay)
 
 
 def patch_overlay_keys(cls):
@@ -605,12 +608,34 @@ def patch_overlay_keys(cls):
 
     def check(self, opened: int):   # (not for an opening that's over: it was reopened)
         if self.ov.is_open and opened == self._opened and not self._had_keyboard:
-            self.ov.host.hotkeys.window_deaf()
+            if self.ov.held_by_key():
+                self.ov.cant_hold()
+            else:
+                self.ov.host.hotkeys.window_deaf()
 
     def changeEvent(self, e):
-        if e.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
-            self._had_keyboard = True
+        if e.type() == QEvent.Type.ActivationChange:
+            if self.isActiveWindow():
+                self._had_keyboard = True
+            if self.ov.held_by_key():
+                QTimer.singleShot(SETTLE_MS, self, lambda: settled(self))
         orig_change(self, e)
+
+    def settled(self):
+        """Hold mode, and the window just got the keyboard or lost it."""
+        ov = self.ov
+        if not ov.held_by_key():
+            return
+        key = ov.view_key(ov.view)
+        if not self.isActiveWindow():
+            if self._had_keyboard:   # nobody may say when the key comes up now
+                ov.close()
+            return
+        now = QGuiApplication.queryKeyboardModifiers()
+        if any(bit & winkeys.parse(key)[0] and not now & m for m, bit in held):
+            # a quick tap, over before the window had the keyboard
+            ov.host.hotkeys.let_go(key)
+            ov.close()
 
     def key(self, e, down: bool):
         mods = sum(bit for m, bit in held if e.modifiers() & m)
@@ -621,6 +646,49 @@ def patch_overlay_keys(cls):
     cls.present, cls.changeEvent = present, changeEvent
     cls.keyPressEvent = lambda self, e: key(self, e, True)
     cls.keyReleaseEvent = lambda self, e: key(self, e, False)
+
+
+def patch_overlay_hold(cls):
+    """Hold mode with the portal's hotkeys. Upstream looks at the key itself, which on
+    Wayland the X server takes for up: the overlay closed at once, its key still held
+    (GNOME 50, Plasma 6). Here it's the desktop that says the key came up. GNOME doesn't when
+    Ctrl or Alt comes up first, so the overlay's window looks too (patch_overlay_keys):
+    hold mode needs the keyboard there, and closes without it rather than stay open."""
+    orig_poll = cls._poll_hold
+
+    def holding(self) -> bool | None:
+        """Is the view's key down? None: the portal doesn't know it."""
+        hotkeys = getattr(self.host, "hotkeys", None)   # (upstream's tests have none)
+        ask = getattr(hotkeys, "holding", None)
+        return ask(self.view_key(self.view)) if ask is not None else None
+
+    def _poll_hold(self):
+        held = holding(self)
+        if held is None:
+            orig_poll(self)
+        elif not held:
+            self.close()
+
+    def held_by_key(self) -> bool:
+        """Open for as long as a key of the portal's is down?"""
+        return self.is_open and self._hold.isActive() and holding(self) is not None
+
+    def cant_hold(self):
+        """The desktop left the keyboard with the game: the overlay's keys go there, and
+        asking the desktop for them would be a question at each hold (GNOME)."""
+        self.close()
+        log.info("the overlay didn't get the keyboard: it can't be held open here")
+        if not self._told_no_hold:
+            self._told_no_hold = True
+            self.host.toast(html.escape(_(
+                "Your desktop doesn't let the overlay read the keyboard, so holding its key "
+                "can't keep it open. In the overlay's settings, pick “{choice}”.",
+                choice=dict(MODES)["toggle"])), "warn", 0, key="overlay-hold")
+
+    from soundboard.features.sounds.overlays.overlaysettings import MODES
+    cls._told_no_hold = False
+    cls.held_by_key, cls.cant_hold = held_by_key, cant_hold
+    _swap(cls, "_poll_hold", _poll_hold)
 
 
 def patch_overlay_preview(cls):

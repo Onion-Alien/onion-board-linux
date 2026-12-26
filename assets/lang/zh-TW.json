@@ -6307,5 +6307,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "你的桌面還沒有回應，所以快速鍵暫時關閉。如果詢問 Onion Board 快速鍵的視窗還開著，請在那裡回答。",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "你的桌面拒絕了 Onion Board 的一個或多個快速鍵。請重新設定該快速鍵，並在桌面詢問時選擇允許，或在桌面的鍵盤快速鍵設定中為它指定一個鍵。",
   "Next preset": "下一個預設集",
-  "Overlay: {what}": "覆蓋畫面：{what}"
+  "Overlay: {what}": "覆蓋畫面：{what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "你的桌面不允許覆蓋畫面讀取鍵盤，所以按住按鍵無法讓它保持開啟。請在覆蓋畫面的設定中選擇「{choice}」。"
 }

@@ -6425,5 +6425,6 @@
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Dit skrivebord har ikke svaret endnu, så genvejstaster er slået fra indtil videre. Hvis dets vindue med spørgsmålet om Onion Boards genveje er åbent, så svar der.",
   "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Dit skrivebord afviste en eller flere af Onion Boards genvejstaster. Vælg genvejstasten igen, og sig ja, når skrivebordet spørger, eller giv den en tast i skrivebordets indstillinger for tastaturgenveje.",
   "Next preset": "Næste forudindstilling",
-  "Overlay: {what}": "Overlay: {what}"
+  "Overlay: {what}": "Overlay: {what}",
+  "Your desktop doesn't let the overlay read the keyboard, so holding its key can't keep it open. In the overlay's settings, pick “{choice}”.": "Dit skrivebord lader ikke overlayet læse tastaturet, så det kan ikke holdes åbent ved at holde dets tast nede. Vælg “{choice}” i overlayets indstillinger."
 }
