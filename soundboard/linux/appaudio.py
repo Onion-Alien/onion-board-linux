@@ -26,7 +26,8 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-__all__ = ["supported", "list_apps", "recording_apps", "default_output_name", "process_path",
+__all__ = ["supported", "list_apps", "recording_apps", "someone_talking",
+           "default_output_name", "process_path",
            "process_started", "is_running", "root_pid", "running", "PeakWatcher", "AppCapture",
            "_process_table"]
 
@@ -287,6 +288,23 @@ def recording_apps(device: str, mine: bool = False, dump: list | None = None) ->
                                    devices=[device])
         app.session_pids.add(pid)
     return list(apps.values())
+
+
+# noise removers and effects that hold the mic open all day: not somebody talking
+ALWAYS_RECORDING = ("easyeffects", "noisetorch", "cadmus", "pavucontrol", "carla", "jamesdsp")
+
+
+def someone_talking(dump: list | None = None) -> bool:
+    """Another program records from any mic: a call, a game's voice chat, a recording.
+    False when it can't tell (no PipeWire). Safe from any thread."""
+    if dump is None:
+        dump = pw_dump()
+    mics = {str(p.get("node.name") or "") for o in dump
+            if o.get("type") == "PipeWire:Interface:Node"
+            and (p := (o.get("info") or {}).get("props") or {})
+            and str(p.get("media.class", "")).startswith("Audio/Source")}
+    return any(not a.exe.lower().startswith(ALWAYS_RECORDING)
+               for mic in mics for a in recording_apps(mic, dump=dump))
 
 
 def default_output_name() -> str | None:

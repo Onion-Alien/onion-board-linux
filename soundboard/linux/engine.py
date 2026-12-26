@@ -13,12 +13,17 @@ from soundboard.linux import audio
 
 log = logging.getLogger(__name__)
 
-__all__ = ["sd", "list_devices", "default_device_name", "list_name", "rescan"]
+__all__ = ["sd", "list_devices", "default_device_name", "list_name", "rescan", "endpoint_of"]
 
 sd = audio.sd
 list_devices = audio.list_devices
 default_device_name = audio.default_device_name
 list_name = audio.list_name
+
+
+def endpoint_of(index: int) -> str | None:
+    """Windows' id of a device: none here (two of one name are told apart by number)."""
+    return None
 
 
 def rescan() -> bool:
@@ -87,7 +92,7 @@ NATIVE_PERIOD_MS = 40
 # after it, as voice chats do (Discord's is about this steep, a little higher).
 MIC_HIGHPASS_HZ = 80.0
 MIC_HIGHPASS_ORDER = 4
-# the high-pass and the leveler's floor below (False: the mic as upstream takes it in;
+# the high-pass below (False: the mic as upstream takes it in;
 # upstream's own tests run with it off, tests/platform_hooks.py)
 MIC_CLEANUP = True
 
@@ -139,28 +144,6 @@ class MicHighpass:
         xa, ya, sa = self._at
         nativedsp.check(nativedsp.HOLD.ob_sos(p.at, p.F, p.sections, xa, ya, 4, m, n, sa))
         return self._y[0].T.copy()   # (frames, channels), C order: a block of its own
-
-
-def seeded_leveler(base):
-    """sendfx.VoiceLeveler whose noise floor starts at the first block's level, as the
-    Ducker's does. From its fixed -60 dB the floor rises 3 dB a second, so a mic whose
-    quiet room is ~-35 dB (a built-in one: hiss and a hum) counted as talking for the
-    first ~8 s: the gain went up to MAX_UP_DB and then held there between words, the
-    room's hiss and hum sent 15 dB louder than the mic hears them."""
-
-    class SeededLeveler(base):
-        _seeded = False
-
-        def process(self, x):
-            import numpy as np
-            if not self._seeded and len(x) and MIC_CLEANUP:
-                self._seeded = True
-                p = float(np.mean(np.square(x, dtype=np.float64)))
-                self.floor_db = 10.0 * np.log10(p + 1e-12)
-            return super().process(x)
-
-    SeededLeveler.__name__ = SeededLeveler.__qualname__ = base.__name__
-    return SeededLeveler
 
 
 def patch_engine(cls):
@@ -307,9 +290,6 @@ patch_engine(sys.modules["engine.playback.engine"].Engine)   # this runs at its 
 from engine.playback import nativeengine as _native  # noqa: E402
 
 _native.PERIOD_MS = max(_native.PERIOD_MS, NATIVE_PERIOD_MS)
-# (the mic's chain makes its leveler in enginebus)
-_bus = sys.modules["engine.playback.enginebus"]
-_bus.VoiceLeveler = seeded_leveler(_bus.VoiceLeveler)  # pyright: ignore[reportAttributeAccessIssue]
 # the device side moved into enginedevices.py, which imports sounddevice itself (not a
 # part of engine's _Parts, so seat() doesn't reach it): its streams open through the
 # sound server's stand-in too (the mic: "Invalid number of channels" on PipeWire)

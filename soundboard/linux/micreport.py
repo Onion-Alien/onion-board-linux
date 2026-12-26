@@ -180,9 +180,9 @@ def patch(module):
     """`module` is upstream's micreport: its build() makes this log here."""
     orig = module.build
 
-    def linux_build(kind: str, mic: str, guid: str | None = None) -> str:
+    def linux_build(kind: str, mic: str, guid: str | None = None, own_mic=None) -> str:
         if not active:
-            return orig(kind, mic, guid)
+            return orig(kind, mic, guid, own_mic)
         return module.scrub(build(kind, mic))
 
     module.build = linux_build

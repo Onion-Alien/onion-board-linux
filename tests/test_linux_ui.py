@@ -93,12 +93,13 @@ def test_game_with_no_mic_setting_gets_the_cable_as_default_mic(window, server):
     assert server["default_mic"] == vcable.SOURCE and toasts[-1][0] == "ok"
 
 
-def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server,
+def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server, qapp,
                                                                 monkeypatch):
     from soundboard.online.network import net
     from soundboard.features.setup.wizard import cablestep, setupwizard
     w, _ = window
     w.cfg.route = "cable"   # a cable user (a new one starts on the mic)
+    from conftest import process_events
     monkeypatch.setattr(net, "allowed", lambda feature: feature != "setup_downloads")
     cablestep.resume_after_restart(True)   # no registry, no error
     wiz = setupwizard.SetupWizard(w)
@@ -110,8 +111,9 @@ def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server,
         assert wiz.btn_restart.isHidden()
         wiz.install_cable()
         assert server["installs"] == 1 and wiz.cable_ok()
+        # (the devices are re-scanned on the device thread)
+        assert process_events(qapp, lambda: "Installed and connected" in wiz.cable_status.text(), 5)
         assert w.cfg.main_device == vcable.SINK_DESC
-        assert "Installed and connected" in wiz.cable_status.text()
     finally:
         wiz.done(0)
         wiz.deleteLater()

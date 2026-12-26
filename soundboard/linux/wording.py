@@ -162,6 +162,9 @@ PHRASES: list[tuple[str, str]] = [
     ("Windows doesn't know your picked mic any more", "Your picked mic isn't there any more"),
     ("(Windows' default mic)", "(the system's default mic)"),
     ("Windows can't find <b>", "Can't find <b>"),
+    ("'>Windows can't open ", "'>Onion Board can't open "),   # a MIDI pad (hotkeypick.py)
+    # the remote control over Tailscale: no Public / Private networks to allow here
+    (" If Windows asks, allow private networks.", ""),
     ("A free virtual cable from VB-Audio. It takes about a minute, and Windows asks once "
      "if that's OK.", "A virtual cable Onion Board makes itself, in a moment: nothing to "
      "download."),
@@ -280,8 +283,9 @@ PHRASES: list[tuple[str, str]] = [
      "listen at all."),
     ("or Windows ended it while logging off", "or the system ended it at log-out"),
     ("probably ended in Task Manager", "probably ended from a system monitor"),
-    ("it was most likely ended in Task Manager", "it was most likely ended from a system "
-     "monitor"),
+    ("If Windows' crash log is on, it was most likely ended from outside (Task Manager, "
+     "another program).",
+     "It was most likely ended from outside (your system monitor, another program)."),
 ]
 
 

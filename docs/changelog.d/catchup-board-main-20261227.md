@@ -1,0 +1,5 @@
+- Linux: Onion Board can update itself again. In 2.16.0 it always said "Couldn't update", so
+  get this version from the website once.
+- Linux: an update that installs by itself waits until your call or full-screen game is over.
+- Linux: an add-on that has no parts for your system's Python says so, instead of downloading
+  for ever. The voice trainer can be removed again, and Make the voice works.

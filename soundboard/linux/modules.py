@@ -112,10 +112,10 @@ def _away(info) -> Path | None:
     return None if env == info.path / ".venv" else env
 
 
-def remove_env(info) -> None:
+def remove_env(info, made=()) -> None:
     if (env := _away(info)) is not None:
         shutil.rmtree(env, ignore_errors=True)
-    _upstream_remove_env(info)
+    _upstream_remove_env(info, made)
 
 
 def _install(info, on_line, on_note=None, updating: bool = False) -> str:

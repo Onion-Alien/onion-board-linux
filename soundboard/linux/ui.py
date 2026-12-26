@@ -567,17 +567,17 @@ def patch_overlay(cls):
     patch_overlay_keys(cls)
     orig_screen = cls._screen
 
-    def _screen(self, follow_game: bool):
+    def _screen(self):
         from PySide6.QtGui import QGuiApplication
         from soundboard.control.hotkeys import winkeys
         from soundboard.features.sounds.overlays import overlaywindow as overlay
-        if follow_game and self.ov.s.monitor == overlay.MONITOR_GAME \
+        if self.ov.look(self.view).monitor == overlay.MONITOR_GAME \
                 and QGuiApplication.platformName() == "xcb":
             name, rect = winkeys.foreground_monitor_info()
             sc = overlay.pick_screen(QGuiApplication.screens(), name, rect)
             if sc is not None:
                 return sc
-        return orig_screen(self, follow_game)
+        return orig_screen(self)
 
     cls._screen = _screen
     from soundboard.features.sounds.overlays.overlay import Overlay

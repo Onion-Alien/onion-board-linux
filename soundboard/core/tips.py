@@ -44,7 +44,8 @@ def fullscreen_in_front() -> bool:
     """A program filling a whole monitor is in front (a game, borderless or not, or a
     video): no bar or tour then. The desktop doesn't count."""
     if sys.platform != "win32":
-        return False
+        from soundboard.linux import voicesdk
+        return voicesdk.fullscreen_in_front()
     try:
         import ctypes
         from ctypes import wintypes

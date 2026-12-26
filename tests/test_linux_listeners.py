@@ -191,3 +191,18 @@ def test_straight_into_my_mic_watches_onion_board_mic_not_the_users(window, monk
     window.cfg.route = "cable"
     window.cfg.main_device = "Onion Board Cable Input"
     assert window.appsetctl._heard_device() == "Onion Board Cable Output"
+
+
+def test_someone_talking_is_another_program_on_any_mic(procs):
+    """The update that installs itself in the tray waits for a call to end."""
+    assert lappaudio.someone_talking(CABLE)                      # Discord, on the cable
+    mic = [node(1, "Audio/Source", "alsa_input.usb", "Blue Yeti")]
+
+    def rec(pid):
+        return [*mic, node(2, "Stream/Input/Audio", "x", **{"application.process.id": pid}),
+                link(3, 1, 2)]
+    assert lappaudio.someone_talking(rec(5000))                  # a browser, on the mic
+    assert not lappaudio.someone_talking(rec(os.getpid()))       # only Onion Board
+    procs[8000] = (1, "/usr/bin/easyeffects")
+    assert not lappaudio.someone_talking(rec(8000))              # holds the mic all day
+    assert not lappaudio.someone_talking(mic) and not lappaudio.someone_talking([])

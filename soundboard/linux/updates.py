@@ -22,11 +22,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+from soundboard.i18n import _
+from soundboard.linux.autostart import TRAY_ARG
+
 log = logging.getLogger(__name__)
 
 __all__ = ["API", "ARCH", "ASSET", "OLD_DOWNLOADS", "RECENT", "RELEASES", "UPDATE_ASSET",
            "appimage", "appimage_arch", "can_install", "cleanup", "installer_env",
-           "installer_path", "latest", "newer", "start_install"]
+           "installer_path", "install_failure", "latest", "newer", "start_install"]
 
 # the Linux build's releases (and its AppImages) are this repo's, not Windows': the
 # release check reads them here. Sound packs and yt-dlp pins stay on the main project
@@ -57,7 +60,7 @@ ASSET = f"OnionBoard-{ARCH}.AppImage"
 UPDATE_ASSET = f"OnionBoard-{ARCH}-update.AppImage"
 # waits (at most a minute) for the old app's process to be gone, then becomes the new one
 WAIT_THEN_RUN = ('i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 600 ]; do sleep 0.1; '
-                 'i=$((i+1)); done; exec "$2"')
+                 'i=$((i+1)); done; shift; exec "$@"')
 # the AppImage runtime's own variables: the new one sets them afresh
 APPIMAGE_VARS = ("APPDIR", "APPIMAGE", "ARGV0", "OWD")
 
@@ -170,10 +173,25 @@ def installer_env(env: dict[str, str] | None = None,
     return env
 
 
-def start_install(path: Path, pid: int | None = None) -> None:
+def install_failure() -> str:
+    """Why this is still the old version after an update: there's no installer that stops
+    half-way here (start_install raises when it can't put the file in place), so it went
+    over another copy than the one that was started."""
+    return "installed-elsewhere"
+
+
+def start_install(path: Path, sha256: str, version: str = "", hidden: bool = False,
+                  pid: int | None = None) -> None:
     """Put the downloaded AppImage in place of this one and start it once process
-    `pid` (this one) has ended; the caller then quits. Raises OSError if the file
-    couldn't be replaced or the new copy started."""
+    `pid` (this one) has ended; the caller then quits. The file is checked against
+    `sha256` once more first. `hidden`: the app is in the tray, so the new version starts
+    there. Raises OSError if the file couldn't be replaced or the new copy started, or
+    UpdateError if it isn't the right file any more."""
+    u = _u()
+    if not u.SHA_RE.fullmatch(sha256) or u._sha256(path) != sha256:
+        raise u.UpdateError(_("the downloaded file isn't the one GitHub lists "
+                              "(its checksum doesn't match), so it wasn't kept"),
+                            "hash-mismatch")
     target = appimage()
     if target is None:
         raise OSError("this copy wasn't started from an AppImage")
@@ -186,7 +204,7 @@ def start_install(path: Path, pid: int | None = None) -> None:
         tmp.unlink(missing_ok=True)
         raise
     subprocess.Popen(["/bin/sh", "-c", WAIT_THEN_RUN, "sh", str(pid or os.getpid()),
-                      str(target)],
+                      str(target), *([TRAY_ARG] if hidden else [])],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
                      cwd=str(Path.home()), env=installer_env())

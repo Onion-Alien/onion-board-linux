@@ -558,6 +558,102 @@ WINDOWS_ONLY = {
         "test_clownfish_is_found_on_the_mic[slots2-None-True]",
         "test_clownfish_is_found_on_the_mic[slots3-None-True]",
         "test_clownfish_is_found_on_the_mic[slots4-{80E0C6D1-9465-43B2-9BD5-27A3A56CF1B3}-True]")},
+    # 2.16.0 to main, 2026-12-26
+    **{f"tests/addons/test_addon_install_fails.py::{name}":
+       "the PC's Python (py.exe) and the private one from nuget.org (Linux: the "
+       "distribution's python3, tests/test_linux_modules.py)"
+       for name in (
+        "test_a_free_threaded_python_isnt_used",
+        "test_no_packages_and_no_python_to_be_got_is_the_same_failure",
+        "test_no_packages_for_its_own_python_either_fails_once",
+        "test_no_packages_for_the_pcs_python_gets_the_add_on_its_own")},
+    **{f"tests/control/test_winkeys.py::{name}":
+       "the Windows hotkey thread's restarts (Linux: linux/keys.py's own thread, or the "
+       "portal)"
+       for name in (
+        "test_a_thread_that_ran_a_while_gets_its_quick_tries_back",
+        "test_no_room_for_a_hotkey_thread_is_tried_again_later")},
+    "tests/core/test_bootmark.py::test_files_replaced_while_it_loads_quit_quietly_too":
+        "Windows' message box, and an installer replacing the files (Linux: one AppImage)",
+    **{f"tests/core/test_update_resilience.py::{name}":
+       "the Windows installer's switches and its log (Linux: tests/test_linux_updates.py)"
+       for name in (
+        "test_the_installer_shows_nothing_for_an_app_in_the_tray",
+        "test_the_installers_log_says_why_it_didnt_finish")},
+    "tests/ui/test_engine_card.py::test_a_repair_that_couldnt_install_says_so":
+        "a repair the Windows installer couldn't finish (its log)",
+    **{f"tests/engine/test_default_output.py::{name}":
+       "Windows making VB-Cable its default output (Linux: the app's own cable, not VB-Cable)"
+       for name in (
+        "test_a_failed_switch_says_how_and_isnt_tried_again",
+        "test_keep_the_cable",
+        "test_the_headset_just_unplugged_isnt_what_it_goes_back_to",
+        "test_windows_switching_to_the_cable_is_put_back",
+        "test_with_nothing_plugged_in_it_waits_for_an_output")},
+    **{f"tests/engine/test_device_stalls.py::{name}":
+       "a quiet output or a new mic gets 3 s on Linux, for PulseAudio's own gap at a start "
+       "(linux/engine.py's START_S, native_down)"
+       for name in (
+        "test_a_lane_that_says_it_plays_but_does_not_is_reopened_without_a_loop",
+        "test_a_mic_slow_to_start_is_not_closed_before_its_first_sound",
+        "test_a_night_asleep_is_not_time_without_sound",
+        "test_how_long_a_device_was_gone_is_counted")},
+    **{f"tests/engine/test_device_thread.py::{name}":
+       "PortAudio's list and its restart (Linux's lists are the sound server's: "
+       "tests/test_linux_audio.py)"
+       for name in (
+        "test_a_rescan_never_closes_the_mic_while_another_thread_has_the_devices",
+        "test_a_rescan_that_cant_read_the_list_leaves_the_error_to_the_next_ask",
+        "test_no_mic_opens_between_a_rescan_s_close_and_portaudio_s_restart",
+        "test_the_device_list_is_read_once_until_the_next_rescan")},
+    **{f"tests/engine/test_directmic.py::{name}":
+       "the Windows mic effect (Linux makes a mic of its own: tests/test_linux_directmic.py)"
+       for name in (
+        "test_a_mic_back_under_a_new_id_needs_the_repair",
+        "test_a_mic_windows_took_it_off_is_not_logged_as_not_running",
+        "test_a_set_up_that_didnt_start_sends_one_log",
+        "test_an_effect_missing_beside_it_is_left_out_of_the_list",
+        "test_not_running_is_counted_with_its_reason",
+        "test_only_the_same_mic_counts_as_back_under_a_new_id",
+        "test_run_elevated_can_ask_for_the_real_error",
+        "test_taking_it_off_a_mic_isnt_failed_by_a_dead_one",
+        "test_the_mic_it_worked_on_is_kept_for_the_next_start")},
+    **{f"tests/routing/test_effect_not_running.py::{name}":
+       "Windows not running the mic effect (Linux has none: MicControl._direct_not_running is "
+       "off)"
+       for name in (
+        "test_an_idle_mic_moves_nobody_back_either",
+        "test_another_mic_is_tried_afresh",
+        "test_it_stops_later_and_runs_again",
+        "test_never_loaded_the_cable_carries_the_sounds",
+        "test_on_the_cable_only_the_picked_mics_effect_counts",
+        "test_still_starting_after_a_set_up_is_not_stopped",
+        "test_the_cable_instead_is_counted_once")},
+    "tests/engine/test_discordtalk.py::test_the_helper_waits_for_the_app_that_started_it_to_end":
+        "the helper that puts Discord's settings back (Linux leaves them alone)",
+    **{f"tests/engine/test_same_name_outputs.py::{name}":
+       "Windows' device ids tell two outputs of one name apart (Linux: linux/audio.py names "
+       "each its own way)"
+       for name in (
+        "test_a_device_listed_twice_for_a_moment_plays_on",
+        "test_a_pick_in_the_window_plays_and_is_saved",
+        "test_a_picked_one_is_kept_by_windows_id",
+        "test_a_scan_in_that_moment_doesnt_tie_the_app_to_the_old_entry",
+        "test_also_play_on_reaches_the_second_one",
+        "test_each_of_two_plays_when_picked",
+        "test_no_rescans_while_only_the_other_one_is_there",
+        "test_the_default_output_is_the_right_one_of_two",
+        "test_the_headphones_follow_the_second_one_as_windows_default",
+        "test_the_window_says_two_devices_share_the_name",
+        "test_when_it_cant_tell_it_says_so")},
+    **{f"tests/routing/test_late_device_list.py::{name}":
+       "PortAudio's list, late (Linux's is the sound server's)"
+       for name in (
+        "test_a_late_list_still_finds_the_first_mic_and_headphones",
+        "test_a_late_list_still_sends_the_sounds_into_the_cable",
+        "test_a_list_in_time_is_picked_from_once")},
+    "tests/voice/test_speech_second_way.py":
+        "Windows' speech, by PowerShell or the app's helper (Linux: eSpeak, linux/tts.py)",
 }
 
 # Tests that fail on Linux for a reason that isn't a missing Linux hook: they still run

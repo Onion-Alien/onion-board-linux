@@ -178,6 +178,9 @@ def test_an_addon_is_made_from_the_systems_python_never_a_download(monkeypatch, 
     monkeypatch.setattr(linux_modules, "base_python", lambda: None)
     with pytest.raises(pyget.GetError, match="package manager"):
         pyget.for_module(tmp_path, print)
+    # no packages for that python3: upstream then gets Windows' and starts over, for ever here
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert not pyget.get_instead(tmp_path, "/usr/bin/python3", print)
 
 
 # ------------------------------------------------------------------ set up, half made, broken

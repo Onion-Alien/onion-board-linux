@@ -93,10 +93,13 @@ class _X:
         self.x.XChangeProperty(self.dpy, win, self.x.XInternAtom(self.dpy, prop, 0), kind, 32,
                                0, ctypes.cast(data, c_void_p), 1)
 
-    def activate(self, pid: int | None, at=(0, 0, 10, 10)):
+    def activate(self, pid: int | None, at=(0, 0, 10, 10), full=False):
         win = self.x.XCreateSimpleWindow(self.dpy, self.root, *at, 0, 0, 0)
         if pid is not None:
             self._set(win, b"_NET_WM_PID", 6, pid)          # XA_CARDINAL
+        if full:
+            self._set(win, b"_NET_WM_STATE", 4,             # XA_ATOM
+                      self.x.XInternAtom(self.dpy, b"_NET_WM_STATE_FULLSCREEN", 0))
         self._set(self.root, b"_NET_ACTIVE_WINDOW", 33, win)   # XA_WINDOW
         self.x.XSync(self.dpy, 0)
 
@@ -198,5 +201,17 @@ def test_the_overlay_asks_where_the_game_is_on_x11(qapp, monkeypatch):
     monkeypatch.setattr(winkeys, "foreground_monitor_info", where)
     monkeypatch.setattr(QGuiApplication, "platformName", staticmethod(lambda: "xcb"))
     win = overlay.OverlayWindow.__new__(overlay.OverlayWindow)   # only _screen is used
-    win.ov = type("Ov", (), {"s": type("S", (), {"monitor": overlay.MONITOR_GAME})()})()
-    assert overlay.OverlayWindow._screen(win, True) is sc and asked
+    look = type("Look", (), {"monitor": overlay.MONITOR_GAME})()
+    win.ov = type("Ov", (), {"view": "", "look": lambda self, view: look})()
+    assert overlay.OverlayWindow._screen(win) is sc and asked
+
+
+def test_a_full_screen_game_in_front_is_noticed(xwm):
+    from soundboard.linux import voicesdk   # (conftest stubs what tips asks)
+    assert not voicesdk.fullscreen_in_front()               # nothing in front
+    xwm.activate(1)
+    assert not voicesdk.fullscreen_in_front()               # a window
+    xwm.activate(1, full=True)
+    assert voicesdk.fullscreen_in_front()
+    xwm.activate(os.getpid(), full=True)                # the board itself
+    assert not voicesdk.fullscreen_in_front()

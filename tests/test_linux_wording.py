@@ -295,6 +295,20 @@ NOT_ON_LINUX = {
     ("soundboard/online/services/messages.py", "Windows: "):
         "a problem report's label (the value says Linux)",
     ("engine/capture/appmics.py", "SOFTWARE\\Microsoft"): "registry keys",
+    **{(f, "Windows blocked a part of Onion Board"): "Smart App Control or a PC's rules "
+       "refusing a DLL (nativedsp.blocked: Windows' own error numbers)" for f in (
+        "soundboard/core/diagnostics/errors.py", "soundboard/ui/window/mainwindow.py",
+        "engine/dsp/nativedsp.py")},
+    ("soundboard/core/diagnostics/exitwatch.py", "(Provider[@Name='Microsoft-Windows-WHEA"):
+        "a search of Windows' event log",
+    ("soundboard/core/diagnostics/exitwatch.py", ")) or (Provider[@Name='Microsoft-Windows"):
+        "a search of Windows' event log",
+    ("soundboard/features/routing/devicecontrol.py", "%s device %r is listed by Windows"):
+        "a log line",
+    ("soundboard/ui/window/notices/statuscontrol.py", "Windows' <b>Voice Clarity</b> had"):
+        "the Windows mic effect's Voice Clarity (no effect on Linux)",
+    ("soundboard/win/filedialog.py", "Software\\Microsoft"): "registry keys",
+    ("engine/mic/voicemeeter.py", ""): "Voicemeeter's own registry key and DLL",
 }
 
 

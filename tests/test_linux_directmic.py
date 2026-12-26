@@ -416,7 +416,7 @@ def test_nothing_of_windows_admin_step_can_start():
         assert michelper.remove_helper() is None
         assert sys.modules["soundboard.linux.michelper"]._schtasks("/query") == -1
         assert cableremove.setup_exe() is None
-        assert "isn't on this PC" in cableremove.remove()
+        assert "isn't on this PC" in cableremove.remove().text
 
 
 def test_what_the_setup_tab_asks_of_the_mic_on_linux():

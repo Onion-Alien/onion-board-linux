@@ -521,7 +521,7 @@ def test_the_native_engine_asks_pipewire_for_a_block_it_can_keep_fed(monkeypatch
         def __getattr__(self, name):
             return getattr(self._real, name)
 
-        def ob_eng_open(self, lane, name, null, period_ms):
+        def ob_eng_open(self, lane, name, endpoint, only, null, period_ms, alone_ok):
             asked.append(period_ms)
             return -3   # (no device opened: only what it asked for matters)
 
