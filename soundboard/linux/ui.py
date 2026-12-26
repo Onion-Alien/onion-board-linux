@@ -185,7 +185,7 @@ def patch_main_window(cls):
         mw = self.mw
         if mw.cfg.route == "mic":   # Onion Board's own mic is the default already
             from soundboard.linux import directmic
-            if directmic.ensure():
+            if directmic.ensure() and not directmic.by_hand():
                 mw.toast(f"✓ “{directmic.SOURCE_DESC}” is your default microphone: "
                            "restart the game.", "ok")
             else:
@@ -308,7 +308,10 @@ def patch_main_window(cls):
     orig_health = MicControl._direct_health
     _swap(MicControl, "_direct_health", lambda self: (
         *orig_health(self), time.monotonic() < self.mw._settle_until))
-    from soundboard.linux import when_imported
+    from soundboard.ui.window.notices.statuscontrol import StatusControl
+    patch_by_hand(MicControl, StatusControl)
+    from soundboard.linux import micreport, when_imported
+    when_imported("soundboard.online.services.micreport", micreport.patch)
     when_imported("soundboard.features.voice.voicepanel",
                   lambda m: patch_speech_panel(m.SpeechPanel))
     when_imported("soundboard.features.sounds.overlays.overlaywindow",
@@ -358,6 +361,49 @@ def patch_tick(cls):
 
     _busy._over_floor = True
     cls._busy = _busy
+
+
+def pick_it_words() -> str:
+    """Straight into my mic, and the system keeps another mic as the default: the one
+    thing left to do (upstream's words for a cable, translated with it)."""
+    from soundboard.i18n import _
+    from soundboard.linux import directmic
+    from soundboard.ui.kit.appearance import theme
+    return _("<b>The only thing you set:</b> in Discord, your game or OBS, pick "
+             "<b style='color:{colour}'>{device}</b> as the <b>microphone</b> / audio "
+             "input.", colour=theme.status("ok"), device=directmic.SOURCE_DESC)
+
+
+def patch_by_hand(mic_cls, status_cls):
+    """The system kept another mic as the default (directmic.by_hand): the board sends
+    into Onion Board Mic all the same, so the card is green and says to pick it, and the
+    "Done" toast says that too, not that Discord hears it already."""
+    from soundboard.linux import directmic
+    orig_show = mic_cls._show_mic_status
+    orig_flow = status_cls._update_flow
+
+    def _show_mic_status(self, direct, state, settling, step):
+        reason, button = orig_show(self, direct, state, settling, step)
+        if state == "ok" and button is None and not self.mw._attaching and directmic.by_hand():
+            reason = " ".join(filter(None, (pick_it_words(), reason)))
+        return reason, button
+
+    def _update_flow(self):
+        mw = self.mw
+        if not mw._attaching and directmic.news():
+            from PySide6.QtWidgets import QApplication
+            from soundboard.features.setup.wizard.setupwizard import SetupWizard
+            from soundboard.online.services import micreport
+            micreport.send(mw.cfg, "default-kept", mw.cfg.mic_device)
+            mw._done_toast = None
+            # (the setup guide's last page says it by itself: patch_setup_wizard)
+            if mw.cfg.route == "mic" and not isinstance(QApplication.activeModalWidget(),
+                                                        SetupWizard):
+                mw.toast(pick_it_words(), "warn", ms=12000)
+        return orig_flow(self)
+
+    _swap(mic_cls, "_show_mic_status", _show_mic_status)
+    _swap(status_cls, "_update_flow", _update_flow)
 
 
 # how long after the window first shows a desktop's un-maximise counts as its own
@@ -579,6 +625,23 @@ def patch_setup_wizard(cls):
             self.cable_status.setText(f"<span style='color:{_bad()}'>{html.escape(FAILED)}"
                                       "</span>")
 
+    orig_fill_direct = cls._fill_direct
+
+    def _fill_direct(self):
+        orig_fill_direct(self)
+        from engine.mic import directmic as dm
+        from soundboard.linux import directmic
+        if directmic.by_hand() and dm.works(dm.status(self.win.cfg.mic_device)):
+            # the system kept another mic as the default: this one has to be picked
+            from soundboard.features.setup.wizard.wizardkit import _ok
+            from soundboard.i18n import _
+            self.discord_text.setText(
+                _("Onion Board now sends your voice and sounds into a new microphone called:<p "
+                  "style='font-size:15pt; font-weight:800; color:{colour}'>{device}</p>Pick it as "
+                  "your mic in Discord and in your games.", colour=_ok(),
+                  device=directmic.SOURCE_DESC))
+
+    _swap(cls, "_fill_direct", _fill_direct)
     _swap(cls, "recheck_cable", recheck_cable)
     _swap(cls, "install_cable", install_cable)
     # Windows' RunOnce entry that reopens the guide after the cable's restart: no

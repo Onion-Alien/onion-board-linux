@@ -271,6 +271,7 @@ When the board is gone without a quit (a crash, `kill -9`, a power cut):
 | missing | never set up (the one click not pressed yet), or switched off |
 | ready | set up: made and the default input, or not there yet (it goes with every quit: the engine makes it, and takes the default, as it opens it; if that fails, the engine's error shows with the one-click button) |
 | other | there, but another mic is the default (picked in the system's Sound settings, or by another app): one click makes it the default again |
+| ready, picked by hand (`by_hand()`) | there, and the system didn't make it the default when asked: it said no, didn't do it within 2 s, or something took it straight back. The board sends into it all the same, and the card, the guide's last page and the toast say to pick **Onion Board Mic** in Discord. Before, this was *other* for ever: the click "worked", nothing was sent, the card asked again and Settings' repair "could not be checked" |
 | wiped / outdated | never (nothing takes it off; no DLL version) |
 | effect not running (`_direct_not_running`) | never: no effect to fail to load (`installed_on()` is []) |
 

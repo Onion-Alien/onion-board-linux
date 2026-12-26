@@ -33,6 +33,7 @@ class Server:
         self.modules: dict[str, str] = {}
         self.default = USER_MIC
         self.calls: list[tuple] = []
+        self.keeps = ""   # how the system keeps its own default (ldm.last_try's words)
         self._next = 20
 
     def __call__(self, *args):
@@ -70,7 +71,12 @@ class Server:
                     if self.default == n:   # what PipeWire / module-rescue-streams do
                         self.default = USER_MIC
         elif args[0] == "set-default-source":
-            self.default = args[1]
+            if self.keeps == "refused":
+                return subprocess.CompletedProcess(args, 1, "", "Failure: Not supported\n")
+            if self.keeps != "not done":
+                self.default = args[1]
+        if args == ("info",) and self.keeps == "taken back":
+            self.default = USER_MIC   # (seen as the default once, then not)
         return subprocess.CompletedProcess(args, code, out, "")
 
 
@@ -85,6 +91,8 @@ def pa(monkeypatch):
     monkeypatch.setattr(ldm, "_seen", {"at": None, "busy": False, "there": False,
                                        "default": ""})
     s.held = held
+    monkeypatch.setattr(ldm, "DEFAULT_WAIT_S", 0.2, raising=False)
+    monkeypatch.setattr(ldm, "DEFAULT_KEPT_S", 0.0, raising=False)
     directmic.forget_status()
     yield s
     directmic.forget_status()
@@ -466,3 +474,122 @@ def test_the_mic_status_asks_the_server_only_after_a_change(pa, monkeypatch):
     clock[0] += ldm.SEEN_S + 0.5
     ldm._status(None)
     assert pa.calls
+
+
+# ------------------------------------------------------ the system keeps its own default
+KEEPS = ["refused", "not done", "taken back"]
+
+
+@pytest.mark.parametrize("how", KEEPS)
+def test_a_system_that_keeps_its_default_still_gets_the_sounds(pa, how):
+    """The click said it worked, the status stayed "other": what others hear went nowhere,
+    the card asked for the same click for ever, and Settings' repair "could not be
+    checked". The mic is there and carries everything: it only has to be picked."""
+    pa.keeps = how
+    assert directmic.install(None) is None
+    directmic.forget_status()
+    assert ldm.exists() and pa.default == USER_MIC
+    assert directmic.works(directmic.status())   # the engine sends into it
+    assert ldm.by_hand() and ldm.last_try["default"] == how
+    assert ldm.news() and not ldm.news()         # said once
+    pa.keeps, pa.default = "", ldm.SOURCE        # the system took it after all...
+    directmic.forget_status()
+    assert directmic.status() == "ready" and not ldm.by_hand()
+    pa.default = "alsa_input.webcam"             # ...and later the user picks another
+    directmic.forget_status()
+    assert directmic.status() == "other"
+
+
+def test_a_slow_session_manager_gets_a_moment(pa, monkeypatch):
+    """The default changes after pactl's answer: asked at once, it's still the old one."""
+    pa.keeps = "not done"
+    monkeypatch.setattr(ldm, "DEFAULT_WAIT_S", 5.0, raising=False)
+
+    def later():
+        time.sleep(0.3)
+        pa.default = ldm.SOURCE
+    import threading
+    t = threading.Thread(target=later)
+    t.start()
+    assert directmic.install(None) is None
+    t.join()
+    directmic.forget_status()
+    assert directmic.status() == "ready" and not ldm.by_hand()
+
+
+@pytest.mark.parametrize("how", ["", *KEEPS])
+def test_settings_repair_never_fails_after_a_good_install(window, pa, monkeypatch, how):  # noqa: F811
+    from soundboard.features.setup.devices import audiorecovery
+    w, _ = window
+    pa.keeps = how
+    w.cfg.mic_device = "Headset Mic"
+    r = audiorecovery.Recovery(w)
+    said = []
+    monkeypatch.setattr(audiorecovery.busy, "emit", lambda _sig, *a: said.append(a))
+    r._work("install", "Headset Mic")
+    assert said == [("install", "", "ready")]
+
+
+def test_the_window_says_to_pick_the_mic_the_system_wont_make_the_default(
+        window, pa, monkeypatch):  # noqa: F811
+    from soundboard.online.services import micreport
+    w, toasts = window
+    sent = []
+    monkeypatch.setattr(micreport, "send", lambda cfg, kind, mic, **k: sent.append(kind) or True)
+    pa.keeps = "refused"
+    directmic.install(None)
+    w.cfg.route, w.cfg.mic_device = "mic", "Headset Mic"
+    w._done_toast = "done"
+    toasts.clear()
+    w.statusctl._update_status()
+    w.statusctl._update_status()
+    assert sent == ["default-kept"]                      # its log, once
+    said = [t for t in toasts if "Onion Board Mic" in str(t)]
+    assert len(said) == 1 and w._done_toast is None      # never "Discord hears you now"
+    reason, button = w.micctl._show_mic_status("ready", "ok", False, "")
+    assert "pick" in reason and "Onion Board Mic" in reason and button is None
+    pa.keeps, pa.default = "", ldm.SOURCE
+    directmic.forget_status()
+    directmic.status()
+    assert w.micctl._show_mic_status("ready", "ok", False, "") == ("", None)
+
+
+def test_the_guides_last_page_says_to_pick_it_when_it_isnt_the_default(window, pa):  # noqa: F811
+    from soundboard.features.setup.wizard import setupwizard
+    w, _ = window
+    pa.keeps = "refused"
+    directmic.install(None)
+    w.cfg.route, w.cfg.mic_device = "mic", "Headset Mic"
+    wiz = setupwizard.SetupWizard(w)
+    try:
+        wiz._fill_direct()
+        text = wiz.discord_text.text()
+        assert "Onion Board Mic" in text and "Pick it as your mic" in text
+        assert "<b>Default</b>" not in text
+    finally:
+        wiz.done(0)
+        wiz.deleteLater()
+
+
+def test_a_restarted_sound_server_gets_a_new_holder(fake_pactl, monkeypatch):
+    """It numbers its modules afresh: the old holder's ids may be someone else's now, so
+    that one goes without unloading anything."""
+    monkeypatch.setattr(ldm, "user_mic", lambda: USER_MIC)
+    hold = REAL["directmic_hold_fn"]
+    hold(["31", "32"])
+    first = ldm._holder
+    time.sleep(0.2)
+    hold(["7", "8"])
+    second = ldm._holder
+    try:
+        assert first.poll() is not None and second.poll() is None
+        assert not fake_pactl.exists()
+        second.stdin.close()
+        assert _wait_for(fake_pactl, "unload-module 8")
+        assert "31" not in fake_pactl.read_text()
+        second.wait(5)
+    finally:
+        for p in (first, second):
+            if p.poll() is None:
+                p.kill()
+        monkeypatch.setattr(ldm, "_holder", None)
