@@ -6305,5 +6305,7 @@
   "Songs no longer go silent when your drive is busy, and the window holds up less.": "드라이브가 바쁠 때 노래가 끊겨 조용해지지 않고, 창도 덜 멈춰요.",
   "Hotkeys are off for now: your desktop's shortcut service has a problem. Onion Board keeps trying by itself.": "지금은 단축키가 꺼져 있습니다: 데스크톱의 단축키 서비스에 문제가 있습니다. Onion Board가 알아서 계속 시도합니다.",
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "데스크톱이 아직 응답하지 않아 지금은 단축키가 꺼져 있습니다. Onion Board 단축키에 대해 묻는 창이 열려 있으면 거기서 답하세요.",
-  "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "데스크톱이 Onion Board 단축키를 하나 이상 거부했습니다. 그 단축키를 다시 설정하고 데스크톱이 물어보면 허용하거나, 데스크톱의 키보드 단축키 설정에서 키를 지정하세요."
+  "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "데스크톱이 Onion Board 단축키를 하나 이상 거부했습니다. 그 단축키를 다시 설정하고 데스크톱이 물어보면 허용하거나, 데스크톱의 키보드 단축키 설정에서 키를 지정하세요.",
+  "Next preset": "다음 프리셋",
+  "Overlay: {what}": "오버레이: {what}"
 }

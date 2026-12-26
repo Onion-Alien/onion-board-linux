@@ -6305,5 +6305,7 @@
   "Songs no longer go silent when your drive is busy, and the window holds up less.": "Bài hát không còn bị im tiếng khi ổ đĩa bận, và cửa sổ ít bị treo hơn.",
   "Hotkeys are off for now: your desktop's shortcut service has a problem. Onion Board keeps trying by itself.": "Phím tắt tạm thời tắt: dịch vụ phím tắt của màn hình nền gặp sự cố. Onion Board sẽ tự tiếp tục thử.",
   "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "Màn hình nền của bạn chưa trả lời nên phím tắt tạm thời tắt. Nếu cửa sổ hỏi về phím tắt của Onion Board đang mở, hãy trả lời ở đó.",
-  "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Màn hình nền của bạn đã từ chối một hoặc nhiều phím tắt của Onion Board. Hãy đặt lại phím tắt đó và đồng ý khi màn hình nền hỏi, hoặc gán phím cho nó trong cài đặt phím tắt bàn phím của màn hình nền."
+  "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "Màn hình nền của bạn đã từ chối một hoặc nhiều phím tắt của Onion Board. Hãy đặt lại phím tắt đó và đồng ý khi màn hình nền hỏi, hoặc gán phím cho nó trong cài đặt phím tắt bàn phím của màn hình nền.",
+  "Next preset": "Mẫu tiếp theo",
+  "Overlay: {what}": "Lớp phủ: {what}"
 }

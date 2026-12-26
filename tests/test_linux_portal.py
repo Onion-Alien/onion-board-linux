@@ -284,16 +284,59 @@ def test_a_refused_app_id_is_tried_again_then_logged(bus, monkeypatch, caplog):
         fake.close()
 
 
-def test_hotkey_actions_are_described_in_words():
+def _described(sounds=(), views=()):
+    """describe_action for a window with these sounds and overlay views."""
     from types import SimpleNamespace
 
     from soundboard.linux.ui import describe_action
-    from soundboard.ui.window.hotkeycontrol import RANDOM
-    win = SimpleNamespace(cfg=SimpleNamespace(sounds=[SimpleNamespace(id="ab12", name="Airhorn")]))
-    assert describe_action(win, "__stop__") == "Stop everything"
-    assert describe_action(win, "ab12") == "Play Airhorn"
-    assert describe_action(win, RANDOM + "Memes") == "Random from Memes"
-    assert describe_action(win, "zz") == "zz"
+    win = SimpleNamespace(cfg=SimpleNamespace(sounds=list(sounds)), voice=None,
+                          overlay=SimpleNamespace(s=SimpleNamespace(views=list(views))))
+    return lambda action: describe_action(win, action)
+
+
+def test_hotkey_actions_are_described_in_words():
+    from types import SimpleNamespace
+
+    from soundboard.features.sounds.overlays.overlay import Overlay
+    from soundboard.speech.ai import aivoicelist
+    from soundboard.ui.window.hotkeycontrol import PICK_AI, PICK_VOICE, RANDOM
+    said = _described([SimpleNamespace(id="ab12", name="Airhorn")],
+                      [SimpleNamespace(id="v1", name="Small")])
+    assert said("__stop__") == "Stop everything"
+    assert said("__overlay__") == "Open the in-game overlay"
+    assert said("ab12") == "Airhorn"
+    assert said(RANDOM + "Memes") == "Random from Memes"
+    assert said(PICK_VOICE + "My robot") == "Voice: My robot"
+    one = aivoicelist.BUILT_IN[0]
+    assert said(PICK_AI + one["id"]) == f"AI voice: {one['name']}"
+    assert said(PICK_AI + "my-gone") == "AI voice: AI voice"
+    assert said(Overlay.VIEW + "v1") == "Overlay: Small"
+    assert said("zz") == "zz"
+
+
+def test_the_overlays_keys_are_described_in_words(overlay):
+    """A desktop that is asked about them showed "__ov:slot:0" (GNOME 50)."""
+    from soundboard import i18n
+    _board, ov, _fake = overlay("xcb")
+    ov.host.cfg.categories = ["Memes"]
+    ov.s.presets = [{"id": "p", "name": "P", "cols": 3, "rows": 3, "slots": []}]
+    ov.is_open = True
+    said = _described()
+    keys = {combo: said(action) for combo, action in ov.layer().items() if "pad:" not in combo}
+    ov.is_open = False
+    assert keys["1"] == "Overlay: 1" and keys["9"] == "Overlay: 9"
+    assert keys["esc"] == "Overlay: Close"
+    assert keys[ov.keyset["stop"]] == "Overlay: Stop everything"
+    assert keys[ov.keyset["preset"]] == "Overlay: Next preset"
+    assert {"l", "m"} <= keys.keys() and len(set(keys.values())) == len(keys)
+    assert not [w for w in keys.values() if "__" in w or w.split(": ")[1].islower()]
+    was = i18n.current()
+    try:
+        i18n.set_language("de")
+        assert said("__ov:slot:0") == "Overlay: 1"
+        assert said("__ov:prev") == "Overlay: Vorherige Seite"
+    finally:
+        i18n.set_language(was)
 
 
 def test_a_desktop_without_the_portal_reports_every_hotkey_failed(bus):

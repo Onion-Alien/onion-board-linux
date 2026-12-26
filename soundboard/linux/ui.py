@@ -95,19 +95,48 @@ def _games_get_the_key(box) -> bool:
 
 
 def describe_action(win, action: str) -> str:
-    """A hotkey action as Settings words it ("Stop everything"), a sound as "Play
-    <its name>", a category's random pick as "Random from <category>"."""
+    """A hotkey action as Settings words it ("Stop everything"), a sound by its name, one
+    of the open overlay's keys as "Overlay: 1". On the portal's thread: it only reads."""
     from soundboard.features.settings.settings import HOTKEY_ACTIONS
-    from soundboard.ui.window.hotkeycontrol import RANDOM
-    for _attr, act, label, _desc in HOTKEY_ACTIONS:
-        if act == action:
-            return label
+    from soundboard.features.sounds.overlays.overlay import Overlay
+    from soundboard.ui.window.hotkeycontrol import PICK_AI, PICK_VOICE, RANDOM
+    labels = {act: label for _attr, act, label, _desc in reversed(HOTKEY_ACTIONS)}
+    if action in labels:
+        return labels[action]
     if action.startswith(RANDOM):
-        return f"Random from {action[len(RANDOM):]}"
-    for m in win.cfg.sounds:
-        if m.id == action:
-            return f"Play {m.name}"
-    return action
+        return _("Random from {category}", category=action[len(RANDOM):])
+    if action.startswith(PICK_VOICE):
+        from engine.dsp import voicefx
+        return _("Voice: {name}", name=voicefx.shown(action[len(PICK_VOICE):]))
+    if action.startswith(PICK_AI):
+        return _("AI voice: {voice}", voice=_ai_voice_name(win, action[len(PICK_AI):]))
+    if action.startswith(Overlay.VIEW):
+        view = action[len(Overlay.VIEW):]
+        return _("Overlay: {what}", what=next((v.name for v in win.overlay.s.views
+                                               if v.id == view), _("Open the overlay")))
+    if action.startswith(Overlay.PREFIX):
+        what = action[len(Overlay.PREFIX):]
+        if what.startswith("slot:"):
+            what = str(int(what[5:]) + 1)
+        else:
+            what = {"stop": labels["__stop__"], "pause": labels["__pause__"],
+                    "mic": labels["__mic__"], "voice": labels["__voices__"],
+                    "live": _("Live"), "close": _("Close"),
+                    "prev": _("Previous page"), "next": _("Next page"),
+                    "cat": _("Next category"), "preset": _("Next preset")}.get(what, what)
+        return _("Overlay: {what}", what=what)
+    return next((m.name for m in win.cfg.sounds if m.id == action), action)
+
+
+def _ai_voice_name(win, vid: str) -> str:
+    """An AI voice's name, without building the Voice tab."""
+    card = getattr(getattr(win, "voice", None), "ai", None)
+    voices = list(card.voices) if card is not None else []
+    if not voices:
+        from soundboard.speech.ai import aivoiceimport, aivoicelist
+        voices = [*aivoicelist.BUILT_IN, *aivoicelist.Store().voices,
+                  *aivoiceimport.Store().voices]
+    return next((str(v["name"]) for v in voices if v["id"] == vid), _("AI voice"))
 
 
 def patch_main_window(cls):
