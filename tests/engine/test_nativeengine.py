@@ -9,6 +9,7 @@ output's whole chain is held to what it must give. The engine's routing (which o
 lane plays, and handing one back to Python) is checked everywhere with a stand-in."""
 from __future__ import annotations
 
+import ctypes
 import logging
 import sys
 import threading
@@ -17,7 +18,8 @@ import time
 import numpy as np
 import pytest
 
-from engine.playback import nativeengine
+from engine.playback import engine as engmod
+from engine.playback import enginedevices, nativeengine, openwhy
 from engine.playback.engine import SR, Engine
 from engine.playback.engineparts import loop_xf, span
 from engine.mic import destination
@@ -337,7 +339,7 @@ def test_bad_calls_are_refused(nat):
     assert not h.ob_eng_seek(HEAR, 5, float("inf"))
     assert not h.ob_eng_kill(HEAR, 0)
     assert h.ob_eng_state(5000) == -1
-    assert h.ob_eng_open(nativeengine.NLANES + 2, None, 1, 10) == -1
+    assert h.ob_eng_open(nativeengine.NLANES + 2, None, None, 0, 1, 10, 0) == -1
     assert not h.ob_eng_write(HEAR, 99, x.ctypes.data, 10)
     assert not h.ob_eng_params(HEAR, None, 4)
     p = nativeengine.Params()
@@ -897,6 +899,7 @@ class FakeNative:
         pass
 
     def __init__(self):
+        self.open_why = [("other", 0)] * nativeengine.NLANES
         self.device = ["fake main", "fake mon", "fake obs"]
         self.epoch = [1, 1, 1]
         self.live = [True, True, True]
@@ -912,6 +915,9 @@ class FakeNative:
 
     def sound_voice(self, lane, chain):
         return True
+
+    def alone_on(self, name):
+        return []
 
     def is_open(self, lane):
         return self.device[lane] is not None
@@ -1518,11 +1524,11 @@ def test_an_output_whose_lane_wont_open_says_so_and_is_tried_again(monkeypatch):
     # the lane plays the output: without it the stream would play silence and say nothing
     fake_driver(monkeypatch)
     e = engine_native()
-    e.native.open = lambda lane, name: False
+    e.native.open = lambda lane, name, **_k: False
     e.set_mon_device("Headphones")
     assert e.mon_stream is None and "isn't available" in e.errors["mon"]
     assert e._key_due("mon", time.monotonic() + 60) == "retry"
-    e.native.open = lambda lane, name: True   # (free again)
+    e.native.open = lambda lane, name, **_k: True   # (free again)
     e.set_mon_device("Headphones")
     assert e.mon_stream is not None and "mon" not in e.errors
 
@@ -1661,9 +1667,102 @@ def test_a_device_that_wont_open_as_asked_opens_another_way(nat, fails, caplog):
         else:
             assert ok and nat.open_way(HEAR) == first
             assert f"it plays with {ways[first]}" in caplog.text
+            assert openwhy.WAYS[ways[first]] in [getattr(r, "way", "") for r in caplog.records]
             nat.play(HEAR, tone(), 1.0)
             time.sleep(0.1)
             assert nat.alive(HEAR)
+    finally:
+        nat.hold.ob_eng_open_fail(0)
+        nat.close(HEAR)
+
+
+ONLY_ALONE = 0b101111   # (ob_eng_open_fail) nothing but exclusive mode opens
+LONG = "Speakers (A long device name, Audio)"
+
+
+@needs_dll
+@pytest.mark.parametrize("used, asked, alone", [
+    ("some speakers", "some speakers", False),
+    (LONG, LONG[:31], False),                       # (one list cut its name short)
+    (None, "some speakers", False),                 # the default device: may be the same one
+    ("other speakers", "some speakers", True),
+])
+def test_a_device_another_output_plays_on_is_never_taken_for_one_alone(nat, used, asked, alone):
+    """Exclusive mode stops every other stream on the device, our own outputs too."""
+    assert nat.open(SEND, used, null=True)
+    nat.hold.ob_eng_open_fail(ONLY_ALONE)
+    try:
+        assert nat.open(nativeengine.LANE_COPY, asked, null=True) is alone
+        assert nat.alive(SEND)
+        nat.close(SEND)                             # it's free now
+        assert nat.open(nativeengine.LANE_COPY, asked, null=True)
+        assert nat.open_ways()[nat.open_way(nativeengine.LANE_COPY)] == "exclusive mode"
+    finally:
+        nat.hold.ob_eng_open_fail(0)
+        nat.close()
+
+
+@needs_dll
+@pytest.mark.parametrize("fails", [ONLY_ALONE, 0b1111])   # (0b1111: the default device opens too)
+@pytest.mark.parametrize("holder", ["copy", "obs"])
+def test_headphones_get_a_device_another_output_is_leaving(monkeypatch, fails, holder):
+    """Picked on a device "Also play on" or the stream output had to itself: that one lets go
+    first. They opened first, so they landed on Windows' default device and stayed there."""
+    monkeypatch.setattr(engmod, "find_device", lambda kind, name: name)
+    monkeypatch.setattr(enginedevices.sd, "query_devices", lambda name, *_a: {
+        "name": name, "max_output_channels": 2, "default_samplerate": 48000.0})
+    e = Engine()
+    n = e.native
+    n.hold.ob_eng_open_fail(fails)
+    try:
+        e.set_copy_devices(["Speakers", "Mixer"] if holder == "copy" else ["Mixer"])
+        if holder == "obs":
+            e.set_obs_device("Speakers")
+        e.set_mon_device("Speakers")
+        assert e.mon_stream is not None and "mon" not in e.errors
+        assert n.open_ways()[n.open_way(HEAR)] == "exclusive mode"
+        assert e.obs_stream is None and e.names["obs"] is None
+        assert e.copy_names == ("Mixer",) and [t.name for t in e.copies] == ["Mixer"]
+        assert e.copies[0].playing                  # (on another device: left alone)
+    finally:
+        n.hold.ob_eng_open_fail(0)
+        e.shutdown()
+
+
+@needs_dll
+def test_an_output_that_shares_its_device_is_not_made_to_let_go(monkeypatch):
+    monkeypatch.setattr(engmod, "find_device", lambda kind, name: name)
+    monkeypatch.setattr(enginedevices.sd, "query_devices", lambda name, *_a: {
+        "name": name, "max_output_channels": 2, "default_samplerate": 48000.0})
+    e = Engine()
+    try:
+        e.set_copy_devices(["Speakers"])
+        e.set_mon_device("Speakers")
+        assert e.mon_stream is not None and [t.name for t in e.copies] == ["Speakers"]
+    finally:
+        e.shutdown()
+
+
+@needs_dll
+def test_headphones_that_stand_in_on_the_default_device_may_be_on_any(nat):
+    nat.hold.ob_eng_open_fail(0b11111)
+    try:
+        assert nat.open(HEAR, "some headphones", null=True)      # (plays on the default one)
+        nat.hold.ob_eng_open_fail(ONLY_ALONE)
+        assert not nat.open(SEND, "some speakers", null=True)
+    finally:
+        nat.hold.ob_eng_open_fail(0)
+        nat.close()
+
+
+@needs_dll
+def test_a_device_that_opens_shared_by_then_is_not_taken_from_other_apps(nat):
+    """It was held for a moment only: opened as asked again just before exclusive mode, which
+    would keep every other app off it for as long as Onion Board runs."""
+    nat.hold.ob_eng_open_fail(0b1111 | 1 << 31)     # (bit 31: as asked works the second time)
+    try:
+        assert nat.open(HEAR, "some speakers", null=True)
+        assert nat.open_way(HEAR) == 0
     finally:
         nat.hold.ob_eng_open_fail(0)
         nat.close(HEAR)
@@ -1683,6 +1782,29 @@ def test_only_your_headphones_play_on_the_default_device_in_place_of_theirs(nat,
     finally:
         nat.hold.ob_eng_open_fail(0)
         nat.close(lane)
+
+
+@needs_dll
+@pytest.mark.skipif(sys.platform != "win32", reason="counts Windows handles")
+def test_a_device_that_wont_open_leaves_no_handles_behind(nat):
+    """The watchdog tries a device another app holds again and again: every try that failed
+    left a handle open (miniaudio's stop event) for as long as the app ran."""
+    def handles():
+        n = ctypes.c_ulong()
+        k32 = ctypes.windll.kernel32
+        k32.GetProcessHandleCount(ctypes.c_void_p(-1), ctypes.byref(n))
+        return n.value
+
+    nat.hold.ob_eng_open_fail(0xFFFF)
+    try:
+        for _ in range(3):
+            assert not nat.open(HEAR, "some speakers", null=True)
+        before = handles()
+        for _ in range(20):
+            assert not nat.open(HEAR, "some speakers", null=True)
+        assert handles() - before < 20      # (one per try would be 80 or more)
+    finally:
+        nat.hold.ob_eng_open_fail(0)
 
 
 @needs_dll

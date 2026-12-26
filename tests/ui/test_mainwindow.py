@@ -7,7 +7,7 @@ import time
 import numpy as np
 import pytest
 import soundfile as sf
-from conftest import said, unsay
+from conftest import clips_saved, said, unsay
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (QApplication, QLabel, QMenu, QScrollArea, QSlider, QVBoxLayout,
@@ -67,13 +67,13 @@ def window(qapp, app_dir, monkeypatch, request):
         w.close()
     finally:
         modalframe._opened = guard
-    w.soundctl._load_thread.join(15)   # a test may have started another load (e.g. Undo) just now
+        w.soundctl._load_thread.join(15)   # a test may have started another load (Undo) just now
+        # a closed top-level window isn't freed by Qt; left alive, every later test's
+        # theme / stylesheet change restyles all of them and the suite crawls
+        from PySide6.QtCore import QEvent
+        w.deleteLater()
+        qapp.sendPostedEvents(None, QEvent.DeferredDelete)
     assert not w.soundctl._load_thread.is_alive()
-    # a closed top-level window isn't freed by Qt; left alive, every later test's
-    # theme / stylesheet change restyles all of them and the suite crawls
-    from PySide6.QtCore import QEvent
-    w.deleteLater()
-    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 def test_triggers_timer_during_start_up(qapp, app_dir, monkeypatch):
@@ -1191,10 +1191,12 @@ def test_ctrl_v_adds_a_clip_copied_in_the_clip_editor_as_a_sound(window):
     clipeditor.set_clipboard(np.zeros((int(0.23 * 48000), 2), np.float32))   # even silence
     try:
         window.padctl.paste_picture()
+        clips_saved()
         assert len(window.cfg.sounds) == n + 1
         assert window.cfg.sounds[-1].name.startswith("Clip ")
         QApplication.clipboard().setText("words")      # copied something since: not again
         window.padctl.paste_picture()
+        clips_saved()
         assert len(window.cfg.sounds) == n + 1
         # the real key, after switching to the Sounds tab from another one
         from PySide6.QtTest import QTest
@@ -1206,6 +1208,7 @@ def test_ctrl_v_adds_a_clip_copied_in_the_clip_editor_as_a_sound(window):
         QApplication.processEvents()
         QTest.keyClick(QApplication.focusWidget() or window.sounds_page, Qt.Key_V,
                        Qt.ControlModifier)
+        clips_saved()
         assert len(window.cfg.sounds) == n + 2
     finally:
         clipeditor.clipboard = None

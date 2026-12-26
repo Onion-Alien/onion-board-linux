@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import linecache
 import logging
+import sys
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
@@ -56,7 +57,7 @@ READY_MAX_S = 10.0
 # Release RAM puts these back to their circle when they're built but out of sight and
 # idle (drop_idle_tabs): ~10-50 MB each that nothing else gives back. Made again, the
 # way they were first made, when next opened. Voice only while nothing in it is on,
-# speaking or downloading (VoicePanel.can_unload).
+# paused, speaking or downloading (VoicePanel.can_unload).
 DROPPABLE = {"store": "StoreTab", "radio": "RadioTab", "pocket": "PocketTab",
              "voice": "VoicePanel"}
 # ...an automatic release only drops one left at least this long ago (a manual one,
@@ -148,6 +149,7 @@ class TabControl(Controller):
         self.made: dict[str, Any] = {}
         self._make_start: dict[str, tuple[float, float]] = {}   # (began, longest piece)
         self._opened_at: dict[str, float] = {}   # when each one's circle came up
+        self._wanted: dict[str, list[Callable[[], None]]] = {}   # when_made's, called once in
         self._shown_key = ""                     # the tab on screen (note_tab)...
         self._left_at: dict[str, float] = {}     # ...and when each other one was left
 
@@ -320,6 +322,13 @@ class TabControl(Controller):
             usage.used("tab-keys")
             b.click()
 
+    def show_store(self, mode: str):
+        """The Store tab, on one of its lists ("sounds", "voices" or "overlays")."""
+        self.mw.tabs.setCurrentIndex(TAB_INDEX["store"])
+        page = self.load_tab("store")
+        if hasattr(page, "set_mode"):   # (switched off: a stand-in)
+            page.set_mode(mode)
+
     def set_tab_key(self, key: str, combo: str | None = None):
         """Tab `key`'s own key (asks for it unless given; "" = none, not even Ctrl+n).
         One key opens one tab: another tab that had it loses it."""
@@ -446,6 +455,7 @@ class TabControl(Controller):
             log.info("%s tab made on first open in %.0f ms, a piece at a time "
                      "(the longest %.0f ms, putting it in %.0f ms)", key,
                      (time.perf_counter() - began[0]) * 1000, began[1] * 1000, took)
+        self._tell_wanted(key)
         return new
 
     def note_tab(self, i: int):
@@ -484,7 +494,7 @@ class TabControl(Controller):
     def drop_idle_tabs(self, left_for: float = 0.0, *, only: str | None = None) -> list[str]:
         """Release RAM: each built Store, Radio, Pocket and Voice tab that isn't the one
         open and isn't doing anything (a station playing or recording, a sound being
-        added or voted on, a voice on or speaking), left at least `left_for` seconds
+        added or voted on, a voice on, paused or speaking), left at least `left_for` seconds
         ago, goes back to its circle (taboff.TabLoading) and is made again when next
         opened. Their widgets, the
         Radio map's pictures and the lists they hold were kept until the app closed."""
@@ -523,6 +533,37 @@ class TabControl(Controller):
             mw.fitctl._fit.extend(mw._radio_steps)
             if mw.isVisible():
                 mw.fitctl._refit()
+
+    def when_made(self, key: str, then: Callable[[], None]) -> bool:
+        """Something out of sight needs the `key` tab (a phone's request): made a piece at
+        a time, as an opened one is, and `then` is called once it's in. False, and `then`
+        never called: nothing to wait for (it's made, or switched off)."""
+        if key not in self.LAZY or not isinstance(getattr(self.mw, key, None),
+                                                  taboff.TabLoading):
+            return False
+        self._wanted.setdefault(key, []).append(then)
+        if key not in self._making and key not in self.made:
+            self._making[key] = self._make_steps(key)
+            QTimer.singleShot(0, self.mw, lambda: self._first_step(key))
+        return True
+
+    def in_turn(self, key: str, do: Callable[[], None]):
+        """`do` something with the `key` tab: now, or after all that still waits for it to
+        be made (when_made). Stop all before it was in stopped nothing, and what had been
+        asked for just before then started."""
+        if key in self._wanted:
+            self._wanted[key].append(do)
+        else:
+            do()
+
+    def _tell_wanted(self, key: str):
+        """What waited for the tab, in the order it was asked for. Now, not in a moment:
+        whoever made load_tab hurry (a voice picked in the tray) comes after them."""
+        for then in self._wanted.pop(key, []):
+            try:
+                then()
+            except Exception as e:  # noqa: BLE001 - (reported as any other) the rest go on
+                sys.excepthook(type(e), e, e.__traceback__)
 
     def _open_lazy(self, i: int):
         """A tab opened: one not made yet (LAZY) shows its circle for a moment, then is
@@ -581,9 +622,13 @@ class TabControl(Controller):
         except Exception:   # (reported as any other) opening the tab again tries again,
             for d in (self._making, self._make_start, self._opened_at, self.made):
                 d.pop(key, None)   # where its circle would have gone round for good
+            self._tell_wanted(key)   # (they try it themselves, and say what's wrong)
             raise
         began, longest = self._make_start[key]
         self._make_start[key] = (began, max(longest, time.perf_counter() - start))
+        if key in self._wanted and key in self.made:   # (what Radio still waits for, a
+            self.load_tab(key)                          # request doesn't need)
+            return
         if done is not True:
             QTimer.singleShot(WAIT_MS if done is WAITING else 0, mw, lambda: self._step(key))
             return
@@ -602,6 +647,7 @@ class TabControl(Controller):
         if isinstance(getattr(mw, key), taboff.TabLoading):
             self.load_tab(key)
         else:   # switched off while it was made
+            self._tell_wanted(key)
             self._make_start.pop(key, None)
             tab = self.made.pop(key, None)
             if tab is not None:
@@ -648,6 +694,8 @@ class TabControl(Controller):
                 mw.fitctl._stack_cols = (*mw.fitctl._stack_cols[:1], *voice.stack_steps())
             if not now or mw.isVisible():   # (hidden, a fit measures nothing real)
                 mw.fitctl._refit()
+        if key == "voice":   # the On Air card's lines for the old one's voices go with it
+            mw.netctl._net_follow()
 
     def _count_tab(self, i: int):
         mw = self.mw

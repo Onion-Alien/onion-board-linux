@@ -22,12 +22,12 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QDialog, QGridLayout,
                                QStyle, QStyleOptionComboBox, QVBoxLayout, QWidget)
 
 from soundboard.control.hotkeys import pads
-from soundboard.core.diagnostics import hangwatch
 from soundboard.core.reports import usage
 from soundboard.i18n import _, ngettext
 from soundboard.sounds.boards import tags, thumbs
-from soundboard.ui.kit import busy
+from soundboard.ui.kit import busy, dragging
 from soundboard.ui.kit.appearance import theme
+from soundboard.ui.kit.controls.choicetile import FoldPill
 from soundboard.ui.kit.controls.cutcombo import CutCombo
 from soundboard.ui.kit.controls.soundticks import ROW_H, SoundTicks
 from soundboard.ui.kit.dialogs import modalframe, modals
@@ -239,8 +239,7 @@ class SlotButton(QPushButton):
                                               Qt.AspectRatioMode.KeepAspectRatio,
                                               Qt.TransformationMode.SmoothTransformation))
             drag.setHotSpot(QPoint(self.width() // 4, self.height() // 4))
-            with hangwatch.dragging():   # a held drag isn't a freeze
-                drag.exec(Qt.DropAction.MoveAction)
+            dragging.run(drag, self)
             return
         super().mouseMoveEvent(e)
 
@@ -519,16 +518,16 @@ class PresetsCard(QWidget):
             no_wheel(box)
         self.grid_controls = with_label("", self.shape, self.cols, QLabel("×"), self.rows)
         t.addWidget(self.grid_controls)
-        self.appearance = QPushButton(_("Appearance"))
-        self.appearance.setCheckable(True)
-        icons.set_icon(self.appearance, "palette", size=16)
-        t.addWidget(self.appearance)
         self.preview = QPushButton(_("Preview"))
         icons.set_icon(self.preview, "eye", size=16)
         self.preview.setToolTip(_("Shows the overlay for a few seconds, to see how it looks; "
                                   "any click or key closes it"))
-        self.preview.clicked.connect(lambda: self.ov.preview(6))
+        self.ov.preview_button(self.preview)
         t.addWidget(self.preview)
+        # opens the part under this row, so it's last and folds: not a second filled button
+        self.appearance = FoldPill(_("Appearance"), "palette")
+        self.appearance.setFocusPolicy(Qt.FocusPolicy.TabFocus)   # (no ring from a click)
+        t.addWidget(self.appearance)
         v.addWidget(self.tools)
 
         for b in (self.edit, self.appearance, self.preview):
@@ -543,8 +542,10 @@ class PresetsCard(QWidget):
         self.fill.setObjectName("primary")
         self.fill.clicked.connect(self._fill)
         actions.addWidget(self.fill)
-        self.whole = QPushButton(_("Add category") + " ▾")
-        self.whole.setToolTip(_("Adds every sound in a category. The grid grows to fit them."))
+        self.whole = QPushButton(_("Categories") + " ▾")
+        self.whole.setToolTip(
+            _("Adds every sound in a category. The grid grows to fit them.") + "\n"
+            + _("Click one with a tick to take its sounds off again."))
         self.whole.clicked.connect(self._categories)
         actions.addWidget(self.whole)
         self.count = QLabel()   # last: its width changes, and nothing is after it to move
@@ -806,7 +807,8 @@ class PresetsCard(QWidget):
         menu.deleteLater()
 
     def category_menu(self) -> QMenu:
-        """All sounds, then each category (and what's inside it) with how many it has."""
+        """All sounds, then each category (and what's inside it) with how many it has. A tick:
+        its sounds are on the tiles, and a click takes them off."""
         cfg = self.ov.host.cfg
         views = [("", "", _("All sounds"))]
         for c in cfg.categories:
@@ -815,8 +817,12 @@ class PresetsCard(QWidget):
         menu = QMenu(self)
         for cat, sub, text in views:
             n = len(self._in(cat, sub))
+            on = self._is_on(cat, sub)
             a = menu.addAction(f"{text}  ({n})".replace("&", "&&"),
-                               lambda c=cat, s=sub, t=text: self.add_category(c, s, t))
+                               lambda c=cat, s=sub, t=text, change=self.remove_category if on
+                               else self.add_category: change(c, s, t))
+            a.setCheckable(True)
+            a.setChecked(on)
             a.setEnabled(n > 0)
         return menu
 
@@ -824,6 +830,37 @@ class PresetsCard(QWidget):
         cfg = self.ov.host.cfg
         return [m.id for m in cfg.sounds
                 if tags.in_view(m.tags, cat, sub, cfg.hidden_from_all)]
+
+    def _is_on(self, cat: str, sub: str) -> bool:
+        """Is every sound of it on a tile, or as many as there's room for?"""
+        p = self._preset()
+        if p is None or not (its := set(self._in(cat, sub))):
+            return False
+        shown = {p["slots"][i] for i, __ in preset_cells(p, KEYSETS[self.ov.s.keys])}
+        full = p["cols"] == p["rows"] == MAX_SIDE and not self._empty(p)
+        return its <= shown or full and bool(its & shown)
+
+    def remove_category(self, cat: str, sub: str, name: str):
+        """Every sound of a category off the tiles (the ones past a smaller grid too, or
+        making it bigger brought them back). The other sounds stay where they are."""
+        p = self._preset()
+        if p is None:
+            return
+        before, its = copy.deepcopy(p), set(self._in(cat, sub))
+        presets = copy.deepcopy(self.ov.s.presets)
+        q = next(q for q in presets if q["id"] == p["id"])
+        gone = len({sid for sid in q["slots"] if sid in its})
+        q["slots"] = [None if sid in its else sid for sid in q["slots"]]
+        self._commit(presets, p["id"])
+        log.info("overlay preset %s: a category's %d sounds taken off", p["id"], gone)
+        usage.used("overlay-preset-category-off")
+        busy.toast(self.window(), _("Took {name} off the overlay", name=html.escape(name)),
+                   "ok", action=(_("Undo"), lambda: self._put_back(before)))
+
+    def _put_back(self, before: dict):
+        """Undo: the preset as it was."""
+        now = [before if q["id"] == before["id"] else q for q in self.ov.s.presets]
+        self._commit(copy.deepcopy(now), self.ov.s.preset)
 
     def add_category(self, cat: str, sub: str, name: str):
         """Every sound of a category that isn't on a tile yet, in the pads' order, onto the
@@ -861,11 +898,8 @@ class PresetsCard(QWidget):
         log.info("overlay preset %s: a category's %d sounds added, %d didn't fit", p["id"], added,
                  left)
         usage.used("overlay-preset-category")
-
-        def undo():
-            now = [before if x["id"] == before["id"] else x for x in self.ov.s.presets]
-            self._commit(copy.deepcopy(now), self.ov.s.preset)
-        busy.toast(self.window(), text, "warn" if left else "ok", action=(_("Undo"), undo))
+        busy.toast(self.window(), text, "warn" if left else "ok",
+                   action=(_("Undo"), lambda: self._put_back(before)))
 
     def _empty(self, p):
         return [i for i, key in preset_cells(p, KEYSETS[self.ov.s.keys]) if not p["slots"][i]]

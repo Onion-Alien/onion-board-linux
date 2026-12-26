@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLa
 
 from soundboard.addons import modules as mods
 from soundboard.core.reports import usage
+from soundboard.core.runtime import quitclock
 from soundboard.voices import voicesetups
 from engine.dsp import voicefx
 from soundboard.online.network import net
@@ -569,6 +570,10 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
                              name="voice-retry-mic").start()
         self._show_problem("")   # back if it still can't (the next poll)
 
+    def clip_done(self, error: str, sound=None):
+        """The window made a sound of the line sent with clip_ready, or couldn't."""
+        self.speech.clip_done(error, sound)
+
     def add_recordings(self, shelf):
         """The Recordings list (ui.clipshelf.ClipShelf, voice=True): what the bar's
         Record keeps, just above the bar. It hides itself while it's empty."""
@@ -579,7 +584,11 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
 
     def can_unload(self) -> bool:
         """Release RAM may put this tab back to its circle: nothing here changes what
-        others hear, speaks, runs a live voice, downloads, or has a window open."""
+        others hear, speaks, runs a live voice, downloads, or has a window open, and no
+        voice is paused: only this tab knows which one its On Air card line, the Voices
+        switch and its key bring back."""
+        if self._back:
+            return False
         if self.is_active() or self.controller.live or self.controller.speaker.busy:
             return False
         if self.ai_controller.running or self.speech.installs._dl_busy is not None:
@@ -592,9 +601,9 @@ class VoicePanel(VoiceCombos, VoiceSwitch, VoiceCards, VoiceAddons, QWidget):
         self._meter_timer.stop()
         if getattr(self, "recordings", None) is not None:
             self.recordings.shutdown()
-        self.speech.installs._dl_cancel = True
+        self.speech.installs.shutdown()
         self.ai.shutdown()
-        self.controller.shutdown()
+        self.controller.shutdown(wait=quitclock.quitting())
         self.backdrop.close()
         if self._own_chain:
             self.engine.voice_chain = None

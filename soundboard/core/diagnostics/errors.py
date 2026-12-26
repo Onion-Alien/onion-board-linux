@@ -106,6 +106,12 @@ def site_side() -> tuple[str, ...]:
             _("The site is turning down too many requests. Try again in a few minutes."))
 
 
+def web_blocked() -> str:
+    """The words for something on the way breaking into a download, or answering for the site."""
+    return _("Something blocked the secure connection to the site, often antivirus web "
+             "protection, a school or work network, or a Wi-Fi sign-in page.")
+
+
 # (pattern on the cleaned message, plain words). First match wins. Functions, not
 # tables: this module is imported before the language is picked (app.main), so the
 # words are translated when they're used.
@@ -118,6 +124,9 @@ def _downloader() -> list[tuple[str, str]]:
             "The site wants to check you're not a robot. It does that to an internet "
             "address it's had a lot of requests from (a VPN or a shared network can be "
             "one). Waiting a while usually clears it.")),
+        # a page Cloudflare guards (a soundboard site, a sound library): waiting won't help
+        (r"anti-bot challenge", _("That site only lets web browsers in, so Onion Board "
+                                  "can't get sounds from it.")),
         (r"members.only|join this channel", _("That's a members-only video.")),
         (r"premieres in|live event will begin|this live event",
          _("That video hasn't started yet.")),
@@ -143,8 +152,7 @@ def _downloader() -> list[tuple[str, str]]:
         # handshake that only timed out is the line below
         (r"\[ssl[:\]]|certificate verify failed|eof occurred in violation of protocol|"
          r"(?:tlsv1|sslv3) alert|wrong version number",
-         _("Something blocked the secure connection to the site, often antivirus web "
-           "protection, a school or work network, or a Wi-Fi sign-in page.")),
+         web_blocked()),
         (r"timed? ?out", _("The connection timed out. Check your internet and try again.")),
         (r"downloaded \d+ bytes, expected \d+ bytes|incomplete ?read",
          _("The download was cut off before the end. Try again.")),
@@ -174,8 +182,8 @@ _DL_REASONS = (
      r"no sound to download|only images are available|no video in this|"
      r"no video could be found|no media found|does not contain a video", "no-formats"),
     (r"drm protected|copy-protected", "drm"),
-    (r"unsupported url|no sound onion board can add|incomplete youtube id|not a valid url",
-     "unsupported"),
+    (r"anti-bot challenge|unsupported url|no sound onion board can add|"
+     r"incomplete youtube id|not a valid url", "unsupported"),
     # yt-dlp's own "ffprobe and ffmpeg not found": not the link's fault (before "gone")
     (r"ff(?:mpeg|probe)(?: and ff(?:mpeg|probe))? (?:is )?not found", "no-ffmpeg"),
     (r"copyright|video (?:is )?unavailable|not available|has been removed|"
@@ -209,7 +217,7 @@ _DL_REASONS = (
 
 
 # reasons the same link fails for every time: nothing to try again, nothing to report
-NO_RETRY = frozenset({"drm", "gone"})
+NO_RETRY = frozenset({"drm", "gone", "age", "private", "members", "sign-in", "unsupported"})
 
 
 def download_reason(e: BaseException | str | None) -> str:
@@ -254,6 +262,10 @@ def _winerr(code: int) -> str:
     """Plain words for a Windows error number, or ""."""
     if code in (32, 33):
         return _("Another program is using that file. Close it and try again.")
+    from soundboard.win.winpath import CLOUD_ERRORS
+    if code in CLOUD_ERRORS:
+        return _("The file is only in the cloud (OneDrive or similar) and couldn't be "
+                 "downloaded. Check that OneDrive is running and online, then try again.")
     return {
         2: _("The file isn't there any more."),
         3: _("The folder isn't there any more."),
@@ -289,6 +301,11 @@ def _errno(code: int) -> str:
     }.get(code, "")
 
 
+def known(e: OSError) -> str:
+    """Plain words for a system error whose number we have words for, or ""."""
+    return _winerr(getattr(e, "winerror", None) or 0) or _errno(e.errno or 0)
+
+
 def _match(table, text: str) -> str:
     for pat, words in table:
         if re.search(pat, text, re.I):
@@ -320,7 +337,7 @@ def _os_error(e: OSError) -> str:
                      "“{target}”). Copy the file to a normal folder (like Desktop) and try "
                      "again, or make that folder a real folder instead of a link.",
                      link=link[0], target=link[1])
-    words = _winerr(getattr(e, "winerror", None) or 0) or _errno(e.errno or 0)
+    words = known(e)
     if words:
         return words
     if isinstance(e, ConnectionError):
@@ -372,6 +389,8 @@ def _describe(e: BaseException | str | None, downloader: bool) -> Problem:
         return known
     mod = _module(e)
     cleaned = clean(raw)
+    if raw == "Windows blocked a part of Onion Board":   # (nativedsp.BLOCKED_SAYS)
+        return Problem(_("Windows blocked a part of Onion Board"), detail)
     if _ours(e) and not downloader:
         # our own messages are written for people; ours to report only if asked
         return Problem(cleaned or _("Something went wrong."), detail,
@@ -392,6 +411,7 @@ def _describe(e: BaseException | str | None, downloader: bool) -> Problem:
         return Problem(_match(_audio_file(), cleaned)
                        or _("It isn't a sound file that can be read, or it's damaged."),
                        detail)
+    import http.client
     import json
     import urllib.error
     import zipfile
@@ -406,6 +426,8 @@ def _describe(e: BaseException | str | None, downloader: bool) -> Problem:
                         detail))
     if isinstance(e, OSError):
         return Problem(_os_error(e) or _("Windows reported a problem."), detail)
+    if isinstance(e, http.client.IncompleteRead):
+        return Problem(_("The download was cut off before the end. Try again."), detail)
     if isinstance(e, zipfile.BadZipFile):
         return Problem(_("It isn't a zip file, or it's damaged."), detail)
     if isinstance(e, json.JSONDecodeError):

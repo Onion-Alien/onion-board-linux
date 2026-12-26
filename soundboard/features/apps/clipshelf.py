@@ -8,6 +8,7 @@ mic, Esc stops, F2 renames, Del deletes (the Undo bar brings it back)."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QLabel
                                QPushButton, QStyle, QToolTip, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
+from soundboard.core.runtime import quitclock
 from soundboard.sounds.clips.clipshelf import Clip, Shelf, VoiceClip
 from soundboard.i18n import _
 from soundboard.ui.kit import busy, worker
@@ -46,6 +48,7 @@ from soundboard.features.apps.cliprows import (  # noqa: F401
     WAVE_W,
     when_text,
 )
+from soundboard.features.apps import clipsaving
 from soundboard.features.apps.clipshelfactions import ClipShelfActions
 
 log = logging.getLogger(__name__)
@@ -54,18 +57,20 @@ VOICE_W = 760            # the Voice tab's Recordings: at most this wide
 ROWS_SHOWN = 5           # the list's height, in rows, before it scrolls
 PREVIEW = "clipshelf:preview"   # ":preview": headphones only
 SEND = "clipshelf-send"
+SAVE_LEAST_S = 0.3       # quitting: the list's last save gets this even at the quit's limit
 
 
 class ClipShelf(ClipShelfActions, QWidget):
     """The saved clips list. `add_to_sounds(audio, name)` asks the window to make
-    one a sound (AppsTab passes it on as clip_ready)."""
+    one a sound (AppsTab passes it on as clip_ready); `audio()` reads it, on a worker."""
     add_to_sounds = Signal(object, str)
     layout_changed = Signal()
     size_changed = Signal()
     cleanup_finished = Signal(object)
     restore_finished = Signal(str, object)
     peaks_ready = Signal()
-    error = ""   # set by whoever adds it to Sounds, when it can't
+    clip_added = Signal(object)
+    clip_read = Signal(object, object, object)   # its ask (_read), what was read|None, why not
 
     def __init__(self, engine, cfg, parent=None, voice: bool = False):
         """`voice`: the Voice tab's Recordings (its own folder, newest first, kept
@@ -77,6 +82,7 @@ class ClipShelf(ClipShelfActions, QWidget):
         self._preview_sid = "voiceclips:preview" if voice else PREVIEW
         self._send_sid = "voiceclips-send" if voice else SEND
         self.shelf = Shelf(VoiceClip if voice else Clip)
+        self.shelf.on_added = lambda c: busy.emit(self.clip_added, c, owner=self)
         expanded = getattr(cfg, f"{self._key}_clips_expanded")
         self._closed = False
         self._worker: worker.Job | None = None
@@ -87,9 +93,15 @@ class ClipShelf(ClipShelfActions, QWidget):
         self._group_counts: dict[tuple[str, ...], int] = {}
         self._purge_workers: list[worker.Job] = []
         self._pending: list[Clip] = []
+        self._to_add: list[Clip] = []   # picked for Sounds, waiting for the one before
+        self._adding: Clip | None = None   # the one the window is making a sound of
+        self._unreadable = False   # ...and its file couldn't be read
+        self._added = 0
         self._pick = ""
         self._visible_count = 0
         self._playing: tuple[str, str] | None = None   # (engine sid, clip id)
+        self._opening: tuple[str, str] | None = None   # what to play once it's read
+        self._reading: list[object] = []
         self._progress = 0.0
         self._hover: QTreeWidgetItem | None = None
         name = _("Recordings") if voice else _("Saved clips")
@@ -223,6 +235,8 @@ class ClipShelf(ClipShelfActions, QWidget):
         self.group_by.currentIndexChanged.connect(self._group_changed)
         self.cleanup_finished.connect(self._cleanup_done)
         self.restore_finished.connect(self._restored)
+        self.clip_added.connect(self._show_added)
+        self.clip_read.connect(self._read_done)
         self.peaks_ready.connect(lambda: self.list.viewport().update())
         self._cleanup_timer = QTimer(self)
         self._cleanup_timer.setInterval(60_000)
@@ -541,22 +555,24 @@ class ClipShelf(ClipShelfActions, QWidget):
     def _item(self, cid: str) -> QTreeWidgetItem | None:
         return self._items.get(cid)
 
-    @property
-    def clip_error(self) -> str:
-        """SoundsController.on_clip says why a clip couldn't become a sound here."""
-        return self.error
+    def keep(self, audio: Callable[[], np.ndarray], name: str, src: str,
+             done: Callable[[Clip | None, str], None]):
+        """Save what `audio()` gives as a clip, on a worker (clipsaving.keep). It shows up
+        in the list by itself (_show_added)."""
+        clipsaving.keep(self.window(), self.shelf, audio, name, src, done)
 
-    @clip_error.setter
-    def clip_error(self, text: str):
-        self.error = text
-
-    def add(self, data: np.ndarray, name: str, src: str = "") -> Clip:
-        c = self.shelf.add(data, name, src)
-        self.search.clear()
-        self.reload(pick=c.id)
+    def _show_added(self, c: Clip):
+        """A clip just saved, maybe a while after it was asked for: picked in the list,
+        unless the user is busy in it."""
+        if self._closed:
+            return
+        if self.list.state() == QAbstractItemView.State.EditingState:   # typing a name
+            QTimer.singleShot(500, self, lambda: self._show_added(c))
+            return
+        if not self.search.hasFocus():
+            self.search.clear()
+        self.reload(pick="" if self.list.hasFocus() and self._picked() else c.id)
         self.show()
-        return c
-
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -565,25 +581,26 @@ class ClipShelf(ClipShelfActions, QWidget):
 
     def shutdown(self):
         self._closed = True
+        self.shelf.on_added = None   # (a clip still being saved goes on: clipsaving)
         self._fill_timer.stop()
         self._cleanup_timer.stop()
         self._tick.stop()
         self.undo_bar.finish()
         if self._worker is not None:
-            self._worker.join(5)
+            self._worker.join(quitclock.left(5))
         if self._peaks_worker is not None:
-            self._peaks_worker.join(5)
+            self._peaks_worker.join(quitclock.left(5))
         for job in self._purge_workers:
-            job.join(5)
+            job.join(quitclock.left(5))
         if self.voice:   # (no expiry: last-use times don't matter; new waveforms do)
             self.stop()
             self.engine.forget(self._send_sid)
             if self.shelf._dirty:
                 self._worker = worker.run(self.shelf.save, name="recordings-flush")
-                self._worker.join(5)
+                self._worker.join(quitclock.left(5, least=SAVE_LEAST_S))
             return
         # Persist the final activity timestamp off the UI thread as well.
         self._worker = worker.run(lambda: self.shelf.maintain(True), name="saved-clips-flush")
-        self._worker.join(5)
+        self._worker.join(quitclock.left(5, least=SAVE_LEAST_S))
         self.stop()
         self.engine.forget(self._send_sid)

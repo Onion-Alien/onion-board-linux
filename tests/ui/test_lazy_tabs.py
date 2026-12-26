@@ -4,6 +4,7 @@ builds them."""
 import time
 
 import shiboken6
+import pytest
 from PySide6.QtWidgets import QApplication, QLabel
 
 from soundboard.ui.window import taboff
@@ -57,18 +58,102 @@ def test_remote_poll_stays_light_until_a_voice_request(window):  # noqa: F811
     assert code == 200 and state["voices"] and w.tabctl.loaded("voice")
 
 
-def test_voice_key_loads_once_without_switching_tabs(window, monkeypatch):  # noqa: F811
+@pytest.fixture
+def voice_keys(window, monkeypatch):  # noqa: F811
+    """The voices' keys, the Voice tab not made yet: {voice: what its key does}, and how
+    many times the tab was made."""
     w = window
-    registered = {}
+    registered, made = {}, []
     monkeypatch.setattr(w.hotkeys, "register", registered.update)
-    w.cfg.voice_hotkeys = {"Robot": "ctrl+7"}
+    w.cfg.voice_hotkeys = {"Robot": "ctrl+7", "Chipmunk": "ctrl+8"}
     w.hkctl.register_hotkeys()
+    real = w._new_tab
+    monkeypatch.setattr(w, "_new_tab", lambda key: (made.append(key), real(key))[1])
     assert isinstance(w.voice, taboff.VoiceLoading)
+    return {"Robot": registered["ctrl+7"], "Chipmunk": registered["ctrl+8"]}, made
+
+
+def _all_done(w):
+    """The Voice tab in, and every key that waited for it carried out."""
+    _wait(lambda: w.tabctl.loaded("voice"), 15)
+    for _ in range(20):
+        QApplication.processEvents()
+
+
+def test_voice_key_loads_once_without_switching_tabs(window, voice_keys):  # noqa: F811
+    w, (keys, made) = window, voice_keys
     before = w.tabs.currentIndex()
-    w.hkctl.on_hotkey(registered["ctrl+7"])
+    w.hkctl.on_hotkey(keys["Robot"])
+    _all_done(w)
     assert w.voice.fx.btn_power.isChecked() and w.voice.fx.preset == "Robot"
-    assert w.tabctl.loaded("voice") and w.tabs.currentIndex() == before
+    assert w.tabs.currentIndex() == before and made == ["voice"]
     assert w.tabctl.load_tab("voice") is w.voice
+
+
+@pytest.mark.parametrize("presses, on, voice", [
+    (("Robot", "Robot"), True, "Robot"),
+    (("Robot", "Chipmunk"), True, "Chipmunk"),
+    (("Chipmunk", "Robot"), True, "Robot"),
+    (("Robot", "__voice__"), False, "Robot"),            # the voice changer's own key: off again
+    (("Robot", "__voice__", "Chipmunk"), True, "Chipmunk"),
+    (("Robot", "__stop__"), False, "Robot"),             # Stop all has the last word
+    (("Robot", "__stop__", "Chipmunk"), True, "Chipmunk"),
+    (("Robot", "__voicehold__", "let go"), True, "Robot"),   # held and let go: as it was
+])
+def test_keys_pressed_before_the_voice_tab_is_made_count_in_their_order(
+        window, voice_keys, presses, on, voice):  # noqa: F811
+    w, (keys, made) = window, voice_keys
+    before = w.tabs.currentIndex()
+    for press in presses:
+        if press == "let go":
+            w.hkctl.on_hotkey_released("__voicehold__")
+        else:
+            w.hkctl.on_hotkey(keys.get(press, press))
+    _all_done(w)
+    assert (w.voice.fx.btn_power.isChecked(), w.voice.fx.preset) == (on, voice)
+    assert w.tabs.currentIndex() == before and made == ["voice"]
+
+
+def test_hotkeys_switched_off_right_after_a_voice_key_keep_its_press(window, voice_keys):  # noqa: F811
+    w, (keys, _made) = window, voice_keys
+    w.hkctl.on_hotkey(keys["Robot"])
+    w.hkctl.set_hotkeys_on(False, remote=True)
+    _all_done(w)
+    assert w.voice.fx.btn_power.isChecked() and w.voice.fx.preset == "Robot"
+
+
+def test_a_voice_picked_in_the_tray_after_a_voice_key_is_the_one_that_stays(
+        window, voice_keys):  # noqa: F811
+    w, (keys, made) = window, voice_keys
+    w.hkctl.on_hotkey(keys["Robot"])
+    w.hkctl.pick_voice("Chipmunk")   # needs the tab at once
+    _all_done(w)
+    assert w.voice.fx.preset == "Chipmunk" and made == ["voice"]
+
+
+@pytest.mark.parametrize("key, stop", [("radio", "stop"), ("apps", "stop_all")])
+def test_stop_all_also_stops_what_still_waits_for_its_tab(window, monkeypatch, key, stop):  # noqa: F811
+    """A phone's station or program asked for just before Stop all doesn't start after it."""
+    w, order = window, []
+    if not isinstance(getattr(w, key), taboff.TabLoading):
+        w.netctl._radio_follow_switch() if key == "radio" else w.tabctl._swap_tab(key)
+    assert w.tabctl.when_made(key, lambda: (order.append("asked"), monkeypatch.setattr(
+        getattr(w, key), stop, lambda: order.append("stopped"))))
+    w.playctl.stop_all()
+    _wait(lambda: w.tabctl.loaded(key) and "asked" in order, 15)
+    _wait(lambda: order == ["asked", "stopped"], 2)
+
+
+def test_one_waiting_call_that_fails_is_reported_and_the_rest_still_go_on(window, monkeypatch):  # noqa: F811
+    w, done, told = window, [], []
+    monkeypatch.setattr("sys.excepthook", lambda kind, e, tb: told.append((kind, str(e), bool(tb))))
+
+    def fails():
+        raise ValueError("no such voice")
+    for call in (fails, lambda: done.append("next")):
+        assert w.tabctl.when_made("voice", call)
+    _all_done(w)
+    assert done == ["next"] and told == [(ValueError, "no such voice", True)]
 
 
 def test_first_open_makes_it_a_piece_at_a_time(window, monkeypatch):  # noqa: F811
@@ -135,6 +220,81 @@ def test_the_window_resized_and_drawn_while_a_tab_is_made(window):  # noqa: F811
                 w.grab()
             QApplication.processEvents()
         assert key in w.tabctl.made
+
+
+def _pieces(w, monkeypatch, key):
+    """(the pieces of a `key` tab being made, the tab itself: a list, empty until begun)"""
+    begun = []
+    home = w._home_tab
+    monkeypatch.setattr(w, "_home_tab", lambda k, tab: (home(k, tab), begun.append(tab)))
+    return w._new_tab(key), begun
+
+
+def test_every_lazy_tab_can_be_sized_between_its_pieces(window, monkeypatch):  # noqa: F811
+    """A tab being made is hidden, so Qt keeps its resize back until something takes a
+    picture of the page (the window's edge dragged: LiveResize): the half-made Store tab
+    then fitted itself, and its Share button wasn't there yet."""
+    w = window
+    w.show()
+    for key in w.tabctl.LAZY:
+        making, begun = _pieces(w, monkeypatch, key)
+        for n, _piece in enumerate(making):
+            for tab in begun:
+                tab.resize((500, 1180, 900, 1700)[n % 4], 720)
+                tab.grab()   # (its resize comes now, and raises here)
+        begun[0].shutdown()
+        begun[0].deleteLater()
+
+
+def test_the_edge_dragged_while_the_store_tab_is_made(window, monkeypatch):  # noqa: F811
+    """As a user does it: at whichever piece the drag starts, nothing raises."""
+    w = window
+    w.show()
+    at, done = 0, False
+    while not done:
+        making, begun = _pieces(w, monkeypatch, "store")
+        done = True
+        for n, _piece in enumerate(making):
+            if n == at:
+                done = False
+                w.liveresize.drag(True)
+                w.resize(900 + 10 * (at % 2), 720)   # pictures the page
+                assert w.liveresize._still is not None
+                w.liveresize.drag(False)
+        begun[0].shutdown()
+        begun[0].deleteLater()
+        at += 1
+    assert at > 5
+
+
+def _store_look(tab):
+    tab.layout().activate()
+    return (tab._one_row, tab._share_words, tab.btn_share.text(), tab.bun.isHidden(),
+            [chip.text() for chip in tab.sources.values()], tab.toolbar.minimumWidth())
+
+
+def test_the_store_tab_sized_while_made_is_laid_out_for_its_last_size(
+        window, monkeypatch):  # noqa: F811
+    from soundboard.ui.kit.layout.steps import finish
+
+    w = window
+    looks = []
+    for last, before in ((420, 1700), (1700, 420)):
+        whole = finish(w._new_tab("store"))
+        whole.resize(last, 720)
+        whole.grab()
+        making, begun = _pieces(w, monkeypatch, "store")
+        for _piece in making:
+            for tab in begun:
+                for width in (before, last):
+                    tab.resize(width, 720)
+                    tab.grab()
+        looks.append(_store_look(begun[0]))
+        assert looks[-1] == _store_look(whole), last
+        for tab in (whole, begun[0]):
+            tab.shutdown()
+            tab.deleteLater()
+    assert looks[0] != looks[1]   # (narrow and wide do differ)
 
 
 def test_a_switch_flipped_while_a_tab_is_made(window, caplog):  # noqa: F811

@@ -38,7 +38,7 @@ from engine.mic import directmic, micstate
 from soundboard.features.setup.wizard import mictest
 from soundboard.core.reports import usage
 from soundboard.ui.window import mouseback
-from soundboard.ui.kit import busy
+from soundboard.ui.kit import busy, windowfade
 from soundboard.ui.kit.layout import fit
 from soundboard.ui.kit.visuals import icons
 from soundboard.ui.bun.alive.bunnywidget import TALK
@@ -114,6 +114,7 @@ class SetupWizard(LookStep, LibraryStep, DeviceStep, CableStep, DiscordStep, Com
         self._proc: subprocess.Popen | None = \
             cablestep._installer if cablestep._installer is not None \
             and cablestep._installer.poll() is None else None
+        self._landing = False   # it ended: the devices are being re-scanned for the cable
         self._cable_tries = 0
         self._needs_restart = False   # the installer said Windows must restart first
         self._cable_step = ""         # the installer's current step (CABLE_STEPS)
@@ -345,7 +346,7 @@ class SetupWizard(LookStep, LibraryStep, DeviceStep, CableStep, DiscordStep, Com
     def _set_opacity(self, v: float):
         """The card's opacity (a window's own, for a guide shown as a window)."""
         if self.isWindow():
-            self.setWindowOpacity(v)
+            windowfade.set_opacity(self, v)
             return
         fx = self.graphicsEffect()
         if v >= 1.0:
@@ -439,7 +440,7 @@ class SetupWizard(LookStep, LibraryStep, DeviceStep, CableStep, DiscordStep, Com
         # with its reason beside it, so the one filled button on the page is the one
         # that sets it up
         skip = (i == self.send_index and not mic_action and not self.route_ok()
-                and not self._was_locked)
+                and not self._was_locked and self._opening is None)
         self.next_why.setVisible(skip)
         # the invite's own button is the filled one there, until it's been pressed
         skip = skip or (self._ask_use and i == self.community_index and not self.joined)
@@ -683,14 +684,18 @@ class SetupWizard(LookStep, LibraryStep, DeviceStep, CableStep, DiscordStep, Com
                 if self._route_was_ok is not None:
                     self.recheck_cable(rescan=False)
                 self._route_was_ok = ok
-        if self._proc is not None:
+        if self._proc is not None and not self._landing:
             self._read_cable_step()
             if (rc := self._proc.poll()) is not None:
                 if cablestep._installer is self._proc:
                     cablestep._installer = None
-                self._proc = None
-                self._needs_restart = rc == RESTART_NEEDED
-                self.recheck_cable()
+                self._landing = True   # still "setting it up" until the re-scan is done
+
+                def landed():
+                    self._landing, self._proc = False, None
+                    self._needs_restart = rc == RESTART_NEEDED
+                    self.recheck_cable(rescan=False)
+                self._rescan(landed, landed)
 
 
 if __import__("sys").platform != "win32":   # Linux: the app makes the cable itself

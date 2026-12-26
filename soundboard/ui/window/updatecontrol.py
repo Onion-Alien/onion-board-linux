@@ -20,6 +20,9 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QPushButton, QSystemTrayIcon
 from shiboken6 import isValid as qt_valid
 
+from engine.dsp import nativedsp
+from engine.playback import nativeengine
+from soundboard.core import tips
 from soundboard.core.diagnostics import errors, exitwatch
 from soundboard.core.upkeep import updates
 from soundboard.core.reports import usage
@@ -31,6 +34,7 @@ from soundboard.ui.kit import busy, worker
 from soundboard.ui.kit.dialogs import modalframe
 from soundboard.ui.window.controller import Controller
 from soundboard.ui.kit.dialogs.crashdialog import free_dialog
+from soundboard.win import traycalls
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
@@ -39,6 +43,8 @@ log = logging.getLogger(__name__)
 
 START_CHECK_S = 4.0   # how long the loading screen waits for GitHub's answer
 START_DOWNLOAD_S = 30.0   # ...and for the download: a slower one goes on in the window
+QUIET_MS = 60_000   # hidden in the tray, mid-game or in a call: look again this often
+QUIET_TELL = 60     # ...and after this many looks, say once that it's ready
 
 
 def _card(parent, title: str, text: str = "", *, subtitle: str = "", icon: str = "",
@@ -88,7 +94,9 @@ class UpdateControl(Controller):
         self.start_checked = False   # update_at_start had GitHub's answer
         self._auto_install = False   # this download was started by itself: install it too
         self._next_start = False     # it was too slow for the loading screen: installs next time
+        self._quiet_tries = 0        # _install_hidden: how often it wasn't a good moment
         self._installing = False     # the installer is being started (start_install's thread)
+        self.repair_stuck = False    # the last Repair changed nothing (_repair_failed)
         self._addons_auto = False    # the start's check: newer add-ons install themselves
         self._early: dict | None = None   # check_early's answer ("rel"/"err"), once asked
         self._early_done: threading.Event | None = None   # ...set when it's in
@@ -175,8 +183,8 @@ class UpdateControl(Controller):
             self.release = rel
             self._show_update_state()
             if mw.tray is not None and not mw.isVisible():
-                mw.tray.showMessage(
-                    "Onion Board", _("Important fix: {fix}", fix=rel.urgent) if rel.urgent
+                traycalls.say(
+                    mw.tray, "Onion Board", _("Important fix: {fix}", fix=rel.urgent) if rel.urgent
                     else _("Version {version} is out.", version=rel.version),
                     QSystemTrayIcon.MessageIcon.Warning if rel.urgent
                     else QSystemTrayIcon.MessageIcon.Information,
@@ -292,7 +300,6 @@ class UpdateControl(Controller):
             return False
         splash.set_status(_("Installing Onion Board {version}…", version=rel.version), 1.0)
         self.release, self._update_file = rel, path
-        cfg.update_auto_tried = rel.version   # once: a failed one waits for a click
         usage.used("update-auto")
         cfg.update_pending = rel.version
         cfg.save()
@@ -361,11 +368,11 @@ class UpdateControl(Controller):
 
     def _can_auto(self, rel) -> bool:
         """Install `rel` by itself: ticked in Settings > Updates, an installed copy (not
-        from source), and not a version that already tried (and so didn't work)."""
+        from source), and not a version that failed a moment ago (_remember_failure)."""
         cfg = self.mw.cfg
         return (cfg.update_auto and cfg.update_check and updates.can_install()
                 and bool(rel.asset_url) and not self._cooling_down(rel.version)
-                and rel.version != cfg.update_auto_tried
+                and rel.version != cfg.update_pending   # (it just failed: after_update says so)
                 and net.allowed(updates.FEATURE))
 
     def _on_watch_update(self, offer):
@@ -431,7 +438,9 @@ class UpdateControl(Controller):
         tries = min(self._failures_for(version)[0] + 1, 1000)
         kept = self.mw.cfg.update_failures
         kept.pop(version, None)   # back in as the newest
-        kept[version] = [tries, time.time() + updates.retry_delay(tries)]
+        # an installer that didn't finish closes the app each time: an hour at least
+        delay = updates.retry_delay(tries + (stage == "restart"))
+        kept[version] = [tries, time.time() + delay]
         while len(kept) > 8:
             kept.pop(next(iter(kept)))
         self.mw._save_now()
@@ -666,6 +675,46 @@ class UpdateControl(Controller):
                             ""),
                    mw.bridge.update_ready, "update-download", error=failed, owner=mw)
 
+    def repair(self):
+        """Repair, on the card about one of the app's own files missing or damaged: the
+        newest version, downloaded and installed over this one (the same one, mostly). A
+        copy that can't install itself gets the download page."""
+        mw = self.mw
+        if self._downloading or self._installing:
+            return
+        usage.used("app-repair")
+        if not updates.can_install():
+            QDesktopServices.openUrl(QUrl(updates.RELEASES))
+            return
+        netlog.cause(updates.FEATURE, "You clicked Repair")
+        from soundboard import __version__
+
+        def find():
+            try:
+                rel = updates.latest()
+            except OSError as e:   # no internet: theirs to put right, not an error of ours
+                raise updates.UpdateError(errors.plain(e), updates.failure_reason(e)) from e
+            if rel is None or not rel.asset_url or updates.newer(__version__, rel.version):
+                raise updates.UpdateError(_("the download failed"), "no-release")
+            return rel
+        mw.impctl._on_worker(find, self._on_repair, "repair-check")
+
+    def _on_repair(self, rel, e):
+        mw = self.mw
+        if rel is None:
+            # (its card is gone, and the next one only comes at the next start)
+            action = (_("Try again"), self.repair)
+            if getattr(e, "reason", "") == "no-release":
+                action = (_("Open the download page"),
+                          lambda: QDesktopServices.openUrl(QUrl(updates.RELEASES)))
+            mw.tell(_("Couldn't update"), errors.plain(e), "error", action=action)
+            return
+        if self._downloading or self._installing:
+            return
+        self.release, self._update_file = rel, None
+        self._update_err, self._update_fails = "", 0
+        self.download_update()
+
     def _on_update_progress(self, done, total):
         mw = self.mw
         if self._downloading and qt_valid(mw):
@@ -713,16 +762,58 @@ class UpdateControl(Controller):
         if self._next_start:
             return   # too slow for the loading screen: the card says it, or the next start
         if mw.tray is not None and not mw.isVisible():
-            # hidden in the tray, maybe mid-game: don't pop a question, just say so
-            mw.tray.showMessage("Onion Board", _("Version {version} is ready to install: "
-                                                   "open Onion Board and click Restart to "
-                                                   "update.", version=rel.version),
-                                  QSystemTrayIcon.MessageIcon.Information, 8000)
+            if auto and self._in_tray():
+                self._quiet_tries = 0
+                self._install_hidden()
+            else:   # maybe mid-game: don't pop a question, just say so
+                self._say_ready(rel)
             return
         if QApplication.activeModalWidget() is not None:
             return   # something else is open: the card says Restart to update
         # installing itself: not over a sound that's playing (then it asks, as always)
         self.install_update(ask=not (auto and not mw.engine.playing()))
+
+    def _say_ready(self, rel):
+        tray = self.mw.tray
+        if tray is None:
+            return
+        traycalls.say(tray, "Onion Board", _("Version {version} is ready to install: "
+                                             "open Onion Board and click Restart to "
+                                             "update.", version=rel.version), ms=8000)
+
+    def _in_tray(self) -> bool:
+        """Only the tray icon shows: no window, no floating Bun."""
+        mw = self.mw
+        return mw.tray is not None and not mw.isVisible() and not mw.bunctl.bun_up()
+
+    def _install_hidden(self):
+        """Started into the tray with the update here: install it with nothing on screen,
+        once no game, sound or call would notice. People who start it with Windows and
+        only use the hotkeys never open the window, so waiting for a click there left
+        them on the old version for good. The window opened meanwhile: the card has it."""
+        mw = self.mw
+        if (not qt_valid(mw) or mw._shut_down or self._update_file is None
+                or self._installing or not mw.cfg.update_auto or not self._in_tray()):
+            return
+        if mw.engine.playing() or tips.fullscreen_in_front():
+            self._on_quiet(False)
+            return
+        from engine.capture import appaudio
+        worker.start(lambda: not appaudio.someone_talking(), mw.bridge.update_quiet,
+                     "update-quiet-check", error=lambda e: True, owner=mw)
+
+    def _on_quiet(self, quiet: bool):
+        """_install_hidden's answer: install it, or look again in a minute."""
+        mw = self.mw
+        if not qt_valid(mw) or mw._shut_down or self.release is None or not self._in_tray():
+            return
+        if quiet and not mw.engine.playing():
+            self.install_update(ask=False)
+            return
+        self._quiet_tries += 1
+        if self._quiet_tries == QUIET_TELL:
+            self._say_ready(self.release)
+        QTimer.singleShot(QUIET_MS, mw, self._install_hidden)
 
     def install_update(self, ask: bool = True):
         """Ask (unless not `ask`: installing by itself, _on_update_ready), then close
@@ -734,7 +825,6 @@ class UpdateControl(Controller):
             return
         if not ask:
             log.info("installing %s by itself", rel.version)
-            mw.cfg.update_auto_tried = rel.version   # once: a failed one waits for a click
             usage.used("update-auto")
             self._start_install(rel, path)
             return
@@ -760,6 +850,8 @@ class UpdateControl(Controller):
             self._update_file = None
             self.download_update()
             return
+        if mw.after_clips(lambda: self._start_install(rel, path)):   # (it ends the app)
+            return
         mw.cfg.update_pending = rel.version
         mw.cfg.save()
         # before it starts: the installer closes the app as soon as it runs, which can be
@@ -772,7 +864,9 @@ class UpdateControl(Controller):
             return rel, e, traceback.format_exc(limit=8)
         # on a thread: Windows checks a freshly downloaded installer before it runs it,
         # and the window stayed frozen meanwhile (for good, when that check hung)
-        worker.start(lambda: (rel, updates.start_install(path, rel.sha256, rel.version), ""),
+        hidden = self._in_tray()   # then the new version starts there too
+        worker.start(lambda: (rel, updates.start_install(path, rel.sha256, rel.version, hidden),
+                              ""),
                    mw.bridge.update_started, "update-start-install", error=failed, owner=mw)
 
     def _on_update_started(self, rel, e, trace: str):
@@ -811,6 +905,8 @@ class UpdateControl(Controller):
             mw._save_later()
             if not updates.finished(pending):
                 self._update_failed(pending)
+                return
+            if self._repair_failed(pending):
                 return
             mw.cfg.update_failures.pop(pending, None)
             log.info("updated to %s", __version__)
@@ -868,12 +964,27 @@ class UpdateControl(Controller):
             usage.used("whats-new-page")
             mw.setctl.show_settings(page)
 
+    def _repair_failed(self, pending: str) -> bool:
+        """The same version was put over itself (Repair) and its file still doesn't load:
+        an installer that stopped is said on the file's card, not as "up to date"."""
+        mw = self.mw
+        if not (nativeengine.failed() or nativedsp.FAULT):
+            return False
+        why = updates.install_failure()
+        if why == "installed-elsewhere":   # it finished: the plain card says what's wrong
+            return False
+        log.warning("the repair of %s didn't finish: %s", pending, why)
+        self.repair_stuck = True
+        self._remember_failure(pending, "restart", why)
+        mw._tell_engine_failed()
+        return True
+
     def _update_failed(self, pending: str):
         mw = self.mw
         from soundboard import __version__
         log.warning("the update to %s didn't finish (still %s)", pending, __version__)
         usage.used("update-didnt-finish")
-        self._remember_failure(pending, "restart", "version-unchanged")
+        self._remember_failure(pending, "restart", updates.install_failure())
         box = _card(mw, _("The update didn't finish"),
                     _("Onion Board {pending} wasn't installed; this is still {version}. You "
                       "can download it from its page and run it yourself.",

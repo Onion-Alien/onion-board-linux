@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import hashlib
+import math
 import tempfile
 from pathlib import Path
 
@@ -53,14 +54,17 @@ TEXTURES = {
     "embers": (96, "accent2"), "petals": (64, "accent2"), "dither": (2, "shade"),
     "halftone": (10, "shade"), "frost": (64, "lift"), "webs": (320, "lift"),
     "fireworks": (600, "accent"), "snow": (600, "lift"), "snow_bar": (240, "lift"),
+    "aurora": (600, "accent"),
 }
 TEXTURE_TILE = {k: v[0] for k, v in TEXTURES.items()}
 
 # Where each card starts a big tile (a fraction of it across and down), so two cards
 # side by side or one above the other don't show the same bursts or webs lined up:
 # the app gives each card one in turn (its "texshift" property). Small tiles can't
-# line up visibly and keep one.
-SHIFTS = ((0, 0), (0.37, 0.61), (0.71, 0.23), (0.19, 0.83), (0.53, 0.41), (0.88, 0.67))
+# line up visibly and keep one. Three, so neighbours in one column and in two differ: a
+# stylesheet can't start a picture part way in, so each is a whole tile of its own in RAM
+# (1.4 MB for a 600 px one; six of them took 10 MB with Christmas on).
+SHIFTS = ((0, 0), (0.37, 0.61), (0.71, 0.23))
 SHIFT_MIN_TILE = 160
 
 
@@ -134,6 +138,38 @@ def _snow_image(size: int, ink: str, alpha: float, mini: bool = False) -> QImage
     p = QPainter(out)
     p.setOpacity(alpha)
     p.drawImage(0, 0, img)
+    p.end()
+    return out
+
+
+def _aurora_image(size: int, alpha: float, stars) -> QImage:
+    """Northern Lights' curtains of light (aurora_art.py, in their own colours) as a `size`
+    tile, the brightest at `alpha`, with a few faint stars (`stars`, a random.Random)."""
+    import base64
+
+    from .aurora_art import AURORA_PNG
+    art = QImage.fromData(base64.b64decode("".join(AURORA_PNG)))
+    out = QImage(size, size, QImage.Format.Format_ARGB32)
+    out.fill(Qt.GlobalColor.transparent)
+    # stretched with a little of its other side round it, so its edges still meet
+    n, m = art.width(), 8
+    wide = QImage(n + 2 * m, n + 2 * m, QImage.Format.Format_ARGB32_Premultiplied)
+    wide.fill(Qt.GlobalColor.transparent)
+    p = QPainter(wide)
+    for x in (m - n, m, m + n):
+        for y in (m - n, m, m + n):
+            p.drawImage(x, y, art)
+    p.end()
+    p = QPainter(out)
+    p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+    p.setOpacity(alpha)
+    p.drawImage(QRectF(0, 0, size, size), wide, QRectF(m, m, n, n))
+    p.setOpacity(1.0)
+    p.setPen(Qt.PenStyle.NoPen)
+    for _ in range(46):
+        r = stars.choice((0.6, 0.6, 0.8, 1.1))
+        p.setBrush(_ink("#eaf4ff", stars.uniform(0.12, 0.38)))
+        p.drawEllipse(QPointF(stars.uniform(2, size - 2), stars.uniform(2, size - 2)), r, r)
     p.end()
     return out
 
@@ -235,6 +271,8 @@ def texture_image(kind: str, tk: dict[str, str] | None = None, size: int | None 
         snow_ink = "#eaf6ff" if (not light and ink_key == "lift") else ink
         mini = (kind == "snow_bar")
         p.drawImage(0, 0, _snow_image(size, snow_ink, (0.18 if mini else 0.20) * k, mini=mini))
+    elif kind == "aurora":      # curtains of light and a few stars (aurora_art.py)
+        p.drawImage(0, 0, _aurora_image(size, 0.34 * k, rng))
     elif kind == "dither":      # a 1-pixel checkerboard, like 256-colour dithering
         img.setPixelColor(0, 0, a(0.10))
         img.setPixelColor(1, 1, a(0.10))
@@ -313,14 +351,17 @@ AURORA = (((0.12, 0.0, 0.55), "accent", 0.22), ((0.95, 1.05, 0.6), "accent2", 0.
 
 
 # Cached glow pixmaps keyed by (w, h, dpr, light, accent, accent2) so repaints blit
-# instead of rasterising three full-window radial gradients on every paintEvent. Kept
-# to _GLOW_CACHE_BYTES, not a count: a full window is ~8-35 MB, and eight of them (one
-# per size a resize passed through) stayed in RAM for good; the many small Appearance
-# previews fit beside the window's without pushing it out.
+# instead of rasterising three full-window radial gradients on every paintEvent. A
+# window's is kept at a quarter of its size and stretched as it's painted: the glow has no
+# detail to lose (3 of 255 shades off at most), and whole it took 8 MB of RAM in a 1080p
+# window, 14 MB in a 1440p one. Kept to _GLOW_CACHE_BYTES, not a count: one per size a
+# resize passed through adds up; the many small Appearance previews fit beside the
+# window's without pushing it out.
 _GLOW_CACHE_MAX = 64
-_GLOW_CACHE_BYTES = 40 * 2**20
+_GLOW_CACHE_BYTES = 4 * 2**20
 _GLOW_MAX_SIDE = 4096
-_GLOW_ONE_THEME_PX = 400 * 300   # this big or bigger: one theme's picture kept per size
+_GLOW_BIG_PX = 400 * 300   # a window's, not a preview's: one theme's kept per size, and...
+_GLOW_SHRINK = 4           # ...at one pixel for this many each way
 _glow_cache: OrderedDict[tuple[int, int, float, bool, str, str], QPixmap] = OrderedDict()
 
 
@@ -345,21 +386,29 @@ def _paint_glow_direct(p: QPainter, rect, origin: QPointF, width: float, height:
         p.fillRect(rect, QBrush(g))
 
 
+def _glow_scale(w: int, h: int, dpr: float) -> float:
+    """How many pixels of its glow picture a `w` x `h` surface has for each of its own."""
+    return dpr / _GLOW_SHRINK if w * h >= _GLOW_BIG_PX else dpr
+
+
 def _glow_pixmap(w: int, h: int, dpr: float, light: bool, tk: dict[str, str]) -> QPixmap:
     key = (w, h, round(dpr, 2), light, tk["accent"], tk["accent2"])
     pm = _glow_cache.get(key)
     if pm is not None:
         _glow_cache.move_to_end(key)
         return pm
-    pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
-    pm.setDevicePixelRatio(dpr)
+    k = _glow_scale(w, h, dpr)
+    pm = QPixmap(math.ceil(w * k), math.ceil(h * k))
     pm.fill(Qt.GlobalColor.transparent)
     gp = QPainter(pm)
+    gp.scale(k, k)
     try:
-        _paint_glow_direct(gp, QRectF(0, 0, w, h), QPointF(0, 0), float(w), float(h), light, tk)
+        # (to the picture's own edge: a last pixel only partly in the window is stretched too)
+        _paint_glow_direct(gp, QRectF(0, 0, pm.width() / k, pm.height() / k), QPointF(0, 0),
+                           float(w), float(h), light, tk)
     finally:
         gp.end()
-    if w * h >= _GLOW_ONE_THEME_PX:   # a window's: the theme before's isn't drawn again
+    if w * h >= _GLOW_BIG_PX:   # a window's: the theme before's isn't drawn again
         for old in [k for k in _glow_cache if k[:3] == key[:3]]:
             del _glow_cache[old]   # (small previews show many themes at one size: kept)
     _glow_cache[key] = pm
@@ -391,7 +440,12 @@ def paint_glow(p: QPainter, rect, origin: QPointF, width: float, height: float,
             and w * h * dpr * dpr <= _GLOW_MAX_SIDE * _GLOW_MAX_SIDE
             and sx >= 0 and sy >= 0 and sx + r.width() <= w and sy + r.height() <= h):
         pm = _glow_pixmap(w, h, dpr, light, tk)
-        src = QRectF(sx * dpr, sy * dpr, r.width() * dpr, r.height() * dpr)
+        k = _glow_scale(w, h, dpr)
+        src = QRectF(sx * k, sy * k, r.width() * k, r.height() * k)
+        smooth = QPainter.RenderHint.SmoothPixmapTransform
+        was = p.testRenderHint(smooth)
+        p.setRenderHint(smooth, was or k != dpr)
         p.drawPixmap(r, pm, src)
+        p.setRenderHint(smooth, was)
         return
     _paint_glow_direct(p, rect, origin, width, height, light, tk)

@@ -110,24 +110,30 @@ class SmartMono:
     UNFLIP_ABOVE = -0.10   # ...and back above this (hysteresis: no flapping)
     MAX_GAIN = 1.4125      # +3 dB at most for power lost to decorrelation
 
-    def __init__(self, rate: int):
-        self.rate = int(rate)
+    @classmethod
+    def bank(cls, rate: int) -> np.ndarray:
+        """The crossovers' filters at `rate`, (4, 4, 6). Only numbers: the native engine's
+        own downmix takes them too, and has to where this one's DLL didn't load."""
         nyq = rate / 2
-        lo = butter(2, self.SPLITS[0] / nyq, "low")
-        hi = butter(2, self.SPLITS[0] / nyq, "high")
-        lo2 = butter(2, self.SPLITS[1] / nyq, "low")
-        hi2 = butter(2, self.SPLITS[1] / nyq, "high")
+        lo = butter(2, cls.SPLITS[0] / nyq, "low")
+        hi = butter(2, cls.SPLITS[0] / nyq, "high")
+        lo2 = butter(2, cls.SPLITS[1] / nyq, "low")
+        hi2 = butter(2, cls.SPLITS[1] / nyq, "high")
         # LR4 = the Butterworth pair run twice; the low band also runs through the
         # upper split's all-pass (its LP + HP) so all three bands stay in phase.
         # Four cascades of four sections, run side by side in one call (five
         # separate filter calls cost four times as much on the audio thread):
         # low = [0] + [1] (its LP and HP halves of that all-pass), mid, high.
-        self._bank = np.stack([
+        return np.stack([
             np.vstack([lo, lo, lo2, lo2]),
             np.vstack([lo, lo, hi2, hi2]),
             np.vstack([hi, hi, lo2, lo2]),
             np.vstack([hi, hi, hi2, hi2]),
         ])
+
+    def __init__(self, rate: int):
+        self.rate = int(rate)
+        self._bank = self.bank(self.rate)
         _need_dsp()
         self._native = nativedsp.SmartMono(self._bank, self.FLIP_BELOW, self.UNFLIP_ABOVE,
                                            self.MAX_GAIN)
@@ -176,8 +182,11 @@ class VoiceLeveler:
     Ducker) is averaged over about half a second, and the gain eases toward what
     brings that to TARGET_DB: up slowly, down faster, never past MAX_UP_DB / MAX_DOWN_DB.
     Between words the gain holds, so the room's hiss isn't pulled up in the pauses
-    (what makes an AGC "breathe"). A sudden shout is caught at once: the block's
-    peak is kept under PEAK_DB. Gain moves as a ramp over each block (no clicks)."""
+    (what makes an AGC "breathe"). Sound that stays at one level (hiss, static, a fan) is
+    never taken for talking, and the lift stops where the room's own noise would be heard:
+    after a moment of silence, a mic's hiss alone used to be turned all the way up. A
+    sudden shout is caught at once: the block's peak is kept under PEAK_DB. Gain moves
+    as a ramp, down to a shout too (no clicks)."""
 
     TARGET_DB = -20.0         # speech level sent (RMS), where voice chats aim
     MAX_UP_DB = 15.0          # most it lifts a quiet mic (more lifts the room too)
@@ -190,7 +199,8 @@ class VoiceLeveler:
     MIN_TALK_DB = -55.0
 
     # the state, in one array the C++ version updates in place: floor_db, gain_db,
-    # level_db (NaN until heard), _pow, talking
+    # level_db (NaN until heard), _pow, talking, the last block's level, how much the
+    # level moves block to block, room_db
     floor_db = _Slot(0)
     gain_db = _Slot(1)
     _pow = _Slot(3)
@@ -204,7 +214,7 @@ class VoiceLeveler:
 
     def __init__(self, rate: int):
         self.rate = int(rate)
-        self._st = np.array([-60.0, 0.0, math.nan, 0.0, 0.0])
+        self._st = np.array([-60.0, 0.0, math.nan, 0.0, 0.0, -65.0, 0.0, -120.0])
         self._tune = self.tune_array()
         self._at = (self._st.ctypes.data, self._tune.ctypes.data)
         _need_dsp()

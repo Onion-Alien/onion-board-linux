@@ -1,6 +1,7 @@
 """The main window: pads, transport, web search, the audio panel."""
 from __future__ import annotations
 
+import functools
 import logging
 import sys
 from typing import Any
@@ -15,9 +16,10 @@ from shiboken6 import isValid as qt_valid
 
 from soundboard.ui.kit.appearance import theme
 from soundboard.online.youtube import ytworker
-from engine.playback.engine import Engine
+from engine.playback.engine import Engine, use_output_ids
 from engine.playback.engineparts import LITE_BLOCK_S
 from soundboard.core.diagnostics import exitwatch
+from soundboard.core.runtime import quitclock
 from engine.capture import appaudio
 from engine.dsp import nativedsp
 from engine.playback import nativeengine
@@ -33,13 +35,13 @@ from soundboard.online.network import net, netlog
 from engine.mic import profiles
 from soundboard.online.network import quality
 from soundboard.core.reports import usage
-from soundboard.win import shellicon, thumbbar
+from soundboard.win import shellicon, thumbbar, traycalls
 from soundboard.addons import watchaddon
 from soundboard.features.apps.replay import InstantReplay
 from soundboard.sounds.library import Config, SoundMeta
 from soundboard.ui.kit.dialogs.crashdialog import free_dialog
 from soundboard.ui.kit.appearance import restyled
-from soundboard.ui.kit import worker
+from soundboard.ui.kit import slowsave, worker
 from soundboard.ui.window.notices.achievepop import AchievementPops
 from soundboard.ui.window.ffmpegcontrol import FfmpegControl
 from soundboard.ui.window import invitecontrol
@@ -81,7 +83,8 @@ from soundboard.features.sounds.library.categorycontrol import CategoryControl
 from soundboard.features.sounds.imports.importcontrol import ImportControl
 from soundboard.ui.window.updatecontrol import UpdateControl
 from soundboard.ui.window.hearcheck import HearCheck
-from soundboard.ui.window.windowlife import WindowLife, closing, from_task_manager
+from soundboard.ui.window.windowlife import (WindowLife, closing, from_task_manager,
+                                               say_after_closing)
 from soundboard.ui.window.windowoptions import QUIET_SAVE_MS, SAVE_AGAIN_MS, WindowOptions
 from soundboard.ui.window.tabs.windowtabs import WindowTabs
 from soundboard.ui.window.notices.windowtoasts import (TOAST_EXPAND, _TONE_SPAN,  # noqa: F401  (moved)
@@ -114,7 +117,6 @@ DEFAULT_POLL_MS = 1500   # how often Windows' default output is checked
 DISCORD_POLL_MS = 10000  # how often Discord's voice settings are looked at (discordcfg)
 RAW_POLL_MS = 2000       # how often the apps recording the mic are counted (rawmic)
 TLS_WARM_MS = 2500     # Qt's TLS is set up this long after the start (_warm_tls)
-FF_CHECK_MS = 1500     # the FFmpeg check's answer is taken this long after the start
 VOICE_POLL_MS = 3000  # how often the game in front is looked at (engine.mic.voicesdk)
 
 
@@ -127,6 +129,7 @@ class Bridge(QObject):
     update_progress = Signal(object, object)   # bytes of the new version downloaded, of
                                                # how many (0: not known)
     update_ready = Signal(object, str)         # its installer's Path|None, error
+    update_quiet = Signal(bool)   # nobody records the mic: a hidden update can install
     update_started = Signal(object, object, str)  # Release, what start_install raised|None,
                                                   # its traceback
     watch_update = Signal(object)              # a newer Onion Watch: watchaddon.Offer
@@ -256,7 +259,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
     mic_found = Signal(int, object)     # use_mic: its number, the mic Onion Board is on (str|None)
     mic_probed = Signal(object)         # probe_mic finished: micprobe.Result | None
     helper_checked = Signal()           # michelper.ready() asked again (on a thread)
-    cable_removed = Signal(str)         # remove_cable finished: error ("" = done)
+    cable_removed = Signal(str, str)    # remove_cable finished: why not (cableremove.FAILS,
+                                        # "" = done), what to say
     remote_changed = Signal()           # a remote control server started or stopped
     cable_setup_found = Signal(bool)    # VB-Cable's setup program is on this PC (asked on a thread)
     video_found = Signal(str, object)   # a sound's video (Path|None), looked up on a thread
@@ -349,6 +353,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         lite.set_on(self.cfg.lite_mode)   # (before anything that animates is built)
         voicefx.set_light(self.light_voice_on())
         directmic.set_helper(self.cfg.mic_helper)   # (before anything asks for admin)
+        directmic.remember_worked(self.cfg.mic_worked)
         # before the UI is built, so everything polishes in-theme
         if isinstance(app, QApplication):
             theme.textures_on = self.cfg.theme_texture and not self.cfg.lite_mode
@@ -359,6 +364,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
             self.cfg.live_color = theme.live_override
             app.commitDataRequest.connect(self._on_session_end)   # log-off / installer
         self.engine = Engine()
+        use_output_ids(self.cfg.output_ids)
+        self.engine.device_back = functools.partial(usage.timed, "device-gone")
         # what changes your mic before it goes out (Clean mic, then the voices): the
         # window's, so Clean mic cleans with the Voice tab switched off too
         self.voice_chain = voicefx.VoiceChain()
@@ -374,6 +381,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.hotkeys.failed_changed.connect(self.hkctl.on_hotkeys_failed)
         self.hotkeys.broken.connect(self.hkctl.on_hotkeys_broken)
         self.hotkeys.midi.busy_changed.connect(self.hkctl.on_midi_busy)
+        self.hotkeys.midi.failed_changed.connect(self.hkctl.on_midi_failed)
         self.replay = InstantReplay(self.cfg.replay_seconds)
         # buttons in the taskbar's hover preview, like Discord's mute / deafen
         tb = thumbbar
@@ -403,6 +411,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.bridge.update.connect(self.updctl._on_update)
         self.bridge.update_progress.connect(self.updctl._on_update_progress)
         self.bridge.update_ready.connect(self.updctl._on_update_ready)
+        self.bridge.update_quiet.connect(self.updctl._on_quiet)
         self.bridge.update_started.connect(self.updctl._on_update_started)
         self.bridge.watch_update.connect(self.updctl._on_watch_update)
         self.bridge.addons_update.connect(self.updctl._on_addons_update)
@@ -415,6 +424,8 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         Pad.single_click = self.cfg.single_click
         Pad.drag_to_reorder = self.cfg.pad_sort == "custom"
         self._quitting = False            # a real quit (not "close to the tray")
+        self._lost_clips: list[str] = []   # why a recording couldn't be saved at the quit
+        self._session_ending = False      # ...because Windows or an installer asked: no questions
         self._window_bounds_ready = False # start saving bounds once the window has shown
         self._tray_told = False           # the "still running in the tray" note was shown
         self._close_ask = None            # the first ✕'s question, while it's open
@@ -481,7 +492,15 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self.hkctl.register_hotkeys()
         QTimer.singleShot(1500, self.hkctl.ptt_removed_note)   # on the window, once it's up
         # Stream Deck / scripts (Settings → Remote), only if turned on
-        self.remote = remote.RemoteControl(lambda a, p: remote.dispatch(self, a, p), self)
+        def prepare(a, p, go):
+            return remote.prepare(self, a, p, go)
+        self.remote = remote.RemoteControl(lambda a, p: remote.dispatch(self, a, p), self,
+                                           prepare=prepare)
+        # ...and from the user's other devices, over their own Tailscale (its own switch)
+        self.remote_away = remote.RemoteControl(lambda a, p: remote.dispatch(self, a, p), self,
+                                                away=True, phone=False,
+                                                name="control API over Tailscale",
+                                                prepare=prepare)
         self.remctl.apply_remote()
         self.remctl.remote_addons = self.remctl._load_remote_addons()
         # Settings → Remote's Connect Twitch: listens only once the streamer has connected
@@ -516,9 +535,6 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
             self._voice_timer.start(VOICE_POLL_MS)
         self.addonctl.start()   # an add-on install the app closed in the middle of
         self.enjoyctl.start()   # *Enjoying Onion Board?*, when it's due (enjoy.py)
-        # the check started behind the loading screen (app.py); its answer, and a
-        # download if one is needed, once the window is up
-        QTimer.singleShot(FF_CHECK_MS, self, self.check_ffmpeg)
         self.catctl._update_cat_timer()   # program -> category rules (catswitch.py)
         # the headphones follow Windows' default output when it changes
         self._default_timer = QTimer(self)
@@ -528,6 +544,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         self._default_timer.timeout.connect(self.devctl._inputs_tick)   # a mic plugged in
         self.default_found.connect(self.devctl._on_default_found)
         self.device_step.connect(lambda step: step())
+        self.devctl.open_late()
         if sys.platform == "win32":
             self._default_timer.start(DEFAULT_POLL_MS)
         self.fitctl._init_fit()
@@ -540,7 +557,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if self.cfg.load_note:   # settings came from a backup or the defaults: say so
             QTimer.singleShot(1200, self._show_load_note)
         usage.audio_dlls()
-        if nativeengine.failed() or nativedsp.LIB is None:   # an audio DLL didn't load: no sound
+        if nativeengine.failed() or nativedsp.LIB is None:   # an audio DLL didn't load
             QTimer.singleShot(1500, self, self._tell_engine_failed)
         QTimer.singleShot(TLS_WARM_MS, self, self._warm_tls)
         QTimer.singleShot(TLS_WARM_MS, self, self._precompile_addons)
@@ -591,12 +608,35 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
                           lambda: busy.open_folder(library.CONFIG_PATH.parent, window=self)))
 
     def _tell_engine_failed(self):
-        """The native audio engine wouldn't load (a damaged or blocked install): the app
-        opens, but no sound plays; a card that stays until it's closed."""
-        self.tell(_("The audio engine didn't start"),
-                  _("Your sounds can't play until it does. Reinstalling Onion Board "
-                    "usually fixes this."), "warn", 0,
-                  key="engine-failed")
+        """One of the app's audio DLLs didn't load: one card, that stays until it's closed.
+        Blocked by Windows, a new copy is blocked too: it says what doesn't work (once a
+        version, when that's only adding effects to sounds). Missing or damaged: Repair."""
+        from soundboard import __version__
+        no_sound = nativeengine.failed() is not None
+        if nativedsp.blocked(nativeengine.FAULT if no_sound else nativedsp.FAULT):
+            if no_sound:
+                text = _("Your sounds can't play because of that. Reinstalling doesn't "
+                         "change it.")
+            elif self.cfg.blocked_told == __version__:
+                return
+            else:
+                text = _("Your sounds, mic and voices still work, but you can't add effects "
+                         "to a sound. Reinstalling doesn't change it.")
+                self.cfg.blocked_told = __version__
+                self._save_later()
+            self.tell(_("Windows blocked a part of Onion Board"), text, "warn", 0,
+                      key="engine-failed")
+            return
+        if self.updctl.repair_stuck:   # it was tried, and the installer changed nothing
+            title = _("The repair didn't finish")
+            text = _("Another program may be using Onion Board's files. Restart your PC, then "
+                     "press Repair again.")
+        else:
+            title = _("One of Onion Board's files is missing or damaged")
+            text = _("Repair downloads Onion Board again and puts the file back. Your sounds "
+                     "and settings stay.")
+        self.tell(title, text, "warn", 0, key="engine-failed",
+                  action=(_("Repair"), self.updctl.repair))
 
     # ------------------------------------------------------------------ UI build
     def _on_download_started(self, url: str, title: str, kind: str, secs: float = 0.0):
@@ -728,7 +768,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
     DIRECT_GRACE_S = 4.0   # the board's own mic open this long, and still no sign of it
     SETTLE_S = 20.0        # after setting it up: how long Windows gets to load it
     SETTLE_MORE_S = 25.0   # ...and once more, if it isn't working when that runs out
-    MIC_SILENT_S = 20.0    # the mic sent only exact zeros this long: it's stuck (or muted)
+    MIC_SILENT_S = 20.0    # no sound from the mic this long, and none before: the card says so
 
     _backdrop: Any = None
 
@@ -799,7 +839,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
     # new Settings on the next click (6x an open that keeps it): tests/ui/test_tab_hop_work.py
     # checks a whole Settings reads none of these, but for the ones named there.
     SETTINGS_PRINT_SKIP = ("sounds", "tab", "category", "tip_day", "tips_seen",
-                           "update_checked", "update_auto_tried", "whats_new_seen", "load_note",
+                           "update_checked", "whats_new_seen", "load_note",
                            "speech",
                            "app_setup", "settings_advanced", "edit_advanced",
                            "achievements",   # (its tiles refresh on show and before search)
@@ -933,6 +973,9 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
                 return True, 1   # (a size held back while the edge is dragged)
             if drag := livesize.drag_edge(message):   # the edge held / let go
                 live.drag(drag > 0)
+        about = getattr(self, "aboutctl", None)
+        if about is not None:
+            about.sizes.swap.coming(message)   # (maximise, restore, snap: in one step)
         if closing(message) and not getattr(self, "_shut_down", True) and from_task_manager():
             self.end_now()   # (before Qt sees it: an open dialog would turn it away)
             return True, 0
@@ -1058,7 +1101,7 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
             QTimer.singleShot(0, lambda: self.impctl.import_files(files))
 
     def closeEvent(self, ev):
-        hiding = (self.tray is not None and self.tray.isVisible() and self.cfg.tray
+        hiding = (self.tray is not None and traycalls.shown(self.tray) and self.cfg.tray
                   and not self._quitting)
         if hiding and self._ask_how_to_close():
             ev.ignore()   # its answer closes the window again
@@ -1071,7 +1114,13 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
             ev.ignore()
             self._quitting = False
             return
-        if self.tray is not None and self.tray.isVisible() and self.cfg.tray \
+        if (not hiding and not self._shut_down and not self._session_ending
+                and not self._ok_to_quit_unsaved()):
+            ev.ignore()
+            self._quitting = False
+            self._save_again.start()   # (keeps trying)
+            return
+        if self.tray is not None and traycalls.shown(self.tray) and self.cfg.tray \
                 and not self._quitting:
             ev.ignore()   # keep running in the tray: hotkeys, overlay and sounds go on
             self._remember_window_bounds(save=True)
@@ -1083,14 +1132,14 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
                     tray = self.tray
                     if (tray is not None and qt_valid(tray) and tray.isVisible()
                             and not self._shut_down):
-                        tray.showMessage(
-                            _("Onion Board is still running"),
+                        traycalls.say(
+                            tray, _("Onion Board is still running"),
                             _("Your hotkeys keep working. Right-click this icon to quit."),
-                            QSystemTrayIcon.MessageIcon.Information, 5000)
+                            ms=5000)
                 QTimer.singleShot(0, self, _tell_tray)
             return
         if self.tray is not None:
-            self.tray.hide()
+            traycalls.hide_to_quit(self.tray)
             QTimer.singleShot(0, QApplication.quit)
         self.shutdown()
         super().closeEvent(ev)
@@ -1102,12 +1151,28 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         here, not after the event loops of any open dialogs."""
         log.info("closed from Task Manager")
         exitwatch.task_manager()   # (the reason for a hang Windows logs from here on)
+        quitclock.hurry()
         self._quitting = True
         if self.tray is not None:
-            self.tray.hide()   # (Windows leaves the icon of an app that just ends)
+            # (Windows leaves the icon of an app that just ends)
+            traycalls.hide_to_quit(self.tray)
         self.shutdown()
         from soundboard.core import app
         app.end_process(0)
+
+    def _finish_clips(self):
+        """A recording still being saved gets in before the app ends (its tab may be off
+        by now). The window is hidden already, so one that takes a moment shows Bun's
+        loading card saying so, drawn on its own thread; one that fails says why."""
+        from soundboard.ui.bun.brand import splash
+
+        def say():
+            splash.show()
+            splash.set_status(_("Saving the clip…"))
+        try:   # (End task leaves no time to look at anything)
+            self._lost_clips = slowsave.finish(None if quitclock.hurried() else say)
+        finally:
+            splash.close()
 
     def shutdown(self):
         """Everything a real quit must do, once: from closeEvent, or from aboutToQuit
@@ -1125,37 +1190,44 @@ class MainWindow(WindowToasts, WindowTabs, WindowLife, WindowOptions, HearCheck,
         if hangwatch is not None:
             hangwatch.stop()
         exitwatch.quitting()   # a run that dies from here on died closing (exitwatch.py)
+        exitwatch.quitting_step("MainWindow.hide")
         self.hide()
         if self.bunctl.bun_mode is not None:   # (cfg.bun["on"] stays: it starts as Bun next time)
             self.bunctl.bun_mode.close()
-        for step in (self.movectl.shut_down,   # first: a move stops where it is
-                     self.editctl.finish_swaps,   # (the settings saved have the new file)
-                     self.rmctl._finish_removals, self.rmctl._wait_bin, self.timer.stop,
-                     self.resourcectl.stop,
-                     self._voice_timer.stop, self.devctl._default_poll.stop,
-                     self.alertctl._discord_poll.stop, self.alertctl._raw_poll.stop,
-                     self.micctl.sonar_poll.stop,
-                     self.alertctl.discord_quit,
-                     self._remember_usage, self._count_at_quit, self.cfg.save,
-                     self.overlay.shutdown,
-                     self.achievepops.shutdown,
-                     self.hotkeys.stop, self.replay.stop, self.remote.stop, self.twitch.quit,
-                     self.remctl._stop_remote_addons,
-                     self._finish_count_at_quit,   # sent meanwhile; before Tor stops
-                     self.radio.shutdown, tor.shutdown, self.apps.shutdown,
-                     self.triggers.shutdown, self.store.shutdown,
-                     self.linkbar.shutdown, ytworker.drop_all,
-                     self.livesetups.shutdown,
-                     self.voice.shutdown, self.engine.shutdown, shellicon.detach,
-                     self.thumbbar.close,
-                     netlog.flush,   # what's still open, once the rest closed
-                     self._mark_stopped):   # last: this run ended cleanly (usage.py)
-            step_name = _shutdown_step_name(step)
-            exitwatch.quitting_step(step_name)
-            try:
-                step()
-            except Exception:  # noqa: BLE001 - keep shutting the rest down
-                log.exception("shutdown step %s failed", step_name)
+        steps = (self.movectl.shut_down,   # first: a move stops where it is
+                 self.editctl.finish_swaps,   # (the settings saved have the new file)
+                 self.rmctl._finish_removals, self.rmctl._bin_at_quit, self.timer.stop,
+                 self.resourcectl.stop,
+                 self._voice_timer.stop, self.devctl._default_poll.stop,
+                 self.alertctl._discord_poll.stop, self.alertctl._raw_poll.stop,
+                 self.micctl.sonar_poll.stop,
+                 self.alertctl.start_discord_quit,   # (discord_quit, below)
+                 self._remember_usage, self._count_at_quit, self.cfg.save,
+                 self.overlay.shutdown,
+                 self.achievepops.shutdown,
+                 self.hotkeys.stop, self.replay.stop, self.remote.stop,
+                 self.remctl.stop_away, self.twitch.quit,
+                 self.remctl._stop_remote_addons,
+                 self._finish_count_at_quit,   # sent meanwhile; before Tor stops
+                 self.radio.shutdown, tor.shutdown, self.apps.shutdown,
+                 self.triggers.shutdown, self.store.shutdown,
+                 self.linkbar.shutdown, ytworker.drop_all,
+                 self.livesetups.shutdown,
+                 self.voice.shutdown, self._shut_engine, shellicon.detach,
+                 self.thumbbar.close, self._finish_clips,
+                 self.alertctl.discord_quit,   # (it had all of the above to get there)
+                 netlog.flush,   # what's still open, once the rest closed
+                 self._mark_stopped)   # last: this run ended cleanly (usage.py)
+        with quitclock.running():   # one limit for all their polite waits together
+            for step in steps:
+                step_name = _shutdown_step_name(step)
+                exitwatch.quitting_step(step_name)
+                try:
+                    step()
+                except Exception:  # noqa: BLE001 - keep shutting the rest down
+                    log.exception("shutdown step %s failed", step_name)
+        if self._lost_clips and not self._session_ending and not quitclock.hurried():
+            say_after_closing(_("Couldn't save clip") + "\n\n" + self._lost_clips[0])
         e = self.engine
         rings = e.ring_counts()
         log.info("closed cleanly (drop-outs %s, callback errors %s, stalls %d, "

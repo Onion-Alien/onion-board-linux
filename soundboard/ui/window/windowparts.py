@@ -62,6 +62,7 @@ class WindowParts(_Window):
     apps: Any
     _attach_release: Any
     _attaching: bool
+    _body: QWidget
     _body_lay: Any
     btn_about: QPushButton
     btn_add: QPushButton
@@ -332,6 +333,7 @@ class WindowParts(_Window):
         _save_again: QTimer
         _save_fails: int
         _quitting: bool
+        _session_ending: bool
         _shut_down: bool
         _pill_long: str
         _pill_good: bool

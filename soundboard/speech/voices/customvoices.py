@@ -42,6 +42,7 @@ from soundboard.online.network import net, netlog
 from soundboard.speech.voices import piper, pocketttsvoices, voicecatalog
 from soundboard.speech.voices.tts import TTS_RATE, SapiTTS
 from soundboard.core.diagnostics import errors
+from soundboard.core.reports import usage
 
 log = logging.getLogger(__name__)
 
@@ -267,12 +268,14 @@ def load(d: Path | None = None) -> tuple[list[CustomVoice], list[str]]:
                 cwd=d, file=f, picture=str(raw.get("picture", "")).strip()))
         except (OSError, ValueError) as e:
             problems.append(f"{f.name}: {errors.plain(e)}")
+            usage.failed("custom-voice", *usage.error_detail(e))
     onnx = sorted(d.glob("*.onnx"), key=lambda p: p.name.lower())
     if onnx:
         exe = _piper_exe(d)
         if not exe:
             problems.append("Piper voices found, but no piper.exe (put it in a 'piper' "
                             "folder there)")
+            usage.failed("custom-voice", "no-piper")
         for m in onnx if exe else ():
             lang = ""
             try:
@@ -556,10 +559,12 @@ class VoiceSet(SapiTTS):
                 log.info("couldn't load the language voice yet: %s", e)
 
     def close(self):
-        super().close()
-        self.reader.close()
+        # the clip voices' engine is shared, so it goes first: with this on a thread, the
+        # others' waits could have it end one that the next Voice tab just started
         if self.clip_voices:
             pocketttsvoices.reader().close()
+        super().close()
+        self.reader.close()
 
     def _start(self):
         super()._start()        # a restarted Windows engine relists only its own voices

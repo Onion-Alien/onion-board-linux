@@ -17,12 +17,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from soundboard.core.runtime.pollthread import PollThread
-from engine.mic.micbase import (CAPTURE_KEY, CLOWNFISH, CLSID, COMPOSITE_SFX, DISABLE_SYSFX,
-                                EAPO_CLSIDS, EAPO_KEY, EAPO_NONE, EFFECT_SET, EFFECT_SET_NOW,
-                                ENDPOINTS_KEY, ENDPOINT_SLOTS, FX, NAME_DESC, NAME_ENUM,
-                                NAME_IFACE, OUR_SLOTS, RENDER_KEY, SFX, STREAM_ONLY_KEY,
-                                UNPLUGGED_STATES, VOICE_CLARITY, _old_install_dirs, bundled_dll,
-                                install_dir, log)
+from engine.mic.micbase import (CAPTURE_KEY, CLOWNFISH, CLSID, COMPOSITE_EFX, COMPOSITE_SFX,
+                                DISABLE_SYSFX, EAPO_CLSIDS, EAPO_KEY, EAPO_NONE, EFFECT_SET,
+                                EFFECT_SET_NOW, ENDPOINTS_KEY, ENDPOINT_SLOTS, FX, MODES_KEY,
+                                MODE_DEFAULT, NAME_DESC, NAME_ENUM, NAME_IFACE, OUR_SLOTS,
+                                OWN_EFFECTS, RENDER_KEY, SFX, STREAM_ONLY_KEY, UNPLUGGED_STATES,
+                                VOICE_CLARITY, _old_install_dirs, bundled_dll, install_dir, log)
 from engine.mic.micring import make_ring
 
 
@@ -315,6 +315,13 @@ def installed_on() -> list[str]:
     return out
 
 
+def on_another_mic(guid: str) -> bool:
+    """The effect is on another mic too, one Windows has on now. Reads only: no admin."""
+    others = set(installed_on()) - {guid.lower()}
+    return bool(others) and any(e["active"] and e["guid"].lower() in others
+                                for e in capture_endpoints())
+
+
 _status_cache: dict = {}
 _status_gen = [0]          # forget_status() bumps it: a refresh started before is dropped
 _status_busy: set = set()  # mic names being re-checked on a thread
@@ -327,6 +334,7 @@ _sound_only_on: dict = {}   # mic name -> its Bluetooth headset, on for sound on
 _clownfish_on: dict = {}   # mic name -> Clownfish Voice Changer is on it too
 _clarity_on: dict = {}   # mic name -> Windows' Voice Clarity is on, so the effect can't run
 _enh_off_on: dict = {}   # mic name -> Windows' Audio enhancements are off, so it can't run
+_worked_on: dict = {}   # mic name -> the endpoint the effect last worked on for it
 STATUS_S = 2.0
 
 
@@ -346,7 +354,8 @@ def status(mic_name: str | None = None) -> str:
       'missing'   not attached to any mic
       'other'     attached, but to another mic
       'wiped'     attached, but Windows (a driver or Windows update) took the effect off,
-                  or its DLL file (or that file's registration) is gone
+                  or its DLL file (or that file's registration) is gone, or the mic came
+                  back without it under a new id (_new_id)
       'outdated'  attached, but with another version of the effect than this app's
       'ready'     attached and working
     'wiped' and 'outdated' need the one-click repair (attaching again).
@@ -445,7 +454,35 @@ def _status(mic_name: str | None) -> str:
     _enh_off_on[mic_name] = guid is not None and guid in on and enh_off_on(guid)
     if not on:
         return "missing"
-    return _state(guid, on)
+    state = _state(guid, on)
+    if guid is not None:
+        if works(state):
+            _worked_on[mic_name] = guid
+        elif state == "other" and _new_id(mic_name, on):
+            return "wiped"
+    return state
+
+
+def _new_id(mic_name: str, on: list[str]) -> bool:
+    """The mic called `mic_name`, which the effect isn't on, is one it worked on: a driver
+    put on again (or another USB port) gives a mic a new endpoint, without its effects.
+    Only while the old one isn't there and is still in our notes: taken off by the user,
+    or two mics with one name, isn't this."""
+    old = _worked_on.get(mic_name)
+    return old in on and not any(e["guid"] == old and e["active"]
+                                 for e in capture_endpoints())
+
+
+def worked_on(mic_name: str) -> str | None:
+    """The endpoint GUID the effect last worked on for this mic (as status() found: no
+    I/O). The app keeps it for the next start (remember_worked)."""
+    return _worked_on.get(mic_name)
+
+
+def remember_worked(kept: list):
+    """worked_on() of an earlier run: [mic name, endpoint GUID] ([]: none kept)."""
+    if len(kept) == 2 and all(isinstance(x, str) for x in kept):
+        _worked_on[kept[0]] = kept[1].lower()
 
 
 def _best_state(on: list[str]) -> str:
@@ -485,7 +522,8 @@ def _state(guid: str | None, on: list[str]) -> str:
         return "wiped"
     if not same_dll(dll, bundled_dll()) \
             or (installed_slot(guid) in (SFX, COMPOSITE_SFX)   # raw streams skip it
-                and not stream_only(guid)):   # (the one slot that works on this mic)
+                and not stream_only(guid)) \
+            or skips_calls(guid):   # (stream_only: the one slot that works on this mic)
         return "outdated"
     return "ready"
 
@@ -546,6 +584,24 @@ def stream_only(guid: str) -> bool:
         return False
 
 
+def skips_calls(guid: str) -> bool:
+    """The effect is in the mic's stream slot with an older version's list of streams, only
+    the default kind: Windows leaves it out of the ones opened as a voice call
+    (STREAM_MODES). A set-up again writes the whole list; the driver's own list stays."""
+    if installed_slot(guid) not in (SFX, COMPOSITE_SFX):
+        return False
+    name = MODES_KEY % SFX
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            rf"{CAPTURE_KEY}\{guid}\FxProperties") as k:
+            if _value(k, name) != [MODE_DEFAULT]:
+                return False
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{ENDPOINTS_KEY}\{guid}") as k:
+            return f"{name}=" in (_value(k, "Before") or [])   # (it had none: that one is ours)
+    except OSError:
+        return False
+
+
 def endpoint_wide() -> bool:
     """The effect sits in the mic's endpoint effect: every app recording the mic gets it,
     raw streams too, through one shared copy (so its stream count isn't per app)."""
@@ -582,6 +638,68 @@ def is_voice_clarity(chosen, now) -> bool:
     if chosen:
         return isinstance(chosen, str) and chosen.upper() == VOICE_CLARITY
     return isinstance(now, bytes) and uuid.UUID(VOICE_CLARITY).bytes_le in now
+
+
+def clarity_kept(guid: str) -> bool:
+    """The mic's own effects are chosen, and Windows runs Voice Clarity all the same: it
+    does that when it can't start the mic's own, an effect in their list missing from the
+    PC (a test PC did it at every restart). Reads only: no admin."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            rf"{CAPTURE_KEY}\{guid}\Properties") as k:
+            return str(_value(k, EFFECT_SET)).upper() == OWN_EFFECTS \
+                and is_voice_clarity(None, _value(k, EFFECT_SET_NOW))
+    except OSError:
+        return False
+
+
+# where drivers' effects are registered beside HKLM\SOFTWARE\Classes: with their own
+# part of the driver (the classes AudioProcessingObject and SoftwareComponent)
+_EFFECT_CLASSES = tuple(rf"SYSTEM\CurrentControlSet\Control\Class\{c}" for c in (
+    "{5989fce8-9cd0-467d-8a6a-5419e31529d4}", "{5c4c3332-344d-483c-8739-259e934c9cc8}"))
+
+
+def effect_registered(clsid: str) -> bool:
+    """The effect `clsid` is registered on this PC, by an app or by a driver's part. One
+    that's only named in a mic's settings can't be started. True when it can't tell."""
+    def there(path: str) -> bool:
+        try:
+            winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path).Close()
+        except FileNotFoundError:
+            return False
+        except OSError:   # (there, but not ours to read)
+            pass
+        return True
+    if there(rf"SOFTWARE\Classes\CLSID\{clsid}"):
+        return True
+    for base in _EFFECT_CLASSES:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as k:
+                parts = [winreg.EnumKey(k, i) for i in range(winreg.QueryInfoKey(k)[0])]
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        if any(there(rf"{base}\{p}\Classes\CLSID\{clsid}") for p in parts):
+            return True
+    return False
+
+
+def list_stops_it(guid: str, slots: Sequence[int] = (COMPOSITE_SFX, COMPOSITE_EFX)) -> bool:
+    """An effect list on this mic (in `slots`, the ones this effect joins) can't start as it
+    is, so neither can this effect in it: Windows runs a list whole or not at all. One of
+    the others in it isn't on this PC, or Windows went back to Voice Clarity
+    (clarity_kept). Reads only: no admin."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            rf"{CAPTURE_KEY}\{guid}\FxProperties") as k:
+            lists = [_value(k, FX % p) for p in slots]
+    except OSError:
+        return False
+    others = [c for v in lists if isinstance(v, list) for c in v
+              if isinstance(c, str) and c and not _is_ours(c)]
+    return bool(others) and (clarity_kept(guid)
+                             or any(not effect_registered(c) for c in others))
 
 
 def is_enh_off(value) -> bool:

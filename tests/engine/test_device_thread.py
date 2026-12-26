@@ -23,6 +23,7 @@ from test_default_output import window as default_window  # noqa: F401
 from test_mainwindow import window as main_window  # noqa: F401
 
 QUICK_S = 0.5   # what the UI thread may spend on it
+SET_MIC = Engine.set_mic_device   # the real one (the window fixture swaps it out)
 
 
 @pytest.fixture
@@ -46,6 +47,13 @@ def quick(fn, *a):
     return out
 
 
+def one_kind_of_device(idx=None):
+    """sounddevice.query_devices where every device is the same one."""
+    dev = {"default_samplerate": 48000, "max_output_channels": 2, "max_input_channels": 1,
+           "name": "x", "hostapi": 0}
+    return dev if idx is not None else [dev]
+
+
 def hanging_driver(monkeypatch, gate, opened):
     """sounddevice whose streams hang on open and close until `gate` is set."""
     class Stream:
@@ -63,9 +71,7 @@ def hanging_driver(monkeypatch, gate, opened):
             pass
 
     monkeypatch.setattr(eng, "find_device", lambda kind, name: 3)
-    monkeypatch.setattr(eng.sd, "query_devices",
-                        lambda idx=None: {"default_samplerate": 48000, "max_output_channels": 2,
-                                          "max_input_channels": 1, "name": "x"})
+    monkeypatch.setattr(eng.sd, "query_devices", one_kind_of_device)
     monkeypatch.setattr(eng.sd, "OutputStream", Stream)
     monkeypatch.setattr(eng.sd, "InputStream", Stream)
     return Stream
@@ -153,6 +159,83 @@ def test_the_app_s_rescans_keep_the_device_watchdog_on(default_window, monkeypat
     w.devctl._when_devices_free(lambda: w.devctl._refresh_off_ui(done.append))   # its own
     process_events(qapp, lambda: done and not w.engine.devices.busy, timeout=5)
     assert done and not w.engine._shut
+
+
+@pytest.fixture
+def portaudio(monkeypatch):
+    """A stand-in PortAudio: `live` are the running mics, `restarts` the ones running at
+    each restart, `loose` the mics closed by a thread that didn't hold DEVICES."""
+    pa = SimpleNamespace(live=[], restarts=[], loose=[])
+
+    class Mic:
+        def __init__(self, **kw):
+            pass
+
+        def start(self):
+            pa.live.append(self)
+
+        def stop(self):
+            if self in pa.live:
+                pa.live.remove(self)
+                if not eng.DEVICES._is_owned():   # pyright: ignore[reportAttributeAccessIssue]
+                    pa.loose.append(self)
+
+        close = abort = stop
+
+    monkeypatch.setattr(Engine, "set_mic_device", SET_MIC)
+    monkeypatch.setattr(eng, "find_device", lambda kind, name: 0)
+    monkeypatch.setattr(eng.sd, "query_devices", one_kind_of_device)
+    monkeypatch.setattr(eng.sd, "InputStream", Mic)
+    monkeypatch.setattr(eng.sd, "_terminate", lambda: pa.restarts.append(list(pa.live)))
+    monkeypatch.setattr(eng.sd, "_initialize", lambda: None)
+    return pa
+
+
+@pytest.mark.parametrize("off_ui", [False, True])
+def test_no_mic_opens_between_a_rescan_s_close_and_portaudio_s_restart(
+        default_window, monkeypatch, portaudio, qapp, off_ui):  # noqa: F811
+    """The voice tab's Try again opens the mic on a thread of its own: one opened there
+    was running while PortAudio restarted, which freed it under the engine."""
+    w = default_window
+    e = w.engine
+    close_streams, tries = e.close_streams, []
+
+    def close_then_try_again():
+        close_streams()
+        t = threading.Thread(target=e.set_mic_device, args=("Mic",), daemon=True)
+        tries.append(t)
+        t.start()
+        t.join(0.5)                                 # opens now if nothing keeps it out
+
+    monkeypatch.setattr(e, "close_streams", close_then_try_again)
+    if off_ui:
+        done = []
+        w.devctl._when_devices_free(lambda: w.devctl._refresh_off_ui(done.append))
+        process_events(qapp, lambda: done and not e.devices.busy, timeout=5)
+        assert done
+    else:
+        w.devctl.refresh_devices()
+    tries[0].join(5)
+    assert not tries[0].is_alive()                  # it only waited its turn
+    assert portaudio.restarts == [[]]
+
+
+def test_a_rescan_never_closes_the_mic_while_another_thread_has_the_devices(
+        default_window, monkeypatch, portaudio, qapp):  # noqa: F811
+    """close_streams stops waiting for a stuck thread and closes anyway. Before a re-scan
+    that closed the mic while the other thread was inside PortAudio (its heap broke)."""
+    w = default_window
+    e = w.engine
+    e.set_mic_device("Mic")
+    close_streams = e.close_streams
+    monkeypatch.setattr(e, "close_streams", lambda: close_streams(wait_s=0.1))
+    done = []
+    with held_elsewhere():
+        w.devctl._when_devices_free(lambda: w.devctl._refresh_off_ui(done.append))
+        time.sleep(0.4)
+        assert portaudio.loose == [] and len(portaudio.live) == 1
+    process_events(qapp, lambda: done and not e.devices.busy, timeout=5)
+    assert done and portaudio.loose == [] and portaudio.restarts == [[]]
 
 
 def test_a_missing_device_is_retried_off_the_ui_thread(monkeypatch, gate):
@@ -388,6 +471,72 @@ def test_a_slow_device_query_holds_the_window_once_not_on_every_ask(monkeypatch)
         time.sleep(0.05)   # the window doing other work between asks
     held = time.monotonic() - t0 - 12 * 0.05
     assert held < 0.6, f"the window waited {held:.2f}s in all"
+    answered()
+
+
+def counting_portaudio(monkeypatch, names):
+    """PortAudio that notes the thread of every call for its list; `names` can change."""
+    calls: list[str] = []
+
+    def query_devices(idx=None):
+        calls.append(threading.current_thread().name)
+        devs = [{"name": n, "hostapi": 0, "max_output_channels": 2,
+                 "max_input_channels": 0} for n in names]
+        return devs if idx is None else devs[idx]
+
+    def query_hostapis(idx=None):
+        calls.append(threading.current_thread().name)
+        api = {"name": "Windows WASAPI", "default_output_device": len(names) - 1,
+               "default_input_device": -1}
+        return [api] if idx is None else api
+    monkeypatch.setattr(eng.sd, "query_devices", query_devices)
+    monkeypatch.setattr(eng.sd, "query_hostapis", query_hostapis)
+    monkeypatch.setattr(eng.sd, "_terminate", lambda: None)
+    monkeypatch.setattr(eng.sd, "_initialize", lambda: None)
+    monkeypatch.setattr(eng.devicelist, "_seen", {})
+    return calls
+
+
+def test_the_device_list_is_read_once_until_the_next_rescan(monkeypatch):
+    """Every look at the devices asked PortAudio all over again, dozens of calls that each
+    queue for Python's lock: over 0.25 s with a few threads busy, on the window's thread."""
+    names = ["Speakers"]
+    calls = counting_portaudio(monkeypatch, names)
+    assert [d["name"] for d in eng.list_devices("output")] == ["Speakers"]
+    answered()
+    read = len(calls)
+    for _ in range(5):
+        assert [d["name"] for d in eng.list_devices("output")] == ["Speakers"]
+        assert eng.list_devices("input") == []
+        assert eng.default_device_name("output") == eng.list_name(0) == "Speakers"
+    assert len(calls) == read
+    names.append("Headset")   # plugged in: PortAudio itself says so only after a re-scan
+    t = threading.Thread(target=eng.rescan, name="devices-test")
+    t.start()
+    t.join(5)
+    assert set(calls[read:]) == {"devices-test"}
+    read = len(calls)
+    assert [d["name"] for d in eng.list_devices("output")] == ["Speakers", "Headset"]
+    assert eng.default_device_name("output") == "Headset"
+    assert len(calls) == read   # the window's thread asked nobody
+
+
+def test_a_rescan_that_cant_read_the_list_leaves_the_error_to_the_next_ask(monkeypatch):
+    calls = counting_portaudio(monkeypatch, ["Speakers"])
+    eng.list_devices("output")
+    answered()
+    good = eng.sd.query_devices
+
+    def broken(idx=None):
+        raise eng.sd.PortAudioError("Invalid device")
+    monkeypatch.setattr(eng.sd, "query_devices", broken)
+    assert eng.rescan() is True
+    with pytest.raises(eng.sd.PortAudioError):
+        eng.list_devices("output")
+    answered()
+    monkeypatch.setattr(eng.sd, "query_devices", good)
+    assert [d["name"] for d in eng.list_devices("output")] == ["Speakers"]
+    assert calls
     answered()
 
 

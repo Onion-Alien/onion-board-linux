@@ -91,9 +91,12 @@ ADMIN_DIGEST = {3: "89146326524eb7d36f3526e5f7b561046e846aa1ef2afccecba4c37132f4
                # 59 again when the modules moved into engine/: only import paths and comments
                # changed, so installed helpers needn't update (no UAC prompt)
                59: "d13024f558798a83ad35d638efbda30d1a93a2e8e9aefaa9366200e86a0f6526",
-               # (the Linux port: micadmin and micdiag import winreg only where there is
-               # one, and michelper's end hands Linux its stand-in)
-               60: "b1f6aa524bcfa27610fe4101e31937fedd6150f6c55c405b188ac571cf1e30f8"}
+               60: "1164179f7e8f6b7d84c5b2e717344bf4e7cd2613dce9ccd55952e8be9b994ead",
+               61: "06aa9293aa79f398a018487a33195ad7e2f960dd7474a3a7e2a1bbf7101505b8",
+               62: "6ba60d61fc8a49aabc23f8d698807a76725d56039208189c92ce08c741ec698c",
+                63: "176218fe9af043ad106948e1101a1145889689d50ddc8bbeda24e3d5d4c4fa8b",
+                64: "082fadd9df3d0756fde1d79c8a0507f414ae321f85f7600519e7a072686a4ff9",
+                65: "e15f31d3736fee90ecb41c43ee9b868f67845b94fca668c999d99d87f11710b3"}
 
 
 def _queue():
@@ -985,6 +988,59 @@ def test_an_older_helper_never_sets_up_a_mic_with_voice_clarity(
     monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: 9)
     monkeypatch.setattr(mh, "for_user", lambda args: [])
     assert REAL_ELEVATED(["reinstall", GUID], ask_windows=ask) == want
+
+
+@pytest.mark.parametrize("have, skips, want", [(60, True, 9), (60, False, 8), (61, True, 8)])
+def test_an_older_helper_never_leaves_voice_calls_out_again(monkeypatch, have, skips, want):
+    """It would write the same short list, and the update would be offered for ever."""
+    from engine.mic import micstate
+    monkeypatch.setattr(mh, "_read_stamp", lambda folder: f"{have} aaaa")
+    monkeypatch.setattr(micstate, "voice_clarity_on", lambda guid: False)
+    monkeypatch.setattr(micstate, "skips_calls", lambda guid: skips, raising=False)
+    monkeypatch.setattr(dm, "mark_logs", lambda: None)
+    monkeypatch.setattr(dm, "_helper_check", lambda via="": True)
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 8)
+    monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: 9)
+    monkeypatch.setattr(mh, "for_user", lambda args: [])
+    assert REAL_ELEVATED(["reinstall", GUID], ask_windows=True) == want
+
+
+@pytest.mark.parametrize("have, stops, want", [(62, True, 9), (62, False, 8), (63, True, 8)])
+def test_an_older_helper_never_sets_up_a_list_that_cant_start(monkeypatch, have, stops, want):
+    """It would fail the same way every time: the prompt's step starts it, and updates it."""
+    from engine.mic import micstate
+    monkeypatch.setattr(mh, "_read_stamp", lambda folder: f"{have} aaaa")
+    monkeypatch.setattr(micstate, "voice_clarity_on", lambda guid: False)
+    monkeypatch.setattr(micstate, "skips_calls", lambda guid: False)
+    monkeypatch.setattr(micstate, "list_stops_it", lambda guid: stops, raising=False)
+    monkeypatch.setattr(dm, "mark_logs", lambda: None)
+    monkeypatch.setattr(dm, "_helper_check", lambda via="": True)
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 8)
+    monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: 9)
+    monkeypatch.setattr(mh, "for_user", lambda args: [])
+    assert REAL_ELEVATED(["reinstall", GUID], ask_windows=True) == want
+
+
+@pytest.mark.parametrize("have, others, want", [
+    (63, ["{dead}"], 9), (64, ["{dead}"], 8), (63, ["{off}"], 8), (63, [], 8)])
+def test_an_older_helper_isnt_used_with_the_effect_on_another_mic(monkeypatch, have, others,
+                                                                  want):
+    """It calls the set-up failed when the effect doesn't start on that other mic."""
+    from engine.mic import micstate
+    monkeypatch.setattr(mh, "_read_stamp", lambda folder: f"{have} aaaa")
+    monkeypatch.setattr(micstate, "voice_clarity_on", lambda guid: False)
+    monkeypatch.setattr(micstate, "skips_calls", lambda guid: False)
+    monkeypatch.setattr(micstate, "list_stops_it", lambda guid: False)
+    monkeypatch.setattr(micstate, "installed_on", lambda: [GUID.lower(), *others])
+    monkeypatch.setattr(micstate, "capture_endpoints", lambda: [
+        {"guid": GUID.lower(), "active": True}, {"guid": "{dead}", "active": True},
+        {"guid": "{off}", "active": False}])
+    monkeypatch.setattr(dm, "mark_logs", lambda: None)
+    monkeypatch.setattr(dm, "_helper_check", lambda via="": True)
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 8)
+    monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: 9)
+    monkeypatch.setattr(mh, "for_user", lambda args: [])
+    assert REAL_ELEVATED(["install", GUID], ask_windows=True) == want
 
 
 def test_a_reinstall_makes_the_ring_folder_again(monkeypatch):

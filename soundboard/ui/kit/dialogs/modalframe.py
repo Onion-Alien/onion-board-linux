@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QGraphi
 from shiboken6 import isValid as qt_valid
 
 from soundboard.i18n import _
+from soundboard.ui.kit.controls.titletext import TitleText
 from soundboard.ui.kit.layout import fit
 from soundboard.ui.kit.visuals import icons
 from soundboard.ui.kit.appearance import theme
@@ -527,7 +528,7 @@ class ModalFrame(QFrame):
         words.setContentsMargins(0, 0, 0, 0)
         words.setSpacing(2)
         words.addStretch(1)
-        self.heading = QLabel(title)
+        self.heading = TitleText(title)
         self.heading.setObjectName("helptitle")
         self.heading.setTextFormat(Qt.TextFormat.PlainText)
         self.heading.setWordWrap(True)

@@ -81,10 +81,9 @@ def app_switch():
 
 @pytest.fixture
 def spinning_switch(app_switch):
-    """Python's lock handed over every 0.5 ms, as while the splash is up (splash.
-    SWITCH_S): under Windows' 1 ms wait, a thread waiting for the lock spins a core."""
-    from soundboard.ui.bun.brand import splash
-    sys.setswitchinterval(splash.SWITCH_S)
+    """Python's lock handed over every 0.5 ms (the app's was, once): under Windows' 1 ms
+    wait, a thread waiting for the lock spins a core."""
+    sys.setswitchinterval(0.0005)
     yield
 
 
@@ -123,13 +122,16 @@ def test_a_thread_spinning_for_pythons_lock_is_not_blamed(qapp, tmp_path, monkey
                                                           spinning_switch):
     """One thread keeps Python's lock in native calls (as the window does stuck in Qt or
     a page fault); another, a mic-feed-like loop, only waits for it and spins a core
-    doing so. The report marks it as waiting and the count doesn't blame its line."""
+    doing so. The report marks it as waiting and the count doesn't blame its line.
+    The window sleeps till the report is there: waking now and then, it spun for the lock
+    too (only at this switch interval, not at the app's), and a slower PC, whose report
+    takes longer than the freeze, said the window was busy."""
     import ctypes
 
     from soundboard.core.diagnostics import applog
     from soundboard.core.reports import usagereports
     monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
-    go = threading.Event()
+    go, reported = threading.Event(), threading.Event()
     keeps_lock = ctypes.PyDLL("kernel32").Sleep   # PyDLL: the call keeps the GIL
 
     def holder():
@@ -140,6 +142,8 @@ def test_a_thread_spinning_for_pythons_lock_is_not_blamed(qapp, tmp_path, monkey
     def feed():
         while not go.is_set():
             time.sleep(0.0005)
+            if hw.reports:
+                reported.set()
     workers = [threading.Thread(target=holder, name="holder", daemon=True),
                threading.Thread(target=feed, name="feed", daemon=True)]
     settle(qapp)
@@ -147,7 +151,7 @@ def test_a_thread_spinning_for_pythons_lock_is_not_blamed(qapp, tmp_path, monkey
     for w in workers:
         w.start()
     try:
-        frozen_in_a_long_wait(hw, HANG_S * 2)
+        assert reported.wait(20)
         text = hw.saved.read_text(encoding="utf-8")
         assert re.search(r"^Watch waited for Python's lock: \d+ ms a time$", text, re.M)
         head = re.search(r'^Thread "feed" .*$', text, re.M).group(0)
@@ -300,6 +304,30 @@ def test_a_freeze_that_held_every_thread_says_so(qapp, tmp_path, monkeypatch):
         hw.stop()
 
 
+def test_the_memory_in_a_freeze_report_is_from_when_it_was_noticed(qapp, tmp_path, monkeypatch):
+    """With the PC out of memory and its disk slow, the watch's own steps took minutes: by
+    the time it read the memory the other program had let go, and the report said 75%."""
+    from soundboard.core.diagnostics import applog, hangwatch
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    now = {"load": 97, "app": "App memory: 300 MB, 4 MB of it in RAM\n"}
+    monkeypatch.setattr(hangwatch, "memory_load", lambda: now["load"])
+    monkeypatch.setattr(hangwatch, "app_use", lambda: now["app"])
+    sample = HangWatch._cpu_use
+
+    def slow_sample(self):
+        now.update(load=75, app="App memory: 300 MB, 250 MB of it in RAM\n")
+        return sample(self)
+    monkeypatch.setattr(HangWatch, "_cpu_use", slow_sample)
+    settle(qapp)
+    hw = HangWatch(hang_s=HANG_S)
+    try:
+        frozen_in_a_long_wait(hw, HANG_S * 2)
+        text = hw.saved.read_text(encoding="utf-8")
+    finally:
+        hw.stop()
+    assert "PC memory in use: 97%" in text and "4 MB of it in RAM" in text
+
+
 def test_a_freeze_report_says_how_full_the_pcs_memory_was(qapp, tmp_path, monkeypatch):
     """An idle window stuck at random lines for 10-30 s, over and over on one PC, looked
     like Windows swapping the app to disk: the report now says how full memory was and
@@ -316,6 +344,74 @@ def test_a_freeze_report_says_how_full_the_pcs_memory_was(qapp, tmp_path, monkey
         text = hw.saved.read_text(encoding="utf-8")
         assert re.search(r"^PC memory in use: 93%$", text, re.M)
         assert re.search(r"^Page faults: 6000/s$", text, re.M)
+    finally:
+        hw.stop()
+
+
+def test_a_freeze_report_says_how_much_memory_the_app_itself_used(qapp, tmp_path, monkeypatch):
+    """"The PC was short of memory" says nothing of whose: a report now has the app's own
+    memory then and once it had started (did it grow?), how much of it was in RAM, not
+    out on disk, and its open handles and threads."""
+    from soundboard.core.diagnostics import applog, hangwatch
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    monkeypatch.setattr(hangwatch, "SETTLED_S", 0.0)
+    sizes = [hangwatch.OwnMemory(161 * 2**20, 150 * 2**20, 600)]
+    monkeypatch.setattr(hangwatch, "own_memory", lambda: sizes[-1])
+    settle(qapp)
+    hw = HangWatch(hang_s=HANG_S)
+    try:
+        beat_for(qapp, HANG_S * 2)      # its size once started is noted
+        sizes.append(hangwatch.OwnMemory(412 * 2**20, 95 * 2**20, 1234))
+        frozen_in_a_long_wait(hw, HANG_S * 2)
+        text = hw.saved.read_text(encoding="utf-8")
+        assert re.search(r"^App memory: 412 MB, 95 MB of it in RAM$", text, re.M)
+        assert re.search(r"^App memory once started: 161 MB$", text, re.M)
+        assert (re.search(r"^Memory left on the PC: \d+ MB$", text, re.M)
+                or sys.platform != "win32")
+        assert re.search(r"^App handles: 1234, threads: [1-9]\d*, [1-9]\d* of them Python's$",
+                         text, re.M)
+    finally:
+        hw.stop()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own counters")
+def test_own_memory_reads_this_process():
+    from soundboard.core.diagnostics import hangwatch
+    now = hangwatch.own_memory()
+    assert now is not None and now.private > 10 * 2**20 and now.handles > 10
+    assert now.in_ram is None or 0 < now.in_ram <= now.private * 1.1
+    held = bytearray(64 * 2**20)
+    after = hangwatch.own_memory()
+    assert after is not None and after.private - now.private > 60 * 2**20
+    del held
+
+
+def test_a_freeze_report_lets_go_of_the_stuck_code_on_the_ui_thread(qapp, tmp_path, monkeypatch):
+    """The watch kept every thread's stack frames, with all their variables, until the next
+    freeze: a closed window's pictures and lists stayed in memory, and then went on the
+    watch's own thread, where freeing a Qt object corrupts the heap."""
+    from soundboard.core.diagnostics import applog
+    from soundboard.core.runtime import uigc
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    gone = []
+
+    class Held:
+        def __del__(self):
+            gone.append(threading.get_ident())
+
+    def stuck_code(hw):
+        held = Held()
+        frozen_in_a_long_wait(hw, HANG_S * 2)
+        assert held is not None
+
+    settle(qapp)
+    hw = HangWatch(hang_s=HANG_S)
+    try:
+        stuck_code(hw)
+        assert hw.reports == 1
+        beat_for(qapp, HANG_S * 2)
+        uigc.let_go()
+        assert gone == [threading.get_ident()]
     finally:
         hw.stop()
 
@@ -355,6 +451,7 @@ def test_the_memory_figures_read_on_windows():
     from soundboard.core.diagnostics import hangwatch
     load, faults = hangwatch.memory_load(), hangwatch.page_faults()
     assert 0 <= load <= 100 and faults > 0
+    assert 0 < hangwatch.memory_left() < 2 ** 50   # (bytes)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' own figures")
@@ -411,41 +508,22 @@ def test_the_apps_own_event_loop_is_no_dialog(qapp, tmp_path, monkeypatch):
         hw.stop()
 
 
-def test_windows_file_window_is_logged_not_reported(qapp, caplog, tmp_path, monkeypatch):
-    """Opening it stalls in Windows' shell, on our thread: nothing of ours to fix."""
-    from soundboard.core.diagnostics import applog
-    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
-    settle(qapp)
-    hw = HangWatch(hang_s=HANG_S)
-    try:
-        with caplog.at_level(logging.INFO, logger="soundboard.core.diagnostics.hangwatch"):
-            # (the arguments call things too: it's the outer call that counts)
-            _no_source("def run(q, s):\n"
-                       "    files = q.getOpenFileNames(\n"
-                       "        float('{}'.format(s)))\n"
-                       )(FileDialog, HANG_S * 2.5)
-            assert hw.reports == 0 and hw.saved is None
-            assert "file window" in caplog.text
-    finally:
-        hw.stop()
-
-
-def test_closed_while_stuck_in_the_file_window_the_next_start_knows_where(
-        qapp, tmp_path, monkeypatch):
-    """No freeze report for it, but an app ended in it left no line at all. Once the file
-    window answers again the note goes, and so a later exit isn't blamed on it."""
+def test_a_freeze_in_windows_file_window_is_reported_too(qapp, tmp_path, monkeypatch):
+    """It was only logged once ("nothing of ours to fix"): app versions whose sound engine
+    broke every file window on some PCs never told."""
     from soundboard.core.diagnostics import applog, exitwatch
     monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
     noted = []
-    monkeypatch.setattr(exitwatch, "note_stuck", lambda where, s: noted.append("stuck"))
+    monkeypatch.setattr(exitwatch, "note_stuck", lambda *a: noted.append("stuck"))
     monkeypatch.setattr(exitwatch, "note_unstuck", lambda: noted.append("answered"))
     settle(qapp)
     hw = HangWatch(hang_s=HANG_S)
     try:
         _no_source("def run(q, s):\n    q.getOpenFileNames(s)\n")(FileDialog, HANG_S * 2.5)
-        assert noted == ["stuck"]
-        process_events(qapp, lambda: len(noted) > 1, timeout=5)
-        assert noted == ["stuck", "answered"] and hw.reports == 0
+        frozen_in_a_long_wait(hw, 0)
+        assert hw.reports == 1 and hw.saved.is_file()
+        # closed while stuck in it, the next start knows where; once it answers the note goes
+        assert process_events(qapp, lambda: noted == ["stuck", "answered"], timeout=5)
     finally:
         hw.stop()
 
@@ -547,21 +625,27 @@ def test_hangwatch_notifies_exitwatch_of_stuck_and_unstuck(qapp, tmp_path, monke
     from types import SimpleNamespace
     from soundboard.core.diagnostics import applog, exitwatch, hangwatch
 
-    assert hangwatch._own_where([
-        SimpleNamespace(filename=r"C:\app\soundboard\core\app.py", lineno=899),
-        SimpleNamespace(filename=r"C:\app\soundboard\ui\window\mainwindow.py", lineno=606),
-        SimpleNamespace(filename=r"C:\Python313\Lib\threading.py", lineno=359),
-    ]) == "soundboard/ui/window/mainwindow.py:606"
+    ui = [
+        SimpleNamespace(filename=r"C:\app\soundboard\core\app.py", lineno=899, name="main"),
+        SimpleNamespace(filename=r"C:\app\soundboard\ui\window\mainwindow.py", lineno=606,
+                        name="play"),
+        SimpleNamespace(filename=r"C:\Python313\Lib\threading.py", lineno=359, name="wait"),
+    ]
+    assert hangwatch._own_where(ui) == "soundboard/ui/window/mainwindow.py:606"
+    assert hangwatch._own_stack(ui) == ["soundboard/core/app.py:899:main",
+                                        "soundboard/ui/window/mainwindow.py:606:play"]
+    assert hangwatch._own_where(None) == "" and hangwatch._own_stack(None) == []
 
     monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
     notes = []
-    monkeypatch.setattr(exitwatch, "note_stuck", lambda w, s: notes.append(("stuck", w, s)))
+    monkeypatch.setattr(exitwatch, "note_stuck", lambda *a: notes.append(("stuck", *a)))
     monkeypatch.setattr(exitwatch, "note_unstuck", lambda: notes.append(("unstuck",)))
     settle(qapp)
     hw = HangWatch(hang_s=HANG_S)
     try:
         frozen_in_a_long_wait(hw, HANG_S * 2)
-        assert any(n[0] == "stuck" for n in notes)
+        _stuck, where, _s, stack = next(n for n in notes if n[0] == "stuck")
+        assert (stack[-1].rsplit(":", 1)[0] if stack else "") == where
         beat_for(qapp, HANG_S)
         deadline = time.monotonic() + 3.0
         while not any(n[0] == "unstuck" for n in notes) and time.monotonic() < deadline:
@@ -601,6 +685,9 @@ def test_pad_drag_does_not_trigger_freeze_report(qapp, tmp_path, monkeypatch):
 
     class SlowDrag:
         def __init__(self, _owner):
+            pass
+
+        def setParent(self, _app):
             pass
 
         def setMimeData(self, _md):
@@ -663,6 +750,83 @@ def test_a_drag_stuck_after_the_button_is_let_go_is_reported(qapp, tmp_path, mon
         hw.stop()
 
 
+class TitleButton:
+    """What app.exec() is while the ✕ (or minimise, maximise) is held down: a loop of
+    Windows' own that takes mouse messages only, so no timer beats."""
+    exec = staticmethod(time.sleep)
+
+
+def test_holding_a_title_bar_button_is_no_freeze(qapp, tmp_path, monkeypatch):
+    from soundboard.core.diagnostics import applog, hangwatch
+
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    monkeypatch.setattr(hangwatch, "mouse_held", lambda: True)
+    monkeypatch.setattr(hangwatch, "has_mouse", lambda ident: True, raising=False)
+    settle(qapp)
+    hw = HangWatch(hang_s=HANG_S)
+    try:
+        TitleButton.exec(HANG_S * 3)
+        assert hw.stuck() < HANG_S * 2
+        assert hw.reports == 0 and hw.saved is None
+        beat_for(qapp, HANG_S)
+        assert hw.reports == 0
+        frozen_in_a_long_wait(hw, HANG_S * 2)   # held too, but our own code has the window
+        assert hw.reports == 1
+    finally:
+        hw.stop()
+
+
+@pytest.mark.parametrize("held, captured", [(False, True), (True, False)])
+def test_a_stuck_window_is_reported_whatever_the_mouse_does(qapp, tmp_path, monkeypatch,
+                                                            held, captured):
+    """The button let go, or held somewhere else: a freeze. Also when someone then clicks
+    on the stuck window."""
+    from soundboard.core.diagnostics import applog, hangwatch
+
+    monkeypatch.setitem(applog._state, "log_path", tmp_path / "onionboard.log")
+    now = [held, captured]
+    monkeypatch.setattr(hangwatch, "mouse_held", lambda: now[0])
+    monkeypatch.setattr(hangwatch, "has_mouse", lambda ident: now[1], raising=False)
+    settle(qapp)
+    # (long enough that the watch has looked, past the first second, before the click)
+    hw = HangWatch(hang_s=HANG_S * 3)
+    clicked = threading.Timer(HANG_S * 2.5, lambda: now.__setitem__(slice(None), (True, True)))
+    clicked.start()
+    try:
+        TitleButton.exec(HANG_S * 4)
+        deadline = time.monotonic() + 10
+        while not hw.reports and time.monotonic() < deadline:
+            TitleButton.exec(0.05)
+        assert hw.reports == 1
+    finally:
+        clicked.cancel()
+        hw.stop()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own mouse capture")
+def test_the_window_that_has_the_mouse_is_told_apart():
+    import ctypes
+    from ctypes import wintypes
+
+    from soundboard.core.diagnostics import hangwatch
+    u32 = ctypes.WinDLL("user32")
+    u32.CreateWindowExW.restype = wintypes.HWND
+    u32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                    wintypes.DWORD, *[ctypes.c_int] * 4, wintypes.HWND,
+                                    wintypes.HMENU, wintypes.HINSTANCE, ctypes.c_void_p]
+    u32.SetCapture.argtypes = u32.DestroyWindow.argtypes = [wintypes.HWND]
+    hwnd = u32.CreateWindowExW(0, "Static", "", 0, 0, 0, 10, 10, None, None, None, None)
+    me = threading.get_ident()
+    try:
+        assert not hangwatch.has_mouse(me)
+        u32.SetCapture(hwnd)
+        assert hangwatch.has_mouse(me)
+        u32.ReleaseCapture()
+        assert not hangwatch.has_mouse(me)
+    finally:
+        u32.DestroyWindow(hwnd)
+
+
 def test_a_drag_that_fails_is_over_and_needs_no_watch(qapp, monkeypatch):
     from soundboard.core.diagnostics import hangwatch
 
@@ -682,16 +846,42 @@ def test_a_drag_that_fails_is_over_and_needs_no_watch(qapp, monkeypatch):
 
 
 def test_every_drag_in_the_app_is_told_to_the_watch():
-    """A QDrag.exec() outside hangwatch.dragging() is counted as a freeze when held."""
+    """A QDrag.exec() outside hangwatch.dragging() is counted as a freeze when held: they
+    all go through ui/kit/dragging.run()."""
     import re
     from pathlib import Path
 
     import soundboard
-    bare = []
+    bare, told = [], []
     for path in Path(soundboard.__file__).parent.rglob("*.py"):
         lines = path.read_text(encoding="utf-8").splitlines()
         for n, line in enumerate(lines):
-            if (re.search(r"\bdrag\.exec\(", line)
-                    and "hangwatch.dragging()" not in lines[n - 1]):
-                bare.append(f"{path.name}:{n + 1}")
-    assert bare == []
+            if re.search(r"\bdrag\.exec\(", line):
+                safe = path.name == "dragging.py" and "hangwatch.dragging()" in lines[n - 1]
+                (told if safe else bare).append(f"{path.name}:{n + 1}")
+    assert bare == [] and len(told) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own thread list")
+def test_the_thread_count_has_the_threads_python_doesnt_know():
+    """Qt, the radio's decoder and the sound drivers start their own: a pile of those was
+    not in the report, which only had Python's."""
+    import ctypes
+    import threading
+
+    from soundboard.core.diagnostics import hangwatch, procdetail
+    k32 = ctypes.WinDLL("kernel32")
+    k32.CreateThread.restype = k32.GetModuleHandleW.restype = ctypes.c_void_p
+    k32.GetProcAddress.restype = ctypes.c_void_p
+    k32.GetProcAddress.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
+    k32.CreateThread.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
+                                 ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p)
+    k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    sleep = k32.GetProcAddress(k32.GetModuleHandleW("kernel32.dll"), b"Sleep")
+    before, py = procdetail.thread_count(), threading.active_count()
+    for _ in range(40):   # (each ends by itself)
+        k32.CloseHandle(k32.CreateThread(None, 0, sleep, 3000, 0, None))
+    now = procdetail.thread_count()
+    assert before and now and now >= before + 30 and threading.active_count() < py + 10
+    said = re.search(r"threads: (\d+), (\d+) of them Python's$", hangwatch.app_use(), re.M)
+    assert said and int(said[1]) >= int(said[2]) + 30

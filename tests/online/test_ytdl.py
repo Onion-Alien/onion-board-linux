@@ -3,12 +3,14 @@ wrapper (with a fake yt_dlp, no network), the link bar and the web search."""
 import hashlib
 import io
 import json
+import socket
 import sys
 import tempfile
 import threading
 import os
 import time
 import types
+import urllib.error
 import zipfile
 from pathlib import Path
 from collections import namedtuple
@@ -18,6 +20,7 @@ import pytest
 import soundfile as sf
 
 from conftest import process_events
+from soundboard.core.upkeep import updates
 from soundboard.online.network import net
 from soundboard.online.youtube import ytdl, ytfetch, ytsites
 from engine.playback.engine import SR
@@ -297,6 +300,7 @@ def test_a_swap_that_fails_halfway_keeps_the_copy_in_use(listed, monkeypatch):
         if self.name.startswith("new-"):
             raise PermissionError("in use")
         return real(self, target)
+    monkeypatch.setattr(updates, "HELD_WAIT_S", ())
     with monkeypatch.context() as m:
         m.setattr(Path, "rename", rename)
         with pytest.raises(ytdl.DownloadError):
@@ -380,15 +384,77 @@ def test_a_copy_windows_wont_let_us_look_at_falls_back_to_the_built_in_one(
 
 
 def test_auto_update_only_when_enabled_and_due(listed):
-    ytdl.auto_update(False)
+    ytdl.auto_update(lambda: False)
     assert listed["fetched"] == []
-    ytdl.auto_update(True)
+    ytdl.auto_update(lambda: True)
     assert ytdl.override_version() == "2099.1.1"
     listed["fetched"].clear()
-    ytdl.auto_update(True)                     # checked a moment ago
+    ytdl.auto_update(lambda: True)                     # checked a moment ago
     assert listed["fetched"] == []
     ytdl._save_state(checked=time.time() - ytdl.CHECK_EVERY - 1)
     assert ytdl.due()
+
+
+@pytest.fixture
+def check_waits(monkeypatch):
+    """The daily check's waits (none is slept) and what it counted as failed."""
+    waits, counted = [], []
+    monkeypatch.setattr(ytdl.time, "sleep", waits.append)
+    monkeypatch.setattr(updates, "report_failure", lambda *a: counted.append(a))
+    return waits, counted
+
+
+@pytest.mark.parametrize("dropped", ["list", "wheel"])
+def test_a_daily_check_the_connection_dropped_is_tried_again(listed, monkeypatch, check_waits,
+                                                             dropped):
+    real, drops = ytdl._get, [1]
+
+    def flaky(url, limit):
+        if drops and (url == ytdl.APPROVED_URL) == (dropped == "list"):
+            drops.pop()
+            raise urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+        return real(url, limit)
+    monkeypatch.setattr(ytdl, "_get", flaky)
+    ytdl.auto_update(lambda: True)
+    assert ytdl.override_version() == "2099.1.1"
+    waits, counted = check_waits
+    assert waits == [ytdl.CHECK_AGAIN_S[0]] and counted == []
+
+
+@pytest.mark.parametrize("error, reason, tries", [
+    (urllib.error.URLError(ConnectionResetError("reset")), "reset", 3),
+    (urllib.error.HTTPError("https://example.com", 503, "Busy", None, None), "http-503", 3),
+    (urllib.error.HTTPError("https://example.com", 404, "Gone", None, None), "http-404", 1),
+    (OSError(28, "No space left on device"), "disk-full", 1)])
+def test_a_daily_check_that_keeps_failing(listed, monkeypatch, check_waits, error, reason, tries):
+    """The list came, a wheel didn't: that counted as checked, so the next try was a day
+    later. Now the next start tries again, unless trying again can't help."""
+    real, asked = ytdl._get, []
+
+    def failing(url, limit):
+        if url == ytdl.APPROVED_URL:
+            return real(url, limit)
+        asked.append(url)
+        raise error
+    monkeypatch.setattr(ytdl, "_get", failing)
+    ytdl.auto_update(lambda: True)
+    waits, counted = check_waits
+    assert len(asked) == tries and waits == list(ytdl.CHECK_AGAIN_S[:tries - 1])
+    assert counted == [("yt-dlp", "", "update", reason)]
+    assert ytdl.due() is (tries > 1)
+
+
+def test_a_daily_check_switched_off_while_it_waits_isnt_tried_again(listed, monkeypatch,
+                                                                    check_waits):
+    on, asked = [True], []
+
+    def failing(url, limit):
+        asked.append(url)
+        raise urllib.error.URLError(TimeoutError("timed out"))
+    monkeypatch.setattr(ytdl, "_get", failing)
+    monkeypatch.setattr(ytdl.time, "sleep", lambda s: on.clear())
+    ytdl.auto_update(lambda: bool(on))
+    assert len(asked) == 1
 
 
 def test_a_failed_download_updates_and_retries_once(listed, monkeypatch, tmp_path):
@@ -657,7 +723,7 @@ def test_switched_off_or_offline_nothing_is_asked(listed, off, offline):
             ytdl.update()
         with pytest.raises(ytdl.SwitchedOff):
             ytdl.reset()
-        ytdl.auto_update(True)                    # the daily check skips itself
+        ytdl.auto_update(lambda: True)                    # the daily check skips itself
     finally:
         net.configure_features()
     assert listed["fetched"] == []
@@ -965,7 +1031,7 @@ def test_link_add_as_sound(qapp, window, monkeypatch, tmp_path):  # noqa: F811
     assert calls == [] and len(window.cfg.sounds) == 2       # nothing downloaded yet
     rows[0].btn_add.click()
     assert process_events(qapp, lambda: len(window.cfg.sounds) == 3, 5)
-    assert rows[0].btn_add.text() == "✓ Added"
+    assert rows[0].btn_add.accessibleName() == "Added"
     m = window.cfg.sounds[-1]
     assert m.name == "A Tone" and m.id in window.pads and m.id in window.audio
     assert calls == ["https://youtu.be/abc"]
@@ -1429,24 +1495,26 @@ def test_a_download_shows_its_progress_and_leaves_the_other_cards_free(qapp, mon
     a, b, c = panel._rows
     panel.mark(hits[0].url, "add")                   # Add on the first card
     assert a.fill == 0.0
-    assert a.btn_add.text() == _("Parsing…")      # no "0%" until bytes arrive
+    assert a.thumb.progress_stage == "parsing"    # no "0%" until bytes arrive
+    assert a.btn_add.accessibleName() == _("Add")   # the picture says it, not the button
     assert busy.is_busy(a.btn_add) and not busy.is_busy(a.btn_play)   # Play after it: fine
     # the others stay clickable: a Play replaces a loading Play, an Add waits its turn
     assert not any(busy.is_busy(x) for r in (b, c) for x in (r.btn_play, r.btn_add))
     panel.queued(hits[1].url, "add")
-    assert b.btn_add.text() == _("Queued") and busy.is_busy(b.btn_add)
+    assert b.thumb.progress_stage == "queued" and busy.is_busy(b.btn_add)
     from soundboard.core import jobprogress
     panel.progress(hits[0].url, 0.42)   # the download's stretch of the one bar
     got = jobprogress.LOOKED_UP + (jobprogress.FETCHED - jobprogress.LOOKED_UP) * 0.42
-    assert a.fill == pytest.approx(got) and f"{got * 100:.0f}%" in a.btn_add.text()
+    assert a.fill == pytest.approx(got) and f"{got * 100:.0f}%" in a.btn_add.toolTip()
+    assert a.thumb.progress_frac == pytest.approx(got)
     panel.mark(hits[0].url, "play")                  # ...and Play on it too
     assert a.fill == pytest.approx(got)       # no reset for a shared download
     panel.progress(hits[0].url, -1)   # converting: the bar goes on, it doesn't fill up
     assert a.fill == jobprogress.FETCHED
     assert a.thumb.progress_frac == jobprogress.FETCHED
-    assert "Processing" in a.btn_play.text()
+    assert a.thumb.progress_stage == "processing" and "Processing" in a.btn_play.toolTip()
     panel.mark(hits[0].url, "add", True)
-    assert a.btn_add.text() == "✓ Added" and a.fill >= 0   # still playing
+    assert a.btn_add.accessibleName() == "Added" and a.fill >= 0   # still playing
     panel.mark(hits[0].url, "play", True)
     assert a.fill < 0 and busy.is_busy(a.btn_add)       # added stays added
     panel.mark(hits[1].url, "add", False)            # its wait was cancelled

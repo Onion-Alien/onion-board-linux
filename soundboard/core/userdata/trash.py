@@ -22,6 +22,7 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -172,16 +173,17 @@ def put_sound(meta: SoundMeta, index: int) -> None:
     put_sounds([(meta, index)])
 
 
-def put_sounds(removed: list[tuple[SoundMeta, int]]) -> int | None:
+def put_sounds(removed: list[tuple[SoundMeta, int]], prune: bool = True) -> int | None:
     """Sounds came off the board (meta, where it was): keep their files and pads in
     the bin. All the files move first, then the bin's list is read and written once,
     so a whole pack is one save, not one per sound. Their decoded caches are just
     deleted (made again from the audio). Disk work: never on the UI thread. Returns
-    how many sounds the bin now holds, or None if its list was locked."""
+    how many sounds the bin now holds, or None if its list was locked. `prune`: also let
+    go of what's been in it too long (prune())."""
     new = [_bin_files(m, i) for m, i in removed]
     if not new:
         return None
-    saved = _add(*new)
+    saved = _add(*new, prune=prune)
     if saved is None:   # unlisted, they could never come back: removed instead, the
         for it in new:  # audio to the Recycle Bin, as a removal used to
             _destroy(it)
@@ -277,6 +279,9 @@ def _read_held() -> list[dict]:
     return [e for e in held if isinstance(e, dict)] if isinstance(held, list) else []
 
 
+_let_go: set[str] = set()   # released already: a hold() still to be written leaves these out
+
+
 def _write_held(held: list[dict]) -> None:
     try:
         if not held:
@@ -288,21 +293,28 @@ def _write_held(held: list[dict]) -> None:
         log.warning("couldn't write %s", _held(), exc_info=True)
 
 
-def hold(entries: list[tuple[SoundMeta, int]]) -> None:
+def hold(entries: list[tuple[SoundMeta, int]]) -> Callable[[], None]:
     """Sounds on the Undo bar: off the board but not in the bin yet. Written down
     before the settings are saved without them, so a crash or power cut before they
     reach the bin doesn't lose their pads (finish_held() bins them on the next start).
-    Added to any still on their way to the bin from an earlier removal."""
+    Added to any still on their way to the bin from an earlier removal. Returns the disk
+    work, never for the UI thread (one write there held a window for 13 s)."""
     new = [{"index": i, "data": library._with_raw(asdict(m), m)} for m, i in entries]
     ids = {m.id for m, _i in entries}
-    with _lock:
-        _write_held([e for e in _read_held() if _held_id(e) not in ids] + new)
+    _let_go.difference_update(ids)
+
+    def write():
+        with _lock:
+            _write_held([e for e in _read_held() if _held_id(e) not in ids]
+                        + [e for e in new if _held_id(e) not in _let_go])
+    return write
 
 
 def release(ids: list[str]) -> None:
     """These held sounds were put back (Undo) or are in the bin now."""
     gone = set(ids)
     with _lock:
+        _let_go.update(gone)
         held = _read_held()
         kept = [e for e in held if _held_id(e) not in gone]
         if len(kept) != len(held):
@@ -548,8 +560,9 @@ def empty(kind: str | None = None) -> None:
         _save(keep)
 
 
-def prune() -> None:
-    """Let go of what's been in the bin too long (run at startup)."""
+def prune() -> int:
+    """Let go of what's been in the bin too long (run at startup, and after sounds went
+    in). How many sounds that were."""
     with _lock:
         all_ = load()
         kept, gone = _split(all_)
@@ -557,6 +570,7 @@ def prune() -> None:
             _save(kept)
     for i in gone:   # (the Recycle Bin can take many seconds: not holding up the bin)
         _destroy(i)
+    return sum(i.kind == SOUND for i in gone)
 
 
 def _split(all_: list[Item]) -> tuple[list[Item], list[Item]]:

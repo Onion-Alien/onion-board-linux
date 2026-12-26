@@ -90,8 +90,9 @@ if not hasattr(pytest.MonkeyPatch.setattr, "__wrapped__"):
 # The same for what a finished thread lets go of (its target, often a tab's method).
 import gc  # noqa: E402
 
-from soundboard.core.runtime import uigc  # noqa: E402
+from soundboard.core.runtime import latercalls, uigc  # noqa: E402
 
+latercalls.install()   # as the app does (uigc.from_start)
 gc.disable()
 uigc.hand_threads_to_ui()
 
@@ -174,8 +175,8 @@ if (os.environ.get("ONIONBOARD_TEST_REAL_AUDIO") != "1"
         and not hasattr(_nativeengine.NativeEngine.open, "__wrapped__")):
     _real_open = _nativeengine.NativeEngine.open
 
-    def _null_open(self, lane, name, null=False):
-        return _real_open(self, lane, name, null=True)
+    def _null_open(self, lane, name, null=False, **which):
+        return _real_open(self, lane, name, null=True, **which)
 
     _null_open.__wrapped__ = _real_open   # (a test of opening a real device's refusal)
     _nativeengine.NativeEngine.open = _null_open
@@ -419,6 +420,7 @@ def _limited_themes_on_offer(monkeypatch):
     if theme.LIMITED:
         day = min(theme.LIMITED.values())
         monkeypatch.setattr(theme, "_today", lambda: day)
+        monkeypatch.setattr(theme, "LIMITED_FROM", {})   # (none still waiting for its season)
 
 
 @pytest.fixture(autouse=True)
@@ -551,6 +553,20 @@ def process_events(app, until, timeout=8.0, step=0.02):
         app.processEvents(QEventLoop.AllEvents, int(step * 1000))
         time.sleep(step / 4)
     return until()
+
+
+def clips_saved(timeout=20.0):
+    """Until the clips being saved on a worker are in their list or on the board, or said
+    why not."""
+    from PySide6.QtWidgets import QApplication
+    from soundboard.ui.kit import slowsave
+    assert process_events(QApplication.instance(), lambda: not slowsave._saves, timeout)
+
+
+def clip_read(shelf, timeout=20.0):
+    """Until the saved clips a list is reading (to play or copy) are in, or said why not."""
+    from PySide6.QtWidgets import QApplication
+    assert process_events(QApplication.instance(), lambda: not shelf._reading, timeout)
 
 
 def devices_done(win, timeout=8.0):
@@ -852,9 +868,14 @@ def _test_servers_stand_in_for_the_internet(monkeypatch, request):
 @pytest.fixture(autouse=True)
 def _switches_back_on():
     """Settings > Privacy & security's switches (soundboard.online.network.net) are process-wide: a
-    test that switches something off doesn't leave it off for the next one."""
-    yield
+    test that switches something off doesn't leave it off for the next one.
+    Before the test too: the first time in a process starts the relay's thread. Only after
+    it, that came while a test's stand-in for Thread.start was still on: a test_worker test
+    failed when it came first, and one that swallows the start left a relay that never
+    answers to every test after it."""
     from soundboard.online.network import net
+    net.configure_features()
+    yield
     net.configure_features()
 
 
@@ -1210,16 +1231,10 @@ def _free_test_windows():
     app = QApplication.instance()
     if app is None:
         return
-    from PySide6.QtCore import QEvent
-    for w in app.topLevelWidgets():
-        if key(w) not in before:
-            try:
-                w.close()
-                w.deleteLater()
-            except RuntimeError:   # already gone on the C++ side
-                pass
-    app.sendPostedEvents(None, QEvent.DeferredDelete)
-    leftovers.let_go_of_posted()
+    try:
+        leftovers.free_windows([w for w in app.topLevelWidgets() if key(w) not in before])
+    finally:
+        leftovers.let_go_of_posted()
 
 
 @pytest.fixture(autouse=True)

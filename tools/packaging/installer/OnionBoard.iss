@@ -925,6 +925,7 @@ end;
 // click). Gone before the app is opened again, and whatever way setup ends.
 var
   InstallingMark: String;
+  FilesIn: Boolean;
   OldExe: String;
 
 procedure StartInstallingMark;
@@ -934,10 +935,45 @@ begin
   SaveStringToFile(InstallingMark, 'Onion Board setup is replacing these files.', False);
 end;
 
+// One setup at a time from here to EndInstallingMark. Two at once (the installer opened
+// twice, or a copy opened during its update starting the update again) deleted the files
+// the other had just put in: the app it opened had parts missing ("No module named
+// 'PySide6.QtNetwork'"), or one gave up half-way and left it broken.
+var
+  InstallLock: THandle;
+  OtherSetup: Boolean;   // refused: another one is replacing the files
+
+function NewMutex(Security: LongWord; Owner: BOOL; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';   // sensitive-scan: allow
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';   // sensitive-scan: allow
+
+function TakeInstallLock: Boolean;
+begin
+  Result := True;
+  if InstallLock <> 0 then   // Back, then Install again
+    exit;
+  OtherSetup := False;
+  InstallLock := NewMutex(0, False, 'OnionBoardSetupInstalling');
+  if (InstallLock <> 0) and (DLLGetLastError = 183) then   // ERROR_ALREADY_EXISTS
+  begin
+    OtherSetup := True;
+    CloseHandle(InstallLock);
+    InstallLock := 0;
+    Result := False;
+  end;
+end;
+
+// Called again before the app is opened and as setup ends: by then the mark and the lock
+// may be another setup's, so only its own go, once.
 procedure EndInstallingMark;
 begin
-  if InstallingMark <> '' then
-    DeleteFile(InstallingMark);
+  if (InstallingMark <> '') and
+     (DeleteFile(InstallingMark) or not FileExists(InstallingMark)) then
+    InstallingMark := '';
+  if InstallLock <> 0 then
+    CloseHandle(InstallLock);
+  InstallLock := 0;
 end;
 
 // /RELAUNCH=1: started by the app's "Restart to update" (see [Run])
@@ -1089,6 +1125,17 @@ var
   Code: Integer;
 begin
   EndInstallingMark;
+  // the app closed itself for this update and setup gave up ([Run] never came): open it
+  // again, still the old version, rather than leave the user with nothing on screen. It
+  // says the update didn't finish (soundboard/ui/window/updatecontrol.py). Not while another
+  // setup is replacing the files: that one opens the app when it's done
+  if Relaunch and not FilesIn and not OtherSetup and FileExists(ExpandConstant('{app}\{#AppExeName}.exe')) and
+     FileExists(ExpandConstant('{app}\_internal\base_library.zip')) then
+  begin
+    Log('The update was not installed: opening the version that is there');
+    Exec(ExpandConstant('{win}\explorer.exe'),
+         '"' + ExpandConstant('{app}\{#AppExeName}.exe') + '"', '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
   if not CableStarted or CableDone or WizardSilent then
     exit;
   Code := CableExitCode;
@@ -1327,6 +1374,12 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  if not TakeInstallLock then
+  begin
+    Result := 'Onion Board is already being installed. Wait for that to finish, then ' +
+      'open Onion Board.';
+    exit;
+  end;
   if DirExists(ExpandConstant('{app}')) then
     DiscordHelperStopped := StopDiscordHelper;
 end;
@@ -1597,8 +1650,15 @@ end;
 // Python): how many, and with Kill, closed first. Only what CloseApplications couldn't
 // close gets here: an Onion Board in another Windows session (a second account signed
 // in, a remote session), or one that's stuck. Its black box is told it was closed on
-// purpose, like Windows closing it, so its next start doesn't count it as a crash.
-function BoardProcesses(Kill: Boolean): Integer;
+// purpose, like Windows closing it, so its next start doesn't count it as a crash. One
+// still loading (opened while its update got going) has only its start-up note
+// (soundboard/core/startup/bootmark.py): taken away, or that counts as a failed start.
+// They get up to Secs to end by themselves first; with Ask, asked to quit like the tray's
+// Quit, so the settings are saved (soundboard/core/startup/singleinstance.py; again every
+// 5 s, as one still loading doesn't hear it). All in one PowerShell: starting one takes
+// 1-2 s on a slower PC, and a look each made a 5 s wait take 35 s. Not `--quit-running`: on
+// a broken install an older version of it waits in an error box.
+function WaitForBoard(Secs: Integer; Ask, Kill: Boolean): Integer;
 var
   Script, CountFile, Lines: String;
   S: AnsiString;
@@ -1612,9 +1672,24 @@ begin
     '$app = ' + PsQuote(ExpandConstant('{app}') + '\') + #13#10 +
     // not the uninstaller's own first half (unins000.exe, in {app} and waiting for the
     // second): ending it made every uninstall return -1 to whatever started it (winget)
-    '$p = @(Get-Process | Where-Object { $_.Path -and ' +
+    'function Look { Get-Process | Where-Object { $_.Path -and ' +
     '$_.Path.StartsWith($app, [StringComparison]::OrdinalIgnoreCase) -and ' +
-    '$_.ProcessName -notlike ''unins*'' })' + #13#10;
+    '$_.ProcessName -notlike ''unins*'' } }' + #13#10 +
+    '$p = @(Look)' + #13#10 +
+    '$t = [Diagnostics.Stopwatch]::StartNew(); $next = 0; $said = @()' + #13#10 +
+    'while ($p.Count -and $t.Elapsed.TotalSeconds -lt ' + IntToStr(Secs) + ') {' + #13#10;
+  if Ask then
+    Lines := Lines +
+      '  if ($t.Elapsed.TotalSeconds -ge $next) { $next += 5; try {' + #13#10 +
+      '    $c = New-Object IO.Pipes.NamedPipeClientStream ' +
+      '''.'', ''OnionBoard.App'', ''InOut'', ''Asynchronous''' + #13#10 +
+      // not waited for: one that hangs never reads it, and this waited with it for ever.
+      // Kept open: hanging up at once can lose it
+      '    $c.Connect(500); $said += $c' + #13#10 +
+      '    $said += $c.WriteAsync([Text.Encoding]::ASCII.GetBytes(''quit''), 0, 4)' + #13#10 +
+      '    } catch {} }' + #13#10;
+  Lines := Lines +
+    '  Start-Sleep -Milliseconds 200; $p = @(Look) }' + #13#10;
   if Kill then
     Lines := Lines +
       'if ($p.Count) {' + #13#10 +
@@ -1624,12 +1699,20 @@ begin
       ' [IO.File]::WriteAllText($f, ($j | ConvertTo-Json -Depth 8 -Compress)) } catch {}' + #13#10 +
       '  $p | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
       '  $p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue' + #13#10 +
+      '  $f = Join-Path $env:APPDATA ''OnionBoard\starting.txt''' + #13#10 +
+      '  try { $j = [IO.File]::ReadAllText($f) | ConvertFrom-Json;' +
+      ' if ($p.Id -contains $j.pid) { Remove-Item -LiteralPath $f -Force } } catch {}' + #13#10 +
       '}' + #13#10;
   Lines := Lines + 'Set-Content -LiteralPath ' + PsQuote(CountFile) + ' -Value $p.Count' + #13#10;
   SaveStringToFile(Script, Lines, False);
   if Exec(PowerShellExe, '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '"',
           '', SW_HIDE, ewWaitUntilTerminated, Code) and LoadStringFromFile(CountFile, S) then
     Result := StrToIntDef(Trim(String(S)), 0);
+end;
+
+function BoardProcesses(Kill: Boolean): Integer;
+begin
+  Result := WaitForBoard(0, False, Kill);
 end;
 
 // Just before OnionBoard.exe is replaced (last, see [Files]): close any copy running from
@@ -1713,29 +1796,44 @@ end;
 procedure CheckInternalNotInUse;
 var
   Moved: Boolean;
-  Attempt: Integer;
+  Open, Tries: Integer;
 begin
-  // an update's own Onion Board is still saving and closing: give it ~5 s by itself
+  // an update's own Onion Board is still saving and closing: give it 5 s by itself
+  Open := 0;
   if Relaunch then
-    for Attempt := 1 to 20 do
-    begin
-      if BoardProcesses(False) = 0 then
-        break;
-      Sleep(250);
-    end;
+    Open := WaitForBoard(5, False, False);
+  // left by a setup that ended in the middle of InternalFree: with that name taken the
+  // rename can't work, so every later update said a file was in use. With no _internal
+  // beside it, it's the only copy of the app: put back, never deleted
+  if DirExists(ExpandConstant('{app}\_internal.chk')) then
+  begin
+    if DirExists(ExpandConstant('{app}\_internal')) then
+      DelTree(ExpandConstant('{app}\_internal.chk'), True, True, True)
+    else if RenameFile(ExpandConstant('{app}\_internal.chk'), ExpandConstant('{app}\_internal')) then
+      Log('Put _internal back: an earlier setup left it as _internal.chk');
+  end;
   if not DirExists(ExpandConstant('{app}\_internal')) then
     exit;
-  // a scanner often lets go within a second or two, so try for ~10 s
-  Moved := (BoardProcesses(False) = 0) and InternalFree(20);
-  if not Moved and (BoardProcesses(False) > 0) then
+  // a scanner often lets go within a second or two, so try for ~10 s; ~30 s for an update,
+  // which nobody is there to start again
+  Tries := 20;
+  if Relaunch then
+    Tries := 60;
+  if not Relaunch then
+    Open := BoardProcesses(False);
+  Moved := (Open = 0) and InternalFree(Tries);
+  if not Moved and (Open = 0) then   // opened meanwhile?
+    Open := BoardProcesses(False);
+  if not Moved and (Open > 0) then
   begin
     Log('Onion Board is still running from ' + ExpandConstant('{app}'));
     if SuppressibleMsgBox('Onion Board is still open, so it can''t be updated. Close it ' +
          'now and carry on?' + #13#10#13#10 + 'Your sounds and settings are kept.',
          mbConfirmation, MB_YESNO, IDYES) = IDYES then
     begin
-      Log('Closing it: ' + IntToStr(BoardProcesses(True)) + ' process(es)');
-      Moved := (BoardProcesses(False) = 0) and InternalFree(20);
+      Log('Asking it to quit');
+      Log('Ended by setup: ' + IntToStr(WaitForBoard(15, True, True)) + ' process(es)');
+      Moved := (BoardProcesses(False) = 0) and InternalFree(Tries);
     end;
   end;
   if not Moved then
@@ -1755,6 +1853,8 @@ begin
     StartInstallingMark;
   if CurStep = ssInstall then
     CheckInternalNotInUse;
+  if CurStep = ssPostInstall then
+    FilesIn := True;
   if CurStep = ssPostInstall then
     EndInstallingMark;
   if CurStep = ssPostInstall then

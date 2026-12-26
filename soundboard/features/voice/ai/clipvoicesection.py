@@ -18,7 +18,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from soundboard.addons import clipaddon
@@ -31,7 +31,7 @@ from soundboard.online.network import net
 from soundboard.speech.ai import clipvoices
 from soundboard.ui.kit import busy
 from soundboard.ui.kit.visuals import icons
-from soundboard.ui.kit.dialogs import modalframe
+from soundboard.ui.kit.dialogs import filewindow, modalframe
 from soundboard.ui.kit.appearance import theme
 from soundboard.ui.kit.panels.panel import hint_label, icon_button
 from soundboard.features.voice.ai.aivoicesections import (
@@ -149,7 +149,7 @@ class AddClipDialog(modalframe.ModalDialog):
 
     def _choose(self):
         from soundboard.sounds.library import AUDIO_EXTS
-        f, __ = QFileDialog.getOpenFileName(
+        f = filewindow.open_file(
             self, _("Pick a clip"), str(Path.home()),
             _("Sounds ({patterns})", patterns=" ".join(f"*{x}" for x in sorted(AUDIO_EXTS))))
         if f:
@@ -259,7 +259,8 @@ class ClipVoiceSection(SourceSection):
         m = self.module
         self.missing.setVisible(not ok)
         self.ready.setVisible(ok)
-        self._remove_btn.setVisible(m is not None and not self._getting)
+        self._remove_btn.setVisible(m is not None and not self._getting
+                                    and clipaddon.can_remove(m))
         self.set_status(*addon_status(m, ok, self._getting))
         if not self._getting:
             self.b_get.setText(_("Repair") if (m is not None and m.broken) else

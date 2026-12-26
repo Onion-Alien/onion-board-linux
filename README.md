@@ -36,7 +36,7 @@ On Windows? [Download for Windows](https://github.com/Onion-Alien/onion-board/re
 
 <!-- release -->
 Version **2.16.0** · Windows 10 / 11 · free, no account, no ads, anonymous usage count you can switch off ·
-[VirusTotal: 65 of 65 clean](https://www.virustotal.com/gui/file/dd4971bf79c2e0e8a8724bb4a239afeae43878167cc150d8d79a21ef93b2639e) ·
+[VirusTotal: 66 of 66 clean](https://www.virustotal.com/gui/file/ef7a2269224e9d237fd986ab3c7b15555b2fdf38f235649c216fc09809272d28) ·
 [what's new](docs/CHANGELOG.md)
 <!-- /release -->
 
@@ -193,7 +193,7 @@ it lists what's left and takes it all off when you say so.
 <summary><b>How does Onion Pocket (the phone remote) stay safe?</b></summary>
 
 It's off until you switch it on (the *Pocket* tab → *Get Onion Pocket*), only phones on your own Wi-Fi
-can reach it, each with its own key from the QR code, and *Forget phones* locks them all out again.
+can reach it (or, if you also switch on *Away from home*, on your own Tailscale network), each with its own key from the QR code, and *Forget phones* locks them all out again.
 A phone can play pads, run the radio and the voice changer, mute you and switch your mic on or off,
 but it can never hear your mic or read your files. Nothing to install on the phone: it opens in its browser.
 </details>

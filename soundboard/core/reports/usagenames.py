@@ -5,7 +5,7 @@ them."""
 from __future__ import annotations
 
 from soundboard.core.community import achievements
-from soundboard.core.reports.usagetags import DL_SITES
+from soundboard.core.reports.usagetags import DL_SITES, SEARCH_SITES
 
 
 # the tabs whose use is counted (tabinfo.TAB_KEYS); anything else is never sent
@@ -88,11 +88,20 @@ MIC_KINDS = ("usb", "bluetooth", "built-in", "virtual", "other")
 DL_FAILS = ("private", "age", "bot", "members", "region", "gone", "no-formats", "429",
             "403", "5xx", "stalled", "timeout", "cut-off", "offline", "proxy", "sign-in",
             "too-big", "no-downloader", "disk-full", "no-ffmpeg", "tls", "drm",
-            "unsupported", "other")
+            "home", "unsupported", "other")
 # why the mic effect still wasn't working when the wait after its set-up ran out
 # (statuscontrol._no_load_why): sent elsewhere since, Windows took it off, not on the
 # mic, the board's sending into it not open, or open but the effect never ran
 MIC_NO_LOAD = ("off-route", "wiped", "not-on", "no-stream", "not-running")
+# why Windows isn't running the mic effect while the mic is open (miccontrol.
+# _not_running_why): Smart App Control on, Voice Clarity or "Audio enhancements: off" on
+# that mic, none of those and it never ran on this PC, or none and it did run before
+MIC_NOT_RUNNING = ("sac", "clarity", "enh-off", "never-ran", "stopped")
+# why "Remove the virtual cable" failed (engine/mic/cableremove.FAILS): its setup program
+# isn't there, a No at Windows' prompt, nobody answered it, Windows couldn't start it, it
+# didn't finish in time, Windows still lists the cable, or an error in the app itself
+CABLE_REMOVE_FAILS = ("no-setup", "declined", "unanswered", "no-start", "unfinished",
+                      "still-there", "error")
 # how the setup guide's mic test went when its step was left (features/setup/wizard/setupwizard.py):
 # the level bar heard them, the mic opened but picked up no more than a room (or they said
 # nothing), more than that but under talking (too quiet), nothing at all (muted, switched
@@ -117,11 +126,12 @@ PACKS = ("memes", "gaming", "tv-movies", "anime", "sports", "streamer", "esports
 VOICE_SERVERS = ("kokoro", "alltalk", "openedai", "other")
 # the AI services Describe a voice offers (online/services/aichat.py SERVICES ids)
 AI_SERVICES = ("openai", "anthropic", "gemini", "openrouter")
-# why Describe a voice failed (online/services/aichat.py AskError.kind): bad/refused key,
+# why Describe a voice failed (online/services/aichat.py AskError.kind): what was typed
+# can't be a key and wasn't sent, a key the service refused, a 403 about something else,
 # rate limit, 5xx, other HTTP status, connection error, offline/switch off,
 # unreadable or empty reply, or an unexpected error
-VOICE_DESCRIBE_FAILS = ("auth", "429", "5xx", "http", "network", "offline", "bad-reply",
-                        "error")
+VOICE_DESCRIBE_FAILS = ("key-not-sent", "auth", "403", "429", "5xx", "http", "network",
+                        "offline", "bad-reply", "error")
 # Autoplay: presets (features/autoplay/tab.py), schedules (model.WHEN), events (model.EVENTS)
 AUTOPLAY_PRESETS = ("silence", "all", "times", "event", "scratch")
 AUTOPLAY_WHEN = ("random", "same", "times", "nonstop", "event")
@@ -182,6 +192,8 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             "store-heard", "store-added", "store-voted", "store-shared",
             # its Voices: a community voice taken into yours, or one of yours shared
             "store-voice-added", "store-voice-shared",
+            # its Overlays: a layout added to yours, or one of yours shared (or that failing)
+            "store-overlay-added", "store-overlay-shared", "store-overlay-failed",
             # the tabs the first start's last step started with, as the old "What's it
             # for?" answers (lookstep.use_for: "custom" for any other mix), or the
             # guide closed before that step; its "Set up Discord" ticked at Finish
@@ -261,14 +273,21 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # it off (found by the app); and the mic helper set up (features_now); and
             # why a set-up or the fix-by-itself failed (MIC_FAILS: a fixed word, never
             # the message)
-            "mic-effect-on", "mic-effect-stream-slot",
+            "mic-effect-on", "mic-effect-stream-slot", "mic-effect-on-virtual",
             # Virtual mic advice: which way forward was chosen, never the mic name.
             "virtual-mic-warning", "virtual-mic-use-real", "virtual-mic-retry",
             "virtual-mic-try-anyway", "virtual-mic-use-cable",
+            # The same for a mic whose own driver doesn't run the mic effect.
+            "driver-mic-warning", "driver-mic-try-anyway", "driver-mic-use-cable",
             "mic-effect-fixed", "mic-effect-updated", "mic-effect-said-no",
             "mic-effect-failed", *(f"mic-effect-failed-{k}" for k in MIC_FAILS),
             "mic-effect-fix-failed", *(f"mic-effect-fix-failed-{k}" for k in MIC_FAILS),
             "mic-effect-no-load", *(f"mic-effect-no-load-{k}" for k in MIC_NO_LOAD),
+            "mic-effect-not-running",
+            *(f"mic-effect-not-running-{k}" for k in MIC_NOT_RUNNING),
+            "mic-effect-ran-again-repair", "mic-effect-ran-again-itself",
+            # ...and the virtual cable carries the sounds until it runs
+            "mic-effect-cable-instead",
             "mic-effect-taken-off", "mic-helper",
             *(f"mic-effect-code-1-{k}" for k in MIC_RAISED),
             *(f"mic-effect-code-6-{k}" for k in MIC_STUCK),
@@ -280,9 +299,11 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             *(f"mic-effect-helper-code-1-{k}" for k in MIC_RAISED),
             # Onion Board's own update: the download cancelled or failed, the installer
             # wouldn't start, Copy error, Later at "Restart now", one that didn't finish,
-            # one installing itself as the app started
+            # one installing itself as the app started; Repair, on the card about one of
+            # the app's own files missing or damaged
             "update-cancelled", "update-download-failed", "update-install-failed",
             "update-copy-error", "update-later", "update-didnt-finish", "update-auto",
+            "app-repair",
             # On Air switched off / on by a click, a line of the On Air card clicked; a
             # proxy, Tor or Offline mode set (features_now)
             "on-air-off", "on-air-on", "on-air-line", "net-proxy", "net-tor", "net-offline",
@@ -298,8 +319,9 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             *(f"recovery-{k}" for k in RECOVERY), "recovery-said-no", "recovery-failed",
             *(f"recovery-failed-{k}" for k in (*MIC_FAILS, *RECOVERY_FAILS)),
             *(f"recovery-code-8-{k}" for k in MIC_UNSTARTED),
-            # a file import stopped from its card; an import that skipped some files
-            "import-stopped", "import-skipped",
+            # a file import stopped from its card; one that skipped some files; one with
+            # sounds that were on the board already
+            "import-stopped", "import-skipped", "import-dupes",
             # Pause and Stop all (the side menu, a hotkey), and the taskbar preview's
             # buttons; a sound set to a press mode other than the default one at a time
             # (features_now, SoundMeta.mode)
@@ -322,6 +344,9 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             "voice-code-shared", "voice-code-imported",
             # the Random voice card (or its key) and a voice changer voice's Hear it
             "voice-roll", "voice-hear",
+            # a voice's recordings came from the backup, and why our site couldn't give them
+            # (critters.backup_why)
+            *(f"voice-sounds-backup-{k}" for k in DL_FAILS),
             # Describe a voice (AI): opened, succeeded (and which service: AI_SERVICES), or
             # failed (and why: VOICE_DESCRIBE_FAILS) — never the description or the key
             "voice-describe-opened", "voice-describe-made",
@@ -369,12 +394,19 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             "settings-advanced", *(f"settings-page-{k}" for k in SETTINGS_PAGES),
             # yt-dlp's Update now, Reinstall, Force update, and one failing
             "ytdlp-update", "ytdlp-reinstall", "ytdlp-force", "ytdlp-failed",
-            # the mic card saying the headset is unplugged, or the mic sends silence
-            # (also right after a set-up)
-            "mic-unplugged", "mic-silent", "mic-silent-after-setup",
+            # the mic card saying the headset is unplugged, no sound came from the mic yet
+            # (silent), it's open and nothing comes at all (no-sound); sound coming after
+            # either; a mic that gave sound silent for a while (later: not said); and
+            # silence right after a set-up
+            "mic-unplugged", "mic-silent", "mic-silent-back", "mic-no-sound",
+            "mic-no-sound-back", "mic-silent-later", "mic-silent-after-setup",
             # the mic check after a set-up (micprobe): its test sound heard in the mic,
-            # missing, can't tell; another app's mic cut off by the set-up
+            # missing, can't tell; another app's mic cut off by the set-up, back after
+            # that app was told to restart its audio, or no answer (nobody talked)
             "mic-probe-heard", "mic-probe-missing", "mic-probe-unsure", "mic-probe-app-cut-off",
+            "mic-probe-app-restarted", "mic-probe-app-unsure",
+            # Voice Clarity or "Audio enhancements off" stopping the effect, undone by itself
+            "mic-effect-unblock-clarity", "mic-effect-unblock-enh-off",
             # the setup guide's mic test, as it stood when its step was left (MIC_TESTS)
             *(f"mic-test-{k}" for k in MIC_TESTS),
             # a sound played at 0% Sounds volume (the warning), its Set to 100%; a
@@ -431,9 +463,15 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # and why (DL_FAILS, as a download's)
             "store-down", "store-maintenance", "search-site-down",
             "search-failed", *(f"search-failed-why-{k}" for k in DL_FAILS),
+            # ...and where: the site searched, or the site a pasted link is on (its name only)
+            *(f"search-failed-on-{k}" for k in SEARCH_SITES),
+            *(f"link-failed-on-{k}" for k in DL_SITES),
             # the setup guide's "almost done" note (closed while the mic is set up); the
             # cable's "only if you need it" box, and its Use my mic instead
             "setup-wait-note", "cable-confirm", "cable-confirm-mic",
+            # the virtual cable removed from the Setup tab, or that failing (and why)
+            "cable-removed", "cable-remove-failed",
+            *(f"cable-remove-failed-{k}" for k in CABLE_REMOVE_FAILS),
             # the Voice tab saying no mic is open; one voice bar chip's close button
             "voice-no-mic", "voice-chip-off",
             # the Voice tab's Voices ON / OFF switch; a voice bar chip clicked on or off
@@ -476,6 +514,8 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             "voice-search", "remote-stream-deck", "store-play-next", "pad-effects-reset",
             # Windows started the app again after it crashed or hung
             "crash-restarted",
+            # one of the app's own files couldn't be loaded, and could a moment later
+            "start-file-back",
             # the onion on Settings > About: poked, ate the window, given back early
             "egg-onion-poked", "egg-onion-eaten", "egg-onion-please",
             # Settings > About's Star on GitHub; the mic helper switched off (Don't ask for
@@ -517,7 +557,10 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # again to stop, category auto-switch by app, instant replay, MIDI hotkeys,
             # scoped hotkeys, EQ, ducking, mic gate
             "overlap-sounds", "press-again-stops", "category-auto-switch", "instant-replay",
-            "midi-hotkeys", "scoped-hotkeys", "eq-on", "ducking-on", "mic-gate",
+            "midi-hotkeys",
+            # pads opened by the MIDI helper, once Windows' MIDI service had restarted
+            "midi-helper",
+            "scoped-hotkeys", "eq-on", "ducking-on", "mic-gate",
             # Mic card notices: Clownfish Voice Changer on the same mic, Smart App Control,
             # Windows' Voice Clarity or Audio enhancements off keeping the effect from running
             "mic-clownfish", "mic-sac-blocked", "mic-voice-clarity", "mic-enh-off",
@@ -526,15 +569,23 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # Pop-out video window opened; Community My submissions opened
             "video-window-opened", "store-submissions-opened",
             # The overlay's editor: opened, the layout changed (once a run), a view added or
-            # deleted; a preset made, copied, deleted or given a whole category; opened by a
-            # gamepad; an added button used (OVERLAY_BUTTONS). Set up (features_now): presets,
+            # deleted; a preset made, copied, deleted, given a whole category or rid of one; opened
+            # by a gamepad; an added button used (OVERLAY_BUTTONS). Set up (features_now): presets,
             # more views, a layout of its own, hold to show, a hotkey on a gamepad
             "overlay-editor-opened", "overlay-laid-out", "overlay-view-added",
             "overlay-view-deleted", "overlay-preset-added", "overlay-preset-duplicated",
-            "overlay-preset-deleted", "overlay-preset-category", "overlay-gamepad",
+            "overlay-preset-deleted", "overlay-preset-category",
+            "overlay-preset-category-off", "overlay-gamepad",
+            # ... a layout copied as a share code, one added from a code, a code that wasn't one
+            "overlay-code-shared", "overlay-code-imported", "overlay-code-failed",
             *(f"overlay-do-{k}" for k in OVERLAY_BUTTONS),
             "overlay-has-presets", "overlay-has-views", "overlay-has-layout", "overlay-hold",
             "gamepad-hotkeys",
+            # ... its settings that aren't the default (features_now), and any of these or
+            # presets, views, a layout or hold to show: customised
+            "overlay-colours", "overlay-position", "overlay-monitor", "overlay-size",
+            "overlay-opacity", "overlay-hidden-parts", "overlay-keys", "overlay-stays-open",
+            "overlay-autohide", "overlay-customised",
             # Edit sound: a part cut out, put back, or deleted from the file (or that
             # failing); Lock / Unlock; History opened, a version put back; a splice named
             "edit-cut-out", "edit-cut-back", "edit-cut-deleted", "edit-cut-delete-failed",

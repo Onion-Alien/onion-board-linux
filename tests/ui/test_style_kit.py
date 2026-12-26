@@ -104,7 +104,7 @@ def test_cards_side_by_side_start_a_big_texture_in_different_places(qapp):
     fireworks = dict(theme.THEMES["Fireworks"])
     css = textures.texture_style("QFrame#card, QFrame#setcard", fireworks)
     assert css.count("background-image") == len(textures.SHIFTS)
-    assert 'QFrame#setcard[texshift="3"]' in css
+    assert 'QFrame#setcard[texshift="2"]' in css
     scanlines = dict(theme.THEMES["Amber Terminal"])   # a 3 px tile can't line up
     assert textures.texture_style("QFrame#card", scanlines).count("background-image") == 1
     a, b = QFrame(), QFrame()
@@ -171,7 +171,7 @@ def test_paint_glow_cache_keeps_to_its_size_after_a_resize(qapp):
     img = QImage(8, 8, QImage.Format.Format_ARGB32_Premultiplied)
     p = QPainter(img)
     try:
-        for w in range(1700, 1300, -40):   # ~6.5 MB a size
+        for w in range(2500, 1300, -40):   # ~0.5 MB a size
             textures.paint_glow(p, QRectF(0, 0, 8, 8), QPointF(0, 0), w, 1000, tk)
     finally:
         p.end()
@@ -198,6 +198,42 @@ def test_paint_glow_keeps_one_theme_per_window_size(qapp, monkeypatch):
     assert sum(k[:2] == (60, 40) for k in textures._glow_cache) == 2
 
 
+def test_a_windows_glow_is_small_in_ram_and_looks_the_same(qapp, monkeypatch):
+    """A window's glow picture was kept whole (8 MB in a 1080p window): kept small and
+    stretched, it's the same to the eye, and pieces painted one by one meet unseen."""
+    from collections import OrderedDict
+
+    from PySide6.QtCore import QPointF, QRectF
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    from soundboard.style import textures
+
+    monkeypatch.setattr(textures, "_glow_cache", OrderedDict())
+    w, h = 1001, 703   # (no multiple of the shrink)
+    tk = dict(palettes.THEMES["Christmas"])
+
+    def render(rects):
+        img = QImage(w, h, QImage.Format.Format_RGB32)
+        img.fill(QColor(tk["bg"]))
+        p = QPainter(img)
+        for rect in rects:
+            textures.paint_glow(p, rect, QPointF(0, 0), w, h, tk)
+        p.end()
+        return bytes(img.constBits())
+
+    def furthest(a, b):
+        return max(abs(x - y) for x, y in zip(a, b, strict=True))
+
+    whole = render([QRectF(0, 0, w, h)])
+    pieces = render([QRectF(x, y, min(97, w - x), min(61, h - y))
+                     for x in range(0, w, 97) for y in range(0, h, 61)])
+    assert furthest(whole, pieces) <= 2
+    kept = sum(textures._pixmap_bytes(pm) for pm in textures._glow_cache.values())
+    assert kept <= w * h * 4 / 15
+    monkeypatch.setattr(textures, "_GLOW_MAX_SIDE", 0)   # force direct paint
+    assert furthest(whole, render([QRectF(0, 0, w, h)])) <= 4
+
+
 def test_window_resize_releases_old_background_and_keeps_preview(qapp, monkeypatch):
     from collections import OrderedDict
 
@@ -222,3 +258,29 @@ def test_window_resize_releases_old_background_and_keeps_preview(qapp, monkeypat
         assert textures._glow_pixmap(32, 40, 1.0, False, theme.T) is preview
     finally:
         window.close()
+
+
+def test_working_out_a_theme_makes_hardly_any_qcolor(monkeypatch):
+    """Every start works out all the themes: with a QColor or two made for each contrast
+    it tried, that was thousands of them, a tenth of what loading the app's code took."""
+    made = []
+    real = palettes.QColor
+    monkeypatch.setattr(palettes, "QColor", lambda *a: made.append(a) or real(*a))
+    for name in ("Dark", "Flashbang", "Onion"):
+        palettes.finish(dict(palettes.THEMES[name], muted="#6c6c74", ok_text="#13ce66"))
+    assert len(made) < 30
+
+
+def test_contrast_and_mix_are_what_qt_makes_of_the_colours():
+    def lum(c):
+        ch = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+              for v in (c.redF(), c.greenF(), c.blueF())]
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    colours = ["#000000", "#ffffff", "#7859f7", "#0B120E", "#fff", "red", "#c6ff00", "#0a0b0c"]
+    for a in colours:
+        for b in colours:
+            hi, lo = sorted((lum(palettes.QColor(a)), lum(palettes.QColor(b))), reverse=True)
+            assert abs(palettes._contrast(a, b) - (hi + 0.05) / (lo + 0.05)) < 0.001, (a, b)
+        assert palettes._mix(a, "#123456", 0) == palettes.QColor(a).name()
+        assert palettes._mix(a, "#123456", 1) == "#123456"
+    assert palettes._mix("#000000", "#ff8001", 0.5) == "#804000"

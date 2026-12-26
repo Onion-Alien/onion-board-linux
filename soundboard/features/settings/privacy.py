@@ -65,7 +65,8 @@ class PrivacyPage(Page):
         video, radio bitrate and patience, search extras. Each applies at once."""
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
-        from PySide6.QtWidgets import QFileDialog, QSizePolicy
+        from PySide6.QtWidgets import QSizePolicy
+        from soundboard.ui.kit.dialogs import filewindow
 
         from soundboard.sounds import library
         from soundboard.online.network import quality
@@ -143,8 +144,8 @@ class PrivacyPage(Page):
         change = QPushButton(_("Change"))
 
         def pick():
-            folder = QFileDialog.getExistingDirectory(self.dlg, _("Save videos in"),
-                                                      str(quality.current.videos()))
+            folder = filewindow.pick_folder(self.dlg, _("Save videos in"),
+                                            str(quality.current.videos()))
             if folder:
                 self._data_set(video_dir=folder)
         change.clicked.connect(pick)
@@ -843,7 +844,10 @@ class PrivacyPage(Page):
         remote = QLabel()
         remote.setWordWrap(True)
         on = self.mw.cfg.api_enabled
-        remote.setText(_("Remote control is <b>on</b>: scripts and a Stream Deck on this PC can "
+        remote.setText(_("Remote control is <b>on</b>, for your other devices too: scripts and "
+                         "buttons on this PC and on your own Tailscale network can play sounds "
+                         "with its key.") if on and self.mw.cfg.api_away else
+                       _("Remote control is <b>on</b>: scripts and a Stream Deck on this PC can "
                          "play sounds with its key.") if on else
                         _("Remote control is <b>off</b>: nothing else on this PC can control the "
                           "app."))

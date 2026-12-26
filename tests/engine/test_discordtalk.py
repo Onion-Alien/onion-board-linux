@@ -10,6 +10,8 @@ from soundboard.features.setup import discordcfg as dc
 from soundboard.features.setup import discordtalk as dt
 from test_mainwindow import window  # noqa: F401 - the real window, offscreen
 
+START_HELPER = dt.start_helper   # the real one (conftest swaps it out)
+
 SOUND = {"activeInputProfile": "CUSTOM", "noiseCancellation": False,
          "echoCancellation": False, "automaticGainControl": False,
          "bypassSystemInputProcessing": False, "inputDeviceId": "default",
@@ -318,6 +320,31 @@ def test_the_helper_waits_without_qt_and_puts_discord_back_once_it_closes(monkey
     assert dt._helper_cmd(dt.ARG, dt.NOTIFY)[-2:] == [dt.ARG, dt.NOTIFY]
 
 
+def test_the_helper_waits_for_the_app_that_started_it_to_end(monkeypatch, tmp_path):
+    """Started while Onion Board is still closing, the helper took it for one opened again
+    and gave up: on a slow quit Discord was never put back."""
+    import subprocess
+    import sys
+    from soundboard.core.startup import bootmark
+    monkeypatch.setattr(bootmark, "app_dir", lambda: tmp_path)
+    monkeypatch.setattr(dt, "_spawn", lambda cmd: None)
+    closing = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        monkeypatch.setattr(dt.os, "getpid", lambda: closing.pid)
+        assert START_HELPER(tmp_path, {}, ["discord"], quiet=True)
+        monkeypatch.setattr(dt, "board_running", lambda: closing.poll() is None)
+        monkeypatch.setattr(dt, "running_clients", set)
+        put_back = []
+        monkeypatch.setattr(dt, "restore", lambda *a, **k: put_back.append(k["only"]) or [])
+        import threading
+        threading.Timer(0.5, closing.stdin.close).start()   # it ends a little later
+        assert dt.cli([dt.QUIET]) == 0
+        assert put_back == [{"discord"}]
+    finally:
+        closing.kill()
+        closing.wait(10)
+
+
 def test_the_helper_never_loads_qt_or_numpy(tmp_path):
     """`main.py --discord-restore` starts the helper before the app's own imports, and
     what its wait uses (the process list, the app's mutex) loads neither Qt nor numpy:
@@ -617,3 +644,56 @@ def test_the_board_removes_old_copies_once_it_starts(window, monkeypatch):  # no
     monkeypatch.setattr(window.alertctl, "_on_discord", lambda res: None)
     window.alertctl._discord_tick()
     assert not old.exists() and (APP_DIR / "discord-backup" / "discord").is_dir()
+
+
+def test_quitting_doesnt_wait_out_a_disk_that_cant_start_the_helper(window,  # noqa: F811
+                                                                    monkeypatch):
+    """Discord's files answered too late, and so did the helper's job file: that was
+    waited for with no limit, the window gone and the app never marked as closed."""
+    import threading
+    import time
+
+    from soundboard.sounds.library import APP_DIR
+    from soundboard.ui.window.notices import alertcontrol
+    gate, asked = threading.Event(), []
+    monkeypatch.setattr(alertcontrol, "DISCORD_QUIT_S", 0.1)
+    monkeypatch.setattr(alertcontrol, "HELPER_START_S", 0.2, raising=False)
+    monkeypatch.setattr(dt, "restore", lambda *a, **k: gate.wait(6) and [])
+    monkeypatch.setattr(dt, "start_helper",
+                        lambda *a, **k: (asked.append((a[2], k)), gate.wait(6)))
+    (APP_DIR / "discord-backup" / "discord").mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+    try:
+        window.alertctl.discord_quit()
+        took = time.monotonic() - t0
+    finally:
+        gate.set()
+    assert asked == [(["discord"], {"quiet": True})]
+    assert took < 3, f"{took:.1f} s"
+
+
+def test_quitting_reads_discords_tables_without_pauses(window, monkeypatch):  # noqa: F811
+    """A read pauses to keep the window smooth. On quit the window's gone and quitting
+    waits for the read, a table nobody has read before included."""
+    import itertools
+    from types import SimpleNamespace
+
+    from soundboard.sounds.library import APP_DIR
+    table = dc._folder("discord") / "000005.ldb"
+    table.parent.mkdir(parents=True)
+    table.write_bytes(b"not yet read")
+    monkeypatch.setattr(dt, "running_clients", set)
+    # any table: one packed block of 5,000 steps, on a clock that finds each look 2 ms late
+    monkeypatch.setattr(dc, "table_blocks",
+                        lambda _data: [dc.unsnappy(b"\x88\x27" + b"\x00a" * 5000)])
+    slept, ticks = [], itertools.count()
+    monkeypatch.setattr(dc, "time", SimpleNamespace(
+        perf_counter=lambda: next(ticks) * 0.002, sleep=slept.append))
+    dc.read()
+    assert slept   # with the window up it pauses
+    slept.clear()
+    dc._TABLES.clear()
+    (APP_DIR / "discord-backup" / "discord").mkdir(parents=True, exist_ok=True)
+    window.alertctl.discord_quit()
+    assert any(k[0] == str(table) for k in dc._TABLES)   # it was read, and
+    assert slept == []

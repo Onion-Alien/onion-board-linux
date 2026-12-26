@@ -54,7 +54,6 @@ class RadioInfo(_Base):
         btn_refresh: Any
         cfg: Any
         chk_hear: Any
-        clip_error: Any
         clip_ready: Any
         engine: Any
         favorites: Any
@@ -103,8 +102,11 @@ class RadioInfo(_Base):
 
     def _no_stations_text(self) -> str:
         if self._globe_error:   # said once: by sad Bun on the map when it's showing
-            return "" if self._map_says_it() else (self._globe_error + " "
-                                                   + _("Press ↻ to try again."))
+            if self._map_says_it():
+                return ""
+            # (a narrow window has no ↻: the line under the list has Try again)
+            return self._globe_error + ("" if self.btn_refresh.isHidden() else
+                                        " " + _("Press ↻ to try again."))
         return _("Finding stations…") if self._started else ""
 
     def _map_says_it(self) -> bool:
@@ -135,9 +137,12 @@ class RadioInfo(_Base):
                     else self._no_stations_text())
             if not n and self._globe_error:
                 red = theme.status("error")
-                text = (f"<span style='color:{red}'>" + html.escape(
-                    _("Press ↻ to try again.") if self._map_says_it()
-                    else self._no_stations_text()) + "</span>")
+                said = self._map_says_it() or self._globe_error in self.list.empty_text()
+                text = "" if said else html.escape(self._globe_error) + " "
+                text += (f"<a href='again' style='color:{red}'>{html.escape(_('Try again'))}</a>"
+                         if self.btn_refresh.isHidden() else
+                         html.escape(_("Press ↻ to try again.")))
+                text = f"<span style='color:{red}'>{text}</span>"
         else:
             name = html.escape(st.name)
             where = html.escape(st.country) if st.country else ""
@@ -239,7 +244,17 @@ class RadioInfo(_Base):
         def no_map(compact):
             hide_map(compact)
             self._search_hint()    # the hints stop pointing at a map that isn't there
+            if self._globe_error:
+                self.listctl._show_list()   # says why there's no list, when the map can't
             self._refresh_info()
+
+        hide_more = r.hide(*self._clip_group, self.btn_fav, self.btn_refresh)
+
+        def fewer_buttons(compact):
+            hide_more(compact)
+            if self._globe_error:   # no ↻ to point at
+                self.listctl._show_list()
+                self._refresh_info()
 
         def squeeze_info(compact):
             self._info_squeezed = compact
@@ -260,7 +275,7 @@ class RadioInfo(_Base):
                 (40, "w", r.hide(*self._vol_group)),
                 (45, "w", r.hide(self.fx_btn)),
                 (46, "w", no_map),                      # narrow: just the list
-                (50, "w", r.hide(*self._clip_group, self.btn_fav, self.btn_refresh)),
+                (50, "w", fewer_buttons),
                 (54, "w", r.hide(self.now)),
                 (20, "h", squeeze_info)]
 
@@ -282,21 +297,27 @@ class RadioInfo(_Base):
         if not self.isVisible():
             self.timer.stop()
         self.btn_rec.setText(_("Record"))
-        self._emit_clip(self.recorder.stop(),
-                        _("Nothing was playing on the radio while you recorded."))
+        recorded = self.recorder.take()
 
-    def _emit_clip(self, data: np.ndarray, empty_msg: str) -> bool:
-        data = trim_silence(data)
-        if len(data) < int(0.2 * SR):
-            self._say(empty_msg, "warn")
-            return False
+        def audio() -> np.ndarray:   # (on a worker: read back and trimmed there too)
+            data = trim_silence(recorded())
+            return data if len(data) >= int(0.2 * SR) else data[:0]
         st = self.player.station or self._fed_by or self.selected()
         name = (st.name[:30] if st else _("Radio")) + " " + time.strftime("%H.%M.%S")
-        self.clip_error = ""
-        self.clip_ready.emit(data, name)   # the window saves it (and sets clip_error if not)
-        if self.clip_error:
-            self._say(_("Couldn't save the clip: {error}", error=self.clip_error), "error")
-            return False
-        self._say(_("Saved a {secs}s clip to your Sounds.", secs=f"{len(data) / SR:.1f}"),
-                  "ok")
-        return True
+        self.clip_ready.emit(audio, name)   # the window saves it, and says so (clip_done)
+
+    def clip_done(self, error: str, sound=None):
+        """The window made a sound of the recording, or couldn't (no `error`: there was
+        nothing in it)."""
+        if error:
+            self._say(_("Couldn't save the clip: {error}", error=error), "error")
+        elif sound is None:
+            self._say(_("Nothing was playing on the radio while you recorded."), "warn")
+        else:
+            self._say(_("Saved a {secs}s clip to your Sounds.", secs=f"{sound.duration:.1f}"),
+                      "ok")
+
+    def finish_recording(self):
+        """The app or the tab is closing: what's recorded so far is kept."""
+        if self.recorder.recording:
+            self.btn_rec.setChecked(False)

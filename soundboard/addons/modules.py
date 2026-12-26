@@ -636,6 +636,7 @@ def install_zip(path: Path, module_id: str, kind: str,
     in it) into `base` (%APPDATA%\\OnionBoard\\modules): unpacked beside it first,
     checked, then swapped for any copy already there, so a failed install leaves the
     old one working. Returns the installed module. Raises ModuleError."""
+    from soundboard.core.upkeep import updates
     base = base if base is not None else library.APP_DIR / "modules"
     try:
         z = zipfile.ZipFile(path)
@@ -664,18 +665,17 @@ def install_zip(path: Path, module_id: str, kind: str,
         dest, old = base / module_id, staging / f"{module_id}.old"
         carried: list[str] = []
         if dest.exists():
-            os.rename(dest, old)
+            updates.when_free(os.rename, dest, old)
             carried = _carry_env(old, staging / module_id)
         try:
-            os.rename(staging / module_id, dest)
+            updates.when_free(os.rename, staging / module_id, dest)
         except OSError:
             if old.exists() and not dest.exists():
                 for name in carried:           # its environment goes back with it
                     os.rename(staging / module_id / name, old / name)
-                os.rename(old, dest)           # put the working copy back
+                updates.when_free(os.rename, old, dest)   # put the working copy back
             raise
     except OSError as e:
-        from soundboard.core.upkeep import updates
         if module_id in updates.OWN_ADDONS.values():   # (never a name someone made up)
             updates.report_failure(module_id, "", "swap", updates.failure_reason(e))
         raise ModuleError(_("it couldn't be installed ({error})", error=errors.plain(e))) from e
@@ -792,20 +792,34 @@ def is_base_copy(info: ModuleInfo, module_id: str, base: Path | None = None) -> 
         return False
 
 
-def remove_env(info: ModuleInfo) -> None:
-    """Delete what a service's install made in its folder (its .venv), keeping the
-    add-on itself: moved aside in one step, so it's either set up or not, then deleted.
-    Nothing there is fine. Raises ModuleError (a file in it still in use)."""
-    venv = info.path / ".venv"
-    if not venv.exists():
-        return
-    gone = info.path / f".venv-old-{uuid.uuid4().hex[:8]}"
-    try:
-        os.rename(venv, gone)
-    except OSError as e:
-        raise ModuleError(_("it couldn't be removed ({error})", error=errors.plain(e))) from e
-    _rmtree(gone)
-    log.info("removed the environment of module %s", info.id)
+def can_remove(info: ModuleInfo, module_id: str, made: Sequence[str] = (),
+               base: Path | None = None) -> bool:
+    """Whether Remove has anything to delete: the copy installed into `base`, or, for one
+    that came with the app (its own files stay), something its install made: its .venv or
+    a folder of `made`."""
+    if is_base_copy(info, module_id, base):
+        return info.path.exists()
+    return any((info.path / name).exists() for name in (".venv", *made))
+
+
+def remove_env(info: ModuleInfo, made: Sequence[str] = ()) -> None:
+    """Delete what a service's install made in its folder (its .venv and the folders of
+    `made`), keeping the add-on itself: each moved aside in one step, so it's either set
+    up or not, then deleted. Nothing there is fine. Raises ModuleError (a file in it
+    still in use)."""
+    for name in (".venv", *made):
+        folder = info.path / name
+        if not folder.exists():
+            continue
+        gone = info.path / f"{name}-old-{uuid.uuid4().hex[:8]}"
+        try:
+            os.rename(folder, gone)
+        except OSError as e:
+            raise ModuleError(_("it couldn't be removed ({error})",
+                                error=errors.plain(e))) from e
+        _rmtree(gone)
+        log.info("removed %s of module %s", "the environment" if name == ".venv" else name,
+                 info.id)
 
 
 # Add-on copies left in %APPDATA%\OnionBoard (and its modules\): install_zip's and
@@ -999,7 +1013,8 @@ OUTPUT_WHY = (
     ("denied", r"WinError 5\b|Access is denied|PermissionError|\[Errno 13\]|Unable to copy"),
     ("build", r"Failed building wheel|Failed to build|subprocess-exited-with-error|"
               r"Microsoft Visual C\+\+|metadata-generation-failed"),
-    ("memory", r"MemoryError|out of memory"),
+    ("memory", r"MemoryError|out of memory|bad allocation|bad_alloc|WinError 1455\b|"
+               r"paging file is too small"),
     # venv made the folder but couldn't put pip in it ("...ensurepip... returned
     # non-zero exit status 1")
     ("ensurepip", r"ensurepip"),
@@ -1250,6 +1265,10 @@ def _install(info: ModuleInfo, on_line: Callable[[str], object],
             if why == "ensurepip" and not (why := _pip_by_hand(info.path / ".venv",
                                                               info.path, since)):
                 break
+            if (why == "no-match" and word == "pip"
+                    and pyget.get_instead(info.path, py, on_note or on_line)):
+                _rmtree(info.path / ".venv")   # all of it again, with the Python it got
+                return _install(info, on_line, on_note)
             on_line(_("failed (exit code {code})", code=code))
             _step_failed(info, argv, word, last, f"failed (exit code {code})", why, code)
             if words := _why_words(why, failure):   # the last line is what the toast shows

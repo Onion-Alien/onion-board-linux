@@ -7,6 +7,8 @@ the UI thread."""
 from __future__ import annotations
 
 import html
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,6 +17,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog
 
 from soundboard.core.community import achievements
+from soundboard.core.runtime import quitclock
 from soundboard.core.userdata import trash
 from soundboard.sounds import library
 from soundboard.i18n import _, ngettext
@@ -30,6 +33,7 @@ if TYPE_CHECKING:
 
 UNDO_S = 10          # how long "Removed … · Undo" stays up
 UNDO_KEY = "undo-sounds"   # its card (toast key)
+QUIT_RECYCLE_S = 1.0   # quitting: the Recycle Bin gets this for what it's in the middle of
 
 
 class RemoveControl(Controller):
@@ -39,6 +43,7 @@ class RemoveControl(Controller):
         super().__init__(mw)
         self._removed: list[tuple[SoundMeta, int, np.ndarray | None]] = []   # undo-able
         self._bin_thread: worker.Job | None = None   # the newest _finish_removals work
+        self._binned: threading.Event | None = None   # set once its sounds are in the bin
 
     def ask_remove(self, sids: list[str]) -> bool:
         """Remove from the menu / picked pads: ask first. They go to Recently deleted."""
@@ -102,8 +107,7 @@ class RemoveControl(Controller):
                 mw._set_np_name(_("Pick a sound"))
                 mw.np_name.setToolTip(_("Select a sound pad to use these playback controls."))
         # written down first: a crash before the Undo bar goes still bins them next start
-        trash.hold([(m, i) for m, i, _d in self._removed])
-        mw._save_now()
+        mw._save_now(first=trash.hold([(m, i) for m, i, _d in self._removed]))
         mw._rebuild_pads()
         mw.playctl._update_chips(mw.engine.playing())
         mw.catctl._fill_categories()
@@ -125,8 +129,10 @@ class RemoveControl(Controller):
         if not self._removed:
             return
         done, self._removed = self._removed, []
-        self._put_back(done)
-        trash.release([m.id for m, *_rest in done])   # after the save: back on the board
+        ids = [m.id for m, *_rest in done]
+        # after the save: back on the board (off the UI thread, it's disk work)
+        self._put_back(done, lambda ok: ok and worker.run(lambda: trash.release(ids),
+                                                          name="undo-remove"))
         # Ctrl+Z, not its button: its card goes too (after the sounds are back, so its
         # on_close finds their pack still in use)
         toastmod.close(mw, UNDO_KEY)
@@ -140,9 +146,11 @@ class RemoveControl(Controller):
     def _short_name(self, m: SoundMeta) -> str:
         return self.mw.fontMetrics().elidedText(m.name, Qt.TextElideMode.ElideRight, 260)
 
-    def _put_back(self, entries: list[tuple[SoundMeta, int, np.ndarray | None]]):
+    def _put_back(self, entries: list[tuple[SoundMeta, int, np.ndarray | None]],
+                  then: Callable[[bool], object] | None = None):
         """Put removed sounds back on the board: (meta, the index it had, its audio or
-        None to load it). The last one goes in first, so each lands where it was."""
+        None to load it). The last one goes in first, so each lands where it was. `then(ok)`:
+        once that's saved."""
         mw = self.mw
         entries = list(entries)
         while entries:
@@ -160,7 +168,7 @@ class RemoveControl(Controller):
                 mw.audio[m.id] = data
                 worker.run(lambda m=m, data=data: mw.engine.prepare(m.id, data),
                            name="prepare")
-        mw._save_now()
+        mw._save_now(then)
         mw._rebuild_pads()
         mw.catctl._fill_categories()
         if any(m.id not in mw.audio for m in mw.cfg.sounds):
@@ -186,29 +194,44 @@ class RemoveControl(Controller):
             mw.impctl._drop_empty_tabs(mw.impctl._pack_tabs_gone(packs))
             mw._save_now()
             mw.catctl._fill_categories()
-        prev = self._bin_thread
+        prev, self._binned = self._binned, threading.Event()
+        binned = self._binned
         swaps = [(s, m) for m, _i in done if (s := mw.editctl.swapping(m.id)) is not None]
 
         def work():   # file moves, the bin's list (retried while locked): off the UI thread
-            if prev is not None:
-                prev.join()   # an earlier removal's sounds go in first
-            for swap, m in swaps:   # its edit is being saved over its file: the new one
-                swap.finish(m)      # goes in
-            n = trash.put_sounds(done) if done else None
-            trash.release([m.id for m, _i in done])   # in the bin: crash-safe now
-            for pid in packs:
-                backup.forget_pack(pid)
-            return worker.SKIP if n is None else n
+            try:
+                if prev is not None:
+                    prev.wait()   # an earlier removal's sounds go in first
+                for swap, m in swaps:   # its edit is being saved over its file: the new one
+                    swap.finish(m)      # goes in
+                n = trash.put_sounds(done, prune=False) if done else None
+                trash.release([m.id for m, _i in done])   # in the bin: crash-safe now
+                for pid in packs:
+                    backup.forget_pack(pid)
+            finally:
+                binned.set()
+            if n is None:
+                return worker.SKIP
+            # last, as quitting doesn't wait for it: Windows' Recycle Bin can take ages. Not
+            # begun once quitting (the next start does it)
+            return n if quitclock.quitting() else n - trash.prune()
         # (nothing waits on it: the bin's count shows next time)
         self._bin_thread = worker.run(work, mw.bin_filled, "to-bin", error=worker.SKIP,
                                       owner=mw)
 
     def _wait_bin(self):
-        """Let removed sounds finish going into the bin (before the bin is listed,
-        and on quitting)."""
+        """Let removed sounds finish going into the bin (before the bin is listed)."""
         if self._bin_thread is not None:
             self._bin_thread.join()
             self._bin_thread = None
+
+    def _bin_at_quit(self):
+        """Quitting: removed sounds go into the bin and its list, however long their files
+        take to move (cut off between the two, a sound would be lost). What the bin lets go
+        of afterwards only gets a moment."""
+        if self._bin_thread is not None and self._binned is not None:
+            self._binned.wait()
+            self._bin_thread.join(quitclock.left(QUIT_RECYCLE_S))
 
     def _label_bin(self, n: int | None = None):
         """Keep the compatibility button's count; Library holds the visible action.

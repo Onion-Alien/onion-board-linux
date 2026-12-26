@@ -42,7 +42,7 @@ from soundboard.voices import savedvoices
 from soundboard.sounds import library, paths
 from soundboard.sounds.soundfiles import sourceinfo
 from soundboard.sounds.boards import videos
-from soundboard.sounds.library import (AUDIO_EXTS, Config, SoundMeta, clean_fade,
+from soundboard.sounds.library import (AUDIO_EXTS, IMPORT_EXTS, Config, SoundMeta, clean_fade,
                                        clean_setting, clean_tags, clean_volume_line,
                                        fits_type)
 from soundboard.sounds.decode.sfread import SoundReader
@@ -74,17 +74,18 @@ STORED = {".mp3", ".ogg", ".opus", ".m4a", ".aac", ".flac", ".wma", ".webm", ".m
 # settings that belong to this PC, or that must only ever be switched on by hand
 # (they make the app go online / run downloaded code): never exported or imported
 LOCAL_SETTINGS = {"version", "sounds", "categories", "category", "main_device", "mon_device",
-                  "mic_device", "obs_device", "also_send", "route", "mic_first", "cable_tip_done",
+                  "mic_device", "obs_device", "output_ids", "also_send", "route", "mic_first",
+                  "cable_tip_done",
                   "lite_mode", "lite_hint_done", "light_voice", "cache_mode", "cache_cap_gb",
                   "cache_big_asked",
                   "duck_on", "duck_off", "mute_warning_off", "settings_advanced",
                   "setup_done", "use_mode", "tab", "apps", "apps_paths", "screen",
                   "window_maximized", "window_bounds",
                   "ytdlp_auto", "update_check", "update_checked", "update_skip",
-                  "update_pending", "update_auto", "update_auto_tried", "category_hotkeys",
+                  "update_pending", "update_auto", "category_hotkeys",
                   "update_failures",
                   "voice_hotkeys",
-                  "api_enabled", "api_port",
+                  "api_enabled", "api_port", "api_away",
                   "api_token", "twitch_token", "twitch_refresh", "twitch_login",
                   "twitch_user_id", "twitch_share", "remote_addons", "net_mode", "net_proxy",
                   "net_off", "net_offline", "tor_bridges", "data", "stats_id",
@@ -99,6 +100,7 @@ LOCAL_SETTINGS = {"version", "sounds", "categories", "category", "main_device", 
                   # was sent about it, and this PC's Discord as it was
                   "store_id", "netlog_keep", "app_log", "stats_ffmpeg_failed",
                   "discord_talk", "discord_restore", "discord_off", "hear_on", "mic_helper",
+                  "mic_worked",
                   # who in Twitch chat may make it speak or post as you (and what): set
                   # here, by hand, never by a file
                   "hotkeys_share", "api_stream"}
@@ -473,7 +475,7 @@ def loose_audio(path: str | Path) -> list[str]:
         if any(n == MANIFEST or n == SOUND_JSON or n.endswith("/" + SOUND_JSON)
                for n in names):
             return []
-        return sorted((n for n in names if PurePosixPath(n).suffix.lower() in AUDIO_EXTS
+        return sorted((n for n in names if PurePosixPath(n).suffix.lower() in IMPORT_EXTS
                        and not _is_junk(n)), key=str.lower)
     finally:
         src.close()

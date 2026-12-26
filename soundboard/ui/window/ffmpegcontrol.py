@@ -92,8 +92,8 @@ class FfmpegControl(Controller):
         return self.bar
 
     def check(self):
-        """Is FFmpeg there and does it start? The answer of the check started behind the
-        loading screen (ffmpegget.start_check), or a new one, taken on a worker (it runs
+        """Is FFmpeg there and does it start? The answer of the check started as the
+        window came up (ffmpegget.start_check), or a new one, taken on a worker (it runs
         ffmpeg); it comes back to on_answer, which gets FFmpeg by itself when needed."""
         if self.checking:
             return
@@ -226,6 +226,8 @@ class FfmpegControl(Controller):
             else:
                 mw.toast(_("FFmpeg works now."), "ok")
         self.news()
+        if h is not None and h.state == ffmpegget.OK and not mw._shut_down:
+            mw.impctl.ffmpeg_came()
 
     def may_retry(self, err) -> bool:
         return (self.retries < len(RETRY_WAITS_S) and ffmpegget.worth_retrying(err)

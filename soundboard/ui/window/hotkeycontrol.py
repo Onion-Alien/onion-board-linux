@@ -20,11 +20,13 @@ from PySide6.QtWidgets import QMenu
 from soundboard.control.hotkeys import adminfront, midi, winkeys
 from soundboard.ui.kit.appearance import theme
 from soundboard.core.community import achievements
+from soundboard.core.diagnostics import errors
 from soundboard.core.reports import usage
 from engine.playback.engine import SR
 from soundboard.i18n import _, ngettext
 from soundboard.sounds.library import SoundMeta
-from soundboard.ui.kit.controls.hotkeypick import HOTKEY_ACTIONS, HotkeyDialog, pretty_key
+from soundboard.ui.kit.controls.hotkeypick import (HOTKEY_ACTIONS, HotkeyDialog,
+                                                    midi_failed_text, pretty_key)
 from soundboard.ui.kit import busy
 from soundboard.ui.kit.visuals import icons
 from soundboard.ui.window.controller import Controller
@@ -39,6 +41,10 @@ log = logging.getLogger(__name__)
 RANDOM = "__random__:"   # hotkey action prefix: a random sound from the category after it
 PICK_VOICE = "__pickvoice__:"   # ...: the voice (Voice tab) named after it
 PICK_AI = "__pickai__:"         # ...: the AI voice with the id after it
+# the keys that work through the Voice tab (not __voicehold__: let go before the tab is in,
+# its press would come after its release and leave the voice on)
+VOICE_KEYS = ("__voice__", "__voices__", "__voicerandom__", "__sayclip__", "__saybox__",
+              PICK_VOICE, PICK_AI)
 # an AI voice's key sits with the voices' keys under this and its id (older versions
 # skip it: no voice has that name)
 AI_KEY = "ai:"
@@ -274,6 +280,12 @@ class HotkeyControl(Controller):
                        status=theme.status('warn'),
                        devices=html.escape(", ".join(busy))), "warn")
 
+    def on_midi_failed(self, failed: list[str]):
+        mw = self.mw
+        used = [d for d in failed if mw.hotkeys.midi.is_wanted(d)]
+        if used:   # (the others: only the hotkey dialog tried them, and says so)
+            mw.say(midi_failed_text(used), "warn")
+
     def on_replay_state(self):
         mw = self.mw
         if mw.replay.enabled and mw.replay.error:
@@ -293,8 +305,12 @@ class HotkeyControl(Controller):
             mw.say(_("<span style='color:{status}'>Nothing to save: {why}.</span>",
                        status=theme.status('warn'), why=html.escape(why)), "warn")
             return
-        mw.soundctl.on_clip(data, _("Replay {time}", time=time.strftime("%H.%M.%S")))
-        mw.playctl.cue("saved")
+        def done(sound, error: str):
+            if not mw._shut_down:
+                mw.playctl.cue("saved" if sound is not None else "fail")
+            if error:
+                errors.warn(mw, _("Couldn't save clip"), error)
+        mw.soundctl.on_clip(data, _("Replay {time}", time=time.strftime("%H.%M.%S")), done)
 
     def on_hotkeys_failed(self, results: dict[str, str]):
         """Every hotkey just registered: "" for one that works, else why it can't (a word
@@ -456,7 +472,12 @@ class HotkeyControl(Controller):
             return
         if mw.overlay.handle(action):
             return
-        if action == "__stop__":
+        if action.startswith(VOICE_KEYS):
+            # the Voice tab not made yet: a piece at a time, then the key does it (whatever
+            # was pressed since: hotkeys switched off after it don't undo it)
+            if not mw.tabctl.when_made("voice", lambda: self._voice_key(action)):
+                self._voice_key(action)
+        elif action == "__stop__":
             mw.playctl.stop_all()
         elif action == "__stopsounds__":
             mw.playctl.stop_sounds()
@@ -472,14 +493,6 @@ class HotkeyControl(Controller):
             mw.playctl.cue("start" if mw.cfg.mic_enabled else "stop")
         elif action == "__clean__":
             self.toggle_clean_mic()
-        elif action == "__voice__":
-            on = not require_voice(mw).fx.btn_power.isChecked()
-            self._voice_was = None
-            self._set_voice(on)
-            # the Voice tab switched off: nothing went on, so no "on" beep either
-            mw.playctl.cue("fail" if not mw.tabctl.tab_on("voice") else "start" if on else "stop")
-        elif action == "__voices__":
-            self.toggle_voices()
         elif action == "__voicehold__":
             if self._voice_was is None and mw.tabctl.tab_on("voice"):
                 self._voice_was = require_voice(mw).fx.btn_power.isChecked()
@@ -494,17 +507,29 @@ class HotkeyControl(Controller):
             mw.playctl.play_random()
         elif action.startswith(RANDOM):
             mw.playctl.play_random(action[len(RANDOM):])
+        else:
+            achievements.played_by("hotkey", hidden=not mw.isVisible() or mw.isMinimized())
+            mw.playctl.press(action)
+
+    def _voice_key(self, action: str):
+        """One of the VOICE_KEYS, the Voice tab there (or switched off)."""
+        mw = self.mw
+        if action == "__voice__":
+            on = not require_voice(mw).fx.btn_power.isChecked()
+            self._voice_was = None
+            self._set_voice(on)
+            # the Voice tab switched off: nothing went on, so no "on" beep either
+            mw.playctl.cue("fail" if not mw.tabctl.tab_on("voice") else "start" if on else "stop")
+        elif action == "__voices__":
+            self.toggle_voices()
         elif action.startswith(PICK_VOICE):
             self.pick_voice(action[len(PICK_VOICE):])
         elif action.startswith(PICK_AI):
             self.pick_ai_voice(action[len(PICK_AI):])
         elif action == "__voicerandom__":
             self.random_voice()
-        elif action in ("__sayclip__", "__saybox__"):
+        else:   # "__sayclip__", "__saybox__"
             self.say_hotkey(action == "__sayclip__")
-        else:
-            achievements.played_by("hotkey", hidden=not mw.isVisible() or mw.isMinimized())
-            mw.playctl.press(action)
 
     def toggle_clean_mic(self):
         """The Clean mic hotkey: on / off, never asking (you may be in a game)."""

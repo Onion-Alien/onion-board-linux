@@ -287,7 +287,7 @@ def start_ytdlp_check(cfg):
     from soundboard.online.youtube import ytdl
     netlog.cause(ytdl.UPDATE_FEATURE, "Automatic daily check for a newer downloader "
                                       "(yt-dlp), after start-up")
-    threading.Thread(target=ytdl.auto_update, args=(cfg.ytdlp_auto,), daemon=True,
+    threading.Thread(target=ytdl.auto_update, args=(lambda: cfg.ytdlp_auto,), daemon=True,
                      name="ytdlp-update").start()
     threading.Thread(target=helpers_follow_app, daemon=True, name="helpers-update").start()
 
@@ -614,6 +614,8 @@ def ui_scale_startup(app_dir: Path) -> int:
 
 LOAD_WAIT_S = 3.0    # longest the loading screen waits for the sounds (a big first load)
 PAINT_WAIT_S = 0.5   # ...and for Windows to put the window on screen for its first paint
+FF_CHECK_MS = 1500   # the FFmpeg check's answer is taken this long after the window is up
+WARM_MS = 2500       # the audio maths' first-use costs are paid this long after it
 LITE_HINT_MS = 40_000     # a slower PC is told about lite mode this long after start
 
 
@@ -622,14 +624,33 @@ def wait_for_sounds(app, w, cap_s: float = LOAD_WAIT_S):
     screen: ~0.4 s for 50 sounds that otherwise ran right after the window showed,
     sharing Python with the first paint and the first clicks. Events are handled
     meanwhile, so each pad gets its sound as it loads. A big library shows the window
-    after `cap_s` and loads the rest as before."""
+    after `cap_s` and loads the rest as before. Only the sounds: the loader goes on to
+    tidy the cache, the thumbnails and Recently deleted, which no window has to wait for."""
     import time
-    loader = getattr(w.soundctl, "_load_thread", None)
+    loader, sounds_in = w.soundctl._load_thread, w.soundctl.sounds_in
     end = time.monotonic() + cap_s
-    while loader is not None and loader.is_alive() and time.monotonic() < end:
+    while loader is not None and not sounds_in.is_set() and time.monotonic() < end:
         app.processEvents()
-        loader.join(0.01)   # (not a busy loop: the loader gets Python meanwhile)
+        sounds_in.wait(0.01)   # (not a busy loop: the loader gets Python meanwhile)
     app.processEvents()   # the last sounds' results
+
+
+def check_ffmpeg_soon(w):
+    """Is FFmpeg there, and does it start? Asked once the window is up: running it reads a
+    100 MB program (and has it virus-checked), which a slow disk had to do in the middle
+    of loading the app. The window takes the answer FF_CHECK_MS later."""
+    from PySide6.QtCore import QTimer
+    from soundboard.online.tools import ffmpegget
+    ffmpegget.start_check()   # (on a thread, never waited on)
+    QTimer.singleShot(FF_CHECK_MS, w, w.check_ffmpeg)
+
+
+def warm_audio_soon(w):
+    """Live effects, pitch and resamplers run once ahead of time (engine/dsp/warmup.py),
+    once the window is up: behind the loading screen a slow PC spent seconds on it."""
+    from PySide6.QtCore import QTimer
+    from engine.dsp import warmup
+    QTimer.singleShot(WARM_MS, w, warmup.warm_up)
 
 
 def first_paint(app, w, cap_s: float = PAINT_WAIT_S):
@@ -796,8 +817,6 @@ def main():
     if TRAY_ARG not in sys.argv and not earlystart.shown():
         bootmark.watch_stall(APP_DIR)   # a slow one writes down where it waited
         splash.show()
-    from soundboard.online.tools import ffmpegget
-    ffmpegget.start_check()   # meanwhile: is FFmpeg there and does it start? (never waited on)
     from soundboard.ui.kit.wheelguard import AppStyle
     app.setStyle(AppStyle("Fusion"))   # also: the wheel never changes a dropdown or tab
     same_colours_unfocused(app)
@@ -841,8 +860,6 @@ def main():
     debugrun.watch_ram(w)   # (a debug run only: a RAM line every minute)
     bootmark.stage("ready")
     took["window_s"], took["devices_s"] = _time.monotonic() - at, w.devctl.start_s
-    from engine.dsp import warmup
-    warmup.warm_up()   # live effects, pitch and resamplers, warmed behind the loading screen
     from soundboard.ui.kit import toast
     try:
         toast.prewarm(w)   # the first notice (a pad press says what's playing), on this thread
@@ -850,14 +867,17 @@ def main():
         log.debug("notice warm-up skipped", exc_info=True)
     from soundboard.core.upkeep import updates
     from soundboard.core.reports import usage
+    from soundboard.core.startup import brokenstart
     unclean = usage.mark_running(APP_DIR)   # the last run ended without closing itself?
     usage.started(w.cfg)   # this launch, and updated/<from>-to-<to> after an update
+    if brokenstart.came_back:   # a file of the app was missing for a moment (main.py)
+        usage.used("start-file-back")
     if splash.rare():   # a rare loading screen came up (Golden Bun and the rest)
         usage.used(f"splash-{splash.rare()}")
     failed_ver, failed_pid = bootmark.previous()   # a start that never got this far
     failed_at = bootmark.previous_at()
     failed_why = bootmark.previous_why()   # its error or how far it got: never blank
-    failed_stall = bootmark.previous_stall()
+    failed_stall, failed_file = bootmark.previous_stall(), bootmark.previous_file()
     bootmark.clear(APP_DIR)   # running.txt (just written) is the marker from here on
     if unclean:   # work out why (Windows' log, the native-crash stacks) off this thread
         def why(unclean=unclean):
@@ -872,10 +892,11 @@ def main():
     elif failed_ver:   # died while loading, before running.txt or the window existed
         last_state, native = last_run[0], last_run[1]
         def why_failed(ver=failed_ver, pid=failed_pid, native=native, at=failed_at,
-                       said=failed_why, state=last_state, stall=failed_stall):
+                       said=failed_why, state=last_state, stall=failed_stall,
+                       file=failed_file):
             try:
                 ev = usage.startup_failed(APP_DIR, ver, pid, native, at, said,
-                                          state=state, stall=stall)
+                                          state=state, stall=stall, file=file)
             except Exception:  # noqa: BLE001 - still count it, with what the breadcrumb said
                 log.warning("couldn't tell why the last start failed", exc_info=True)
                 ev = usage.event("startup_failed", version=ver,
@@ -924,6 +945,8 @@ def main():
     linecache.clearcache()   # (what was imported since)
     splash.close(goodbye=bool(show))   # Bun waves as the window comes up
     took["shown_s"] = _time.monotonic() - at
+    from soundboard.core.startup import prewarm
+    took["read_s"] = prewarm.read_s()   # (beside the other parts, not one of them)
     stalled, stall = bootmark.stop_stall()
     usage.ready(bool(show), updating, **took)   # how long the start took, for the usage count
     if not updating and bootmark.update_ready(APP_DIR):
@@ -932,6 +955,9 @@ def main():
             from soundboard.features.settings.resetguide import RestorePoints
             w.toast(_("The update didn't finish"), "warn",
                     action=(_("Restore points"), lambda: RestorePoints(w).exec()))
+    if not updating:
+        check_ffmpeg_soon(w)
+        warm_audio_soon(w)
     log.info("start: %.1f s (%s)", usageevents.since_start(),
              ", ".join(f"{k[:-2]} {v:.1f}" for k, v in took.items()))
     if stall is not None:
@@ -988,6 +1014,8 @@ def main():
     from soundboard.core.diagnostics.hangwatch import HangWatch
     # a frozen window gets its stack logged
     app.hangwatch = HangWatch(parent=app)   # pyright: ignore[reportAttributeAccessIssue]  # kept alive on the app
+    from soundboard.core.runtime import keepram
+    keepram.start()   # a PC short of memory: what the app uses isn't moved out to the disk
     from soundboard.core.runtime.uigc import UiCollector
     # garbage collection on this thread only
     app.collector = UiCollector(parent=app, quiet=w.engine.quiet)   # pyright: ignore[reportAttributeAccessIssue]  # kept alive on the app

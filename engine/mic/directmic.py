@@ -76,7 +76,7 @@ from engine.mic.micstate import *  # noqa: F403
 from engine.mic.micadmin import *  # noqa: F403
 
 from engine.mic.micbase import FLAG, bundled_dll, data_dir
-from engine.mic.micstate import capture_endpoints, endpoint_for, mic_lookup
+from engine.mic.micstate import capture_endpoints, endpoint_for, installed_on, mic_lookup
 from engine.mic.micadmin import (AUDIO_STUCK, EFFECT_NOT_STARTED, MIC_SHUT, MIC_SHUT_UNDONE,
                                  MIC_SILENT, NO_HELPER, UNSTARTED, UNSTARTED_HOW)
 
@@ -213,11 +213,13 @@ def _helper_check(via: str = "check") -> bool:
 
 def _helper_too_old(args: list[str]) -> bool:
     """The mic helper there would set this mic up without turning Windows' Voice Clarity
-    off, so the effect would never start: Windows' prompt does it (and updates the helper)."""
+    off, so the effect would never start, or leave it out of voice calls again, or fail it
+    for another mic the effect is on: Windows' prompt does it (and updates the helper)."""
     from engine.mic import michelper
     if args[0] not in ("install", "reinstall") or michelper.can_start_on(args[1]):
         return False
-    log.info("Voice Clarity is on and the mic helper is an older one: asking Windows")
+    log.info("the mic helper is too old for this mic (Voice Clarity, voice calls, a "
+             "missing effect or a second mic): asking Windows")
     return True
 
 
@@ -273,12 +275,14 @@ def _file_mark(path: Path | None) -> tuple[int, int] | None:
 
 
 def run_elevated(exe: str, params: str, wait_s: float = 90.0,
-                 progress: Path | None = None) -> int | None:
+                 progress: Path | None = None, own_box: bool = True) -> int | None:
     """Run `exe` as admin, hidden (Windows asks first). Its exit code; None if the
     prompt was turned down (ERROR_CANCELLED: a No, or a PC that denies admin rights to
     this account); one of UNFINISHED_CODES if it couldn't start otherwise (NOT_STARTED)
     or didn't finish (silent for `wait_s`: the log `progress` didn't change either;
-    NO_ANSWER if it never changed, the prompt may still be open: nobody clicked No)."""
+    NO_ANSWER if it never changed, the prompt may still be open: nobody clicked No).
+    `own_box`: a program Windows can't start gets Windows' own error box, and closing that
+    reads as turned down too (1223); without it, it's NOT_STARTED."""
     from ctypes import wintypes
 
     class SHELLEXECUTEINFOW(ctypes.Structure):
@@ -291,7 +295,8 @@ def run_elevated(exe: str, params: str, wait_s: float = 90.0,
                     ("dwHotKey", wintypes.DWORD), ("hIcon", wintypes.HANDLE),
                     ("hProcess", wintypes.HANDLE)]
 
-    info = SHELLEXECUTEINFOW(cbSize=ctypes.sizeof(SHELLEXECUTEINFOW), fMask=0x40,
+    info = SHELLEXECUTEINFOW(cbSize=ctypes.sizeof(SHELLEXECUTEINFOW),
+                             fMask=0x40 if own_box else 0x440,   # (0x400: FLAG_NO_UI)
                              lpVerb="runas", lpFile=exe, lpParameters=params, nShow=0)
     shell32 = ctypes.WinDLL("shell32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -601,8 +606,8 @@ def fail_kind(err: str) -> str:
 def install(mic_name: str | None, *, clean: bool = False,
             ask_windows: bool = True, force: bool = False) -> str | None:
     """Put the effect on the mic called `mic_name` (Windows asks for admin, unless the
-    mic helper does it, or `ask_windows` is False). `force`: also on a virtual mic it
-    never worked in (blocking_app). None when done, else what went
+    mic helper does it, or `ask_windows` is False). `force`: also on a mic it
+    never worked in (blocking_app, blocking_driver). None when done, else what went
     wrong, in plain words."""
     guid = endpoint_for(mic_name)
     if guid is None:
@@ -636,6 +641,9 @@ def _install_on(guid: str | None, *, clean: bool, ask_windows: bool,
         # no admin prompt and no audio restarts for a set-up that won't work there
         # (unless they chose Try anyway: `force`)
         return Failure(app_mic(app), "virtual-mic")
+    brand = "" if force else blocking_driver(guid)
+    if brand:
+        return Failure(driver_mic(brand), "virtual-mic")   # (the same: nothing was tried)
     global _last_raised
     _last_raised = None
     code = _elevated(["reinstall" if clean else "install", guid], ask_windows=ask_windows)
@@ -663,6 +671,8 @@ def _install_on(guid: str | None, *, clean: bool, ask_windows: bool,
         app = blocking_app(guid)   # (Try anyway: named here too)
         text = app_mic(app) if app else effect_not_started_virtual()
         return Failure(text + f" (code {code})", f"code-{code}")
+    if code == EFFECT_NOT_STARTED and _driver_brand(guid):   # (Try anyway)
+        return Failure(driver_mic(_driver_brand(guid)) + f" (code {code})", f"code-{code}")
     if code == EFFECT_NOT_STARTED:
         unstarted = unstarted_why()
         if unstarted == "never-logged":
@@ -742,18 +752,28 @@ def app_mic(app: str) -> str:
              "it. Pick your real mic, or use the virtual cable.", app=app)
 
 
+def driver_mic(brand: str) -> str:
+    """What install returns on a mic of `brand`, one of NO_EFFECT_DRIVERS: a real mic, so
+    there's no other one to pick. The box says it too (virtualmicbox)."""
+    return _("Windows usually won't run Onion Board on {brand} mics. Use the virtual cable "
+             "instead: pick it as the mic in your games and voice chat. Your voice goes "
+             "through it too.", brand=brand)
+
+
 # virtual mics of apps that do the voice work in their own process and hand the result to
 # a driver Windows never runs a mic effect in: on every PC that sent a mic log with one
-# (NVIDIA Broadcast's on two, Voicemod's, AudioRelay's, Krisp's, EaseUS VoiceWave's), the
-# effect started in neither slot, after 70-150 s and up to five audio restarts. Matched in
-# the mic's device name (beside it, the app's own name to tell the user). Other virtual mics
-# still get the set-up: a test PC's ran the effect in the stream slot.
+# (NVIDIA Broadcast's on two, Voicemod's, AudioRelay's, Krisp's, EaseUS VoiceWave's, Iriun
+# Webcam's, ASUS Utility's), the effect started in neither slot, after 70-150 s and up to
+# five audio restarts. Matched in the mic's device name (beside it, the app's own name to
+# tell the user). Other virtual mics still get the set-up: a test PC's ran the effect in the
+# stream slot.
 NO_EFFECT_MICS = {"nvidia broadcast": "NVIDIA Broadcast", "voicemod": "Voicemod",
                   "audiorelay": "AudioRelay", "krisp": "Krisp", "easeus": "EaseUS",
                   "steam streaming microphone": "Steam", "droidcam audio": "DroidCam",
                   "mixline record": "MIXLINE", "maono ai microphone": "Maono",
                   "nvidia rtx voice": "NVIDIA RTX Voice", "ivcam": "iVCam",
-                  "virtual desktop audio": "Virtual Desktop"}
+                  "virtual desktop audio": "Virtual Desktop",
+                  "iriun webcam": "Iriun Webcam", "asus utility": "ASUS Utility"}
 # how Windows found a virtual mic: software (ROOT, SW, SWD), or Krisp's own bus
 VIRTUAL_ENUMS = ("ROOT", "SW", "SWD", "KRISPVUSB")
 
@@ -771,6 +791,54 @@ def blocking_app(guid: str | None) -> str:
     except Exception:  # noqa: BLE001
         log.info("couldn't tell what kind of mic it is", exc_info=True)
         return ""
+
+
+# real mics whose own driver never runs a mic effect: how Windows found them (its driver's
+# own bus) and the brand to tell the user. All 13 PCs with a Focusrite one that sent a mic
+# log, on 8 versions of its driver, failed in both slots after 2 minutes; on two of them the
+# effect ran on another mic. One on Windows' own USB driver (USB) still gets the set-up.
+NO_EFFECT_DRIVERS = {"FOCUSRITEUSB": "Focusrite"}
+
+
+def _driver_brand(guid: str | None) -> str:
+    """The brand of the mic `guid` if its driver is one of NO_EFFECT_DRIVERS, else "".
+    Reads the registry. Never fails."""
+    try:
+        guid = (guid or "").lower()
+        enum = next((e.get("enum", "") for e in capture_endpoints() if e["guid"] == guid), "")
+        return NO_EFFECT_DRIVERS.get(enum.upper(), "")
+    except Exception:  # noqa: BLE001
+        log.info("couldn't tell what kind of mic it is", exc_info=True)
+        return ""
+
+
+def blocking_driver(guid: str | None) -> str:
+    """_driver_brand(), but "" for a mic the effect has run on: PCs where it works send no
+    log, so there may be some, and their updates and repairs go on as ever."""
+    brand = _driver_brand(guid)
+    return "" if brand and _ran_on(guid or "") else brand
+
+
+def _ran_on(guid: str) -> bool:
+    """The effect has started on the mic `guid`: its log names every mic it starts on. A log
+    that got full starts afresh (obmic.cpp logv), and only a whole one, which begins with
+    its first "dll loaded" line, says it never started on one. Else: it's on this mic and
+    has run on some mic. Never fails."""
+    guid = guid.lower()
+    try:
+        text = (data_dir() / micadmin.APO_LOG).read_text("utf-8", "replace").lower()
+    except OSError:
+        text = ""
+    started = re.findall(r"initialize: endpoint ([^,\s]+)", text)
+    if guid in started:
+        return True
+    if started and "dll loaded" in text.partition("\n")[0]:
+        return False
+    try:
+        return guid in installed_on() and micring.effect_ever_ran()
+    except Exception:  # noqa: BLE001
+        log.info("couldn't tell if the effect ran on this mic", exc_info=True)
+        return False
 
 
 def real_mics(names: Iterable[str]) -> list[str]:

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -612,6 +613,11 @@ def test_a_freeze_says_its_caller_what_it_waited_in_how_long_and_who_was_busy(tm
     _freeze(f, "12 s", 0, "", inner="\n(every thread was held up, this watch too)\n"
             "\n(a full garbage sweep over the whole app ran meanwhile: 11.8 s)\n")
     assert name(usage._report_event(f)).endswith("/all-held/gc-sweep/lasted-10-30s/idle")
+    assert usage._report_event(f)["attrs"]["gc_sweep_s"] == 11.8   # ...and how long it took
+    # a short one came first and something else held the window: said too, never left out
+    _freeze(f, "19 s", 0, "", inner="\n(a full garbage sweep over the whole app ran "
+            "meanwhile: 0.0 s)\n")
+    assert usage._report_event(f)["attrs"]["gc_sweep_s"] == 0.1
     # ...with nobody on the CPU (hangwatch.NO_CPU_NOTE)
     _freeze(f, "12 s", 0, "", inner="\n(every thread was held up, this watch too)\n"
             "\n(the app used no CPU meanwhile)\n")
@@ -750,6 +756,7 @@ def test_a_start_cut_short_by_the_pc_restarting_isnt_counted(monkeypatch):
     from soundboard.core.diagnostics import exitwatch
     monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
     monkeypatch.setattr(exitwatch, "boot_time", lambda: 2000.0)
+    monkeypatch.setattr(exitwatch, "logon_time", lambda: 0.0)
     assert name(usage.startup_failed("/x", "1.9.28", 42, started=1000.0)) == ""
     # left after Windows started (or no date known): still counted
     assert name(usage.startup_failed("/x", "1.9.28", 42, started=3000.0)) == (
@@ -758,6 +765,42 @@ def test_a_start_cut_short_by_the_pc_restarting_isnt_counted(monkeypatch):
     # a crash it left a trace of is still counted, restart or not
     assert name(usage.startup_failed("/x", "1.9.28", 42, _NATIVE, started=1000.0)).startswith(
         "startup-failed/1.9.28/access-violation@")
+
+
+def test_a_start_cut_short_by_signing_out_isnt_counted(monkeypatch):
+    """Signed out while the app loaded, or shut down with Fast Startup (Windows' clock
+    then goes on, so boot_time is older than the start): counted as a start that died."""
+    from soundboard.core.diagnostics import exitwatch
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 500.0)
+    monkeypatch.setattr(exitwatch, "logon_time", lambda: 2000.0)
+    assert usage.startup_failed("/x", "2.16.0", 42, started=1000.0, why="stage-window") is None
+    assert usage.startup_failed("/x", "2.16.0", 42, started=3000.0, why="stage-window")
+
+
+@pytest.mark.windows
+def test_windows_says_when_the_user_signed_in():
+    from soundboard.core.diagnostics import exitwatch
+    at = exitwatch.logon_time()
+    # 0 where nobody is signed in (a service); else after Windows started, and not ahead
+    assert at == 0.0 or exitwatch.boot_time() - 5 <= at <= time.time() + 5
+
+
+def test_a_start_that_died_silently_says_what_would_tell_a_crash_from_a_kill(monkeypatch):
+    from soundboard.core.diagnostics import exitwatch
+    from soundboard.core.reports import usagereports
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    monkeypatch.setattr(exitwatch, "logon_time", lambda: 0.0)
+    monkeypatch.setattr(exitwatch, "crash_log", lambda: "on")
+    monkeypatch.setattr(usagereports, "since_start", lambda: 5.0)
+    attrs = usage.startup_failed("/x", "2.16.0", 42, started=time.time() - 65,
+                                 why="stage-window")["attrs"]
+    assert attrs["crash_log"] == "on" and 59 <= attrs["again_s"] <= 61
+    # a file that didn't load says what was up with it instead
+    attrs = usage.startup_failed("/x", "2.16.0", 42, file="gone",
+                                 why="ModuleNotFoundError@soundboard/core/app.py:1")["attrs"]
+    assert attrs["file"] == "gone" and "again_s" not in attrs
 
 
 def test_a_handled_problem_is_counted_once_with_our_line_never_the_message():
@@ -1629,6 +1672,38 @@ def test_a_freeze_on_a_pc_short_of_memory_says_so(tmp_path):
     assert name(usage._report_event(f)).endswith("/lasted-10-30s/idle/mem-80")
     _freeze(f, "12 s", 0, "", inner="\nPC memory in use: 55%\nPage faults: 40/s\n")
     assert name(usage._report_event(f)).endswith("/lasted-10-30s/idle")
+
+
+def test_a_freeze_says_how_much_memory_the_app_itself_used(tmp_path):
+    """So a slow leak can be told from a PC other programs filled: plain numbers, whatever
+    the PC's own memory was at. A report from before these lines has none of them."""
+    f = tmp_path / "crash-x.txt"
+    _freeze(f, "12 s", 0, "", inner="\nPC memory in use: 91%\nPage faults: 5400/s\n"
+            "App memory: 412 MB, 95 MB of it in RAM\nApp memory once started: 161 MB\n"
+            "App handles: 1234, threads: 21\n")
+    a = usage._report_event(f)["attrs"]
+    assert {k: a[k] for k in ("app_mb", "app_ram_mb", "app_start_mb", "handles", "threads")} == {
+        "app_mb": 412, "app_ram_mb": 95, "app_start_mb": 161, "handles": 1234, "threads": 21}
+    _freeze(f, "12 s", 0, "", inner="\nApp handles: 1234, threads: 81, 21 of them Python's\n"
+            "Memory left on the PC: 7 MB\n")
+    a = usage._report_event(f)["attrs"]
+    assert (a["threads"], a["py_threads"], a["left_mb"]) == (81, 21, 7)
+    _freeze(f, "12 s", 0, "", inner="\nPC memory in use: 55%\nApp memory: 180 MB\n")
+    a = usage._report_event(f)["attrs"]
+    assert a["app_mb"] == 180 and "app_ram_mb" not in a and "app_start_mb" not in a
+    _freeze(f, "12 s", 0, "", inner="\nPC memory in use: 91%\n")
+    assert not {"app_mb", "app_ram_mb", "handles"} & set(usage._report_event(f)["attrs"])
+
+
+def test_a_freeze_says_how_long_a_wait_for_pythons_lock_was(tmp_path):
+    """Another thread taking the lock again and again, and Windows running the window too
+    slowly (its memory on the disk), were both only "idle" at some random line."""
+    from soundboard.core.diagnostics import hangwatch
+    f = tmp_path / "crash-x.txt"
+    _freeze(f, "12 s", 0, "", inner="\n" + hangwatch.LATE_NOTE.format(ms=279.6))
+    assert usage._report_event(f)["attrs"]["lock_wait_ms"] == 280
+    _freeze(f, "12 s", 0, "", inner="\nWindow CPU: 0%\n")
+    assert "lock_wait_ms" not in usage._report_event(f)["attrs"]
 
 
 def test_a_rare_loading_screen_is_counted_by_its_tier(monkeypatch):

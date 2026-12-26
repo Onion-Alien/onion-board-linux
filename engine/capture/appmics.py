@@ -86,9 +86,9 @@ def mic_opens(guid: str, wait: float = 8.0) -> bool | None:
 
 def mic_open_report(guid: str, during=None, wait: float = 8.0) -> dict:
     """mic_opens() with what Windows said: {"opens": True/False/None, "format": its stream
-    format, "hr": Windows' error, "call": the call it came from, "why"}. `during()` runs
-    while the mic is open (what the audio engine has loaded then). For the mic effect's
-    start log (micdiag): never raises."""
+    format, "frames": how much sound came, "hr": Windows' error, "call": the call it came
+    from, "why"}. `during()` runs while the mic is open (what the audio engine has loaded
+    then). For the mic effect's start log (micdiag): never raises."""
     if not _win:
         return {"opens": None, "why": "not Windows"}
     seen: dict = {}
@@ -120,7 +120,8 @@ def _format_text(pfmt) -> str:
 
 def _open_briefly(dev: Com, seen: dict | None = None, during=None) -> None:
     """Open `dev` in shared mode in its own format, start it for 0.1 s, stop it. `seen`
-    gets its format, and `during()` runs while it's started."""
+    gets its format and how much sound came (`frames`, 0: none at all), and `during()`
+    runs while it's started."""
     out = c_void_p()
     dev.call(3, (POINTER(GUID), c_ulong, c_void_p, POINTER(c_void_p)),
              byref(IID_IAudioClient), CLSCTX_ALL, None, byref(out),
@@ -141,6 +142,13 @@ def _open_briefly(dev: Com, seen: dict | None = None, during=None) -> None:
             time.sleep(0.1)
             if during is not None:
                 during()
+            if seen is not None:
+                waiting = c_ulong()
+                try:
+                    client.call(6, (POINTER(c_ulong),), byref(waiting), what="GetCurrentPadding")
+                    seen["frames"] = waiting.value
+                except ComError:   # it did open: not said is all
+                    pass
         finally:
             client.call(11, (), what="Stop")
 
@@ -418,12 +426,17 @@ def capture_mics() -> list[tuple[str, str]] | None:
     """Windows' active recording devices as [(endpoint GUID, name)], asked now: the
     names PortAudio's list shows, straight from Windows rather than from the registry
     (directmic.mic_lookup's last try). None if Windows can't be asked."""
+    return endpoints("input")
+
+
+def endpoints(kind: str) -> list[tuple[str, str]] | None:
+    """capture_mics for either kind of device ('input' or 'output')."""
     if not _win:
         return None
     own = _co_init()
     try:
         with _enumerator() as en:
-            devs = _render_devices(en, E_CAPTURE)
+            devs = _render_devices(en, E_CAPTURE if kind == "input" else E_RENDER)
         out = []
         try:
             for d in devs:
@@ -438,7 +451,7 @@ def capture_mics() -> list[tuple[str, str]] | None:
                 d.release()
         return out
     except ComError:
-        log.debug("listing recording devices failed", exc_info=True)
+        log.debug("listing %s devices failed", kind, exc_info=True)
         return None
     finally:
         if own:

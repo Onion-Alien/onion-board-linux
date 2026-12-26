@@ -18,6 +18,7 @@ from soundboard.ui.kit.appearance import theme
 from soundboard.core.reports import usage
 from soundboard.online.network import net
 from engine.playback import engine as eng
+from engine.playback import openwhy
 from soundboard.i18n import _, ngettext
 from soundboard.ui.kit import busy, reveal
 from soundboard.ui.kit.visuals import icons
@@ -102,7 +103,12 @@ class StatusControl(Controller):
                 if name and key in errs_now and getattr(e, f"{key}_stream", None) is None:
                     return f"<b>{html.escape(name)}</b>"
                 return None
-            if dev := gone("mon"):
+            if (dev := gone("mon")) and e.whys.get("mon") == openwhy.SAME_NAME:
+                # (it is plugged in, and it won't come by itself)
+                unplugged["mon"] = ("<br><span style='color:" + theme.status("warn") + "'>"
+                                    + html.escape(errs_now["mon"]) + "</span>")
+                dev_hint += unplugged["mon"]
+            elif dev:
                 unplugged["mon"] = _(
                     "<br><span style='color:{status}'>Can't open {devices} (My headphones). "
                     "Plugged in? It's tried again by itself.</span>",
@@ -184,7 +190,7 @@ class StatusControl(Controller):
         vm = self.virtual_mic
         route = mw.cfg.route
         dev = mw.routectl._main_name()
-        any_cable = not mw._cable_gone and bool(eng.virtual_outputs())
+        any_cable = mw.routectl._cable_out() is not None
         direct = directmic.status(mw.cfg.mic_device) if route == "mic" else ""
         ok, warn = theme.status("ok"), theme.status("warn")
         # just set up: until Windows has it running, say so (not "Repair" straight away)
@@ -224,7 +230,8 @@ class StatusControl(Controller):
                      colour=warn)
         elif route == "mic" and e.main_stream is not None and mw.micctl.mic_no_sound():
             state, step = "unrouted", ""   # (_show_mic_status says it: nothing to repair)
-        elif route == "mic" and e.main_stream is not None and mw.micctl._direct_not_running():
+        elif route == "mic" and e.main_stream is not None and (
+                mw.micctl._direct_not_running() or mw.micctl.effect_not_run()):
             state = "unrouted"
             step = _("Windows isn't running Onion Board on this mic. Click <b>Repair</b>. "
                      "If it still doesn't run, use the virtual cable: your voice and sounds "
@@ -373,6 +380,9 @@ class StatusControl(Controller):
                 mw.toast(_("Mic updated: games, calls and browsers hear your sounds.")
                            if said == "updated" else
                            _("Done: your sounds are back in your mic.") if said == "fixed" else
+                           _("Windows' <b>Voice Clarity</b> had stopped your sounds in this "
+                             "mic, so it was turned off. They're back now.")
+                           if said == "clarity" else
                            _("Done: Discord and games hear your sounds through your mic now."),
                            "ok")
         if route == "mic" and state == "ok" and not mic_busy:
@@ -437,7 +447,9 @@ class StatusControl(Controller):
         # no chat to connect yet: Set up your voice apps holds just the step-by-step guide
         mw.chat_hint.setVisible(mic_side)
         cablefix = state == "ok" and bool(vm) and bool(mw.micctl.cable_bad)
-        mw.btn_cablefix.setVisible(cablefix)
+        # (while it's fixing, every stream is closed for a moment: it doesn't blink away)
+        mw.btn_cablefix.setVisible(cablefix or (busy.is_busy(mw.btn_cablefix)
+                                                and mw.engine.main_stream is None))
         mw.btn_cablemic.setVisible(bool(cable_off) and not mic_busy)
         # "off" was picked on purpose: it's set up, as far as the rest of the app goes
         self.setup_state = "ok" if state == "off" else state

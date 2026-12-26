@@ -11,6 +11,7 @@ Everything here is a look: it never changes anything, and never fails the step.
 Audio callbacks never come near it."""
 from __future__ import annotations
 
+import calendar
 import ctypes
 import functools
 import hashlib
@@ -21,6 +22,7 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
@@ -32,8 +34,9 @@ except ImportError:   # not Windows: the mic effect (all this log is about) isn'
     winreg = NoReg()
 
 from engine.mic.micbase import (CAPTURE_KEY, CLSID, DISABLE_SYSFX, EFFECT_SET, EFFECT_SET_NOW, FX,
-                                MODES_KEY, OWN_EFFECTS, VOICE_CLARITY, _CREATE_NO_WINDOW,
-                                bundled_dll, data_dir, install_dir, ring_path)
+                                MODES_KEY, OWN_EFFECTS, RAW_OFFERED, VOICE_CLARITY,
+                                _CREATE_NO_WINDOW, bundled_dll, data_dir, install_dir,
+                                ring_path)
 from engine.mic.micring import MAGIC
 from soundboard.win import systools
 
@@ -46,10 +49,13 @@ APO_LOG = "apo.log"        # in data_dir(): the effect's own log (obmic.cpp logv
 EVENT_SOURCE = "Onion Board mic"   # obmic.cpp eventLog
 ADMIN_START_FAILED = "the admin step couldn't start"   # micadmin.event (exit code 5)
 DLL_MARK = "obmic"         # how a file of ours shows up in Windows' event logs
+CLASS_KEY = r"SYSTEM\CurrentControlSet\Control\Class"   # the drivers
+MOVE_S = 0.5               # ring_moving: this long between its two looks
 RING_FRESH_MS = 120_000    # the effect's last block this recent: it ran during the step
 LOG_FRESH_S = 900          # the effect's log written this recent: about this set-up
 LOG_TAIL = 32 * 1024       # how much of the effect's log is read for what it says
 MIC_SHUT_UNDONE = 10       # micadmin's exit code: the effect came off a mic it shut
+ALONE = "alone in its effect list"   # micadmin's stage after _alone_in_list
 
 # what the mic check's Windows error means, for the ones worth naming
 HRESULTS = {
@@ -128,6 +134,7 @@ _written = 0
 _handler: _Lines | None = None
 _stages: dict[str, dict] = {}   # stage -> the mic's effect values there
 _last_seen: dict[str, dict] = {}   # mic -> its values at the stage before
+_last_set: dict[str, str] = {}     # mic -> set_line() at the stage before
 
 
 def report_path() -> Path:
@@ -148,10 +155,13 @@ def _write(line: str, *, force: bool = False):
 def begin(step: Sequence[str]):
     """An admin step starts: the report is started afresh, with what it is and on what."""
     global _path, _started, _written, _handler
-    _path, _started, _written = report_path(), time.monotonic(), 0
+    _path = None   # (until the file is there: a begin that fails leaves nothing open)
     _stages.clear()
     _last_seen.clear()
-    _path.write_text("", encoding="utf-8")
+    _last_set.clear()
+    path = report_path()
+    path.write_text("", encoding="utf-8")
+    _path, _started, _written = path, time.monotonic(), 0
     _write(f"step: {' '.join(step)}")
     for line in _about_this_pc():
         _write(line)
@@ -190,6 +200,10 @@ def stage(name: str, guids: Iterable[str] = ()):
         _stages.setdefault(name, {})[g] = now
         for line in fx_lines(now) if before is None else fx_changes(before, now):
             _write(f"  {g} {line}")
+        effects = set_line(g)
+        if effects != _last_set.get(g):
+            _write(f"  {g} {effects}")
+        _last_set[g] = effects
 
 
 def active() -> bool:
@@ -206,7 +220,25 @@ def _about_this_pc() -> list[str]:
     lines.append(f"windows: build {build}.{v.get('UBR', '?')}, {v.get('EditionID', '?')}, "
                  f"{v.get('DisplayVersion', v.get('ReleaseId', '?'))}")
     lines.append(f"running as: {_account()}")
-    return lines
+    return lines + _tried(_copies)[0]
+
+
+def _copies() -> tuple[list[str], list[str]]:
+    """How many copies of the app run (one failure sent five logs at once), how long this
+    one has, and whether Windows is shutting down (its answers are odd then)."""
+    from engine.capture import appprocs
+    exe = Path(sys.executable).name.lower()
+    n = sum(name == exe for name in appprocs.running().values())
+    began = appprocs.process_started(os.getpid())
+    age = f"{time.time() - _unix(began):.0f} s ago" if began else "?"
+    down = bool(ctypes.windll.user32.GetSystemMetrics(0x2000))   # SM_SHUTTINGDOWN
+    return [f"copies of this app running: {n}, this one started {age}, Windows started "
+            f"{_tick() / 1000:.0f} s ago, shutting down: {'yes' if down else 'no'}"], []
+
+
+def _unix(filetime: int) -> float:
+    """Windows' FILETIME (100 ns steps since 1601) as time.time()."""
+    return filetime / 1e7 - 11644473600
 
 
 def _account() -> str:
@@ -261,8 +293,19 @@ def _about_effects(name: str) -> bool:
 
 def _with_names(name: str, value: str) -> str:
     said = f"{name} = {value}"
-    names = [_effect_name(c) for c in re.findall(r"\{[0-9a-fA-F-]{36}\}", value)]
+    names = [_effect_name(c) or _missing(name, c)
+             for c in re.findall(r"\{[0-9a-fA-F-]{36}\}", value)]
     return said + "  (" + ", ".join(n or "?" for n in names) + ")" if any(names) else said
+
+
+def _missing(name: str, clsid: str) -> str:
+    """Says so when the effect `clsid` in the slot `name` isn't registered on this PC:
+    Windows then starts nothing in that list. "" for anything else."""
+    from engine.mic import micstate
+    fx, _, pid = name.lower().partition(",")
+    if fx != FX.split(",")[0].lower() or pid == "0" or micstate.effect_registered(clsid):
+        return ""   # (0: which kind of mic it's for, not an effect)
+    return "NOT ON THIS PC"
 
 
 def fx_lines(values: dict) -> list[str]:
@@ -280,7 +323,8 @@ def fx_changes(before: dict, now: dict, shown: int = 20) -> list[str]:
         if before.get(name) != now.get(name):
             lines.append(f"changed {name}: {before.get(name, '(none)')} -> "
                          + (_with_names(name, now[name]).partition(" = ")[2]
-                            if name in now else "(gone)"))
+                            if name in now else "(gone)")
+                         + ("" if _about_effects(name) else "  (the driver's own value)"))
     return lines[:shown] or ["no change"]
 
 
@@ -306,6 +350,21 @@ def ours_in(values: dict) -> bool:
                if k.lower().startswith(FX.split(",")[0].lower() + ","))
 
 
+_SETS = {OWN_EFFECTS: "Device Default Effects", VOICE_CLARITY: "Voice Clarity"}
+
+
+def set_line(guid: str, props: dict | None = None) -> str:
+    """Which set of effects is chosen for the mic and which one Windows uses: it can keep
+    Voice Clarity whatever was chosen (micstate.clarity_kept)."""
+    if props is None:
+        props = _key_values(winreg.HKEY_LOCAL_MACHINE, rf"{CAPTURE_KEY}\{guid}\Properties")
+    chosen, now = str(props.get(EFFECT_SET, "")), props.get(EFFECT_SET_NOW, "?")
+    used = next((word for clsid, word in _SETS.items() if isinstance(now, bytes)
+                 and uuid.UUID(clsid).bytes_le in now), _shown(now))
+    return (f"audio enhancements: {_SETS.get(chosen.upper(), chosen) or 'not chosen'}, "
+            f"in use: {used}")
+
+
 def device_lines(guid: str) -> list[str]:
     """What kind of device the mic is: its name, how it's connected (the enumerator),
     its hardware ids without the serial part, its driver's name and version."""
@@ -314,10 +373,11 @@ def device_lines(guid: str) -> list[str]:
     name = props.get("{b3f8fa53-0004-438e-9003-51a46e139bfc},6", "")
     desc = props.get("{a45c254e-df1c-4efd-8020-67d146a850e0},2", "")
     lines = [f"mic {guid}: {desc} ({name}), DeviceState {state}"]
-    effects = {OWN_EFFECTS: "Device Default Effects", VOICE_CLARITY: "Voice Clarity"}
-    chosen = str(props.get(EFFECT_SET, ""))
-    lines.append(f"  audio enhancements: {effects.get(chosen.upper(), chosen) or 'not chosen'}, "
-                 f"in use: {_shown(props.get(EFFECT_SET_NOW, '?'))}")
+    lines.append(f"  {set_line(guid, props)}")
+    raw = props.get(RAW_OFFERED)   # (bytes: its kind, 1, then the flag)
+    lines.append("  raw streams (no effects in them): " + (
+        "doesn't say" if not isinstance(raw, bytes) else
+        "offered" if any(raw[8:10]) else "not offered"))
     instance = str(props.get("{b3f8fa53-0004-438e-9003-51a46e139bfc},2", ""))
     instance = re.sub(r"^\{[^}]*\}\.", "", instance)
     if not instance:
@@ -329,12 +389,25 @@ def device_lines(guid: str) -> list[str]:
                       rf"SYSTEM\CurrentControlSet\Enum\{instance}")
     driver = dev.get("Driver")
     if driver:
-        d = _key_values(winreg.HKEY_LOCAL_MACHINE,
-                        rf"SYSTEM\CurrentControlSet\Control\Class\{driver}")
+        d = _key_values(winreg.HKEY_LOCAL_MACHINE, rf"{CLASS_KEY}\{driver}")
         lines.append(f"  driver: {d.get('DriverDesc', '?')} by {d.get('ProviderName', '?')}, "
                      f"version {d.get('DriverVersion', '?')} ({d.get('DriverDate', '?')}), "
                      f"{d.get('InfPath', '?')}, service {dev.get('Service', '?')}")
+    settings = _changed(rf"{CAPTURE_KEY}\{guid}\FxProperties")
+    its_driver = _changed(rf"{CLASS_KEY}\{driver}") if driver else "?"
+    lines.append(f"  last changed: its effect settings {settings}, its driver {its_driver}, "
+                 f"Windows started {_tick() / 1000:.0f} s ago")
     return lines
+
+
+def _changed(path: str) -> str:
+    """How long ago anything last changed in this registry key (a driver put on again
+    writes both of them): what took the effect off a mic was never to be told."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as k:
+            return f"{time.time() - _unix(winreg.QueryInfoKey(k)[2]):.0f} s ago"
+    except OSError as e:
+        return f"? ({type(e).__name__})"
 
 
 def _no_serial(instance: str) -> str:
@@ -569,12 +642,112 @@ def event_lines() -> tuple[list[str], list[str]]:
     crashes, why = _events("Application",
                            f"*[System[(EventID=1000 or EventID=1001) and {_RECENT}]]", 100)
     hits = [e for e in mentions(crashes, "audiodg", DLL_MARK) if _is_crash(e)]
-    lines.append(f"audio engine crashes this week: {why or len(hits)}")
-    for e in hits[:5]:
-        lines.append(f"  {e['time']} event {e['id']}: {e['text'][:300]}")
-    if hits:
-        causes.append("audio-engine-crashed")
-    return lines, causes
+    died = _crashes(hits)
+    lines.append(f"audio engine crashes this week: {why or len(died)}")
+    for e in died[:5]:
+        said, cause = _crash_said(e)
+        lines += [f"  {e['time']} event {e['id']}: {e['text'][:300]}", *(f"    {x}" for x in said)]
+        causes.append(cause)
+    return lines, list(dict.fromkeys(causes))
+
+
+_SAME_CRASH_S = 120   # Windows' own reports of a crash (1001) come this soon after its 1000
+
+
+def _utc(text: str) -> float:
+    """Unix seconds of "2026-12-25T01:40:49" (an event) or with a space (the effect's log),
+    both UTC; 0 if it isn't one."""
+    try:
+        return calendar.timegm(time.strptime(text[:19].replace(" ", "T"), "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return 0
+
+
+def _crashes(events: list[dict]) -> list[dict]:
+    """One event for each crash in `events`: Windows logs one crash as an event 1000 and up
+    to two 1001s, and three events of one crash were counted as three."""
+    out = [e for e in events if e["id"] != 1001]
+    for e in reversed(events):   # (oldest first: a crash with no 1000 keeps its first 1001)
+        if e["id"] == 1001 and not any(-2 <= _utc(e["time"]) - _utc(k["time"]) <= _SAME_CRASH_S
+                                       for k in out):
+            out.append(e)
+    return sorted(out, key=lambda e: e["time"], reverse=True)
+
+
+def _crash_said(event: dict) -> tuple[list[str], str]:
+    """What's known of one crash of the audio engine: (lines, cause). The file Windows names
+    is where it was noticed: damaged memory (c0000374) is always noticed in ntdll.dll,
+    whoever did it. So this says too whether the effect was in that process, whether it
+    was running there, and which other effects were."""
+    fields = [f.strip() for f in event["text"].split("|")]
+    died = _utc(event["time"])
+    lines, cause = [], "audio-engine-crashed"
+    if event["id"] == 1000 and len(fields) >= 10:
+        try:   # event 1000: ..., module, version, stamp, code, offset, process, its start
+            pid, began = int(fields[8], 16), _unix(int(fields[9], 16))
+        except ValueError:
+            pid, began = 0, 0
+        if pid and 0 < began <= died:
+            text, word = _effect_in(pid, began, died)
+            lines.append(f"{fields[6]} in {fields[3]}, the process ran {(died - began) / 3600:.1f}"
+                         f" h; the effect: {text}")
+            cause += word
+        if DLL_MARK in fields[3].lower():
+            cause = "audio-engine-crashed-in-effect"
+    files, why = _crash_files(died)
+    lines.append(f"loaded in it: {', '.join(files) or why or 'no effects'}")
+    return lines, cause
+
+
+def _effect_in(pid: int, began: float, died: float) -> tuple[str, str]:
+    """What the effect's log says of the audio engine's process `pid`, which ran from `began`
+    to `died`: (text, the end of the cause's name). Windows uses a process number again, so
+    lines outside that time are another process's."""
+    try:
+        text = (data_dir() / APO_LOG).read_text("utf-8", "replace")
+    except OSError as e:
+        return f"can't tell ({type(e).__name__})", ""
+    first, last, locked = 0.0, 0.0, 0
+    for s in text.splitlines():
+        m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) pid (\d+): (.*)", s)
+        if not m or not (t := _utc(m.group(1))):
+            continue
+        first = first or t   # (the log starts afresh when it's full)
+        if int(m.group(2)) != pid or not began - 2 <= t <= died + 2:
+            continue
+        last = t
+        if m.group(3).startswith("lock: "):
+            locked += 1
+        elif m.group(3).startswith("unlock"):
+            locked = max(0, locked - 1)
+    if not last:
+        if not first or first > began:
+            return "can't tell (its log starts later)", ""
+        return "never loaded there", "-without-effect"
+    ago = f"its last line there {(died - last) / 3600:.1f} h before"
+    return (f"running then, {ago}", "-effect-running") if locked else \
+        (f"loaded there but stopped, {ago}", "-effect-stopped")
+
+
+def _crash_files(died: float) -> tuple[list[str], str]:
+    """The files in the audio engine that say which effects ran there (_worth_naming), from
+    Windows' own report of its crash at `died`: (names, why not). Only an admin may read
+    those reports."""
+    base = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "WER"
+    windows = os.environ.get("SystemRoot", r"C:\Windows").lower()
+    why = "Windows kept no report"
+    for folder in (base / "ReportArchive", base / "ReportQueue"):
+        try:
+            for report in folder.glob("AppCrash_audiodg*"):
+                if not -60 <= report.stat().st_mtime - died <= 3600:
+                    continue
+                with open(report / "Report.wer", "rb") as f:
+                    text = f.read(1 << 20).decode("utf-16", "replace")
+                paths = re.findall(r"^LoadedModule\[\d+\]=(.+?)\s*$", text, re.M)
+                return [p.rpartition("\\")[2] for p in paths if _worth_naming(p, windows)][:40], ""
+        except OSError as e:
+            why = f"can't read Windows' report ({type(e).__name__})"
+    return [], why
 
 
 # Windows Error Reporting's event 1001 is any report it made, not only a crash's: a
@@ -620,7 +793,8 @@ def protection_lines() -> list[str]:
         r = subprocess.run([systools.tool("powershell"), "-NoProfile", "-NonInteractive",
                             "-Command", script], capture_output=True, text=True,
                            errors="replace", timeout=TOOL_S, creationflags=_CREATE_NO_WINDOW)
-        lines += [s.strip() for s in r.stdout.splitlines() if s.strip()][:10]
+        found = [s.strip() for s in r.stdout.splitlines() if s.strip()][:10]
+        lines += found or [f"antivirus list: nothing came back (code {r.returncode})"]
     except (OSError, subprocess.TimeoutExpired, ValueError) as e:
         lines.append(f"antivirus list: {type(e).__name__}")
     return lines
@@ -638,6 +812,34 @@ def _only_mic(f) -> int:
     f.seek(112)
     raw = f.read(4)
     return struct.unpack("<I", raw)[0] if len(raw) == 4 else 0
+
+
+def clean_mic(guid: str, since: int | None = None) -> tuple[int, bool] | None:
+    """The mic `guid` itself, as the effect on it takes it before the board's part goes in:
+    (frames so far, whether any of those after frame `since` was a real sample, not an
+    exact zero). None when it can't tell: no ring file, or the board isn't on this mic
+    (then another mic with the effect may be the one in the ring). Unbuffered, and never
+    over the bytes a running board locks (ring_lines)."""
+    from engine.mic import micring
+    try:
+        with open(ring_path(), "rb", buffering=0) as f:
+            if _only_mic(f) != micring.mic_hash(guid):
+                return None
+            f.seek(56)
+            frames = struct.unpack("<Q", f.read(8))[0]
+            if since is None or frames == since:
+                return frames, False
+            f.seek(micring.HEADER + micring.CAPACITY * 4)
+            mic = f.read(micring.MIC_CAPACITY * 8)
+    except (OSError, struct.error):
+        return None
+    # (a count under `since`: a new ring file, so all of it is new)
+    new = min(frames - since if frames > since else frames, micring.MIC_CAPACITY)
+    end = frames % micring.MIC_CAPACITY
+    late = mic[max(0, end - new) * 8:end * 8]
+    if new > end:   # it went round
+        late += mic[(end - new) * 8:]
+    return frames, any(late)
 
 
 def ring_only_for_another(guid: str) -> tuple[list[str], list[str]]:
@@ -707,6 +909,25 @@ def ring_lines() -> tuple[list[str], bool]:
     when = ("no block yet" if not last else f"last block {ago / 1000:.1f} s ago" if ago >= 0
             else "last block before the last restart")
     return [f"ring file: effect version {version}, {frames} clean-mic frames, {when}"], ran
+
+
+def ring_moving(wait_s: float = MOVE_S) -> tuple[list[str], list[str]]:
+    """Whether the effect runs right now, told by its own count of clean mic (it goes up
+    with every block) over two looks `wait_s` apart, with no clock of ours in it: (lines,
+    causes). Five logs of one failure, a moment apart, each had a higher count, so the
+    effect was running, and each still said its last block was 5.9 s old."""
+    a = read_ring_head()
+    time.sleep(wait_s)
+    b, now = read_ring_head(), _tick()
+    if a is None or b is None:
+        return [], []
+    frames, ticks = b[0] - a[0], b[1] - a[1]
+    if not frames and not ticks:
+        return [f"  {wait_s:g} s later: no new block"], []
+    behind = now - b[1]
+    return ([f"  {wait_s:g} s later: {frames:+} clean-mic frames, its last block's time "
+             f"{ticks:+} ms, {behind} ms behind this app's clock"],
+            [] if 0 <= behind < 1000 else ["effect-runs-but-reads-as-stopped"])
 
 
 def _tick() -> int:
@@ -840,6 +1061,7 @@ def mic_check_lines(guid: str, ours: bool = True) -> tuple[list[str], list[str]]
     began = time.time()
     tick_before = ring_last_tick()
     got = appaudio.mic_open_report(guid, during)
+    tick_after = ring_last_tick()
     lines, causes = [f"mic check on {guid}: {_said(got)}"], []
     if got.get("hr") == 0x8889000A:
         causes.append("mic-held-exclusively")
@@ -847,10 +1069,20 @@ def mic_check_lines(guid: str, ours: bool = True) -> tuple[list[str], list[str]]
         causes.append("effect-failed-to-load")
     elif got.get("opens") is False:
         causes.append("mic-wont-open")
+        if got.get("hr") == 0x80070005:
+            lines.append(f"  {_tried(access_line)[0]}")
     elif got.get("opens") is None:
         causes.append("mic-not-active")
     if "files" not in seen:   # (it never got as far as started)
         during()
+    if got.get("opens") and "frames" in got:   # which part is dead: the mic, or the effect
+        ran = "can't tell" if None in (tick_before, tick_after) else \
+            "yes" if tick_after != tick_before else "NO"
+        lines.append(f"  sound that came: {got['frames']} frames, the effect ran on it: {ran}")
+        if not got["frames"]:
+            causes.append("mic-gives-no-sound")
+        elif ours and ran == "NO" and _still_running(guid):
+            causes.append("effect-not-run-on-sound")
     files = seen.get("files")
     if files is None:
         lines.append(f"  audio engine's files: {seen.get('why') or 'not looked at'}")
@@ -871,6 +1103,28 @@ def mic_check_lines(guid: str, ours: bool = True) -> tuple[list[str], list[str]]
     return lines, causes
 
 
+MIC_ACCESS = (r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager"
+              r"\ConsentStore\microphone")
+
+
+def access_line() -> str:
+    """Windows' microphone access settings and how long ago each was changed: with one off,
+    or a policy against it, every app's try to open a mic is refused (0x80070005)."""
+    said = []
+    for whose, root, path in (
+            ("this PC", winreg.HKEY_LOCAL_MACHINE, MIC_ACCESS),
+            ("this account", winreg.HKEY_CURRENT_USER, MIC_ACCESS),
+            ("desktop apps", winreg.HKEY_CURRENT_USER, MIC_ACCESS + r"\NonPackaged")):
+        v = _key_values(root, path)
+        when = v.get("LastSetTime")
+        said.append(f"{whose} {v.get('Value', '?')}" + (
+            f" (set {time.time() - _unix(when):.0f} s ago)" if isinstance(when, int) else ""))
+    policy = _key_values(winreg.HKEY_LOCAL_MACHINE,
+                         r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy")
+    return ("Windows' microphone access: " + ", ".join(said)
+            + f", policy {policy.get('LetAppsAccessMicrophone', 'none')}")
+
+
 def _said(got: dict) -> str:
     if got.get("opens") is None:
         return f"not active ({got.get('why', 'unplugged, off, or the look failed')})"
@@ -888,7 +1142,9 @@ def service_lines() -> tuple[list[str], list[str]]:
     states = micadmin._service_states()
     causes = ["audio-service-down"] if states and any(s != "Running" for s in states.values()) \
         else []
-    return [f"audio services: {states}"], causes
+    # (Windows' service manager refused: which error, a locked-down PC or one shutting down)
+    said = states if states is not None else f"can't ask (error {ctypes.get_last_error()})"
+    return [f"audio services: {said}"], causes
 
 
 # ---------------------------------------------------------------------- the whole picture
@@ -925,6 +1181,8 @@ def findings(guids: Sequence[str], code: int | None = None) -> list[str]:
             causes.append("enhancements-off")
         if _voice_clarity_on(g):   # (Windows then runs none of the mic's own effects)
             causes.append("voice-clarity-on")
+        elif _clarity_kept(g):   # (chosen off, and Windows runs it all the same)
+            causes.append("voice-clarity-kept")
         if not ours_in(values) and not _run_by_eapo(g):
             causes.append("settings-lost")
             if any("equalizerapo" in _effect_name(c).lower().replace(" ", "")
@@ -951,6 +1209,11 @@ def _voice_clarity_on(guid: str) -> bool:
     return micstate.voice_clarity_on(guid)
 
 
+def _clarity_kept(guid: str) -> bool:
+    from engine.mic import micstate
+    return micstate.clarity_kept(guid)
+
+
 def _run_by_eapo(guid: str) -> bool:
     from engine.mic import micstate
     try:
@@ -970,8 +1233,9 @@ def _changed_by_restart(guid: str, now: dict) -> bool:
 
 
 def _moved_slot() -> bool:
-    """The step itself moved the effect to the stream slot after that stage."""
-    return "moved to the stream slot" in _stages
+    """The step itself moved the effect to the stream slot, or left the others out of its
+    list, after that stage."""
+    return "moved to the stream slot" in _stages or ALONE in _stages
 
 
 def ring_lines_causes() -> tuple[list[str], list[str]]:
@@ -980,7 +1244,9 @@ def ring_lines_causes() -> tuple[list[str], list[str]]:
         logged = time.time() - (data_dir() / APO_LOG).stat().st_mtime < RING_FRESH_MS / 1000
     except OSError:
         logged = False
-    return lines, ["effect-ran-but-logged-nothing"] if ran and not logged else []
+    causes = ["effect-ran-but-logged-nothing"] if ran and not logged else []
+    more, moving = _tried(ring_moving)
+    return lines + more, moving + causes
 
 
 def snapshot(guid: str | None) -> list[str]:

@@ -151,14 +151,19 @@ The full list. The [README](../README.md) has the short version and how to get s
     drag it to the spot where it should always open. **Views**, at the top (or *New view*
     under Hotkeys): more looks for the same sounds, each with its own parts, size, spot and
     hotkey; pressing another view's key while it's open switches to it.
+    **Share a layout:** once a view isn't the usual one any more, *Share* in the editor puts it
+    in Community → **Overlays**, or copies it as a code for a friend. The views' menu has
+    *Import a layout code*. A layout you add is one more view: yours stay as they are.
+    Only the layout goes along, never your sounds or hotkeys.
     **Overlay builder:** choose a starter grid or
     **Custom** (1 × 1 to 10 × 10). Name it to create your own editable preset.
     It copies as many sounds as fit from the current Sounds category in display order.
     Uncheck **Copy sounds from this category** to start empty. Use **New preset**
     to make another without changing the first. Pick a common shape with **Grid** or
     enter columns and rows. **Fill empty slots** adds sounds in selection order without
-    replacing assigned tiles; **Add category** adds every sound in a category and grows
-    the grid to fit them (up to 100). Drag a tile onto another to swap them.
+    replacing assigned tiles; **Categories** adds every sound in a category and grows
+    the grid to fit them (up to 100). One with a tick is on already: click it to take its
+    sounds off again. Drag a tile onto another to swap them.
     **Appearance** sets size, opacity and colours for the selected preset. Select
     **Follow Sounds** to change the defaults. Use the reset arrows beside the sliders
     or **Default** in a colour menu to inherit those settings again. **Hotkeys** and
@@ -358,8 +363,8 @@ The full list. The [README](../README.md) has the short version and how to get s
   - **Storage:** where your sound library is kept, a space limit, the quality sounds are
     kept in, *Shrink sounds I already have*, and whether the Apps tab's saved clips are
     kept forever.
-  - **Appearance:** 35 themes in four groups, switched live, the season's limited edition first (Halloween in
-    October, Fireworks in November, Christmas in December): Classic (Dark, Light,
+  - **Appearance:** 36 themes in four groups, switched live, the season's limited edition first (Halloween in
+    October, Fireworks in November, Christmas in December, Northern Lights in January): Classic (Dark, Light,
     true-black Midnight, High Contrast…), Colourful, Wild (Synthwave, Hacker, Amber
     Terminal…) and Meme (Flashbang, Deep Fried, Retro 98, Comic Sans…); your own
     highlight colour, how live tabs show (a tint or a dot), the language, the
@@ -391,7 +396,9 @@ The full list. The [README](../README.md) has the short version and how to get s
   picked from a list, lit while it plays; or Bitfocus Companion, Touch Portal, website
   buttons), AutoHotkey or a script.
   It only listens on this PC and needs the key shown there (*Copy an example link* gives a
-  ready-made "play a random sound" link). Besides playing and stopping sounds it can
+  ready-made "play a random sound" link). *Let my other devices connect too* (its own
+  switch, off by default) opens it to your other PCs over your own
+  [Tailscale](https://tailscale.com) network, with the same key. Besides playing and stopping sounds it can
   mute you (a panic button), switch the voice changer on or straight to a voice,
   say a typed line in the computer voice, queue sounds or play a whole category in
   a row, skip to the next one, repeat, turn the mic, *Clean mic* and *Hear what they
@@ -411,10 +418,12 @@ The full list. The [README](../README.md) has the short version and how to get s
   (from its GitHub release, checked first); then its settings are there. Scan the
   code with your phone's camera and your pads show up in its browser (iPhone or
   Android, nothing to install); a tap plays the sound on the PC. It has its own key
-  (*Forget phones* makes a new one), only answers phones on your home network, and
+  (*Forget phones* makes a new one), only answers phones on your home network (or your own Tailscale), and
   can play and stop sounds, run the radio, the voice changer and the live effects, and switch
   your mic on or off, but it can never hear your mic or read your files. Meant for your home Wi-Fi,
-  not public Wi-Fi. When a newer Onion Pocket is out, its card offers *Update Onion
+  not public Wi-Fi. **Away from home** is its own switch: with the free app
+  [Tailscale](https://tailscale.com) on the PC and the phone, signed in to the same
+  account, a second code works from anywhere. When a newer Onion Pocket is out, its card offers *Update Onion
   Pocket to …*: one click and the new one runs, phones still paired.
 - **Privacy:** Settings → Privacy & security has a switch for each thing the app
   does online, and **Offline mode** switches them all off (the installer can set it

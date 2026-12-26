@@ -215,3 +215,134 @@ def test_a_table_read_once_is_not_read_again(monkeypatch):
     monkeypatch.setattr(type(f), "read_bytes", counted)
     assert dc.read() == [] and dc.read() == []
     assert reads == ["000005.ldb"]
+
+
+class _Clock:
+    """Time as the decoder sees it: each look at the clock is `step` s later, and a pause
+    takes as long as it's asked to. No real waiting, so nothing here depends on the PC."""
+
+    def __init__(self, monkeypatch, step):
+        self.now, self.step, self.slept = 0.0, step, []
+        monkeypatch.setattr("time.perf_counter", self.look)
+        monkeypatch.setattr("time.sleep", self.sleep)
+
+    def look(self):
+        self.now += self.step
+        return self.now
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.now += s
+
+
+def _many_tags(n: int) -> bytes:
+    """A packed block of n one-byte literals."""
+    return _varint_bytes(n) + b"\x00a" * n
+
+
+def test_decoding_a_big_table_lets_the_window_in(monkeypatch):
+    """The loop kept Python's lock but for a moment at a time, and the window's every
+    small step waited for it: seconds in all on a slow PC."""
+    n = 20_000
+    packed = _many_tags(n)
+    clock = _Clock(monkeypatch, 0.002)   # a slow PC: every look finds 2 ms of work done
+    assert dc.unsnappy(packed) == b"a" * n
+    assert len(clock.slept) >= n // 1000   # often: never thousands of steps in one go
+    assert all(0.002 <= s <= 0.01 for s in clock.slept)   # as long as the work, capped
+
+
+def test_a_big_log_lets_the_window_in_too(monkeypatch):
+    framed = (b"\0" * 4 + (1).to_bytes(2, "little") + b"\x01" + b"a") * 4000   # 8 B each
+    clock = _Clock(monkeypatch, 0.002)
+    assert dc._unframed(framed) == b"a" * 4000
+    assert len(clock.slept) >= 4
+
+
+def test_many_small_blocks_let_the_window_in_too(monkeypatch):
+    """Each block is too short for a pause of its own; hundreds in a row aren't."""
+    body, index = bytearray(), bytearray()
+    for _ in range(50):
+        packed = _many_tags(10)
+        value = _varint_bytes(len(body)) + _varint_bytes(len(packed))
+        index += bytes([0, 1, len(value)]) + b"k" + value
+        body += packed + b"\x01"
+    index += (0).to_bytes(4, "little") + (1).to_bytes(4, "little")
+    foot = b"\0\0" + _varint_bytes(len(body)) + _varint_bytes(len(index))
+    data = (bytes(body) + bytes(index) + b"\0" + foot.ljust(40, b"\0")
+            + bytes.fromhex("57fb808b247547db"))
+    clock = _Clock(monkeypatch, 0.0004)
+    assert dc.table_blocks(data) == [b"a" * 10] * 50
+    assert len(clock.slept) >= 5
+
+
+def test_a_small_block_is_read_without_a_pause(monkeypatch):
+    clock = _Clock(monkeypatch, 0.0)
+    assert dc.unsnappy(_many_tags(2000)) == b"a" * 2000
+    assert clock.slept == []
+
+
+KEY = b"_https://discord.com\x00\x01MediaEngineStore"
+
+
+def _value(profile: str) -> bytes:
+    return b"\x01" + json.dumps({"default": dict(DEFAULTS, activeInputProfile=profile)},
+                                separators=(",", ":")).encode()
+
+
+def _table(*blocks) -> bytes:
+    """A LevelDB table: each block a list of (key, sequence number, value; None: deleted),
+    in the order LevelDB sorts them, keys cut to what differs from the one before."""
+    def entries(rows):
+        out, prev = bytearray(), b""
+        for key, value in rows:
+            shared = 0
+            while shared < min(len(key), len(prev)) and key[shared] == prev[shared]:
+                shared += 1
+            out += (_varint_bytes(shared) + _varint_bytes(len(key) - shared)
+                    + _varint_bytes(len(value)) + key[shared:] + value)
+            prev = key
+        return bytes(out) + (0).to_bytes(4, "little") + (1).to_bytes(4, "little")
+
+    def internal(key, seq, value):
+        return key + (seq << 8 | (value is not None)).to_bytes(8, "little")
+    body, index = bytearray(), bytearray()
+    for rows in blocks:
+        blk = entries([(internal(k, s, v), v or b"") for k, s, v in rows])
+        where = _varint_bytes(len(body)) + _varint_bytes(len(blk))
+        last = internal(*rows[-1])
+        index += bytes([0]) + _varint_bytes(len(last)) + bytes([len(where)]) + last + where
+        body += blk + b"\0" * 5   # not packed, and its checksum
+    index += (0).to_bytes(4, "little") + (1).to_bytes(4, "little")
+    foot = b"\0\0" + _varint_bytes(len(body)) + _varint_bytes(len(index))
+    return (bytes(body + index) + b"\0" * 5 + foot.ljust(40, b"\0")
+            + bytes.fromhex("57fb808b247547db"))
+
+
+def _profile(*blocks) -> str | None:
+    dc._TABLES.clear()
+    (folder() / "000005.ldb").write_bytes(_table(*blocks))
+    got = dc.read()
+    return got[0].profile if got else None
+
+
+def test_a_table_holds_the_newest_version_first():
+    """LevelDB sorts one key's versions newest first, the other way round from its log:
+    taking the last one gave the settings from before the change."""
+    new, old = (KEY, 30, _value("CUSTOM")), (KEY, 20, _value("STUDIO"))
+    assert _profile([new, old]) == "CUSTOM"
+    assert _profile([(b"A", 5, b"x"), new], [old, (KEY, 10, _value("STUDIO"))],
+                    [(KEY + b"Z", 40, b"y")]) == "CUSTOM"   # on into the next block
+
+
+def test_a_deleted_store_in_a_table_is_not_read():
+    gone, old = (KEY, 30, None), (KEY, 20, _value("STUDIO"))
+    assert _profile([gone, old]) is None
+    assert _profile([gone], [old]) is None
+    assert _profile([(KEY, 30, _value("CUSTOM")), (KEY, 25, None), old]) == "CUSTOM"
+
+
+def test_the_same_store_under_two_addresses_the_last_written_wins():
+    other = b"_https://old.example\x00\x01MediaEngineStore"   # sorted after KEY
+    assert _profile([(KEY, 30, _value("CUSTOM")), (other, 20, _value("STUDIO"))]) == "CUSTOM"
+    assert _profile([(KEY, 20, _value("STUDIO")), (other, 30, _value("CUSTOM"))]) == "CUSTOM"
+    assert _profile([(KEY, 30, None), (other, 20, _value("STUDIO"))]) == "STUDIO"
