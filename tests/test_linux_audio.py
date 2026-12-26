@@ -333,7 +333,9 @@ def test_device_watch_counts_devices_coming_and_going_only(tmp_path, monkeypatch
     import time
     from soundboard.linux import audio
     fake = tmp_path / "pactl"
+    # (`read`: nothing is said until the count at the start has been looked at)
     fake.write_text("""#!/bin/sh
+read go
 echo "Event 'new' on sink-input #41"
 echo "Event 'change' on sink #2"
 echo "Event 'remove' on sink #7"
@@ -344,12 +346,17 @@ echo "Event 'change' on server #-1"
     fake.chmod(0o755)
     monkeypatch.setattr(audio, "_watch_cmd", lambda: [str(fake)])
     w = audio.DeviceWatch()
-    assert w.start() and w.generation == 1   # starting counts: anything may have changed
-    deadline = time.monotonic() + 5
-    while w.alive and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert not w.alive and w.generation == 3
-    assert w.server_gen == 2   # starting, and the server's own change (a new default)
+    try:
+        assert w.start() and w.generation == 1   # starting counts: anything may have changed
+        w._proc.stdin.write("go\n")
+        w._proc.stdin.flush()
+        deadline = time.monotonic() + 5
+        while w.alive and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not w.alive and w.generation == 3
+        assert w.server_gen == 2   # starting, and the server's own change (a new default)
+    finally:
+        w.stop()
 
 
 def test_device_watch_ends_with_the_sound_server(tmp_path, monkeypatch):
