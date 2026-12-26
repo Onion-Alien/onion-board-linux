@@ -2,6 +2,7 @@
 read on a worker. Read on the UI thread, it stopped the window for seconds while the
 Voice tab was made."""
 import json
+import sys
 import threading
 from pathlib import Path
 
@@ -28,8 +29,9 @@ def addon(tmp_path, speakers: set[int] | bytes | None = SPEAKERS) -> modules.Mod
     (folder / "model").mkdir(parents=True)
     for f in ("module.json", "voices.json"):
         (folder / f).write_bytes((ADDON / f).read_bytes())
-    (folder / ".venv" / "Scripts").mkdir(parents=True)
-    (folder / ".venv" / "Scripts" / "python.exe").write_bytes(b"")
+    python = ("Scripts", "python.exe") if sys.platform == "win32" else ("bin", "python")
+    (folder / ".venv" / python[0]).mkdir(parents=True)
+    (folder / ".venv" / python[0] / python[1]).write_bytes(b"")
     for f in ("stream.onnx", "speaker.onnx"):
         (folder / "model" / f).write_bytes(b"x")
     npz = folder / "model" / "voices.npz"

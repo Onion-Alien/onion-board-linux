@@ -654,6 +654,31 @@ WINDOWS_ONLY = {
         "test_a_list_in_time_is_picked_from_once")},
     "tests/voice/test_speech_second_way.py":
         "Windows' speech, by PowerShell or the app's helper (Linux: eSpeak, linux/tts.py)",
+    **{f"tests/engine/test_nativeengine.py::{name}":
+       "WASAPI's exclusive mode, the last way in when a device won't open shared (Linux: the "
+       "sound server shares every device)"
+       for name in (
+        "test_a_device_another_output_plays_on_is_never_taken_for_one_alone",
+        "test_headphones_get_a_device_another_output_is_leaving",
+        "test_headphones_that_stand_in_on_the_default_device_may_be_on_any")},
+    **{f"tests/engine/test_micreport.py::{name}":
+       "what a Windows report reads: the registry, the crash list, the up time (Linux: "
+       "tests/test_linux_micreport.py)"
+       for name in (
+        "test_an_audio_engine_crash_names_the_effects_in_it",
+        "test_the_look_says_how_many_copies_run",
+        "test_the_look_says_when_the_mics_settings_and_driver_last_changed",
+        "test_when_a_registry_key_last_changed")},
+    **{f"tests/setup/test_virtualmicbox.py::{name}":
+       "the mic effect on a Focusrite, and VB-Cable instead (Linux: a mic of the app's own)"
+       for name in (
+        "test_a_focusrite_gets_the_cable_box_with_nothing_tried",
+        "test_try_anyway_on_a_focusrite_runs_the_set_up")},
+    "tests/online/test_pyget.py::test_why_python_couldnt_be_got_is_counted":
+        "getting a Python from nuget.org (Linux never does: linux/pyget.py)",
+    "tests/control/test_midi_helper.py":
+        "Windows' MIDI service and the helper that goes round it (Linux: ALSA, "
+        "tests/test_linux_platform.py)",
 }
 
 # Tests that fail on Linux for a reason that isn't a missing Linux hook: they still run
@@ -664,6 +689,12 @@ _FONT = ("DejaVu Sans (Linux's usual font) is wider than Windows' Segoe UI and i
          "under its middle, against limits measured with Segoe UI (the main window on Xvfb "
          "looks right)")
 LINUX_KNOWN = {
+    "tests/engine/test_micpump.py::"
+    "test_it_keeps_the_ring_a_block_ahead_of_a_reader_without_the_clean_mic":
+        "timing on a busy machine: one late wake-up of the pump in 0.4 s (passes on a calm one)",
+    "tests/ui/test_title_accents.py::test_a_titles_capitals_keep_their_accents":
+        "DejaVu Sans squeezes the dots of 'Ä' and 'İ' to a row above a plain 'A' (2 wanted); "
+        "every row of the letter is painted, so nothing is cut off",
     "tests/ui/test_output_rail.py::test_card_lines_start_in_one_place_whatever_else_is_on": _FONT,
     "tests/ui/test_output_rail.py::test_collapsed_output_has_equal_visible_vertical_gaps": _FONT,
     "tests/ui/test_output_rail.py::test_output_card_icons_and_words_share_keylines": _FONT,
