@@ -22,6 +22,7 @@ import time
 
 from shiboken6 import isValid as qt_valid
 
+from soundboard.i18n import _
 from soundboard.linux import portal, vcable, wording, x11
 
 log = logging.getLogger(__name__)
@@ -42,16 +43,23 @@ _held: list | None = None   # (setter, device name) while the app's window is be
 # the status line instead of upstream's "another program is already using"
 _REMOTE = ("your desktop's own keyboard shortcuts can run Onion Board's remote control "
            "(Settings → Remote)")
+TURNED_DOWN = _("Your desktop turned down one or more of Onion Board's hotkeys. Set that "
+                "hotkey again and say yes when your desktop asks, or give it a key in your "
+                "desktop's keyboard shortcut settings.")
+PORTAL_TROUBLE = _("Hotkeys are off for now: your desktop's shortcut service has a problem. "
+                   "Onion Board keeps trying by itself.")
 HOTKEY_WORDS = {
     "no-portal": "Keyboard hotkeys can't work on this desktop: it doesn't let apps have "
                  "shortcuts. Pads and MIDI still work, and " + _REMOTE + ".",
     "x11-only": "Hotkeys only work while a game or another X11 app is in front: this "
                 "desktop doesn't let apps have shortcuts everywhere. To use them anywhere, "
                 + _REMOTE + ".",
-    "declined": "Hotkeys are off: they weren't allowed when your desktop asked. Allow "
-                "Onion Board's shortcuts in your desktop's keyboard settings.",
-    "failed": "Your desktop didn't take Onion Board's hotkeys. Pads and MIDI still work, "
-              "and " + _REMOTE + ".",
+    "declined": TURNED_DOWN,
+    "failed": TURNED_DOWN,   # (GNOME says this for its dialog's Cancel button)
+    "no-answer": _("Your desktop hasn't answered yet, so hotkeys are off for now. If its "
+                   "window asking about Onion Board's shortcuts is open, answer it there."),
+    "error": PORTAL_TROUBLE,
+    "no-session": PORTAL_TROUBLE,
 }
 
 

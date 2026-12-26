@@ -45,6 +45,18 @@ class FakePortal:
         from jeepney.io.blocking import open_dbus_connection
         self.refuse, self.version = set(refuse), version
         self.gnome, self.answer = gnome, answer
+        self.silent: set[str] = set()       # methods whose calls get no reply at all
+        self.error = ""                     # what CreateSession is refused with
+        self.no_handle = False              # CreateSession's answer names no session
+        self.hold = False                   # the dialog is open: `answer_now` answers it
+        self.held: list = []
+        # only a set with new shortcuts asks the user, so gets `answer`; what they said
+        # yes to replaces what they had (GNOME, Plasma)
+        self.known: set[str] = set()
+        self.asked: list[set] = []          # the new ones of each dialog
+        self.needs_app = False              # as xdg-desktop-portal 1.21: an app id first
+        self.senders: set[str] = set()
+        self.triggers: dict[str, str] = {}  # id -> the key the desktop names for it
         self.conn = open_dbus_connection(bus="SESSION")
         self.conn.send_and_get_reply(message_bus.RequestName(portal.BUS_NAME))
         self.bound: list = []          # what each BindShortcuts asked for
@@ -66,6 +78,9 @@ class FakePortal:
         from jeepney import new_signal
         self.conn.send(new_signal(self._emitter, "Activated" if down else "Deactivated",
                                   "osta{sv}", (session, sid, 0, {})))
+
+    def answer_now(self):
+        self._respond(*self.held.pop())
 
     def _respond(self, sender, token, results, code=0):
         from jeepney import DBusAddress, HeaderFields, new_signal
@@ -90,6 +105,8 @@ class FakePortal:
                 continue
             member, iface = msg.header.fields.get(F.member), msg.header.fields.get(F.interface)
             sender = msg.header.fields.get(F.sender)
+            if member in self.silent:
+                continue
             if member == "Get" and msg.body[1] == "version" and self.version:
                 self.conn.send(new_method_return(msg, "v", (("u", self.version),)))
             elif member == "Register":
@@ -98,11 +115,16 @@ class FakePortal:
                 apps = os.path.join(os.environ["XDG_DATA_HOME"], "applications")
                 if os.path.isfile(os.path.join(apps, app + ".desktop")):
                     self.registered.append(app)
+                    self.senders.add(sender)
                     self.conn.send(new_method_return(msg))
                 else:
                     self.refused.append(app)
                     self.conn.send(new_error(msg, "org.freedesktop.portal.Error.Failed", "s",
                                              (f"App info not found for '{app}'",)))
+            elif member == "CreateSession" and (
+                    self.error or self.needs_app and sender not in self.senders):
+                self.conn.send(new_error(msg, "org.freedesktop.portal.Error.NotAllowed", "s",
+                                         (self.error or "An app id is required",)))
             elif member == "CreateSession":
                 opts = msg.body[0]
                 session = f"{portal.PATH}/session/x/{opts['session_handle_token'][1]}"
@@ -110,20 +132,32 @@ class FakePortal:
                 path = f"{portal.PATH}/request/x/{opts['handle_token'][1]}"
                 self.conn.send(new_method_return(msg, "o", (path,)))
                 self._respond(sender, opts["handle_token"][1],
-                              {"session_handle": ("s", session)})
+                              {} if self.no_handle else {"session_handle": ("s", session)})
             elif member == "BindShortcuts":
                 session, shortcuts, _parent, opts = msg.body
                 self.bound.append(shortcuts)
                 kept = [(sid, {"description": o["description"],
-                               "trigger_description": ("s", "whatever the user set")})
+                               "trigger_description": (
+                                   "s", self.triggers.get(sid, "whatever the user set"))})
                         for sid, o in shortcuts if sid not in self.refuse]
-                code = self.answer
+                code, ids = self.answer, {sid for sid, _o in shortcuts}
+                if self.known and ids <= self.known:
+                    code = 0                 # nothing new: no dialog
+                else:
+                    self.asked.append(ids - self.known)
+                if code == 0 and not self.hold:
+                    self.known = ids
                 if self.gnome and not all(valid_app_id(a) for a in self.registered[-1:]):
                     code = 2   # "Discarded shortcut bind request ... invalid app_id"
                 self.conn.send(new_method_return(msg, "o", (f"{portal.PATH}/request/x/b",)))
-                self._respond(sender, opts["handle_token"][1],
-                              {"shortcuts": ("a(sa{sv})", kept)}, code)
-            elif member == "Close" and iface == "org.freedesktop.portal.Session":
+                answer = (sender, opts["handle_token"][1],
+                          {"shortcuts": ("a(sa{sv})", kept)}, code)
+                if self.hold:
+                    self.held.append(answer)
+                else:
+                    self._respond(*answer)
+            elif (member == "Close" and iface == "org.freedesktop.portal.Session"
+                  and msg.header.fields.get(F.path) in self.sessions):
                 self.closed.append(msg.header.fields.get(F.path))
                 self.conn.send(new_method_return(msg))
             else:
@@ -283,7 +317,7 @@ def test_linux_hotkeys_use_the_portal_on_wayland_without_x(bus, qapp):
         assert hk.alive and hk._portal is not None
         hk.register({"ctrl+f1": "play:boom"})
         from tests.conftest import process_events
-        assert process_events(qapp, lambda: failed == [{}], timeout=5)
+        assert process_events(qapp, lambda: failed == [{"ctrl+f1": ""}], timeout=5)
         fired = []
         hk.fired.connect(fired.append)
         fake.press(fake.sessions[-1], "combo-ctrl_f1")
@@ -353,7 +387,7 @@ def test_the_window_says_why_hotkeys_dont_work(qapp):
         win = SimpleNamespace(hotkeys=SimpleNamespace(why=why),
                               say=lambda text, kind="", *a, **k: said.append(text))
         return SimpleNamespace(mw=win, _failed_said={}), said
-    for why in ("no-portal", "declined", "failed"):
+    for why in ("no-portal", "declined", "failed", "error", "no-session", "no-answer"):
         ctl, said = control(why)
         HotkeyControl.on_hotkeys_failed(ctl, {"f9": "failed"})
         assert html.escape(ui.HOTKEY_WORDS[why]) in said[-1]
@@ -396,3 +430,293 @@ def test_a_hotkey_that_fails_is_said_once_until_it_works_again(qapp):
     assert results(f6="failed") == 1
     assert results(f6="failed") == 0
 
+
+BASE = {"ctrl+alt+s": "__stop__", "`": "__overlay__"}
+
+
+@pytest.fixture
+def hotkeys(bus, monkeypatch):
+    """`start()`: a portal.Shortcuts, and what it told: .fired, .released, .failed."""
+    monkeypatch.setattr(portal, "RETRY_S", (0.05, 0.1, 0.2))
+    monkeypatch.setattr(portal, "GONE_S", 0.3)
+    monkeypatch.setattr(portal, "QUICK_S", 0.0)   # the stand-in's user answers at once
+    made = []
+
+    def start():
+        fired, released, failed = [], [], []
+        s = portal.Shortcuts(fired.append, released.append, failed.append)
+        s.fired, s.released, s.failed = fired, released, failed
+        made.append(s)
+        assert s.wait_ready(5)
+        return s
+    yield start
+    for s in made:
+        s.stop(5)
+
+
+def _whys(caplog):
+    """The reasons a usage count would carry, of the warnings the portal logged."""
+    from soundboard.core.reports.usagelog import _read
+    return [_read(r)[0].get("why") for r in caplog.records
+            if r.name == portal.log.name and r.levelname == "WARNING"]
+
+
+@pytest.mark.parametrize("code, why", [(1, "declined"), (2, "failed")])
+def test_a_no_to_new_keys_keeps_the_ones_that_worked(hotkeys, caplog, code, why):
+    """Each time the overlay opens its keys are new to the desktop, which asks. GNOME 50:
+    Cancel there answers 2 and took Stop everything and every sound's key with it, and
+    the next open asked again."""
+    fake = FakePortal()
+    try:
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed == [[]])
+        fake.answer = code
+        s.register({**BASE, "1": "slot1", "2": "slot2"})     # the overlay opens: no
+        assert _until(lambda: len(s.failed) == 2)
+        assert s.failed[-1] == ["1", "2"] and s.why == why and _whys(caplog) == [why]
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s")
+        assert _until(lambda: s.fired == ["__stop__"])
+        assert _until(lambda: len(fake.closed) == 2)         # none left open behind
+        s.register(BASE)                                     # it closes
+        assert _until(lambda: len(s.failed) == 3) and s.failed[-1] == [] and s.why == ""
+        s.register({**BASE, "1": "slot1", "2": "slot2"})     # and opens: not asked again
+        assert _until(lambda: len(s.failed) == 4) and s.failed[-1] == ["1", "2"]
+        assert len(fake.asked) == 2
+        s.register({})                                       # a hotkey is being set
+        fake.answer = 0
+        s.register({**BASE, "1": "slot1"})
+        assert _until(lambda: len(s.failed) == 5) and s.failed[-1] == []
+        assert fake.asked[-1] == {"combo-1"}
+    finally:
+        fake.close()
+
+
+def test_hotkeys_come_back_after_the_portal_restarts(hotkeys, caplog):
+    """A new xdg-desktop-portal doesn't know the session, or which app the connection is
+    ("An app id is required"): no key worked, nor any set after it, until a restart."""
+    fake = FakePortal()
+    fake.needs_app = True
+    try:
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed == [[]])
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s")
+        assert _until(lambda: s.fired == ["__stop__"])
+        known = fake.known
+        fake.close()
+        fake = FakePortal()
+        fake.needs_app, fake.known = True, known
+        assert _until(lambda: s.released == ["__stop__"])    # held across it: let go
+        assert _until(lambda: len(s.failed) == 2) and s.failed[-1] == []
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s")
+        assert _until(lambda: s.fired == ["__stop__"] * 2)
+        assert _whys(caplog) == [] and s.why == ""
+    finally:
+        fake.close()
+
+
+def test_hotkeys_come_back_after_the_desktops_half_restarts(hotkeys, caplog):
+    """GNOME 50: xdg-desktop-portal-gnome gone, xdg-desktop-portal still there: no key
+    worked any more, and no signal said so."""
+    from jeepney import message_bus
+    from jeepney.io.blocking import open_dbus_connection
+    fake = FakePortal()
+    try:
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed == [[]])
+        half = open_dbus_connection(bus="SESSION")
+        half.send_and_get_reply(message_bus.RequestName(portal.HALVES[0]))
+        time.sleep(0.6)
+        assert len(fake.sessions) == 1                       # it only started: nothing lost
+        half.close()
+        assert _until(lambda: len(s.failed) == 2) and s.failed[-1] == []
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s")
+        assert _until(lambda: s.fired == ["__stop__"])
+        assert len(fake.sessions) == 2 and _whys(caplog) == []
+    finally:
+        fake.close()
+
+
+def test_after_a_restart_the_desktops_half_is_told_to_close_the_old_session(hotkeys):
+    """GNOME 50: its half outlives xdg-desktop-portal with the old session, and gave every
+    key press to that one: the new session was bound and heard nothing."""
+    from jeepney import HeaderFields, message_bus, new_method_return
+    from jeepney.io.blocking import open_dbus_connection
+    fake = FakePortal()
+    half = open_dbus_connection(bus="SESSION")
+    try:
+        half.send_and_get_reply(message_bus.RequestName(portal.HALVES[0]))
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed == [[]])
+        old, known = fake.sessions[-1], fake.known
+        fake.close()
+        fake = FakePortal()
+        fake.known = known
+        while True:                                          # (TimeoutError: never told)
+            msg = half.receive(timeout=5)
+            if msg.header.fields.get(HeaderFields.member) == "Close":
+                break
+        half.send(new_method_return(msg))
+        assert msg.header.fields[HeaderFields.path] == old
+        assert (msg.header.fields[HeaderFields.interface]
+                == "org.freedesktop.impl.portal.Session")
+        assert _until(lambda: len(s.failed) == 2) and s.failed[-1] == []
+    finally:
+        half.close()
+        fake.close()
+
+
+def test_a_session_the_desktop_closes_is_opened_again(hotkeys):
+    from jeepney import DBusAddress, new_signal
+    fake = FakePortal()
+    try:
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed == [[]])
+        fake.conn.send(new_signal(DBusAddress(
+            fake.sessions[-1], interface="org.freedesktop.portal.Session"),
+            "Closed", "a{sv}", ({},)))
+        assert _until(lambda: len(fake.sessions) == 2 and len(s.failed) == 2)
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s")
+        assert _until(lambda: s.fired == ["__stop__"])
+    finally:
+        fake.close()
+
+
+@pytest.mark.parametrize("broken, why", [
+    (dict(error="An app id is required"), "error"), (dict(no_handle=True), "no-session"),
+    (dict(silent={"CreateSession"}), "no-answer"), (dict(silent={"BindShortcuts"}), "no-answer")])
+def test_a_portal_with_a_problem_is_said_once_and_tried_again(hotkeys, monkeypatch, caplog,
+                                                              broken, why):
+    """Nobody said no: the hotkeys come by themselves once the portal works. A call with
+    no reply at all ended the hotkey thread, and nothing was said."""
+    monkeypatch.setattr(portal, "TIMEOUT_S", 0.3)
+    fake = FakePortal()
+    works = {k: getattr(fake, k) for k in broken}
+    for k, v in broken.items():
+        setattr(fake, k, v)
+    try:
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed) and s.failed == [sorted(BASE)] and s.why == why
+        time.sleep(0.8)                                      # several tries
+        assert s.failed == [sorted(BASE)] and _whys(caplog) == [why] and s.alive
+        for k, v in works.items():
+            setattr(fake, k, v)
+        assert _until(lambda: len(s.failed) == 2) and s.failed[-1] == [] and s.why == ""
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s")
+        assert _until(lambda: s.fired == ["__stop__"])
+    finally:
+        fake.close()
+
+
+def test_an_instant_no_from_the_desktop_itself_is_tried_again(hotkeys, monkeypatch):
+    # code 2 with no dialog anyone could have read: the desktop's half isn't up yet
+    monkeypatch.setattr(portal, "QUICK_S", 5.0)
+    fake = FakePortal(answer=2)
+    try:
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed) and s.failed == [sorted(BASE)] and s.why == "failed"
+        fake.answer = 0
+        assert _until(lambda: s.failed[-1] == []) and s.why == ""
+    finally:
+        fake.close()
+
+
+def test_an_answer_after_the_time_limit_still_counts(hotkeys, monkeypatch, caplog):
+    monkeypatch.setattr(portal, "ANSWER_S", 0.3)
+    fake = FakePortal()
+    fake.hold = True
+    try:
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed) and s.failed == [sorted(BASE)]
+        assert s.why == "no-answer" and _whys(caplog) == ["no-answer"]
+        fake.answer_now()                                    # the user comes back: yes
+        assert _until(lambda: len(s.failed) == 2) and s.failed[-1] == [] and s.why == ""
+        fake.press(fake.sessions[-1], "combo-ctrl_alt_s")
+        assert _until(lambda: s.fired == ["__stop__"])
+        # a newer set doesn't wait for a dialog nobody answers
+        s.register({"f9": "a"})
+        assert _until(lambda: len(s.failed) == 3) and s.why == "no-answer"
+        fake.hold = False
+        s.register({"f8": "b"})
+        assert _until(lambda: s.failed[-1] == []) and s.why == ""
+        assert [sid for sid, _o in fake.bound[-1]] == ["combo-f8"]
+    finally:
+        fake.close()
+
+
+def test_a_portal_still_starting_gets_the_hotkeys_once_it_answers(hotkeys, monkeypatch):
+    # at login: the first call took longer than the time limit, and hotkeys stayed off
+    monkeypatch.setattr(portal, "TIMEOUT_S", 0.3)
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
+    fake = FakePortal()
+    fake.silent = {"Get"}
+    try:
+        assert portal.available()
+        monkeypatch.setenv("XDG_CURRENT_DESKTOP", "sway")
+        assert not portal.available()                        # X11 grabs may do there
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.why == "no-answer") and not s.ended
+        fake.silent = set()
+        assert _until(lambda: s.failed[-1:] == [[]]) and s.why == ""
+    finally:
+        fake.close()
+
+
+@pytest.mark.parametrize("desktop, failed", [("KDE", ["`"]), ("Hyprland", [])])
+def test_a_shortcut_with_no_key_is_said_and_works_once_it_has_one(hotkeys, monkeypatch,
+                                                                  desktop, failed):
+    # Plasma binds a key the user said no to without one, and says yes from then on;
+    # Hyprland never names a key (they're in its own config)
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", desktop)
+    fake = FakePortal()
+    fake.triggers = {"combo-_": ""}
+    try:
+        s = hotkeys()
+        s.register(BASE)
+        assert _until(lambda: s.failed) and s.failed == [failed]
+        assert s.why == ("declined" if failed else "")
+        fake.press(fake.sessions[-1], "combo-_")
+        assert _until(lambda: s.fired == ["__overlay__"])
+    finally:
+        fake.close()
+
+
+def test_every_combo_has_an_id_of_its_own():
+    """ctrl+[ and ctrl+] were both "combo-ctrl__": one of the two never worked."""
+    from soundboard.control.hotkeys import winkeys
+    combos = [m + k for k in set(winkeys.NAME.values()) for m in ("", "ctrl+", "ctrl+alt+")]
+    assert len({portal.shortcut_id(c) for c in combos}) == len(combos)
+    # these stay as they were: the desktop asks again for an id it doesn't know
+    assert portal.shortcut_id("`") == "combo-_"
+    assert portal.shortcut_id("ctrl+alt+s") == "combo-ctrl_alt_s"
+    assert portal.shortcut_id("page up") == "combo-page_up"
+
+
+def test_a_key_that_fails_again_after_working_is_said_again(bus, qapp, monkeypatch):
+    # the portal only ever told the window which keys failed, so "it works again"
+    # never reached it and the second failure stayed silent
+    from soundboard.linux import keys
+    from tests.conftest import process_events
+    fake = FakePortal(answer=1)
+    hk = keys.Hotkeys()
+    got = []
+    hk.failed_changed.connect(got.append)
+    try:
+        hk.register({"f9": "a"})
+        assert process_events(qapp, lambda: got == [{"f9": "failed"}], timeout=5)
+        fake.answer = 0
+        hk.pause()
+        hk.register({"f9": "a"})
+        assert process_events(qapp, lambda: got[-1] == {"f9": ""}, timeout=5)
+        assert hk.failed == [] and hk.why == ""
+    finally:
+        hk.stop(5)
+        fake.close()

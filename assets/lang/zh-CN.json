@@ -6302,5 +6302,8 @@
   "Open Overlay": "打开悬浮窗",
   "Search Myinstants, Freesound and SoundBible right in the app, and add what you like.": "直接在应用里搜索 Myinstants、Freesound 和 SoundBible，喜欢就添加。",
   "Smoother when your PC is busy": "电脑忙时更流畅",
-  "Songs no longer go silent when your drive is busy, and the window holds up less.": "硬盘忙时歌曲不再突然没声音，窗口也更少卡住。"
+  "Songs no longer go silent when your drive is busy, and the window holds up less.": "硬盘忙时歌曲不再突然没声音，窗口也更少卡住。",
+  "Hotkeys are off for now: your desktop's shortcut service has a problem. Onion Board keeps trying by itself.": "快捷键暂时关闭：你的桌面的快捷键服务出了问题。Onion Board 会自动继续尝试。",
+  "Your desktop hasn't answered yet, so hotkeys are off for now. If its window asking about Onion Board's shortcuts is open, answer it there.": "你的桌面还没有回应，所以快捷键暂时关闭。如果询问 Onion Board 快捷键的窗口还开着，请在那里回答。",
+  "Your desktop turned down one or more of Onion Board's hotkeys. Set that hotkey again and say yes when your desktop asks, or give it a key in your desktop's keyboard shortcut settings.": "你的桌面拒绝了 Onion Board 的一个或多个快捷键。请重新设置该快捷键，并在桌面询问时选择允许，或在桌面的键盘快捷键设置中为它指定一个键。"
 }

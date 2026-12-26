@@ -574,7 +574,9 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
   error, as the logger's name and, for Onion Board's own code, the file, line and function,
   plus the error's type, our own lines and the whole stack (as for a crash above) when it
   carried one. The line about hotkeys that don't work adds why, as one word (`unreadable`
-  or `windows`), never which keys. Every line also says the thread it was
+  or `windows`), never which keys. On Linux, the line about a desktop that didn't turn the
+  hotkeys on adds why as one word too: `declined`, `failed`, `error`, `no-session` or
+  `no-answer`, never the desktop's own message. Every line also says the thread it was
   written on. Anything else that logs
   (Qt, add-ons, libraries) is its logger's name and thread only. Never the line's text. The same place
   again is one event with a count, at most 20 different ones a run. Only `log.error` makes
