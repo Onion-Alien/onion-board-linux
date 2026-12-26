@@ -15,10 +15,14 @@ window is in front (GNOME 50: nothing reached them with the app's own window or 
 terminal in front).
 
 Shortcuts belong to a session; a changed set of hotkeys closes the session and
-binds the new set in a fresh one. A bind is all or nothing (GNOME: Cancel on the keys
-the overlay adds took Stop everything with it), so when a changed set is turned down,
-the keys that worked before are bound again without the new ones, and those aren't asked
-for again until a hotkey is set (`register({})`: the capture pauses them).
+binds the new set in a fresh one (the same keys doing other things don't: every bind may
+ask, and Plasma before 6.5 opens its settings each time). The desktop remembers only the
+set it was given last (GNOME 50), so keys that come and go are asked for each time they
+come: the overlay reads its own where it can (keys.Hotkeys). A bind is all or nothing
+(GNOME: Cancel on the keys the overlay adds took Stop everything with it), so when a
+changed set is turned down, the keys that worked before are bound again without the new
+ones, and those aren't asked for again until a hotkey is set (`register({})`: the capture
+pauses them).
 
 A portal that restarts (an update, a crash) has forgotten the session and which app this
 connection is ("An app id is required"): everything starts over on a new connection.
@@ -247,6 +251,7 @@ class Shortcuts:
         self._want: dict[str, str] | None = None   # the set asked for last
         self._had: set[str] = set()          # the combos the desktop bound last
         self._keyless: set[str] = set()      # ids it bound without a key
+        self._failed: list[str] = []         # the combos of the last set that don't work
         self._refused: dict[str, str] = {}   # combo -> why: not asked for again for now
         self._tries = 0                      # problems in a row
         self._bound_at = 0.0
@@ -385,7 +390,7 @@ class Shortcuts:
         from jeepney import HeaderFields, MatchRule, message_bus
         session = ""
         actions: dict[str, str] = {}     # shortcut id -> action
-        down: set[str] = set()
+        down: dict[str, str] = {}        # ...of the keys held: what they set off
         signals = collections.deque()
         self._owners = collections.deque()
         handles = []   # kept: a filter lasts as long as its handle
@@ -396,9 +401,7 @@ class Shortcuts:
 
         def let_go():   # a key held across a change
             for sid in list(down):
-                if sid in actions:
-                    self.on_released(actions[sid])
-            down.clear()
+                self.on_released(down.pop(sid))
 
         try:
             for member in ("Activated", "Deactivated"):
@@ -425,7 +428,11 @@ class Shortcuts:
                 if session:
                     self._close(conn, session)
                 return self._trouble(PortalError("error", "the portal restarted"), quiet=True)
-            if mapping is not None:
+            if mapping is not None and session and not self._failed \
+                    and mapping.keys() == self._had:
+                actions = {shortcut_id(c): a for c, a in mapping.items()}
+                self.on_failed([])
+            elif mapping is not None:
                 let_go()
                 if session:
                     self._close(conn, session)
@@ -453,11 +460,10 @@ class Shortcuts:
                     continue
                 if member == "Activated":
                     if sid not in down:
-                        down.add(sid)
+                        down[sid] = actions[sid]
                         self.on_fired(actions[sid])
                 elif sid in down:
-                    down.discard(sid)
-                    self.on_released(actions[sid])
+                    self.on_released(down.pop(sid))
             mapping = self._take()
         if session:
             self._close(conn, session)
@@ -539,7 +545,7 @@ class Shortcuts:
         self._bound_at = time.monotonic()
         works = {c for c in mapping if shortcut_id(c) in actions.keys() - self._keyless}
         log.info("portal bound %d of %d hotkeys", len(works), len(mapping))
-        failed = sorted(mapping.keys() - works)
+        self._failed = failed = sorted(mapping.keys() - works)
         self.why = next((self._refused[c] for c in failed if c in self._refused),
                         "declined" if failed else "")
         self.on_failed(failed)

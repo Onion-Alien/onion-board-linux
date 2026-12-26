@@ -9,6 +9,12 @@ under XWayland on a Wayland desktop while the game has focus. Without an X serve
 portal (soundboard.linux.portal: KDE Plasma, GNOME 48+); with neither, keyboard
 hotkeys report as failed. MIDI pads work everywhere.
 
+The overlay's own keys (`grab`) stay out of the portal, which asks the user about keys
+that come and go: a Wayland desktop gives the overlay's window the keyboard when it opens,
+also above a full-screen game (GNOME 50, Plasma 6.8), so the window passes them on
+(`window_key`). When it didn't get the keyboard, the portal is asked after all
+(`window_deaf`).
+
 Like RegisterHotKey, a grab only tells us about our own combos and never sits in
 the path of other keys. X starts a keyboard grab when a grabbed key goes down; it's
 ended at once, and the key's release is watched by polling the key state
@@ -81,6 +87,12 @@ class Hotkeys(QObject):
         self._thread: threading.Thread | None = None
         self._portal = None
         self._portal_keys: dict[str, str] = {}   # the keys it was last given
+        self.grab: set[str] = set()      # the overlay's keys while it's open (hotkeycontrol)
+        self._given: dict[str, str] = {}         # what `register` got last
+        self._own: dict[tuple[int, int], str] = {}   # the overlay's: (mods, vk) -> action
+        self._own_down: dict[int, str] = {}      # ...of its keys held: vk -> action
+        self._base: set[str] = set()     # the keys there are with the overlay closed
+        self._deaf = False               # the open overlay didn't get the keyboard
         wayland = portal.wayland()
         # a Wayland desktop: its GlobalShortcuts portal, even with XWayland there (X11
         # grabs only see keys while an X11 window is in front); X11 grabs on X11, or
@@ -126,6 +138,7 @@ class Hotkeys(QObject):
 
     def register(self, mapping: dict[str, str]):
         """mapping: combo -> action. Replaces all current hotkeys."""
+        self._given = mapping
         self._midi_map = {c: a for c, a in mapping.items() if midi.is_midi(c)}
         self.midi.want({p[2] for p in map(midi.parse, self._midi_map) if p})
         pad_map = {c: a for c, a in mapping.items() if pads.is_pad(c)}
@@ -133,6 +146,8 @@ class Hotkeys(QObject):
         self.pads.want(bool(pad_map), self.pads_fast)
         keys = {c: a for c, a in mapping.items()
                 if not midi.is_midi(c) and not pads.is_pad(c)}
+        if self._portal is not None:
+            keys = self._without_own(keys)
         if self._portal is not None and not self._portal.ended:
             self._portal_keys = keys
             self._portal.register(keys)
@@ -144,6 +159,35 @@ class Hotkeys(QObject):
         with self._lock:
             self._pending = keys
         self._wake()
+
+    def _without_own(self, keys: dict[str, str]) -> dict[str, str]:
+        """`keys` for the portal: the overlay's own stay out while its window can read
+        them. One that's a hotkey too stays in, doing what it does in the overlay."""
+        from PySide6.QtGui import QGuiApplication
+        if not self.grab:   # the overlay is closed
+            self._base, self._deaf = set(keys), False
+            self._own_down.clear()
+        self._own = {p: a for c, a in keys.items() if c in self.grab and (p := _w().parse(c))}
+        if self._deaf or QGuiApplication.platformName() != "wayland":
+            return keys
+        return {c: a for c, a in keys.items() if c not in self.grab or c in self._base}
+
+    def window_key(self, mods: int, vk: int, down: bool) -> bool:
+        """A key the overlay's window got (linux/ui.py). True if it was one of its own."""
+        act = self._own.get((mods, vk)) if down else self._own_down.pop(vk, None)
+        if act is None:
+            return False
+        if down:
+            self._own_down[vk] = act
+        (self.fired if down else self.released).emit(act)
+        return True
+
+    def window_deaf(self):
+        """The overlay is open without the keyboard: its keys go through the portal."""
+        if self._portal is not None and self.grab and not self._deaf:
+            log.info("the overlay didn't get the keyboard: asking the desktop for its keys")
+            self._deaf = True
+            self.register(self._given)
 
     def pause(self):
         self.register({})

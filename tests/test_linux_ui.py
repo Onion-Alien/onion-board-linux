@@ -519,6 +519,7 @@ def test_every_patch_is_on_the_method_upstream_calls(qapp):
                (MicControl, "install_cable"), (MicControl, "open_windows_mic"),
                (mainwindow.MainWindow, "shutdown"), (mainwindow.MainWindow, "__init__"),
                (mainwindow.MainWindow, "_nudge_triggers"), (OverlayWindow, "_screen"),
+               (OverlayWindow, "present"), (OverlayWindow, "changeEvent"),
                (Overlay, "_set_previewing"), (SpeechPanel, "_refresh_translation"),
                (SpeechPanel, "reader_name"),
                (setupwizard.SetupWizard, "recheck_cable"),
