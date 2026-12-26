@@ -656,8 +656,14 @@ def patch_overlay_hold(cls):
     hold mode needs the keyboard there, and closes without it rather than stay open."""
     orig_poll = cls._poll_hold
 
+    def holding(self) -> bool | None:
+        """Is the view's key down? None: the portal doesn't know it."""
+        hotkeys = getattr(self.host, "hotkeys", None)   # (upstream's tests have none)
+        ask = getattr(hotkeys, "holding", None)
+        return ask(self.view_key(self.view)) if ask is not None else None
+
     def _poll_hold(self):
-        held = self.host.hotkeys.holding(self.view_key(self.view))
+        held = holding(self)
         if held is None:
             orig_poll(self)
         elif not held:
@@ -665,8 +671,7 @@ def patch_overlay_hold(cls):
 
     def held_by_key(self) -> bool:
         """Open for as long as a key of the portal's is down?"""
-        return (self.is_open and self._hold.isActive()
-                and self.host.hotkeys.holding(self.view_key(self.view)) is not None)
+        return self.is_open and self._hold.isActive() and holding(self) is not None
 
     def cant_hold(self):
         """The desktop left the keyboard with the game: the overlay's keys go there, and
