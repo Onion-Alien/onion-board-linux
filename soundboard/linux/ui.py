@@ -40,6 +40,7 @@ SETTLE_MS = 60
 # it shows and after the first start's setup guide (app.py, 400 ms), so the desktop's
 # "allow these shortcuts?" dialog opens on top of them (portal.may_bind)
 BIND_AFTER_MS = 1500
+DEVICES_SETTLE_S = 1.0   # devices that came or went are looked at once it's been quiet this long
 # the engine's output setters held back at start-up, and the name each one sets
 _OUTPUT_SETTERS = ("set_main_device", "set_copy_devices", "set_mon_device", "set_obs_device")
 _KEYS = {"set_main_device": "main", "set_mon_device": "mon", "set_obs_device": "obs"}
@@ -141,6 +142,76 @@ def _ai_voice_name(win, vid: str) -> str:
     return next((str(v["name"]) for v in voices if v["id"] == vid), _("AI voice"))
 
 
+def patch_devices(cls):
+    """`cls` is DeviceControl. Speakers or a mic plugged in (or out) while the app runs.
+    Upstream compares Windows' list with PortAudio's old one and re-scans, which closes
+    every stream. Here the lists can be read again with the sound playing (and are, by
+    the look for the default output), so the window's own last look is what they're
+    compared with, and only what isn't open is opened."""
+    from engine.playback import engine as eng
+
+    def names() -> dict[str, list[str]]:
+        return {kind: [d["name"] for d in eng.list_devices(kind)]
+                for kind in ("output", "input")}
+
+    def _inputs_tick(self):
+        from engine.capture import appaudio
+        from soundboard.linux import audio
+        from soundboard.linux.engine import WATCH_RETRY_S
+        now, watch = time.monotonic(), audio.watch
+        if not watch.alive and now >= self.__dict__.get("_watch_try", 0.0):
+            # (the engine starts it with a stream open: with no speakers there's none)
+            self._watch_try = now + WATCH_RETRY_S
+            watch.start()
+        if self.__dict__.get("_seen_gen") != watch.generation:
+            self._seen_gen = watch.generation
+            self._inputs_due = now + DEVICES_SETTLE_S   # a headset is two or three devices
+        if not self._inputs_due or now < self._inputs_due or not self.mw.engine.devices.claim():
+            return
+        self._inputs_due = 0.0
+
+        def look():
+            audio.default_now("output")   # reads the lists again if they're out of date
+            return names(), appaudio.default_output_name()
+        self._off_ui(look, self._inputs_found)
+
+    def _inputs_found(self, found):
+        self.mw.engine.devices.release()
+        have, default = found or (None, None)
+        was = self.__dict__.get("_names")
+        self._names = have
+        if not have or was is None or have == was:
+            return
+        for kind, there in have.items():
+            new, gone = set(there) - set(was[kind]), set(was[kind]) - set(there)
+            if new or gone:
+                log.info("%s devices: %s added, %s removed", kind, sorted(new), sorted(gone))
+        self._on_default_found(default)   # (its own look can come after this one)
+        real = any(set(n for n in was[k] if not eng.is_virtual(n))
+                   != set(n for n in have[k] if not eng.is_virtual(n)) for k in have)
+
+        def plan():   # the boxes again, and only what isn't open yet
+            self._pick_devices()
+            if real:
+                from soundboard.features.setup.wizard.setupwizard import SetupWizard
+                for guide in self.mw.findChildren(SetupWizard):
+                    guide.devices_changed()
+            devices = self._device_plan()
+            return lambda: self._open_devices(devices, changed_only=True)
+        self._device_job(plan, lambda ends: self._devices_opened(ends or []))
+
+    def start(self):
+        """The app is starting (not a test's window): the lists as the window has them,
+        and the timer upstream starts only on Windows."""
+        from soundboard.ui.window import mainwindow
+        self._names = names()
+        self.mw._default_timer.start(mainwindow.DEFAULT_POLL_MS)
+
+    _swap(cls, "_inputs_tick", _inputs_tick)
+    _swap(cls, "_inputs_found", _inputs_found)
+    cls.watch_devices = start
+
+
 def patch_main_window(cls):
     """`cls` is MainWindow; the parts it hands to its controllers (devices, the route,
     the mic, hotkeys) are patched on those."""
@@ -177,6 +248,7 @@ def patch_main_window(cls):
             QTimer.singleShot(OUTPUTS_AFTER_MS, self, lambda: _open_held(self, held))
         if starting:
             QTimer.singleShot(BIND_AFTER_MS, self, portal.may_bind.set)
+            self.devctl.watch_devices()
         # no Triggers tab until Onion Watch, the add-on it holds, runs on Linux (it
         # captures the screen with Windows' own APIs); hidden, not removed, so
         # everything that looks the tab up still finds it
@@ -319,6 +391,7 @@ def patch_main_window(cls):
                    f"using {keys}, pick a different hotkey.</span>", "warn", key="hotkey")
 
     HotkeyControl.on_hotkeys_failed = on_hotkeys_failed
+    patch_devices(DeviceControl)
     cls.__init__ = __init__
     DeviceControl._init_devices = _init_devices
     AppSetupControl._heard_device = _heard_device
@@ -792,6 +865,36 @@ def patch_setup_wizard(cls):
                   "your mic in Discord and in your games.", colour=_ok(),
                   device=directmic.SOURCE_DESC))
 
+    def devices_changed(self):
+        """Speakers or a mic plugged in or out with the guide open: its first step again,
+        with the devices there now."""
+        i, stack, cfg = self.dev_index, self.stack, self.win.cfg
+        old, send = stack.widget(i), self.chk_send.isChecked()
+        heard = (self._tile_mic(), self._mic_peak_seen)
+        page = self._page_devices()
+        page.layout().setContentsMargins(0, 0, 0, 0)
+        self.chk_send.setChecked(send)
+        if heard[0] and heard[0] == cfg.mic_device:   # only the speakers changed
+            self._mic_peak_seen = heard[1]
+        here = stack.currentIndex() == i
+        old.hide()   # (before the new one shows: both at once grew the window)
+        stack._lay.replaceWidget(old, page)
+        stack._pages[i] = page
+        page.setVisible(here)
+        old.deleteLater()
+        if here:
+            self.go(i)   # sized to it
+        else:
+            self._update_next()
+
+    def _tile_mic(self) -> str | None:
+        tile = self.mic_group.checkedButton()
+        return tile.property("device") if tile is not None else None
+
+    for part in ("_page_devices", "_update_next", "go"):
+        if not hasattr(cls, part):
+            raise AttributeError(f"linux/ui.py calls SetupWizard.{part}: gone upstream?")
+    cls.devices_changed, cls._tile_mic = devices_changed, _tile_mic
     _swap(cls, "_fill_direct", _fill_direct)
     _swap(cls, "recheck_cable", recheck_cable)
     _swap(cls, "install_cable", install_cable)

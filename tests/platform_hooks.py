@@ -745,6 +745,19 @@ LINUX_KNOWN = {
 # upstream's "Windows isn't running the mic effect" check: switched off on Linux,
 # where there's no effect (linux/ui.py; tests/test_linux_directmic.py)
 WINDOWS_ONLY.update({
+    f"tests/engine/test_added_input.py::{name}": "Windows' list of devices against PortAudio's "
+    "old one (Linux reads its lists again itself: tests/test_linux_ui.py's plugged-in tests)"
+    for name in (
+        "test_a_device_enabled_in_windows_joins_the_mic_box",
+        "test_a_write_that_adds_nothing_doesnt_rescan",
+        "test_a_busy_device_thread_waits_for_the_next_tick",
+        "test_a_device_disabled_in_windows_leaves_the_mic_box",
+        "test_a_device_portaudio_wont_drop_is_rescanned_for_once",
+        "test_the_picked_mic_switched_off_stays_picked")})
+WINDOWS_ONLY["tests/routing/test_route.py::"
+             "test_the_cable_with_its_mic_end_switched_off_in_windows_is_no_green"] = \
+    "a cable's mic end can't be switched off here (Linux's cable has both ends or none)"
+WINDOWS_ONLY.update({
     f"tests/engine/test_directmic.py::{name}": "the Windows mic effect's not-running check"
     for name in (
         "test_a_not_running_log_waits_to_see_the_effect_still_off",

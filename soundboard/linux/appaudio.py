@@ -308,8 +308,11 @@ def someone_talking(dump: list | None = None) -> bool:
 
 
 def default_output_name() -> str | None:
-    from soundboard.linux import audio
-    return audio.default_now("output")
+    """Onion Board's own mic can be the only output left (the headset unplugged): that's
+    nothing to listen on, so it isn't an answer."""
+    from soundboard.linux import audio, directmic
+    name = audio.default_now("output")
+    return None if name == directmic.SINK_DESC else name
 
 
 class PeakWatcher:

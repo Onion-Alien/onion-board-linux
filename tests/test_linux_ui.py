@@ -746,3 +746,137 @@ def test_the_users_own_unmaximise_is_kept(window, qapp):
     qapp.processEvents()
     qapp.processEvents()
     assert not w.isMaximized() and not w.cfg.window_maximized
+
+
+def _plugging_window(qapp, monkeypatch, state):
+    """A window as the app starts it, whose sound server has what `state` lists; the
+    devices the engine is given land in state["opened"]."""
+    from engine.capture import appaudio
+    from soundboard.linux import audio
+    from soundboard.linux import ui
+
+    class Watch:
+        alive, generation, server_gen = True, 1, 1
+
+        def start(self):
+            return True
+
+        def stop(self):
+            pass
+    state["watch"] = Watch()
+    monkeypatch.setattr(audio, "watch", state["watch"])
+    monkeypatch.setattr(ui, "DEVICES_SETTLE_S", 0.05)
+    monkeypatch.setattr(engine, "list_devices", lambda kind: [
+        {"name": n, "index": i} for i, n in enumerate(state[kind])])
+    monkeypatch.setattr(engine, "find_device", lambda kind, name: (
+        state[kind].index(name) if name in state[kind] else None))
+    monkeypatch.setattr(engine, "list_name", lambda index: state["output"][index])
+    monkeypatch.setattr(audio, "default_now", lambda kind: (state[kind] or [None])[-1])
+    monkeypatch.setattr(appaudio, "default_output_name", lambda: (state["output"] or [None])[-1])
+    monkeypatch.setattr(engine, "default_device_name", lambda kind: (state[kind] or [None])[-1])
+    calls = state["opened"] = []
+    w = _starting_window(qapp, monkeypatch, calls)
+    w._default_timer.setInterval(50)
+    _wait(qapp, 1.2)
+    calls.clear()
+    return w
+
+
+def _plugged(state, **lists):
+    state.update(lists)
+    state["watch"].generation += 1
+    state["watch"].server_gen += 1
+
+
+def _names(cb):
+    return [cb.itemData(i) for i in range(cb.count()) if cb.itemData(i)]
+
+
+def test_speakers_and_a_mic_plugged_in_are_used_by_themselves(qapp, app_dir, server, monkeypatch):
+    """Nothing noticed them on Linux: the boxes kept the old lists until Re-scan, and the
+    headphones stayed on an output that was gone."""
+    from conftest import process_events
+    state = {"output": ["Dummy Output"], "input": []}
+    w = _plugging_window(qapp, monkeypatch, state)
+    try:
+        assert _names(w.cb_mic) == []
+        _plugged(state, output=["Speakers"], input=["Desk Mic"])
+        assert process_events(qapp, lambda: w.cfg.mon_device == "Speakers"
+                              and w.cfg.mic_device == "Desk Mic", 5)
+        assert process_events(qapp, lambda: all(
+            want in [c[:2] for c in state["opened"]]
+            for want in (("set_mon_device", "Speakers"), ("set_mic_device", "Desk Mic"))), 5)
+        assert _names(w.cb_mon) == ["Speakers"] and _names(w.cb_mic) == ["Desk Mic"]
+    finally:
+        _close(qapp, w)
+
+
+def test_a_second_mic_plugged_in_is_offered_and_changes_nothing(qapp, app_dir, server,
+                                                                monkeypatch):
+    from conftest import process_events
+    state = {"output": ["Speakers"], "input": ["Desk Mic"]}
+    w = _plugging_window(qapp, monkeypatch, state)
+    closed = []
+    monkeypatch.setattr(engine.Engine, "close_streams", lambda self: closed.append(1))
+    try:
+        _plugged(state, input=["Desk Mic", "Headset Mic"])
+        assert process_events(qapp, lambda: "Headset Mic" in _names(w.cb_mic), 5)
+        assert w.cfg.mic_device == "Desk Mic" and w.cb_mic.currentData() == "Desk Mic"
+        _plugged(state, input=["Desk Mic"])   # ...and out again
+        assert process_events(qapp, lambda: "Headset Mic" not in _names(w.cb_mic), 5)
+        assert not closed   # the sound that's playing goes on
+        assert ("set_mic_device", "Headset Mic") not in [c[:2] for c in state["opened"]]
+    finally:
+        _close(qapp, w)
+
+
+def test_speakers_picked_by_hand_stay_when_others_are_plugged_in(qapp, app_dir, server,
+                                                                 monkeypatch):
+    from conftest import process_events
+    state = {"output": ["Speakers"], "input": ["Desk Mic"]}
+    w = _plugging_window(qapp, monkeypatch, state)
+    try:
+        w.cfg.mon_follows_default = False
+        _plugged(state, output=["Speakers", "Headset"])
+        assert process_events(qapp, lambda: "Headset" in _names(w.cb_mon), 5)
+        _wait(qapp, 0.3)
+        assert w.cfg.mon_device == "Speakers"
+    finally:
+        _close(qapp, w)
+
+
+def test_onion_boards_own_mic_as_the_last_output_is_no_default(monkeypatch):
+    from soundboard.linux import appaudio, audio, directmic
+    monkeypatch.setattr(audio, "default_now", lambda kind: directmic.SINK_DESC)
+    assert appaudio.default_output_name() is None
+    monkeypatch.setattr(audio, "default_now", lambda kind: "Speakers")
+    assert appaudio.default_output_name() == "Speakers"
+
+
+def test_the_open_setup_guide_shows_what_was_plugged_in(qapp, app_dir, server, monkeypatch):
+    """Its first step kept the devices from when it opened: a new user plugging in the mic
+    the guide asks for still read that there was none."""
+    from conftest import process_events
+    from soundboard.features.setup.wizard import setupwizard
+    state = {"output": ["Dummy Output"], "input": []}
+    w = _plugging_window(qapp, monkeypatch, state)
+    wiz = setupwizard.SetupWizard(w)
+    try:
+        assert wiz._no_mics and wiz.stack.currentIndex() == wiz.dev_index
+        wiz.chk_send.setChecked(False)
+        first = wiz.stack.widget(0)
+        _plugged(state, output=["Other", "Speakers"], input=["Other Mic", "Desk Mic"])
+        assert process_events(qapp, lambda: wiz.stack.widget(0) is not first, 5)
+        assert not wiz._no_mics and wiz._tile_mic() == "Desk Mic" == w.cfg.mic_device
+        assert w.cfg.mon_device == "Speakers"          # the defaults, not the first listed
+        assert not wiz.chk_send.isChecked()            # as they left it
+        assert wiz.stack.count() == 7 and not wiz.stack.widget(0).isHidden()
+        wiz.go(wiz.look_index)                         # another step stays where it is
+        second = wiz.stack.widget(0)
+        _plugged(state, input=["Desk Mic"])
+        assert process_events(qapp, lambda: wiz.stack.widget(0) is not second, 5)
+        assert wiz.stack.currentIndex() == wiz.look_index and wiz.stack.widget(0).isHidden()
+    finally:
+        wiz.done(0)
+        wiz.deleteLater()
+        _close(qapp, w)

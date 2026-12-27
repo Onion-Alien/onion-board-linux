@@ -3,3 +3,5 @@
 - Linux: an update that installs by itself waits until your call or full-screen game is over.
 - Linux: an add-on that has no parts for your system's Python says so, instead of downloading
   for ever. The voice trainer can be removed again, and Make the voice works.
+- Linux: speakers, headphones and mics you plug in or pull out while Onion Board is open show up
+  by themselves, in the setup guide too. You had to press Re-scan, and pick the speakers by hand.
