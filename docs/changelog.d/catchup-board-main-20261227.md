@@ -5,3 +5,4 @@
   for ever. The voice trainer can be removed again, and Make the voice works.
 - Linux: speakers, headphones and mics you plug in or pull out while Onion Board is open show up
   by themselves, in the setup guide too. You had to press Re-scan, and pick the speakers by hand.
+- Linux: a program you send to others goes on being sent when it restarts itself.

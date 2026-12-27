@@ -442,6 +442,22 @@ WINDOWS_ONLY = {
         "test_a_slow_device_query_holds_the_window_once_not_on_every_ask",
         "test_the_engine_finds_its_device_while_it_holds_the_device_lock",
     )},
+    **{f"tests/voice/test_ai_voice_click_freeze.py::{name}": "copying Microsoft's C++ runtime "
+       "into an add-on (Linux's add-ons need none: modules.runtime_step is None)" for name in (
+        "test_a_click_on_a_voice_never_waits_for_the_walk",
+        "test_switched_off_during_the_walk_no_helper_starts",
+        "test_off_and_on_again_during_the_walk_starts_one_helper",
+        "test_the_trainer_starts_without_waiting_for_the_walk",
+        "test_a_copy_cut_off_half_way_is_never_taken_for_the_file",
+    )},
+    "tests/engine/test_appaudio.py::test_a_session_whose_process_has_exited_is_no_program":
+        "Windows' sound sessions and paths (Linux: tests/test_linux_appaudio.py)",
+    **{f"tests/engine/test_directmic.py::{name}": "stopping Windows' audio services and the "
+       "admin step (Linux makes a mic of its own: tests/test_linux_directmic.py)" for name in (
+        "test_a_dependent_stuck_stopping_is_ended_and_the_audio_stops",
+        "test_a_dependent_that_refuses_to_stop_is_ended_and_the_audio_stops",
+        "test_an_admin_step_says_it_started",
+    )},
     "tests/engine/test_appaudio.py::test_stop_without_waiting_returns_at_once_and_feeds_nothing_more":
         "fakes Windows' capture thread (Linux: tests/test_linux_appaudio.py)",
     # 2.8.2 to 2.9.5

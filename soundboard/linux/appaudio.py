@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 
 import numpy as np
 
@@ -28,8 +29,8 @@ log = logging.getLogger(__name__)
 
 __all__ = ["supported", "list_apps", "recording_apps", "someone_talking",
            "default_output_name", "process_path",
-           "process_started", "is_running", "root_pid", "running", "PeakWatcher", "AppCapture",
-           "_process_table"]
+           "process_started", "is_running", "root_pid", "another_copy", "running",
+           "PeakWatcher", "AppCapture", "_process_table"]
 
 SR = 48000
 RESCAN_S = 1.0
@@ -141,6 +142,21 @@ def root_pid(pid: int, table=None) -> int:
     -> the browser), a shared helper going to the program that started it: the
     Windows version's rules, on a table of this system's processes."""
     return _upstream_root_pid(pid, _process_table([pid]) if table is None else table)
+
+
+def another_copy(path: str, same: Callable[[str], bool]) -> int | None:
+    """The program at `path` still running as another process, now that the one it was
+    known by has gone: that one's root_pid, None if there's none (upstream: always None
+    off Windows, so a program that restarted lost its card and wasn't sent any more)."""
+    exe = os.path.basename(path).lower()
+    if not exe:
+        return None
+    table = _process_table()
+    for pid, (_parent, name) in table.items():
+        if name == exe and is_running(pid) and same(process_path(pid)):
+            root = root_pid(pid, table)
+            return root if is_running(root) else pid
+    return None
 
 
 def _in_tree(pid: int, root: int) -> bool:
