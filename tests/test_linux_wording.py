@@ -213,6 +213,8 @@ NOT_ON_LINUX = {
         "2.17.0's note: Linux leaves it out (linux/ui.py patch_whats_new)",
     ("soundboard/features/setup/guides/whatsnew.py", "It recovers by itself when Windows' sound"):
         "2.17.0's note: Linux leaves it out (linux/ui.py patch_whats_new)",
+    ("soundboard/features/setup/guides/whatsnew.py", "The mic effect repairs itself, with no"):
+        "2.18.0's note: Linux leaves it out (linux/ui.py patch_whats_new)",
     ("soundboard/features/setup/guides/whatsnew.py", "They install and start even when Windows"):
         "a past release's note, about Windows",
     ("soundboard/features/setup/guides/whatsnew.py", "If Windows switches your sound"):

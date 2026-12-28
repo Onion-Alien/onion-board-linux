@@ -604,17 +604,22 @@ def patch_number_keys(cls):
 
 
 def patch_whats_new(module):
-    """2.17.0's note without its two rows about Windows' own sound and Voicemeeter."""
+    """The notes without their rows about Windows' own sound: 2.17.0's two (that and
+    Voicemeeter), and 2.18.0's mic effect that repairs itself."""
     from dataclasses import replace
     orig = module.recent
 
     def recent():
-        windows = (_("Straight into my mic works on more mics"), _("Check your Send to"))
+        windows = {"2.17.0": (_("Straight into my mic works on more mics"),
+                              _("Check your Send to")),
+                   "2.18.0": (_("Your mic fixes itself after updates"),)}
         notes = []
         for n in orig():
+            if n.version in windows:
+                n = replace(n, items=tuple(i for i in n.items
+                                           if i[1] not in windows[n.version]))
             if n.version == "2.17.0":
-                n = replace(n, headline=_("New player and mixer"),
-                            items=tuple(i for i in n.items if i[1] not in windows))
+                n = replace(n, headline=_("New player and mixer"))
             notes.append(n)
         return tuple(notes)
 

@@ -915,10 +915,12 @@ def test_the_wheel_pressed_in_a_text_box_pastes_instead_of_scrolling(qapp):
 
 def test_whats_new_leaves_out_what_is_only_for_windows():
     from soundboard.features.setup.guides import whatsnew
-    note = next(n for n in whatsnew.recent() if n.version == "2.17.0")
-    said = " ".join([note.headline, *(w for i in note.items for w in i[1:])])
-    assert len(note.items) == 3
-    assert not any(w in said for w in ("Windows", "Voicemeeter", "mic set-up", "my mic"))
+    for version, left in (("2.17.0", 3), ("2.18.0", 4)):
+        note = next(n for n in whatsnew.recent() if n.version == version)
+        said = " ".join([note.headline, *(w for i in note.items for w in i[1:])])
+        assert len(note.items) == left
+        assert not any(w in said for w in ("Windows", "Voicemeeter", "mic set-up", "my mic",
+                                           "mic effect"))
 
 
 def test_a_number_typed_on_wayland_ends_when_no_more_digits_come(monkeypatch):
