@@ -36,6 +36,19 @@ def recent() -> tuple[Note, ...]:
     release (tests/core/test_whats_new.py checks this version has one): what a player
     notices, in their words, never the fixes only a log would show."""
     return (
+        Note("2.17.0", _("A steadier mic set-up, and a new Sounds page"), (
+            ("voice", _("Straight into my mic works on more mics"),
+             _("It recovers by itself when Windows' sound gets stuck.")),
+            ("play", _("Check your Send to"),
+             _("Did 2.16.0 switch you to Voicemeeter by mistake? Go to Setup, then Send to, and "
+               "pick the cable.")),
+            ("sounds", _("New player and mixer"),
+             _("The Sounds page has one shared panel for both.")),
+            ("star_filled", _("Share your overlay"),
+             _("Put your layout in Community, or send it as a code.")),
+            ("check", _("Fewer freezes"),
+             _("The window holds up better on slow or busy PCs.")),
+        )),
         Note("2.16.0", _("Build your own overlay, and more for Twitch"), (
             ("play", _("Build your own overlay"),
              _("Edit overlay lets you move, resize and colour everything in the in-game overlay, "
@@ -654,3 +667,8 @@ class WhatsNewDialog(QDialog):
     def _open(self, page: str):
         self.page = page
         self.accept()
+
+
+if __import__("sys").platform != "win32":   # Linux: not what's only for Windows
+    from soundboard.linux import ui as _linux_ui  # noqa: E402
+    _linux_ui.patch_whats_new(__import__("sys").modules[__name__])

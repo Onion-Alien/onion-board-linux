@@ -295,3 +295,5 @@ _native.PERIOD_MS = max(_native.PERIOD_MS, NATIVE_PERIOD_MS)
 # sound server's stand-in too (the mic: "Invalid number of channels" on PipeWire)
 # (a module's global, swapped as seat() swaps engine's; pyright sees only ModuleType)
 sys.modules["engine.playback.enginedevices"].sd = sd  # pyright: ignore[reportAttributeAccessIssue]
+# ...and portaudio.py's own, which open_input() opens the mic with
+sys.modules["engine.playback.portaudio"].sd = sd  # pyright: ignore[reportAttributeAccessIssue]

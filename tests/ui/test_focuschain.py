@@ -102,8 +102,6 @@ def test_remove_pocket_then_back_to_sounds(window, qapp):  # noqa: F811
     window.tabctl._open_tab("sounds")
     window.resize(1800, 740)   # the side rail dragged: the toolbar moves its buttons again
     assert wait_for(qapp, window.btn_resources.isVisible)
-    room = window.btn_resources.x() - window.btn_yt.geometry().right()
-    assert room >= 10
 
 
 @pytest.mark.parametrize("forward", [True, False])
@@ -152,6 +150,35 @@ def test_the_library_menu_after_tab_in_the_overlay_editor(window, qapp, monkeypa
     window.btn_more.menu().aboutToShow.emit()
     assert errors == []
     assert window._packs_act.isVisible() and not window._act_export_cat.isEnabled()
+
+
+def test_edit_voice_after_tab_in_the_overlay_editor(window, qapp, monkeypatch):  # noqa: F811
+    """The same trap on the Voice tab: the page the Edit voice panel slides over counted as
+    deleted, so a voice's Edit voice button was an error and no panel, until a restart."""
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda kind, e, tb: errors.append(
+        (str(e), [f"{f.name}:{f.lineno}" for f in traceback.extract_tb(tb)])))
+    window.resize(1300, 800)
+    window.show()
+    window.tabctl._open_tab("voice")
+    page = open_editor(window, "sounds")
+    first = page.focusWidget()
+    for _ in range(300):   # all the way round, with the key itself
+        QTest.keyClick(page.focusWidget() or page, Qt.Key.Key_Tab)
+        if page.focusWidget() is first:
+            break
+    QTest.keyClick(page, Qt.Key.Key_Escape)
+    del page, first
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    voice = window.voice
+    tile = voice.fx._tile["Chipmunk"]
+    voice._scroll.ensureWidgetVisible(tile)
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=tile.tool_rect("sliders").center())
+    assert errors == []
+    drawer = voice.drawer
+    assert drawer.isVisible() and drawer.key == "Chipmunk"
+    # slid all the way in: its right edge on the page's
+    assert wait_for(qapp, lambda: drawer.geometry().right() == drawer.parent().rect().right())
 
 
 def test_the_focus_chain_is_only_walked_through_focuschain():

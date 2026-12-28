@@ -207,6 +207,10 @@ NOT_ON_LINUX = {
     ("soundboard/features/setup/wizard/cablestep.py",
      "<b style='color:{colour}'>It still isn't showing"):
         "installer outcome (no restart on Linux)",
+    ("soundboard/features/setup/guides/whatsnew.py", "Did 2.16.0 switch you to Voicemeeter"):
+        "2.17.0's note: Linux leaves it out (linux/ui.py patch_whats_new)",
+    ("soundboard/features/setup/guides/whatsnew.py", "It recovers by itself when Windows' sound"):
+        "2.17.0's note: Linux leaves it out (linux/ui.py patch_whats_new)",
     ("soundboard/features/setup/guides/whatsnew.py", "They install and start even when Windows"):
         "a past release's note, about Windows",
     ("soundboard/features/setup/guides/whatsnew.py", "If Windows switches your sound"):

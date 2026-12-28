@@ -502,6 +502,7 @@ problem reports can identify each source file without including its parent path.
 |---|---|
 | `soundboard/features/voice/ai/aivoicebrowser.py` | the AI voices card's *Hear it* samples and the *Make your own voice* editor (blend two voices, deeper/brighter, how high) |
 | `soundboard/features/voice/ai/aivoicecards.py` | the AI voices card's voice cards (chips, Favorites, Simple / Advanced and `ai_detail`, their pictures) and the bar under the voice that's on |
+| `soundboard/features/voice/ai/aivoicelook.py` | the AI voices add-on's voices without the card: the list (`read_voices`) and each one's picture (`voice_icon`) |
 | `soundboard/features/voice/ai/aivoicefx.py` | an AI voice's Edit voice: the voice changer's window on that AI voice's own effects (kept per voice, run on it before the voice changer's) and its pitch |
 | `soundboard/features/voice/ai/aivoiceimport.py` | the AI voices card's *Import a model* section (`ImportSection`): its voice cards, the + card and drop target, the owner tick (`ImportDialog`), progress with Stop, errors with Try again |
 | `soundboard/features/voice/ai/aivoicemine.py` | the AI voices card's own voices (make, edit, delete with Undo), pitch and the backup voice |
@@ -545,6 +546,7 @@ problem reports can identify each source file without including its parent path.
 
 | file | what it does |
 |---|---|
+| `soundboard/features/voice/presets/combolook.py` | a voice combo's picture and words, for the Voice tab and for Live controls (which reads only what its combos need, without making the Voice tab) |
 | `soundboard/features/voice/presets/livesetups.py` | My voice combos in the three Live controls (`MainWindow.livesetups`): picks a setup, makes a sound again in its AI voice before it plays, Cancel |
 | `soundboard/features/voice/presets/voicecards.py` | the Voice tab's cards and tabs: each card's head and badge, switching tabs, the status bar's chips and the cards' on / off states |
 | `soundboard/features/voice/presets/voicecombos.py` | the Voice tab's side of My voice combos: what's on as a setup, turning one back on, its share code, picture and words |
@@ -583,6 +585,7 @@ problem reports can identify each source file without including its parent path.
 | `soundboard/ui/window/taboff.py` | what stands in, hidden, for a tab switched off in *Settings → Tabs* (`Config.tabs_off`): the real Apps / Triggers / Voice tab is never built (Radio's stand-in is `RadioOff`) |
 | `soundboard/ui/window/tickcontrol.py` | the main window's tick (`MainWindow.tickctl`): the timer that moves the meters, the now-playing time and the pads' progress, how fast it runs (fast while something moves and the window is seen, slower when quiet or hidden), waking it |
 | `soundboard/ui/window/updatecontrol.py` | Onion Board's own updates in the main window (`MainWindow.updctl`): the check (and Onion Watch's), the update card's states, the download with Cancel, installing it, What's new |
+| `soundboard/ui/window/footpanel.py` | shared surface and divider for the player and mixer rows |
 | `soundboard/ui/window/windowbuild.py` | building the main window's parts (`MainWindow.builder`): the frame (tab rail, tabs, mixer strip, the bars on top); the pages come from the page mixins in Sounds, Setup and Player; runs once while the window is made |
 | `soundboard/ui/window/windowlife.py` | MainWindow's life (a mixin): the tray icon and its menu, quitting and restarting, Windows ending the session, starting with Windows, the usage count |
 | `soundboard/ui/window/windowoptions.py` | MainWindow's settings changes (a mixin): `set_option` and saving, Use less CPU for voice, the EQ, pad width, single click, the master switch (`set_sending`) |
@@ -657,12 +660,15 @@ problem reports can identify each source file without including its parent path.
 |---|---|
 | `soundboard/ui/kit/a11y.py` | screen-reader names for icon-only controls, taken from their tooltips as the focus moves |
 | `soundboard/ui/kit/appstate.py` | stops decorative animations (logo, mascots, live dot) while another program is in front |
+| `soundboard/ui/kit/autoscroll.py` | middle-click scrolling: the wheel pressed over anything that scrolls, then moved (listens to each window, not the app) |
 | `soundboard/ui/kit/busy.py` | click feedback for buttons: a greyed-out *Scanning…* while the work runs, then a short *✓ done* on the button (`run_busy`, `hold`, `flash`) |
+| `soundboard/ui/kit/ytahead.py` | a YouTube card the mouse rests on (web search, Community) is looked up ahead (`ytfetch.look_ahead`), so *Play* / *Add* start sooner |
 | `soundboard/ui/kit/slowsave.py` | saving a recording (as a saved clip or a pad) on a worker, one after another: "Saving the clip…" while it takes a moment; a quit, a restart and an update wait for it |
 | `soundboard/ui/kit/deleted.py` | the Recently deleted window (Bring back / Delete for good) |
 | `soundboard/ui/kit/librarysize.py` | Library size, usage bar and limit slider shared by Sounds, Setup and Settings |
 | `soundboard/ui/kit/lite.py` | lite mode (Settings > General): the switch the animations, Bun, the logo and the textures ask, and whether this PC looks slow enough to suggest it |
 | `soundboard/ui/kit/dragging.py` | `run(drag, source)`: every drag in the app goes through it, so what's dragged can be deleted, or its window closed, while the button is still held |
+| `soundboard/ui/kit/padlook.py` | a sound card's shape and its words' colours, readable in every theme |
 | `soundboard/ui/kit/pad.py` | one sound's pad (`Pad`): the hand-painted button on the board (picture, how far it has played), its sizes and colours |
 | `soundboard/ui/kit/padgrid.py` | the board: `PadGrid`, the grid that lays out the pads (the empty board's Bun, dropped files) |
 | `soundboard/ui/kit/plaintext.py` | `plain_tip`: text from outside the app (web titles, names from boards, backups and packs) as rich text that says exactly that text, for tooltips and message boxes (Qt reads HTML-looking text as HTML) |
@@ -751,7 +757,7 @@ problem reports can identify each source file without including its parent path.
 | file | what it does |
 |---|---|
 | `soundboard/ui/kit/appearance/langpick.py` | the language picker (Settings → Appearance → Language): a drop-down of languages, each with its letter coin and its own name, with a search |
-| `soundboard/ui/kit/appearance/restyled.py` | sizes worked out from a widget's text (`measured`, `on_restyle`), worked out again when its style or font changes: the window is built with the app's style sheet off (`theme.styled_after`) and `again()` re-runs them all once it's back on |
+| `soundboard/ui/kit/appearance/restyled.py` | sizes worked out from a widget's text (`measured`, `on_restyle`), worked out again when its style or font changes: the window is built with the app's style sheet off (`theme.styled_after`) and `again()` re-runs them all once it's back on. Also `look`: a style property that restyles only when it changes, and inside `held()` (the window fitting itself) only once, at the end |
 | `soundboard/ui/kit/appearance/theme.py` | the current theme (its colours from the style kit's `palettes.py` → stylesheet, also read by the painted widgets); it re-exports the logo and the style sheet text |
 | `soundboard/ui/kit/appearance/themecards.py` | Theme cards and grid shared by Setup and Settings |
 | `soundboard/ui/kit/appearance/themesheet.py` | the app style sheet's text (`STYLE`, `POLISH_STYLE`, `OUTLINE_STYLE`), filled with a theme's colours by `theme.stylesheet()` |

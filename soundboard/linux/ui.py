@@ -555,6 +555,41 @@ def patch_maximized(cls):
     _swap(cls, "changeEvent", changeEvent)
 
 
+def patch_autoscroll(module):
+    """The wheel pressed in a text box you can type in pastes what's selected, as in every
+    Linux program: it never starts scrolling the page the box is on."""
+    from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QTextEdit
+    orig = module._area_at
+
+    def _area_at(window, at):
+        w = window.childAt(at)
+        for box in (w, w.parentWidget() if w is not None else None):   # (a viewport's box)
+            if isinstance(box, (QLineEdit, QTextEdit, QPlainTextEdit)) and box.isEnabled() \
+                    and not box.isReadOnly():
+                return None
+        return orig(window, at)
+
+    module._area_at = _area_at
+
+
+def patch_whats_new(module):
+    """2.17.0's note without its two rows about Windows' own sound and Voicemeeter."""
+    from dataclasses import replace
+    orig = module.recent
+
+    def recent():
+        windows = (_("Straight into my mic works on more mics"), _("Check your Send to"))
+        notes = []
+        for n in orig():
+            if n.version == "2.17.0":
+                n = replace(n, headline=_("New player and mixer"),
+                            items=tuple(i for i in n.items if i[1] not in windows))
+            notes.append(n)
+        return tuple(notes)
+
+    module.recent = recent
+
+
 def patch_shield(module):
     """The set-up button has the mic on it, not Windows' admin shield: making Onion
     Board's mic asks for no permission."""

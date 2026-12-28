@@ -8,8 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QMimeData, QObject,
                             QPoint, QPointF, QRectF, Qt, QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap)
+from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QPainter, QPainterPath, QPen,
+                           QLinearGradient, QPixmap)
 from PySide6.QtWidgets import QAbstractButton, QApplication, QToolTip, QWidget
 from shiboken6 import isValid as qt_valid
 
@@ -20,7 +20,7 @@ from soundboard.control.hotkeys import midi, pads
 from soundboard.sounds.library import SoundMeta
 from soundboard.ui.kit.controls.hotkeypick import pretty_key
 from soundboard.ui.kit.visuals import icons
-from soundboard.ui.kit import dragging, lite
+from soundboard.ui.kit import dragging, lite, padlook
 from soundboard.i18n import _
 from soundboard.ui.kit.visuals.pixels import snap_to_pixels
 from soundboard.ui.kit.controls.seek import fmt_len
@@ -32,8 +32,8 @@ def _pad_fonts(base: QFont):
     name = QFont(base)
     name.setBold(True)
     name.setPointSizeF(10.5)
-    foot = QFont(name)
-    foot.setBold(False)
+    foot = QFont(base)
+    foot.setWeight(QFont.Weight.Normal)
     foot.setPointSizeF(8.5)
     return name, QFontMetrics(name), foot, QFontMetrics(foot)
 
@@ -49,7 +49,7 @@ SLIM_PAD_H = 30      # a pad as a one-line row: the mini player when it's too sm
 
 # the Sounds tab's list view, by its row size (Config.list_rows): how tall a row is,
 # and how wide at least (as many a line as fit)
-LIST_ROW_H = {"small": 26, "medium": 30, "large": 38}
+LIST_ROW_H = {"small": 28, "medium": 34, "large": 38}
 
 
 LIST_ROW_W = {"small": 220, "medium": 260, "large": 300}
@@ -59,11 +59,9 @@ ROW_MAX_H = max(LIST_ROW_H.values())   # a pad this short or shorter is drawn as
 
 
 def pad_height(width: int) -> int:
-    return int(width * 0.62)
+    return int((width - 2 * padlook.EDGE) * padlook.CARD_RATIO) + 2 * padlook.EDGE
 
 
-# a picture on a pad is darkened towards the bottom so the text reads on it:
-# (where 0..1, black's alpha), lighter while the mouse is over it
 PAD_RADIUS = 12      # a pad card's rounded corners
 
 
@@ -76,12 +74,6 @@ HOVER_MS = 120       # ...and how quickly: short, so moving across the board fee
 PAD_SHRINK = 0.8     # a row takes one more pad when that shrinks them by a fifth at most
 
 
-PIC_SHADE = ((0.0, 100), (0.55, 150), (1.0, 205))
-
-
-PIC_SHADE_HOVER = ((0.0, 70), (0.55, 120), (1.0, 205))
-
-
 _PAD_COLOURS = ("card", "card_hi", "border", "border_hi", "accent", "on_accent", "text_hi",
                 "muted", "error_text", "badge", "badge_text")
 
@@ -89,15 +81,30 @@ _PAD_COLOURS = ("card", "card_hi", "border", "border_hi", "accent", "on_accent",
 _pad_palette: list = [None, {}]   # (the theme's values, QColor for each) - see pad_colours
 
 
+# a picture on a pad is darkened towards the bottom so the text reads on it:
+# (where 0..1, black's alpha), lighter while the mouse is over it
+PIC_SHADE = ((0.0, 100), (0.55, 150), (1.0, 205))
+
+
+PIC_SHADE_HOVER = ((0.0, 70), (0.55, 120), (1.0, 205))
+
+
 _SHADOW, _WHITE = QColor(0, 0, 0, 200), QColor("#ffffff")   # text on a picture
-
-
 
 
 _WHITE_DIM, _WHITE_MUTED = QColor(255, 255, 255, 170), QColor(255, 255, 255, 200)
 
 
 _ERROR_ON_PIC = QColor("#ff6b6b")
+
+
+SIDE = 10            # a card's words start and end this far in from its sides...
+
+
+NAME_TOP = 12        # ...its name this far down
+
+
+FOOT_UP = 15         # ...and its last line's middle this far up
 
 
 LINK_PX = 12         # the linked-file mark: the footer text's height
@@ -109,15 +116,16 @@ STOP_PX = 12         # the ✕ on an effects render in progress...
 STOP_HIT_PX = 24     # ...and where a click on it counts (WCAG 2.2 target size)
 
 
-_link_pm: dict = {}  # (colour, real pixels) -> its pixmap
+_link_pm: dict = {}  # (icon, colour, real pixels) -> its pixmap
 
 
-def _link_pixmap(colour: QColor, dpr: float) -> QPixmap:
-    px = round(LINK_PX * dpr)
-    key = (colour.rgba(), px)
+def _link_pixmap(colour: QColor, dpr: float, name: str = "link",
+                 size: int = LINK_PX) -> QPixmap:
+    px = round(size * dpr)
+    key = (name, colour.rgba(), px)
     pm = _link_pm.get(key)
     if pm is None:
-        pm = _link_pm[key] = icons.pixmap("link", px, colour.name(QColor.NameFormat.HexArgb))
+        pm = _link_pm[key] = icons.pixmap(name, px, colour.name(QColor.NameFormat.HexArgb))
         pm.setDevicePixelRatio(dpr)
     return pm
 
@@ -385,7 +393,8 @@ class Pad(QAbstractButton):
             name = self.meta.name
             f, fm = _pad_fonts(self.font())[:2]
             text = fm.elidedText(name, Qt.TextElideMode.ElideRight, room.toRect().width())
-            self._name_fit = (key, (f, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            self._name_fit = (key, (f, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute
+                                    | Qt.AlignmentFlag.AlignTop,
                                     text))
             self.name_cut = text != name
         return self._name_fit[1]
@@ -395,27 +404,28 @@ class Pad(QAbstractButton):
             self._accent = (self.meta.color, QColor(self.meta.color))
         return self._accent[1]
 
-    def _footer(self, foot: QRectF, name_font: QFont) -> tuple[QFont, str, tuple[str, int] | None]:
-        """(font, the right-hand text, the hotkey badge's (text, width) or None): only
-        worked out again when something it shows changes."""
+    def _footer(self) -> tuple[QFont, str, tuple[str, int] | None]:
+        """(font, the length and its flags, the hotkey badge's (text, width) or None):
+        only worked out again when something it shows changes."""
         m = self.meta
         key = (bool(m.fx), m.loop, m.mode, m.hold, m.duration, m.hotkey, self.paused,
-               foot.width(), self._font_key)
+               self._font_key)
         if self._foot[0] != key:
             f, fm = _pad_fonts(self.font())[2:]
             flags = ("FX " if m.fx else "") + ("⟳ " if m.loop else "") + \
                 {"overlap": "⧉ ", "toggle": "⏯ "}.get(m.mode, "") + \
                 (_("hold") + " " if m.hold else "")
-            right = _("paused") if self.paused else flags + fmt_len(m.duration)
+            text = _("paused") if self.paused else flags + fmt_len(m.duration)
             hk = _badge_text(m.hotkey)
-            badge = None
-            # a cut-off key ("Ctrl+Al…") says nothing: no badge on a pad too narrow
-            if hk and (width := fm.horizontalAdvance(hk) + 12) <= foot.width() * 0.68:
-                badge = (hk, width)
-            self._foot = (key, (f, right, badge))
+            badge = (hk, fm.horizontalAdvance(hk) + 12) if hk else None
+            self._foot = (key, (f, text, badge))
         out = self._foot[1]
         assert out is not None   # made above
         return out
+
+    def _progress_x(self, progress: float) -> float:
+        """Where the progress line has got to, in the pad."""
+        return padlook.EDGE + (self.width() - 2 * padlook.EDGE) * progress
 
     def set_playing(self, progress: float | None, paused: bool = False):
         """Where the sound has got to (None: not playing). Only what changed is drawn
@@ -430,8 +440,7 @@ class Pad(QAbstractButton):
         if progress == was or progress is None or was is None:
             return
         self.progress = progress
-        span = self.width() - 4
-        a, b = int(2 + span * was), int(2 + span * progress)
+        a, b = int(self._progress_x(was)), int(self._progress_x(progress))
         if a != b:   # (a pressed or slim pad's edge is a pixel or two off: the margin)
             if self._cards is None and not self.visibleRegion().isEmpty():
                 self._save_cards()
@@ -439,7 +448,7 @@ class Pad(QAbstractButton):
 
     def _save_cards(self):
         """The whole pad as it looks at the start and at the end of the sound. Painting
-        all of it for each strip was most of what a short sound cost: the fill moves on
+        all of it for each strip was most of what a short sound cost: the line moves on
         every tick. A strip is now a piece of each (_paint_strip). Any full repaint drops
         them (something changed), and the next strip saves them again."""
         dpr = self.devicePixelRatioF()
@@ -463,7 +472,7 @@ class Pad(QAbstractButton):
         it, split on a whole screen pixel. (Qt clips this to the strip.)"""
         start, end, dpr = cards
         w, h = start.width(), start.height()
-        x = round((2 + (self.width() - 4) * (self.progress or 0.0)) * dpr)
+        x = round(self._progress_x(self.progress or 0.0) * dpr)
         p = QPainter(self)
         if not p.isActive():
             return
@@ -611,10 +620,12 @@ class Pad(QAbstractButton):
     def _paint_card(self, p: QPainter):
         snap_to_pixels(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        r = QRectF(self.rect()).adjusted(padlook.EDGE, padlook.EDGE, -padlook.EDGE,
+                                         -padlook.EDGE)
         accent = self._accent_colour()
         C = pad_colours()
         lo, hi, k = C["card"], C["card_hi"], self._hover_k
+        playing = self.progress is not None
         if self._down:
             r.adjust(1.5, 1.5, -1.5, -1.5)
         elif k > 0.0:   # the mouse over it: it lifts off a soft shadow
@@ -632,13 +643,12 @@ class Pad(QAbstractButton):
         path.addRoundedRect(r, PAD_RADIUS, PAD_RADIUS)
         p.fillPath(path, base)
         pic = self._picture(r)
-        playing = self.progress is not None
         if pic is not None:   # already the pad's size, shade and corners: a plain copy
             p.drawPixmap(r.topLeft(), pic)
         else:   # its colour as a soft wash from the top, not a stripe
             tint = QLinearGradient(0, r.top(), 0, r.bottom())
             top, clear = QColor(accent), QColor(accent)
-            top.setAlpha(32)
+            top.setAlphaF(padlook.WASH)
             clear.setAlpha(0)
             tint.setColorAt(0.0, top)
             tint.setColorAt(0.75, clear)
@@ -648,121 +658,150 @@ class Pad(QAbstractButton):
             p.setClipPath(path)
             done = QColor(accent)   # how far it's got: the card fills from the left
             done.setAlpha(34)
-            progress = self.progress or 0.0   # (playing: set)
-            p.fillRect(QRectF(r.left(), r.top(), r.width() * progress, r.height()), done)
+            x = r.width() * (self.progress or 0.0)   # (playing: set)
+            p.fillRect(QRectF(r.left(), r.top(), x, r.height()), done)
             if self.wash > 0 and not lite.on():
                 wash = QColor(accent)
                 wash.setAlpha(int(90 * self.wash))
                 p.fillPath(path, wash)
-            # progress: a thin accent line along the bottom edge
-            p.fillRect(QRectF(r.left(), r.bottom() - 3, r.width() * progress, 3), accent)
+            p.fillRect(QRectF(r.left(), r.bottom() - 3, x, 3), accent)   # a line at its foot
             p.restore()
-        p.setBrush(Qt.BrushStyle.NoBrush)
+        self._paint_edge(p, path, accent, playing)
+        if self.picked:   # a tick in the corner, so it reads as picked while playing too
+            self._paint_tick(p, r)
+        if self.hasFocus() and self._kbd_focus:
+            p.setPen(QPen(C["text_hi"], 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(r.adjusted(3, 3, -3, -3), 10, 10)
+        self._paint_words(p, r, pic is not None)
+
+    @staticmethod
+    def _baseline(fm: QFontMetrics, mid: float) -> float:
+        """The baseline that centres a line's capitals on `mid`."""
+        return round(mid + fm.capHeight() / 2)
+
+    @staticmethod
+    def _draw_line(p: QPainter, room: QRectF, base: float, text: str):
+        """One line of text on the baseline `base`, kept inside `room`. Never in a box as
+        tall as the font: letters it hasn't got (Japanese, Thai, an emoji) come from a
+        taller one, which Qt moved down in the box and cut off at its edge."""
+        p.save()
+        p.setClipRect(room.adjusted(-2, 0, 2, 0), Qt.ClipOperation.IntersectClip)
+        for gap in "\n\u2028\t":   # (a box draws them as a space; a bare line doesn't)
+            text = text.replace(gap, " ")
+        p.drawText(QPointF(room.left(), base), text)
+        p.restore()
+
+    def _paint_edge(self, p: QPainter, path: QPainterPath, accent: QColor, playing: bool):
+        C = pad_colours()
         if playing:
             glow = QColor(accent)
             glow.setAlpha(60 if self.paused else 105)
-            p.setPen(QPen(glow, 6))
-            p.drawPath(path)
+            p.strokePath(path, QPen(glow, 6))
             ink = QColor(accent)
             if self.paused:   # paused: the same line, faded
                 ink.setAlpha(110)
-            pen = QPen(ink, 2.2)
-            p.setPen(pen)
+            p.strokePath(path, QPen(ink, 2.2))
         elif self.picked:
-            p.setPen(QPen(C["accent"], 2.4))
+            p.strokePath(path, QPen(C["accent"], 2.4))
         elif self.fresh:   # new: a soft glow of the highlight colour inside its edge
             p.save()
             p.setClipPath(path)
             for width, alpha in ((12, 40), (7, 70)):
                 halo = QColor(C["accent"])
                 halo.setAlpha(alpha)
-                p.setPen(QPen(halo, width))
-                p.drawPath(path)
+                p.strokePath(path, QPen(halo, width))
             p.restore()
-            p.setPen(QPen(C["accent"], 2.2))
-        elif self.selected:
-            p.setPen(QPen(C["border_hi"], 1.6))
-        else:   # at rest: no outline, the card's own shade is enough
-            p.setPen(Qt.PenStyle.NoPen)
-        p.drawPath(path)
-        if self.picked:   # a tick in the corner, so it reads as picked while playing too
-            c = QRectF(r.right() - 24, r.top() + 6, 18, 18)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(C["accent"])
-            p.drawEllipse(c)
-            tick = QPen(C["on_accent"], 2.2)   # white vanished on yellow accents
-            tick.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(tick)
-            p.drawPolyline([QPointF(c.left() + 5, c.center().y()),
-                            QPointF(c.left() + 8, c.bottom() - 5),
-                            QPointF(c.right() - 4, c.top() + 5)])
-            p.setBrush(Qt.BrushStyle.NoBrush)
-        if self.hasFocus() and self._kbd_focus:
-            p.setPen(QPen(C["text_hi"], 1.4))
-            p.drawRoundedRect(r.adjusted(3, 3, -3, -3), 10, 10)
-        on_pic = pic is not None
-        # name
-        text_r = r.adjusted(10, 12, -10, -24)
-        f, flags, name = self._fit_name(text_r)
+            p.strokePath(path, QPen(C["accent"], 2.2))
+        elif self.selected:   # the sound in the player
+            p.strokePath(path, QPen(C["border_hi"], 1.6))
+        # (at rest: no outline, the card's own shade is enough)
+
+    @staticmethod
+    def _paint_tick(p: QPainter, r: QRectF):
+        C = pad_colours()
+        c = QRectF(r.right() - 24, r.top() + 6, 18, 18)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(C["accent"])
+        p.drawEllipse(c)
+        tick = QPen(C["on_accent"], 2.2)   # white vanished on yellow accents
+        tick.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(tick)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPolyline([QPointF(c.left() + 5, c.center().y()),
+                        QPointF(c.left() + 8, c.bottom() - 5),
+                        QPointF(c.right() - 4, c.top() + 5)])
+
+    def _paint_words(self, p: QPainter, r: QRectF, on_pic: bool):
+        look, C = padlook.look(self.meta.color), pad_colours()
+        left, right = r.left() + SIDE, r.right() - SIDE
+        ready = self.look == "ready"
+        f, _flags, name = self._fit_name(   # (picked: short of the tick)
+            QRectF(left, 0, right - left - (18 if self.picked else 0), 1))
+        _name, name_fm, _foot, fm = _pad_fonts(self.font())
+        mid = r.bottom() - FOOT_UP
+        base_y = self._baseline(fm, mid)
+        foot = QRectF(left, base_y - fm.ascent(), right - left, fm.height())
+        room = QRectF(left, r.top(), right - left, foot.top() - r.top())   # over the last line
+        at = round(r.top() + NAME_TOP + name_fm.ascent())
         p.setFont(f)
         if on_pic:   # a soft shadow keeps it readable on any picture
             p.setPen(_SHADOW)
-            p.drawText(text_r.translated(1, 1), flags, name)
-            p.setPen(_WHITE if self.look == "ready" else _WHITE_DIM)
+            self._draw_line(p, room.translated(1, 1), at + 1, name)
+            p.setPen(_WHITE if ready else _WHITE_DIM)
         else:
-            p.setPen(C["text_hi"] if self.look == "ready" else C["muted"])
-        p.drawText(text_r, flags, name)
-        muted = _WHITE_MUTED if on_pic else C["muted"]
-        # footer: hotkey + duration / state
-        foot = r.adjusted(10, r.height() - 24, -10, -6)
-        f, right, badge = self._footer(foot, f)
+            p.setPen(look.name if ready else look.sub)
+        self._draw_line(p, room, at, name)
+        # the last line: the hotkey and the length, or what the pad is waiting for
+        sub = _WHITE_MUTED if on_pic else look.sub
+        f, words, badge = self._footer()
         p.setFont(f)
         self._link_rect = None
         self._stop_rect = None
         if self.look == "rendering" and self.render_frac is not None:
-            self._paint_render(p, foot, QRectF(foot.left(), r.bottom() - 4.5, foot.width(), 3),
-                               muted, on_pic, _("applying… {pct}%",
-                                                pct=int(self.render_frac * 100)))
-        elif self.look in ("loading", "rendering", "saving"):
-            p.setPen(muted)
-            p.drawText(foot, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       _("applying effects…") if self.look == "rendering"
-                       else _("saving…") if self.look == "saving" else _("loading…"))
-        elif self.look == "error":
-            p.setPen(_ERROR_ON_PIC if on_pic else C["error_text"])   # readable on light
-            p.drawText(foot, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       _("can't load file"))
-        else:
-            p.setPen(muted)
-            p.drawText(foot, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, right)
-            fm = QFontMetrics(f)
-            tw = fm.horizontalAdvance(right)
-            if self.paused:
-                _paint_pause(p, foot.right() - tw - 4, foot.center().y(), fm.capHeight(), muted)
-                tw += PAUSE_W + 4
-            # a small chain link just before the length, while the mouse is on the pad
-            # only: on every pad it was noise ("is it a web link?")
-            if self.hover and self.linked_file():
-                x = foot.right() - tw - 5 - LINK_PX
-                if x >= foot.left() + (badge[1] + 6 if badge is not None else 0):
-                    box = QRectF(x, foot.center().y() - LINK_PX / 2, LINK_PX, LINK_PX)
-                    p.drawPixmap(box.topLeft(), _link_pixmap(muted, self.devicePixelRatioF()))
-                    self._link_rect = box
-            if badge is not None:
-                hk, w = badge
-                box = QRectF(foot.left(), foot.top() + 1, w, foot.height() - 2)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(C["badge"])
-                p.drawRoundedRect(box, 5, 5)
-                p.setPen(C["badge_text"])
-                p.drawText(box, Qt.AlignmentFlag.AlignCenter, hk)
+            self._paint_render(p, foot, QRectF(left, r.bottom() - 4.5, right - left, 3),
+                               sub, _("applying… {pct}%", pct=int(self.render_frac * 100)))
+            return
+        foot_room = foot.adjusted(0, -4, 0, 4)   # (a taller font's letters)
+        if not ready:
+            error = self.look == "error"
+            p.setPen(sub if not error else _ERROR_ON_PIC if on_pic else look.error)
+            words = (_("can't load file") if error
+                     else _("applying effects…") if self.look == "rendering"
+                     else _("saving…") if self.look == "saving" else _("loading…"))
+            self._draw_line(p, foot_room, base_y, fm.elidedText(
+                words, Qt.TextElideMode.ElideRight, int(foot.width())))
+            return
+        p.setPen(sub)
+        x = right - fm.horizontalAdvance(words)
+        foot_room.setLeft(x)
+        self._draw_line(p, foot_room, base_y, words)
+        if self.paused:
+            _paint_pause(p, x - 4, mid, fm.capHeight(), sub)
+            x -= PAUSE_W + 4
+        start = left   # where the room before the length starts
+        # a cut-off key ("Ctrl+Al…") says nothing: no badge on a pad too narrow for it
+        if badge is not None and left + badge[1] + 4 <= x:
+            hk, w = badge
+            box = QRectF(left, mid - 8, w, 16)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(C["badge"])
+            p.drawRoundedRect(box, 5, 5)
+            p.setPen(C["badge_text"])
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, hk)
+            start = box.right() + 6
+        # a small chain link just before the length, while the mouse is on the pad
+        # only: on every pad it was noise ("is it a web link?")
+        if self.hover and self.linked_file() and x - 5 - LINK_PX >= start:
+            box = QRectF(x - 5 - LINK_PX, mid - LINK_PX / 2, LINK_PX, LINK_PX)
+            p.drawPixmap(box.topLeft(), _link_pixmap(sub, self.devicePixelRatioF()))
+            self._link_rect = box
 
     def _picture(self, r: QRectF):
         """The pad's picture fitted to `r` in real pixels with its shade drawn on, or
-        None. thumbs.fitted caches it by picture, size, screen and shade, so a resize,
-        a press, a new picture, another screen or the mouse over it each get their own
-        and nothing is scaled on an ordinary paint. None (the plain card) while the
-        file is still being read."""
+        None. thumbs.fitted caches it by picture, size, screen and shade, so nothing is
+        scaled on an ordinary paint. None (the plain card) while the file is still being
+        read, or when it's gone."""
         if not self.meta.image:
             return None
         dpr = self.devicePixelRatioF()
@@ -785,7 +824,7 @@ class Pad(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         C = pad_colours()
-        accent = self._accent_colour()
+        look, accent = padlook.look(self.meta.color), self._accent_colour()
         base = _hover_mix(C["card"], C["card_hi"], self._hover_k)
         if self._down:
             base = base.darker(108)
@@ -796,14 +835,11 @@ class Pad(QAbstractButton):
         if playing:
             p.save()
             p.setClipPath(path)
-            wash = QColor(accent)
-            wash.setAlpha(40)
-            p.fillPath(path, wash)
+            p.fillPath(path, look.fill_on)
             p.fillRect(QRectF(r.left(), r.bottom() - 2, r.width() * (self.progress or 0.0), 2),
-                       accent)
+                       look.active)
             p.restore()
-        if playing:
-            ink = QColor(accent)
+            ink = QColor(look.active)
             if self.paused:   # paused: the same line, faded
                 ink.setAlpha(110)
             pen = QPen(ink, 1.8)
@@ -824,7 +860,7 @@ class Pad(QAbstractButton):
         p.drawEllipse(dot)
         f = QFont(self.font())
         h = self.height()   # bigger rows (the list's row size), bigger text
-        f.setPointSizeF(8.0 if h < SLIM_PAD_H else 8.5 if h < ROW_MAX_H else 9.5)
+        f.setPointSizeF(8.5 if h <= SLIM_PAD_H else 10)
         p.setFont(f)
         fm = p.fontMetrics()
         self._stop_rect = None
@@ -837,7 +873,7 @@ class Pad(QAbstractButton):
                      else _("saving…") if self.look == "saving" else _("loading…"))
             rc = C["muted"]
         elif self.look == "error":
-            right, rc = _("can't load"), _ERROR_ON_PIC
+            right, rc = _("can't load"), look.error
         else:
             m = self.meta
             flags = ("⟳ " if m.loop else "") + \
@@ -860,7 +896,7 @@ class Pad(QAbstractButton):
             self._paint_render(p, QRectF(r.left(), r.top(), r.right() - 9 - r.left(),
                                          r.height()),
                                QRectF(r.left() + 9, r.bottom() - 3, r.width() - 18, 2),
-                               rc, False, None)
+                               rc, None)
             p.setPen(rc)
             p.drawText(QRectF(r.left(), r.top(), text_end - r.left(), r.height()),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, right)
@@ -881,7 +917,7 @@ class Pad(QAbstractButton):
                 p.setPen(C["badge_text"])
                 p.drawText(box, Qt.AlignmentFlag.AlignCenter, hk)
                 rw += bw + 8
-        f.setBold(True)
+        f.setWeight(QFont.Weight.DemiBold)
         p.setFont(f)
         text_r = r.adjusted(24, 0, -14 - rw, 0)
         p.setPen(C["text_hi"] if self.look == "ready" else C["muted"])
@@ -899,7 +935,7 @@ class Pad(QAbstractButton):
         return hit if hit.contains(pos) else None
 
     def _paint_render(self, p: QPainter, row: QRectF, bar: QRectF, ink: QColor,
-                      on_pic: bool, text: str | None):
+                      text: str | None):
         """An effects render in progress: `text` on the left of `row` (None: the caller
         writes it), its ✕ at the right end (when it can be stopped) and the bar."""
         x_w = STOP_PX if self.can_stop else 0
@@ -907,29 +943,27 @@ class Pad(QAbstractButton):
         if text is not None:
             p.setPen(ink)
             tr = row.adjusted(0, 0, -(x_w + 6) if x_w else 0, 0)
-            p.drawText(tr, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight,
-                                                  int(tr.width())))
+            fm = p.fontMetrics()   # (`row` is as tall as the font: a taller one's letters fit)
+            self._draw_line(p, tr.adjusted(0, -4, 0, 4), tr.top() + fm.ascent(),
+                            fm.elidedText(text, Qt.TextElideMode.ElideRight, int(tr.width())))
         if x_w:
             c = QPointF(row.right() - x_w / 2, row.center().y())
             box = QRectF(c.x() - x_w / 2, c.y() - x_w / 2, x_w, x_w)
             self._stop_rect = box
             if self.hover:   # a soft disc behind it while the mouse is on the pad
-                disc = QColor(_WHITE if on_pic else hi)
+                disc = QColor(hi)
                 disc.setAlpha(40)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(disc)
                 p.drawEllipse(box.adjusted(-3, -3, 3, 3))
-            pen = QPen((_WHITE if on_pic else hi) if self.hover else ink, 1.5)
+            pen = QPen(hi if self.hover else ink, 1.5)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             k = x_w * 0.3
             p.drawLine(QPointF(c.x() - k, c.y() - k), QPointF(c.x() + k, c.y() + k))
             p.drawLine(QPointF(c.x() - k, c.y() + k), QPointF(c.x() + k, c.y() - k))
         rad = bar.height() / 2
-        groove = QColor(_WHITE if on_pic else theme.T.get("groove", "#343849"))
-        if on_pic:
-            groove.setAlpha(70)
+        groove = QColor(theme.T.get("groove", "#343849"))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(groove)
         p.drawRoundedRect(bar, rad, rad)

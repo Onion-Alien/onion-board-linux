@@ -228,6 +228,8 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             # the side rail: Ctrl+1-9 / Ctrl+Tab, a tab given its own key, the version
             # clicked for What's new, kept shut (features_now)
             "tab-keys", "tab-key-set", "whats-new", "rail-shut",
+            # the wheel pressed to scroll by moving the mouse
+            "middle-scroll",
             # Show more under web search results; a pad's
             # Edit: Effects tab, a picture from a file or a link
             "search-show-more", "pad-effects", "pad-picture-file",
@@ -264,6 +266,8 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             *(f"dl-failed-{k}" for k in DL_SITES), *(f"dl-failed-why-{k}" for k in DL_FAILS),
             # a failed download that worked when tried again by itself (ytdl.download_audio)
             "dl-retried-ok",
+            # a Play / Add that started from its card's look-up made on hover (ytahead)
+            "dl-ahead",
             # FFmpeg got by the app itself while it loads (not a click), and that failing
             "get-ffmpeg-auto", "get-ffmpeg-auto-failed",
             "ffmpeg-broken", "ffmpeg-recovered",

@@ -8,3 +8,5 @@
 - Linux: a program you send to others goes on being sent when it restarts itself.
 - Linux: on GNOME a hotkey with Ctrl, Alt or Shift works every time. When you let go of Ctrl
   before the key, the next presses did nothing.
+- Linux: pressing the mouse wheel in a text box still pastes. Anywhere else on a page it scrolls,
+  new in 2.17.0.

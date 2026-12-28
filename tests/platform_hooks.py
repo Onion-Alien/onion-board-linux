@@ -457,6 +457,9 @@ WINDOWS_ONLY = {
         "test_a_dependent_stuck_stopping_is_ended_and_the_audio_stops",
         "test_a_dependent_that_refuses_to_stop_is_ended_and_the_audio_stops",
         "test_an_admin_step_says_it_started",
+        "test_a_step_hung_on_a_frozen_audio_engine_doesnt_refuse_the_next_one",
+        "test_a_step_still_at_work_is_waited_for_and_its_audio_left_alone",
+        "test_a_step_that_never_ends_is_refused_with_what_to_do",
     )},
     "tests/engine/test_appaudio.py::test_stop_without_waiting_returns_at_once_and_feeds_nothing_more":
         "fakes Windows' capture thread (Linux: tests/test_linux_appaudio.py)",
@@ -718,6 +721,14 @@ LINUX_KNOWN = {
         "the test window's mic goes out here (the stand-in sound server has one), so muted "
         "says 'Mic', as designed, not 'Muted' "
         "(test_muted_with_the_mic_on_the_rail_button_keeps_a_word is that case)",
+    "tests/sounds/test_overlay_views.py::test_overlay_shows_fits_the_window_it_has_now":
+        "DejaVu Sans' widths: 560 px is where the side rail switches, so it's open there coming "
+        "from a narrower window and folded from a wider one, and the page beside it has another "
+        "width (224 and 243 px for the choice); the words fit both ways",
+    "tests/setup/test_setup_polish.py::"
+    "test_voice_only_keeps_the_strip_whole_and_gives_it_back":
+        "DejaVu Sans' widths: the side rail folds at 760 px, before the 700 the test ends at, and "
+        "its room lets all three groups back in (657 px of 679); nothing is cut at any width",
     "tests/voice/test_voicepanel.py::test_say_bar_fit_settles_when_nothing_changes":
         "DejaVu Sans' widths: at 600 px the Say bar has 432 px beside Say and Stop, and Read "
         "by's icon (48) with Save as sound (137) leaves the box 247 (it needs 175), so Save "

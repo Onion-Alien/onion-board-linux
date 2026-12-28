@@ -880,3 +880,42 @@ def test_the_open_setup_guide_shows_what_was_plugged_in(qapp, app_dir, server, m
         wiz.done(0)
         wiz.deleteLater()
         _close(qapp, w)
+
+
+def test_the_wheel_pressed_in_a_text_box_pastes_instead_of_scrolling(qapp):
+    """Upstream's middle-click scrolling (2.17.0) took the press from every text box on a
+    page that scrolls: Linux's middle-click paste did nothing there."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QWidget
+    from soundboard.ui.kit import autoscroll
+    area = QScrollArea()
+    body = QWidget()
+    body.setFixedSize(300, 2000)
+    line, button, text = QLineEdit(body), QPushButton("x", body), QPlainTextEdit(body)
+    text.setPlainText("a\n" * 200)
+    for i, w in enumerate((line, button, text)):
+        w.setGeometry(10, 10 + 100 * i, 200, 80)
+    area.setWidget(body)
+    area.resize(400, 400)
+    area.show()
+    qapp.processEvents()
+
+    def scrolls(w):
+        return autoscroll._area_at(area, w.mapTo(area, QPoint(50, 40)))
+    try:
+        assert scrolls(line) is None and scrolls(text) is None
+        assert scrolls(button) is area
+        line.setReadOnly(True)      # nothing can be pasted there: it scrolls, as a label does
+        text.setReadOnly(True)
+        assert scrolls(line) is area and scrolls(text) is text
+    finally:
+        area.close()
+        area.deleteLater()
+
+
+def test_whats_new_leaves_out_what_is_only_for_windows():
+    from soundboard.features.setup.guides import whatsnew
+    note = next(n for n in whatsnew.recent() if n.version == "2.17.0")
+    said = " ".join([note.headline, *(w for i in note.items for w in i[1:])])
+    assert len(note.items) == 3
+    assert not any(w in said for w in ("Windows", "Voicemeeter", "mic set-up", "my mic"))

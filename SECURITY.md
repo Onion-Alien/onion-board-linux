@@ -75,7 +75,8 @@ normal looks like when auditing it:
 | When | Where | Why | Switch |
 |---|---|---|---|
 | You paste a link into *Search sounds* on the Sounds tab | that link's site, via `yt-dlp` (only `http`/`https` links); for a YouTube video link also `i.ytimg.com` and `www.youtube.com/oembed` | looks the link up (title, channel, length, counts) to show it as a card; a YouTube video's card shows straight away with its thumbnail (from `i.ytimg.com`, built from the video's id) and its title and channel (YouTube's oEmbed reply, which gets the link and nothing else), and the look-up fills in the rest. Nothing is downloaded until you press *Play* or *Add* on the card; they then download its audio stream (and, for *Add*, the thumbnail for the pad's picture) into a temp folder, which is deleted once it's imported, or when the link is cleared or the app closes. Outside Tor mode the download starts from that look-up's reply (kept in memory for 10 minutes) instead of asking the site again; over Tor it asks again. The link, channel, upload date, length and view count from that same reply are kept with the sound (and in the tags of its own sound file, so they go along when you send that file to someone; left out of what you upload to the sound store); nothing extra is fetched for them. If Add has no download or card picture for a YouTube video, it requests the thumbnail from `i.ytimg.com` | `sounds_web` |
-| You press Enter in *Search sounds* (or its *Search* button) | `youtube.com` via `yt-dlp` (`music.youtube.com` with *YouTube Music* picked), and `i.ytimg.com` — or, with *SoundCloud* picked above the results, `soundcloud.com` / `api-v2.soundcloud.com` via `yt-dlp`, and `i1.sndcdn.com` — or, with *Myinstants* picked, `www.myinstants.com` directly (its search page, then the picked `.mp3` itself; yt-dlp can't fetch it) | one page of search results for what you typed (titles, channels, lengths, view counts) and their thumbnails; nothing more is fetched per result (no video page, no like or comment look-ups); no audio is downloaded until you press *Play* or *Add* on a result, which then works like a pasted link | `sounds_web` |
+| You rest the mouse on a YouTube video's card (a search result, or a YouTube link on the Community tab) | `youtube.com` and `googlevideo.com` via `yt-dlp` | looks that one video up ahead, so *Play* / *Add* start sooner: the same requests *Play* would make, without downloading any sound. The reply is kept in memory for 10 minutes. One at a time, 6 in 10 minutes at most; never over Tor, with YouTube switched off, or with *Show pictures* off in Data & quality | `sounds_web` |
+| You press Enter in *Search sounds* (or its *Search* button) | `youtube.com` via `yt-dlp` (`music.youtube.com` with *YouTube Music* picked), and `i.ytimg.com` — or, with *SoundCloud* picked above the results, `soundcloud.com` / `api-v2.soundcloud.com` via `yt-dlp`, and `i1.sndcdn.com` — or, with *Myinstants* picked, `www.myinstants.com` directly (its search page, then the picked `.mp3` itself; yt-dlp can't fetch it) | one page of search results for what you typed (titles, channels, lengths, view counts) and their thumbnails; nothing more is fetched per result until you rest the mouse on it (above: no video page, no like or comment look-ups); no audio is downloaded until you press *Play* or *Add* on a result, which then works like a pasted link | `sounds_web` |
 | You press *From a link* under *Picture* in a sound's *Edit…* window, or under *Change picture* on an autoplay, and paste a link | the link's site; for a YouTube video link, `i.ytimg.com` instead (its thumbnail, straight away); for a web page, then the server of the preview picture it names (its `og:image` / `twitter:image`, only an `http`/`https` one, never one on this PC or a file share) | gets that one picture (up to 15 MB) for the pad or the autoplay, or the page around it and then its preview picture. Nothing else is fetched, and nothing is sent but the request itself | `sounds_web`: each request under the switch of the site it goes to (YouTube for `youtube.com` / `i.ytimg.com`, SoundCloud, Myinstants, else *Other pasted links*) |
 | You open *Free sound packs* (Sounds tab → Library) | `raw.githubusercontent.com` | reads this project's list of free sound packs (`packs/catalog.json`: each pack's name, description, download link and SHA-256). Nothing else is sent | `sound_packs` |
 | You open *Free sound packs*, the first time for each pack | `github.com` → GitHub's release download server (`release-assets.githubusercontent.com`) | downloads that pack's small preview zip (a few of its sounds, cut short, with their pictures; only from this project's own `github.com/…/releases/download/` link, HTTPS only) into `%APPDATA%\OnionBoard\packs\previews\` and checks it against the SHA-256 in the list; after that it's read from there. Pressing one plays it to your headphones only. Nothing else is sent | `sound_packs` |
@@ -296,7 +297,7 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
   send, never what you did with them. Some examples by area:
   - tabs: `used/more-tabs-opened`, `used/more-tabs-added-radio`, `used/more-tabs-closed`,
     a tab hidden from its right-click menu (`used/tab-hidden-voice`), Ctrl+1 to 9 or
-    Ctrl+Tab (`used/tab-keys`);
+    Ctrl+Tab (`used/tab-keys`), scrolling with the wheel pressed (`used/middle-scroll`);
   - the tabs the first start began with, as one of a few names (`used/use-normal`: no
     extra tabs, `use-streamer`: Apps, `use-games`: Triggers, `use-all`: Radio, Apps and
     Triggers, `use-custom`: any other mix, or `use-skipped` when the guide was closed
@@ -320,7 +321,8 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
     `dl-instagram`, `dl-x`, `dl-reddit`, `dl-twitch`, `dl-myinstants` or `dl-other`), a
     pasted link or a search pick (`used/dl-link`, `dl-search`), *Add as sound* or *Play
     once* (`used/dl-add`, `dl-play`), the download queue (`used/dl-queue`), a pick
-    already in your Sounds (`used/dl-already-have`), the sites a download failed on
+    already in your Sounds (`used/dl-already-have`), a download that started from its
+    card's look-up made ahead (`used/dl-ahead`), the sites a download failed on
     (`used/dl-failed-youtube`…) and one word for why (`dl-failed-why-403`,
     `dl-failed-why-home` for a site whose name led to this PC or the home network…),
     the download bar's Cancel, Retry and one-line view
@@ -692,7 +694,9 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
   download) and the line of Onion Board's code it came from, for a download the
   site's name from the same fixed list as the download count (`site-youtube`), a web status
   (`http-403`), a Windows error or exit number (`err-5`, `exit-2`), or which wait ran
-  out (`helper`, `connect`, `read`). For an add-on install step none of its fixed words
+  out (`helper`, `connect`, `read`). For an FFmpeg that won't start (`ffmpeg-broken`, or
+  `ffmpeg-passed` when another copy on the PC works and is used), whose it is, in one word
+  (`own`, `winget`, `scoop`, `choco`, `python`, `script`, `path`), never where it is. For an add-on install step none of its fixed words
   explain, the name of the last error type it printed with its number
   (`OSError-errno-22`), else its exit code or `timed-out`; for the Python an add-on needs,
   why it couldn't be got (`http-403`, `checksum`, `err-10054`). For a voice add-on's helper
