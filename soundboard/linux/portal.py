@@ -561,7 +561,7 @@ class Shortcuts:
                 if member == "Activated":
                     stamp = msg.body[2]
                     again = sid in down and self._repeated(sid, stamp)
-                    if again is None:   # (one more within this: the key is held)
+                    if again is None and self._repeat:   # (one more in this time: it is held)
                         doubt[sid] = time.monotonic() + (self._repeat[1] + LATE_MS) / 1000
                     elif again:
                         doubt.pop(sid, None)
