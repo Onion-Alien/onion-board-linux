@@ -28,6 +28,7 @@ your voice is changed."""
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 import weakref
@@ -288,6 +289,8 @@ class EngineNative:
             return False
         if not nat.alive(lane):
             return True
+        if sys.platform == "win32":   # (native_quiet tells a silent one there)
+            return False
         # (a pulled lane is called back by its Python stream, which has its own watch)
         return nat.device[lane] != "pulled" and nat.since(lane) > STALL_S
 

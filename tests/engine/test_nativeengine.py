@@ -1545,6 +1545,7 @@ def test_an_output_whose_lane_stopped_playing_is_opened_again():
     assert e._key_due("mon", now + 3) is None and "mon" not in e._lane_down
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows' own check is native_quiet")
 def test_an_output_whose_lane_went_quiet_without_saying_so_is_opened_again(monkeypatch):
     """Linux: the sound server restarted, and miniaudio's PulseAudio thread waits on the
     old one for ever without saying the device stopped: no callback, nothing heard, and
