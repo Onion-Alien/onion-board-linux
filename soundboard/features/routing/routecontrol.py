@@ -19,6 +19,7 @@ from soundboard.core.reports import usage
 from soundboard.sounds import library
 from engine.playback import engine as eng
 from engine.playback.engine import is_virtual as is_virtual_cable
+from soundboard.features.routing.devicecontrol import cables
 from soundboard.i18n import _
 from soundboard.ui.kit import busy, worker
 from soundboard.ui.kit.dialogs import modalframe
@@ -32,6 +33,11 @@ log = logging.getLogger(__name__)
 
 ROUTE_DEVICE = "device:"
 MIC_FAILED = "mic-attach-failed"   # the toast key of "Couldn't put Onion Board on your mic"
+
+
+def in_voicemeeter(name: str | None) -> bool:
+    """`name` is one of Voicemeeter's inputs."""
+    return "voicemeeter" in (name or "").lower()
 
 
 class RouteControl(Controller):
@@ -84,11 +90,13 @@ class RouteControl(Controller):
             if name and name.startswith(ROUTE_DEVICE):   # a device by name
                 dev = name[len(ROUTE_DEVICE):] or None
                 self.set_route("cable" if dev is None or is_virtual_cable(dev) else "device",
-                               dev, by_hand=True)
+                               dev)
             else:
-                self.set_route(name, by_hand=True)
+                self.set_route(name)
             return
         setattr(mw.cfg, attr, name)
+        if attr != "mic_device":
+            eng.remember_output(name)
         if attr == "mic_device" and time.monotonic() < mw._settle_until \
                 and not directmic.works(directmic.status(name)):
             # still waiting for Windows to load it on the mic before: that wait (its
@@ -124,19 +132,21 @@ class RouteControl(Controller):
             self._prepare_all()
         mw.devctl._device_job(plan, opened)
 
-    def set_route(self, route: str, device: str | None = None, by_hand: bool = False,
-                  attached: bool = False, unset: bool = False):
+    def set_route(self, route: str, device: str | None = None, attached: bool = False,
+                  unset: bool = False, then=None):
         """Setup -> Your mic -> How your sounds get in: your mic, the virtual cable, another
         device (Voicemeeter, a mixer, a device OBS captures) or nobody (only you, and the
         stream output). `device`: send into that one too (Send to and the setup guide
         pick both at once). Otherwise the picked device is kept, so switching back
-        restores it. `by_hand`: picked in the box, so the streams open on the device
-        thread (_device_job) and the window never waits on a slow driver. `unset` (the My
-        mic switch): on the mic even while the mic effect isn't on it; the card says so
-        and offers the set-up, and the cable carries the sounds meanwhile (_main_name)."""
+        restores it; the cable is always a real one, never a saved Voicemeeter input
+        (_spare_cable_out). The streams open on the device thread, so what's sent into follows
+        a moment later (then() runs once it has). `unset` (the My mic switch): on the mic
+        even while the mic effect isn't on it; the card says so and offers the set-up,
+        and the cable carries the sounds meanwhile (_main_name)."""
         mw = self.mw
         c = mw.cfg
-        if route not in library.ROUTES or (route == c.route and device is None):
+        if route not in library.ROUTES or (route == c.route and device is None
+                                           and not self._cable_is_voicemeeter()):
             self._show_route()
             return
         # an older copy of the effect ('outdated') still works: picking the mic never
@@ -147,37 +157,30 @@ class RouteControl(Controller):
             self._show_route()   # not attached yet: the picker stays put until it is
             mw.micctl.attach_mic()
             return
+        cable = self._spare_cable_out()   # (it looks at the route it was on)
         log.info("send to others through: %s -> %s (%s)", c.route, route,
                  device or c.main_device)
         c.route = route
         mw.micctl._declined = False   # (a No said under the old route is over now)
         if device is not None:
             c.main_device = device
+            eng.remember_output(device)
         elif route == "cable":
-            present = eng.virtual_outputs()
             # a saved cable that's gone (VB-Cable removed, Voicemeeter still there) reads
-            # as a cable by its name, but sending into it is "device not found"
-            if not is_virtual_cable(c.main_device) or (present and c.main_device not in present):
-                c.main_device = next(iter(present), None) or c.main_device
+            # as a cable by its name, but sending into it is "device not found". No cable
+            # at all: none is picked, and the card offers to install it
+            c.main_device = cable or (None if eng.virtual_outputs() or in_voicemeeter(c.main_device)
+                                      else c.main_device)
         self._fill_combo(mw.cb_main, [d["name"] for d in eng.list_devices("output")],
                          c.main_device)
         self._show_route()
         mw._save_now()
-        if by_hand:
-            def opened(ends):
-                if ends is not None:
-                    mw.micctl._set_cable_bad(ends)
-                mw.statusctl._update_status()
-                self._prepare_all()
 
-            def plan():   # worked out when its turn comes
-                send = self._send_plan(force_main=True)
-                return lambda: self._open_send(send)
-            mw.devctl._device_job(plan, opened)
-            return
-        self._apply_send_outputs(force_main=True)
-        mw.statusctl._update_status()
-        self._prepare_all()
+        def opened():
+            self._prepare_all()
+            if then is not None:
+                then()
+        self._apply_send_outputs(force_main=True, then=opened)
 
     def _show_switch(self):
         """Your mic's switch says the route. On its way to the mic (asking which mic, or
@@ -242,10 +245,13 @@ class RouteControl(Controller):
         shown.sort(key=lambda n: names.index(n) if n in names else len(names))
         for n in shown:
             cb.addItem(eng.virtual_mic_for(n, ins) or n, ROUTE_DEVICE + n)
-        cb.setCurrentIndex(max(0, cb.findData(ROUTE_DEVICE + (target or ""))))
+        # (nothing picked: only Voicemeeter's inputs there, and none of them is used)
+        cb.setCurrentIndex(cb.findData(ROUTE_DEVICE + target) if target else -1)
         cb.view().setMinimumWidth(cb.view().sizeHintForColumn(0) + 32)   # whole names
         cb.blockSignals(False)
-        mw.route_pick.setVisible(route in ("cable", "device") and not on_mic and cb.count() > 1)
+        # (none picked: one is enough to show it, or nobody could pick it)
+        mw.route_pick.setVisible(route in ("cable", "device") and not on_mic
+                                 and cb.count() > (1 if target else 0))
         for v in list(getattr(mw, "also_views", ())):   # (not built yet at start)
             v.rebuild()
         # Settings' copy of the boxes and its Mic effect card follow at once, not on
@@ -285,20 +291,21 @@ class RouteControl(Controller):
     def use_cable(self):
         """The Your mic card's Virtual cable switch. A Driver click still being looked
         up (use_mic) is dropped. Not installed: the card says so and has its Install
-        button; the switch itself never starts an install."""
+        button; the switch itself never starts an install. Lit already, but sending into
+        Voicemeeter: a click goes to the real cable (_cable_is_voicemeeter)."""
         mw = self.mw
         if self.mw._attaching:   # (locked while it's set up: lock_while_setting_up)
             self._show_route()
             return
         self.finding_mic = False
         self._find_id += 1
-        if mw.cfg.route == "cable":
+        if mw.cfg.route == "cable" and not self._cable_is_voicemeeter():
             self._show_route()
             mw.statusctl._update_flow()
-        elif mw._cable_gone or eng.virtual_outputs():
+        elif mw._cable_gone or self._spare_cable_out():
             mw.micctl.use_cable_instead()
         else:
-            self.set_route("cable", by_hand=True)
+            self.set_route("cable")
 
     def mic_names(self) -> list[str]:
         """The mics in the Your mic box."""
@@ -317,7 +324,6 @@ class RouteControl(Controller):
         self.on_device(mw.cb_mic, "mic_device")
         if directmic.works(directmic.status(name)):   # on it already: no prompt
             self.set_route("mic", attached=True)
-            mw.statusctl._update_status()
         else:
             mw.micctl.attach_mic()
 
@@ -329,7 +335,7 @@ class RouteControl(Controller):
             return
         self.finding_mic = False
         self._find_id += 1
-        self.set_route("off", by_hand=True)
+        self.set_route("off")
 
     @staticmethod
     def _mic_with_effect(find_id: int, ins: list[str],
@@ -359,7 +365,7 @@ class RouteControl(Controller):
             self.on_device(mw.cb_mic, "mic_device")
         # never Windows' admin prompt from the switch: not on the mic yet, the card says
         # so and its "Put my sounds straight into my mic" button sets it up
-        self.set_route("mic", by_hand=True, unset=True)
+        self.set_route("mic", unset=True)
         if name:
             log.info("sending into the mic Onion Board is on already")
             mw.unsay(MIC_FAILED)   # (an old "Couldn't put Onion Board on your mic" is over)
@@ -371,6 +377,12 @@ class RouteControl(Controller):
         c = mw.cfg
         if c.route == "mic":
             if directmic.works(directmic.status(c.mic_device)):
+                # on the mic isn't running: while Windows doesn't run it, nothing sent into
+                # it is heard, and a voice app set to the cable would hear nobody
+                cable = self._spare_cable_out() if mw.micctl.effect_not_run() else None
+                if cable and cable != c.mon_device and cable != c.obs_device \
+                        and not eng.same_cable(cable, c.obs_device):
+                    return cable
                 return directmic.DEVICE
             # not on the mic yet (or Windows took it off): the cable meanwhile, so
             # a voice app set to it still hears you
@@ -384,7 +396,10 @@ class RouteControl(Controller):
 
     def _cable_out(self) -> str | None:
         """The virtual cable's input (what plays into it): the one picked, else the
-        first one installed. None once removed (Windows lists it till a restart)."""
+        first one installed. None once removed (Windows lists it till a restart), and
+        with only Voicemeeter there: "Use the cable" sent into its first input and said
+        Connected, while nobody in a call heard it. One of its inputs picked in Send to
+        still counts; one picked as Other device isn't the cable."""
         mw = self.mw
         c = mw.cfg
         if getattr(mw, "_cable_gone", False):
@@ -393,26 +408,45 @@ class RouteControl(Controller):
         # the picked one only while it's plugged in: a cable saved in the settings but
         # not installed (any more) was opened anyway, and "device not found: CABLE
         # Input" stood where "not in your mic yet" should have been the only news
-        if c.main_device and is_virtual_cable(c.main_device) and c.main_device in present:
+        if c.route != "device" and c.main_device and is_virtual_cable(c.main_device) \
+                and c.main_device in present:
             return c.main_device
-        return next(iter(present), None)
+        return next(iter(cables()), None)
+
+    def _cable_is_voicemeeter(self) -> bool:
+        """On the cable, but it's one of Voicemeeter's inputs: picked in Send to, or saved by
+        "Use the cable" itself up to 2.16.0. The settings are the same either way, so it's
+        left alone until Virtual cable is clicked."""
+        return self.mw.cfg.route == "cable" and in_voicemeeter(self.mw.cfg.main_device)
 
     def _spare_cable_out(self) -> str | None:
-        """The cable that stands in while the mic route isn't on the mic: a real cable
-        only. Voicemeeter's inputs count as virtual outputs, but they're the strips of
-        someone's mixer: sounds went into the first one, unasked, nobody having picked it."""
+        """The cable that Virtual cable means, and that stands in while the mic route isn't
+        on the mic: a real cable only. Voicemeeter's inputs count as virtual outputs, but
+        they're the strips of someone's mixer: sounds went into the first one, unasked,
+        nobody having picked it."""
         out = self._cable_out()
-        if out is None or "voicemeeter" not in out.lower():
+        if not in_voicemeeter(out):
             return out
-        return next((n for n in eng.virtual_outputs() if "voicemeeter" not in n.lower()), None)
+        return next(iter(cables()), None)
 
-    def _apply_send_outputs(self, force_main: bool = False):
+    def _apply_send_outputs(self, force_main: bool = False, then=None):
         """(Re)open what others hear and the stream output for the current devices and
-        route. Each is reopened only if its device changed (or `force_main`)."""
+        route. Each is reopened only if its device changed (or `force_main`). On the
+        device thread (_device_job), so the window never waits for a driver, or for
+        another thread holding the devices; then the status follows and then() runs."""
         mw = self.mw
-        ends = self._open_send(self._send_plan(force_main))
-        if ends is not None:
-            mw.micctl._set_cable_bad(ends)
+
+        def plan():   # worked out when its turn comes: of two quick picks the last wins
+            send = self._send_plan(force_main)
+            return lambda: self._open_send(send)
+
+        def opened(ends):
+            if ends is not None:
+                mw.micctl._set_cable_bad(ends)
+            mw.statusctl._update_status()
+            if then is not None:
+                then()
+        mw.devctl._device_job(plan, opened)
 
     def _send_plan(self, force_main: bool = False) -> dict:
         """What _apply_send_outputs reopens, worked out on the UI thread (it reads the
@@ -423,6 +457,8 @@ class RouteControl(Controller):
         main = self._main_name()
         if force_main or e.names["main"] != main:
             plan["main"], plan["vm"] = main, eng.virtual_mic_for(main)
+        if mw.cfg.route == "mic" and main != directmic.DEVICE:
+            plan["watch"] = mw.cfg.mic_device
         obs = self._obs_name(mw.cfg.obs_device)   # never the cable or headphones too
         if e.names["obs"] != obs:
             plan["obs"] = obs
@@ -432,7 +468,7 @@ class RouteControl(Controller):
         return plan
 
     def _open_send(self, plan: dict) -> list | None:
-        """_apply_send_outputs' slow part (any thread): open what `plan` says. Returns
+        """_apply_send_outputs' slow part (the device thread): open what `plan` says. Returns
         the cable's ends if what others hear was reopened (see _cable_ends), else None."""
         mw = self.mw
         e = mw.engine
@@ -442,6 +478,8 @@ class RouteControl(Controller):
             e.set_obs_device(plan["obs"])
         if "copies" in plan:
             e.set_copy_devices(plan["copies"])
+        if "watch" in plan:   # (after the ring's closed: closing it takes the note off)
+            e.watch_mic_effect(plan["watch"])
         return mw.micctl._cable_ends(plan["main"], plan["vm"]) if "main" in plan else None
 
     def _copy_names(self) -> list[str]:
@@ -472,6 +510,7 @@ class RouteControl(Controller):
         row adds one; None removes that row)."""
         mw = self.mw
         c = mw.cfg
+        eng.remember_output(name)
         lst = list(c.also_send)
         if name is None:
             if i < len(lst):
@@ -485,7 +524,6 @@ class RouteControl(Controller):
         self._apply_send_outputs()
         self._show_route()
         mw._save_now()
-        mw.statusctl._update_status()
 
     def _obs_name(self, name: str | None) -> str | None:
         """The stream output's device, unless it's what others hear (or another end of
@@ -503,6 +541,7 @@ class RouteControl(Controller):
         for streaming. None switches it off."""
         mw = self.mw
         mw.cfg.obs_device = name
+        eng.remember_output(name)
         self._show_route()            # the rows
         mw._save_now()
         e = mw.engine

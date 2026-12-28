@@ -82,6 +82,8 @@ def test_clicking_through_the_community_tab_moves_nothing(main_window, qapp, mon
     win.tabctl.load_tab("store")
     win.tabs.setCurrentIndex(TAB_INDEX["store"])
     t = win.store
+    came, made = [], t._cards_made   # the lists that are in, by the number each was asked with
+    monkeypatch.setattr(t, "_cards_made", lambda new: (made(new), came.append(new.serial)))
 
     def settle():
         process_events(qapp, lambda: False, timeout=0.4)
@@ -89,7 +91,7 @@ def test_clicking_through_the_community_tab_moves_nothing(main_window, qapp, mon
     def cat(key):
         return lambda: t.cat_pick.activated.emit(t.cat_pick.findData(key))
 
-    assert process_events(qapp, lambda: len(t._rows) == 30 and t.highlights.rows, timeout=10)
+    assert process_events(qapp, lambda: len(t._rows) == 30 and t.highlights.rows, timeout=30)
     settle()
     first = _fixed(win, t)
     clicks = [("Community uploads", lambda: t.sources["members"].click()),
@@ -102,15 +104,20 @@ def test_clicking_through_the_community_tab_moves_nothing(main_window, qapp, mon
               ("Music", cat("music")), ("All categories", cat("")),
               ("Voices", lambda: t.mode_btns["voices"].click()),
               ("AI voices", cat("ai")), ("All voices", cat("")),
+              ("Overlays", lambda: t.mode_btns["overlays"].click()),
               ("Sounds", lambda: t.mode_btns["sounds"].click()),
               ("Community uploads again", lambda: t.sources["members"].click()),
               ("All sounds again", lambda: t.sources[""].click())]
     sound_cards = set()
     for name, click in clicks:
+        had = t._serial
         click()
+        # (the members' strip comes and goes with the list: a busy PC takes over 0.4 s for one)
+        assert process_events(qapp, lambda had=had: t._serial > had and t._serial in came,
+                              timeout=30), name
         settle()
         now = _fixed(win, t)
-        voices = name in ("Voices", "AI voices", "All voices")
+        voices = name in ("Voices", "AI voices", "All voices", "Overlays")
         assert t.highlights.isVisible() != voices   # (it holds sounds)
         for part in first:
             if part in ("card width", "card x") or voices and part in ("members", "list starts"):
@@ -323,3 +330,24 @@ def test_no_empty_band_in_the_banner_at_any_width(main_window, qapp, monkeypatch
             assert all(c.width() >= 28 for c in t.sources.values() if c.isVisible()), width
     # (the list starts at the same height whichever is picked)
     assert all(len(h) == 1 for h in heights.values()), heights
+
+
+def test_a_squeezed_tab_never_asks_for_less_than_nothing(main_window, qapp, monkeypatch):  # noqa: F811
+    """A tab squeezed for a moment (the side bar makes room as the window shrinks) had less
+    than no room left for the order: Qt got a width of -6 and warned three times a step."""
+    from PySide6.QtCore import qInstallMessageHandler
+    monkeypatch.setattr(store, "_request", _Store())
+    main_window.tabctl.load_tab("store")
+    t = main_window.store
+    said = []
+    before = qInstallMessageHandler(
+        lambda _k, _c, msg: said.append(msg) if "Negative sizes" in msg else None)
+    try:
+        for source in ("", "myinstants"):
+            t.set_source(source)
+            for width in range(120, 520, 10):
+                t.resize(width, 600)
+                t._fit_toolbar()
+    finally:
+        qInstallMessageHandler(before)
+    assert said == []

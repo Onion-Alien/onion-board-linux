@@ -10,7 +10,8 @@ shown or sent (usage.py counts it, with only where in our code it was).
 Time is counted only while the PC is awake (awake_clock): with the app open over a
 sleep, every thread stops, and on waking it looked like the window had frozen for the
 whole sleep, stuck wherever it happened to be (2.0.4's "freezes" in the event loop, idle,
-lasting minutes)."""
+lasting minutes). In Modern Standby the PC counts as awake but Windows stops the app all
+the same: it says so (pcsleep.py), and that's no freeze either."""
 from __future__ import annotations
 
 import dis
@@ -21,8 +22,12 @@ import time
 import traceback
 from collections.abc import Callable, Set
 from contextlib import contextmanager
+from typing import NamedTuple
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer
+
+from engine.playback.clock import awake_clock
+from soundboard.core.diagnostics import nativewhere, pcsleep
 
 log = logging.getLogger(__name__)
 
@@ -35,11 +40,6 @@ THREAD_QUERY_LIMITED_INFORMATION = 0x0800
 # A modal dialog's exec() runs its own event loop, which still beats our timer: a
 # freeze with exec() as the last Python frame was in native Qt or another thread.
 EXECS = {"exec", "exec_"}
-# Windows' own file window, on our thread: the same, but all of it is Windows' (the shell,
-# its add-ons, the folder it opens). Written to the log, not reported: nothing here to fix.
-FILE_DIALOGS = {"getOpenFileName", "getOpenFileNames", "getOpenFileUrl", "getOpenFileUrls",
-                "getSaveFileName", "getSaveFileUrl", "getExistingDirectory",
-                "getExistingDirectoryUrl"}
 IN_DIALOG_NOTE = ("(it was inside a window's own event loop; the stall was in Qt "
                   "or another thread)")
 # The watch's own thread was held up as long: not the window alone but the whole app
@@ -47,11 +47,27 @@ IN_DIALOG_NOTE = ("(it was inside a window's own event loop; the stall was in Qt
 ALL_HELD_NOTE = "(every thread was held up, this watch too)"
 # A deep garbage sweep (uigc) ended while the window was stuck: by the time the watch
 # could look, the window was often back in the event loop, so its stack named only
-# app.exec(). This says what held it.
+# app.exec(). This says it ran, and for how long: a sweep keeps Python's lock, so one that
+# held the window for HANG_S held this watch too (ALL_HELD_NOTE). A short one only came
+# first (often on coming back to the app), and something else held the window.
 GC_SWEEP_NOTE = "(a full garbage sweep over the whole app ran meanwhile: {took:.1f} s)"
 # All held up and no thread used the CPU in that time either: no Python thread was busy
 # holding the rest up. Windows wasn't running the app, or was reading it back from disk.
 NO_CPU_NOTE = "(the app used no CPU meanwhile)"
+# ...and it wasn't Python's lock: not even Windows' own timer ran in the app (pcsleep.
+# RunCheck). Another program stopped it, or its memory was being read back from disk.
+PAUSED_NOTE = "(nothing in the app could run meanwhile, not only Python)"
+STANDBY_NOTE = "(this PC sleeps in Modern Standby)"
+AWOKE_NOTE = "(the PC had just woken from sleep, {ago:.0f} s before)"
+AWOKE_S = 60.0        # this long after waking counts as "just"
+NATIVE_NOTE = "Window is in: {files}\n"   # nativewhere.where, the innermost first
+# ...and what it asked of Windows there. NtUserPeekMessage never waits by itself: stuck in
+# it, the window waits for another program's keyboard or mouse hook, and that one hung
+CALL_NOTE = "Window waits in: {call}\n"
+# ...or for the screens: Windows holds every window up while it changes them, also in
+# NtUserPeekMessage. Once: that one change took long; many: they kept changing
+SCREENS_NOTE = "Screens changed meanwhile: {times}\n"
+SCREENS_LEAD_S = 1.0   # a change this long before the window's last sign of life counts too
 NO_CPU_SHARE = 0.02   # of one core, over the time it was held up
 # A thread waiting for Python's lock (the GIL) can look busy while the thread holding it
 # (often the window itself, in native code) is the stuck one: it spins a full core with a
@@ -68,6 +84,8 @@ LOOKS = 25          # sleeps the watch times over the CPU sample
 BUSY_SHARE = 0.3    # of a core: as usagereports.BUSY, a thread below it was no busy one
 LATE_S = 0.005      # the watch's average lateness that means the lock was held
 LATE_NOTE = "Watch waited for Python's lock: {ms:.0f} ms a time\n"
+SETTLED_S = 60.0    # the app's memory is noted this long after the watch starts: what a
+#                     report's own is compared with (_app_memory)
 
 
 class HangWatch(QObject):
@@ -81,8 +99,12 @@ class HangWatch(QObject):
         self.saved = None               # the last freeze report's file
         self._ui = threading.get_ident()
         self._dragging = False          # in QDrag.exec, the mouse button not let go yet
+        self._no_hold = 0.0             # a beat no held button excuses (_on_title_button)
         self.waiting: set[int] = set()  # threads likely waiting for the GIL (_cpu_use)
         self.late = 0.0                 # the watch's typical wait for the GIL (_cpu_use)
+        self._told = pcsleep.notices    # Windows' sleep notices seen so far (_slept)
+        self._awoke: float | None = None   # when the PC last woke
+        self._start_memory: OwnMemory | None = None   # once SETTLED_S have gone by
         self._stop = threading.Event()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -96,7 +118,7 @@ class HangWatch(QObject):
         """Seconds since the window last beat, on this watch's own (awake) clock. Read
         `beat` only through this: time.monotonic() - beat was the PC's whole sleep time
         since it booted, and every unclean exit after a sleep looked frozen."""
-        if self._held_in_drag():
+        if self._held_by_mouse():
             return 0.0
         return max(0.0, self._clock() - self.beat)
 
@@ -125,50 +147,112 @@ class HangWatch(QObject):
         self.beat = self._clock()
         return True
 
+    def _held_by_mouse(self) -> bool:
+        return self._held_in_drag() or self._on_title_button()
+
+    def _on_title_button(self) -> bool:
+        """Someone is holding the mouse button down on the title bar's minimise, maximise
+        or close button: Windows then waits for the mouse alone, in a loop of its own where
+        our timer doesn't beat, and goes on once it's let go. Counts as a beat, like a held
+        drag; and as there, once it was seen let go, a click on the stuck window doesn't
+        start the time over."""
+        beat, now = self.beat, self._clock()
+        if now - beat < 2 * BEAT_MS / 1000 or beat == self._no_hold:
+            return False
+        if not mouse_held() or not has_mouse(self._ui):
+            self._no_hold = beat
+            return False
+        if not self._in_event_loop():   # (our own code, or Qt's under it, has the window)
+            return False
+        self.beat = now
+        return True
+
+    def _in_event_loop(self) -> bool:
+        """The window's innermost Python call is an exec() (see _read_stacks on frames)."""
+        from soundboard.core.runtime import uigc
+        frames = sys._current_frames()
+        frame = frames.get(self._ui)
+        try:
+            return frame is not None and called_name(frame) in EXECS
+        finally:
+            with uigc.let_go_on_ui(frames):
+                del frames, frame
+
     def stop(self):
         self._stop.set()
         self._timer.stop()
 
+    def _slept(self, gap: float, ran: bool | None = None) -> bool:
+        """Since the watch's last look, `gap` seconds ago, the PC went to sleep or woke:
+        that time is no freeze. (Told that it goes to sleep, the app still runs for
+        seconds; and on waking the watch can be ahead of the notice.) `ran`: the app did
+        run in the gap (RunCheck), so only its Python was held up: no sleep."""
+        told, before = pcsleep.notices, self._told
+        self._told = told
+        if told == before and not (pcsleep.asleep and gap >= self.hang_s
+                                      and ran is not True):
+            return False
+        if gap >= self.hang_s or not pcsleep.asleep:
+            self._awoke = self._clock()
+        return True
+
     def _watch(self):
+        woke, used = self._clock(), time.process_time()   # (first: a hold right away counts)
+        pcsleep.listen()
+        runs = pcsleep.RunCheck(2 * min(1.0, self.hang_s / 4))
+        try:
+            self._look(runs, woke, used)
+        finally:
+            runs.close()
+
+    def _look(self, runs: pcsleep.RunCheck, woke: float, cpu_was: float):
         reported = False
-        woke = self._clock()
-        cpu = time.process_time()
+        runs.arm()
+        began = woke
         while not self._stop.wait(min(1.0, self.hang_s / 4)):
             now = self._clock()
             cpu_now = time.process_time()
-            gap, used = now - woke, cpu_now - cpu
-            woke, cpu = now, cpu_now
+            gap, used = now - woke, cpu_now - cpu_was
+            woke, cpu_was = now, cpu_now
             held = gap >= self.hang_s   # this thread was stuck as long
-            stuck = 0.0 if self._held_in_drag() else now - self.beat
+            ran = runs.ran() if held else None
+            runs.arm()
+            if self._slept(gap, ran):
+                self.beat = now   # (stuck from here on still counts)
+                if held:
+                    log.info("the PC slept: the app stood still for %.0f s", gap)
+            stuck = 0.0 if self._held_by_mouse() else now - self.beat
             if stuck < self.hang_s:
                 reported = False
+                if self._start_memory is None and now - began >= SETTLED_S:
+                    self._start_memory = own_memory()
                 continue
             if reported:
                 continue
             reported = True
             since = self.beat
-            frames = sys._current_frames()
-            frame = frames.get(self._ui)
-            ui = traceback.extract_stack(frame, limit=MAX_FRAMES) if frame else None
+            ui, calling, in_main, others = self._read_stacks()
             stack = "".join(ui.format()) if ui else "(no stack)"
-            calling = called_name(frame) if frame else ""
-            try:   # before the file window's way out: closed while stuck in it, the next
-                # start's report says where it was
+            # now, not with the rest below: on a PC out of memory each step can take minutes,
+            # and by then the memory is free again
+            load, app_memory = memory_load(), self._app_memory()
+            try:   # closed while stuck: the next start's report says where it was
                 from soundboard.core.diagnostics import exitwatch
-                exitwatch.note_stuck(_own_where(ui), stuck)
+                exitwatch.note_stuck(_own_where(ui), stuck, _own_stack(ui))
             except Exception:  # noqa: BLE001 - extra detail for exitwatch only
                 pass
-            if calling in FILE_DIALOGS:
-                log.info("the window waited %.0f s on Windows' file window", stuck)
-                self._wait_end(since, None)
-                woke, cpu = self._clock(), time.process_time()
-                continue
-            if frame and calling in EXECS and frame.f_code.co_name != "main":   # (not app.exec)
+            if ui and calling in EXECS and not in_main:   # (not app.exec)
                 stack += f"\n{IN_DIALOG_NOTE}\n"
             if held:
                 stack += f"\n{ALL_HELD_NOTE}\n"
                 if used < NO_CPU_SHARE * gap:
                     stack += f"\n{NO_CPU_NOTE}\n"
+                if ran is False:
+                    stack += f"\n{PAUSED_NOTE}\n"
+                    if pcsleep.modern_standby():
+                        stack += f"\n{STANDBY_NOTE}\n"
+            if self._awoke is not None and since - self._awoke < AWOKE_S:
+                stack += "\n" + AWOKE_NOTE.format(ago=max(0.0, since - self._awoke)) + "\n"
             took = deep_sweep_within(stuck)
             if took is not None:
                 stack += "\n" + GC_SWEEP_NOTE.format(took=took) + "\n"
@@ -184,20 +268,48 @@ class HangWatch(QObject):
                 stack += f"\nWindow CPU: {cpu[self._ui]:.0%}\n"
             if self.late >= LATE_S:
                 stack += LATE_NOTE.format(ms=self.late * 1000)
-            stack += self._pc_memory(faults)
-            self.saved = applog.save_freeze(stuck, stack + self._others(frames, cpu,
+            stack += (self._pc_memory(load, faults) + app_memory + self._native()
+                      + self._screens(self._clock() - since))
+            self.saved = applog.save_freeze(stuck, stack + self._others(others, cpu,
                                                                         self.waiting))
             self.reports += 1           # last: a report counts once it's logged and saved
             self._wait_end(since, self.saved)
-            woke, cpu = self._clock(), time.process_time()
+            woke, cpu_was = self._clock(), time.process_time()
+
+    def _read_stacks(self) -> tuple[traceback.StackSummary | None, str, bool, dict[int, str]]:
+        """Where every thread is now: the window's stack, what it's calling, whether that
+        is from main() (app.exec) itself, and the other threads' stacks as text, by ident.
+        A frame keeps all its code's variables: kept here till the next freeze, a closed
+        window's pictures stayed in memory, and then went on this thread, where freeing a
+        Qt object corrupts the heap. So the frames are read once and the UI thread lets go
+        of them (uigc.let_go_on_ui)."""
+        from soundboard.core.runtime import uigc
+        frames = sys._current_frames()
+        frame = frames.get(self._ui)
+        try:
+            ui = traceback.extract_stack(frame, limit=MAX_FRAMES) if frame else None
+            calling = called_name(frame) if frame else ""
+            in_main = frame is not None and frame.f_code.co_name == "main"
+            me = threading.get_ident()
+            others = {ident: "".join(traceback.format_stack(f, limit=MAX_FRAMES))
+                      for ident, f in frames.items() if ident not in (self._ui, me)}
+            return ui, calling, in_main, others
+        finally:
+            with uigc.let_go_on_ui(frames):
+                del frames, frame
 
     def _wait_end(self, since: float, saved):
         """Once the window beats again, note in the report (`saved`, if this freeze has
-        one) how long it was stuck."""
+        one) how long it was stuck, without the time the PC slept meanwhile."""
+        woke, slept = self._clock(), 0.0
         while not self._stop.wait(min(1.0, self.hang_s / 4)):
+            now = self._clock()
+            if self._slept(now - woke):
+                slept += now - woke
+            woke = now
             if self.beat != since:
                 from soundboard.core.diagnostics import applog, exitwatch
-                applog.note_freeze_end(saved, self.beat - since)
+                applog.note_freeze_end(saved, max(0.0, self.beat - since - slept))
                 try:
                     exitwatch.note_unstuck()
                 except Exception:  # noqa: BLE001 - extra detail for exitwatch only
@@ -240,12 +352,11 @@ class HangWatch(QObject):
         self.waiting = set(ids) if self.late >= LATE_S else set()
         return {i: max(0.0, after[i] - before[i]) / dt for i in before if i in after}
 
-    def _pc_memory(self, faults_before: int | None) -> str:
-        """How full the PC's memory is, and how fast this app page-faulted over the CPU
-        sample: an idle window stuck at random lines for 10-30 s, over and over on one
-        PC (2.6.1), looked like Windows swapping the app out to disk. "" when unknown."""
+    def _pc_memory(self, load: int | None, faults_before: int | None) -> str:
+        """How full the PC's memory was (`load`), and how fast this app page-faulted over
+        the CPU sample: an idle window stuck at random lines for 10-30 s, over and over on
+        one PC (2.6.1), looked like Windows swapping the app out to disk. "" when unknown."""
         out = ""
-        load = memory_load()
         if load is not None:
             out += f"PC memory in use: {load}%\n"
         after = page_faults()
@@ -253,21 +364,44 @@ class HangWatch(QObject):
             out += f"Page faults: {round(max(0, after - faults_before) / CPU_SAMPLE_S)}/s\n"
         return out
 
-    def _others(self, frames, cpu=None, waiting: Set[int] = frozenset()) -> str:
+    def _native(self) -> str:
+        """The Windows or Qt files the window is in right now, and the call it waits in; ""
+        when unknown."""
+        tid = next((t.native_id for t in threading.enumerate() if t.ident == self._ui), None)
+        files, call = nativewhere.where(tid) if tid else ([], "")
+        return ((NATIVE_NOTE.format(files=", ".join(files)) if files else "")
+                + (CALL_NOTE.format(call=call) if call else ""))
+
+    def _screens(self, stuck: float) -> str:
+        """How often the screens changed while the window was stuck; "" if they didn't."""
+        try:
+            from soundboard.win import screenkeep
+            times = screenkeep.changes_within(stuck + SCREENS_LEAD_S)
+        except Exception:  # noqa: BLE001 - extra detail only
+            return ""
+        return SCREENS_NOTE.format(times=times) if times else ""
+
+    def _app_memory(self) -> str:
+        """How much memory the app itself was using, how much of that was in RAM (the
+        rest: moved out to disk) and how much it used once started, so a leak of ours can
+        be told from a PC other programs filled. "" when unknown."""
+        out = app_use()
+        if out and self._start_memory is not None:
+            out += f"App memory once started: {self._start_memory.private / 2**20:.0f} MB\n"
+        return out
+
+    def _others(self, stacks: dict[int, str], cpu=None, waiting: Set[int] = frozenset()) -> str:
         """Every other thread's stack: a UI thread stuck in native code is often
         waiting on one of these (the GIL, a lock). A thread in `waiting` was likely
         only waiting for the GIL (WAITING_NOTE)."""
         names = {t.ident: t.name for t in threading.enumerate()}
-        me = threading.get_ident()
         parts = ["", "Other threads", "-------------"]
-        for ident, frame in frames.items():
-            if ident in (self._ui, me):
-                continue
+        for ident, stack in stacks.items():
             use = f", {cpu[ident]:.0%} CPU" if cpu and ident in cpu else ""
             if cpu and use and ident in waiting and cpu[ident] >= BUSY_SHARE:
                 use += f", {WAITING_NOTE}"
             parts.append(f'Thread "{names.get(ident, "?")}" ({ident}){use}:')
-            parts.append("".join(traceback.format_stack(frame, limit=MAX_FRAMES)))
+            parts.append(stack)
         return "\n".join(parts)
 
 
@@ -281,6 +415,29 @@ def mouse_held() -> bool:
         return False
     from soundboard.control.hotkeys import winkeys
     return winkeys.is_down(VK_LBUTTON) or winkeys.is_down(VK_RBUTTON)
+
+
+def has_mouse(ident: int) -> bool:
+    """A window of thread `ident` has the mouse to itself (SetCapture), as while a button
+    pressed on it is held."""
+    if sys.platform != "win32":
+        return False
+    tid = next((t.native_id for t in threading.enumerate() if t.ident == ident), None)
+    if tid is None:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class Info(ctypes.Structure):   # GUITHREADINFO
+        _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    *((n, wintypes.HWND) for n in ("active", "focus", "capture", "menu",
+                                                   "move", "caret")),
+                    ("caret_at", wintypes.RECT)]
+    info = Info()
+    info.cbSize = ctypes.sizeof(Info)
+    ask = ctypes.WinDLL("user32").GetGUIThreadInfo
+    ask.argtypes = (wintypes.DWORD, ctypes.c_void_p)
+    return bool(ask(tid, ctypes.byref(info)) and info.capture)
 
 
 @contextmanager
@@ -330,16 +487,19 @@ def held_wait_late() -> float | None:
         return None
 
 
-def _own_where(ui) -> str:
-    """Our deepest `soundboard/...:line` frame in `ui` (a StackSummary), or ""."""
+def _own_stack(ui) -> list[str]:
+    """Our own frames in `ui` (a StackSummary), outermost first, as
+    `soundboard/x.py:12:play`."""
     if not ui:
-        return ""
+        return []
     from soundboard.core.diagnostics import exitwatch
-    for fr in reversed(ui):
-        m = exitwatch._OWN_FILE.search(fr.filename or "")
-        if m:
-            return f"{m.group(1).replace(chr(92), '/')}:{fr.lineno}"
-    return ""
+    return exitwatch.own_frames(ui)
+
+
+def _own_where(ui) -> str:
+    """Our deepest `soundboard/...:line` frame in `ui`, or ""."""
+    frames = _own_stack(ui)
+    return frames[-1].rsplit(":", 1)[0] if frames else ""
 
 
 def called_name(frame) -> str:
@@ -372,40 +532,13 @@ def deep_sweep_within(seconds: float) -> float | None:
     return None
 
 
-def awake_clock() -> Callable[[], float]:
-    """Seconds the PC has been awake (Windows' unbiased interrupt time: sleep and
-    hibernation left out), else time.monotonic."""
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            from ctypes import POINTER, c_ulonglong
-            for dll, name in (("kernelbase", "QueryUnbiasedInterruptTimePrecise"),
-                              ("kernel32", "QueryUnbiasedInterruptTime")):
-                try:
-                    f = getattr(ctypes.WinDLL(dll), name)
-                except (OSError, AttributeError):
-                    continue
-                f.argtypes = (POINTER(c_ulonglong),)
-
-                def awake(f=f) -> float:   # (both threads call it: a value each)
-                    t = c_ulonglong()
-                    f(ctypes.byref(t))
-                    return t.value / 1e7   # 100 ns units
-                awake()
-                return awake
-        except (OSError, AttributeError, ImportError):
-            pass
-    return time.monotonic
-
-
 _memory_status = None   # (GlobalMemoryStatusEx, its struct), looked up once
 
 
-def memory_load() -> int | None:
-    """Percent of the PC's memory in use (Windows' own figure); None where unknown.
-    The UI thread asks (uigc.warm), so the DLL is looked up once: the frozen app's
-    ctypes.WinDLL checks the disk for the file, and with the drive stalled that held
-    the window for 30 s."""
+def _pc_memory():
+    """GlobalMemoryStatusEx's answer; None where unknown. The UI thread asks (uigc.warm),
+    so the DLL is looked up once: the frozen app's ctypes.WinDLL checks the disk for the
+    file, and with the drive stalled that held the window for 30 s."""
     global _memory_status
     if sys.platform != "win32":
         return None
@@ -423,11 +556,23 @@ def memory_load() -> int | None:
         status, Status = _memory_status
         s = Status()
         s.dwLength = ctypes.sizeof(Status)
-        if not status(ctypes.byref(s)):
-            return None
-        return int(s.dwMemoryLoad)
+        return s if status(ctypes.byref(s)) else None
     except (OSError, AttributeError, ValueError):
         return None
+
+
+def memory_load() -> int | None:
+    """Percent of the PC's memory in use (Windows' own figure); None where unknown."""
+    s = _pc_memory()
+    return None if s is None else int(s.dwMemoryLoad)
+
+
+def memory_left() -> int | None:
+    """Bytes this app can still ask Windows for, RAM and page file together; None where
+    unknown. Not memory_load's opposite: RAM can be full with room left in the page file.
+    At 0 Qt can't go on: it ends the app (exitwatch's `left_mb`)."""
+    s = _pc_memory()
+    return None if s is None else int(s.avail_pf)
 
 
 def _memory_info_fn(k32):
@@ -536,6 +681,58 @@ def private_working_set() -> int | None:
         except (OSError, ValueError):
             pass
     return working_set()
+
+
+class OwnMemory(NamedTuple):
+    private: int          # bytes only this process uses, in RAM or out in the page file
+    in_ram: int | None    # ...how many of them are in RAM (None: an older Windows)
+    handles: int          # open Windows handles
+
+
+_handle_count = None   # (GetProcessHandleCount, this process), looked up once
+
+
+def own_memory() -> OwnMemory | None:
+    """This app's own memory and handles now; None where unknown."""
+    global _handle_count
+    counters = _read_process_counters()
+    if counters is None:
+        return None
+    private, share = int(counters.pagefile), resident_share()
+    handles = 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+        if _handle_count is None:
+            k32 = ctypes.WinDLL("kernel32")
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            k32.GetProcessHandleCount.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
+            _handle_count = (k32.GetProcessHandleCount, k32.GetCurrentProcess())
+        count, me = _handle_count
+        n = wintypes.DWORD()
+        if count(me, ctypes.byref(n)):
+            handles = int(n.value)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return OwnMemory(private, None if share is None else int(private * share), handles)
+
+
+def app_use() -> str:
+    """The lines a problem report says about this app's own use of the PC: its memory, open
+    handles and threads (Python's and everyone else's: a pile of ours shows), and how much
+    memory Windows had left for any app. "" when unknown."""
+    own = own_memory()
+    if own is None:
+        return ""
+    from soundboard.core.diagnostics import procdetail   # (it needs this module)
+    out = f"App memory: {own.private / 2**20:.0f} MB"
+    if own.in_ram is not None:
+        out += f", {own.in_ram / 2**20:.0f} MB of it in RAM"
+    py = threading.active_count()
+    out += f"\nApp handles: {own.handles}, threads: {procdetail.thread_count() or py}, "
+    out += f"{py} of them Python's\n"
+    left = memory_left()
+    return out + (f"Memory left on the PC: {left // 2**20} MB\n" if left is not None else "")
 
 
 _ws_ex = None   # (QueryWorkingSetEx, this process), False if missing

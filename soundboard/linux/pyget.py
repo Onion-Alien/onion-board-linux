@@ -10,7 +10,7 @@ from pathlib import Path
 from soundboard.addons import modules as _addon_modules  # noqa: F401 - first: linux.modules patches it
 from soundboard.linux import modules as linux_modules
 
-__all__ = ["for_module"]
+__all__ = ["for_module", "get_instead"]
 
 NO_PYTHON = ("Python 3.12 or newer isn't installed. Install it with your distribution's "
              "package manager (with venv: python3-venv on Debian and Ubuntu), then press "
@@ -23,3 +23,9 @@ def for_module(module_dir: Path, on_line: Callable[[str], object]) -> str:
     if py is None:
         raise sys.modules["soundboard.online.tools.pyget"].GetError(NO_PYTHON)
     return py
+
+
+def get_instead(module_dir: Path, py: str, on_line: Callable[[str], object]) -> bool:
+    """pip has no packages for the distribution's python3: there's no other to get (upstream
+    downloads Windows' and starts the install again, which here would never end)."""
+    return False

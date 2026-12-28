@@ -117,6 +117,7 @@ class _HeadingAlignment(QObject):
         super().__init__(title)
         self.title, self.boxes, self.room = title, boxes, room
         self.pending = False
+        self._soon: QTimer | None = None
         for widget in boxes:
             widget.installEventFilter(self)
         self.align()
@@ -130,7 +131,13 @@ class _HeadingAlignment(QObject):
                 QEvent.Type.FontChange, QEvent.Type.StyleChange))
         if changed and not self.pending:
             self.pending = True
-            QTimer.singleShot(0, self, self.align)
+            if self._soon is None:
+                # its own timer, not QTimer.singleShot(0, self, ...): PySide keeps that
+                # one's function, and so this heading and its whole row, for good when the
+                # heading is deleted first (each closed Settings window left its own)
+                self._soon = QTimer(self, singleShot=True, interval=0)
+                self._soon.timeout.connect(self.align)
+            self._soon.start()
         return False
 
     def align(self):
@@ -456,6 +463,11 @@ class ViewToggle(QFrame):
     def _show_buttons(self):
         for b in self.buttons.values():
             b.setVisible(not (self._compact and b.isChecked()))
+            # Tab goes to the picked one, or the only one showing. (Qt keeps it on the one
+            # of a set that last had the focus: with that one hidden, Tab went past both.)
+            tab = b.isChecked() != self._compact
+            policy = b.focusPolicy().value & ~Qt.FocusPolicy.TabFocus.value
+            b.setFocusPolicy(Qt.FocusPolicy(policy | (Qt.FocusPolicy.TabFocus.value if tab else 0)))
         lay = self.layout()
         if lay is not None:
             lay.invalidate()

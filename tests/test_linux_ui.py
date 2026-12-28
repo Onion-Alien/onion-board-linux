@@ -93,12 +93,13 @@ def test_game_with_no_mic_setting_gets_the_cable_as_default_mic(window, server):
     assert server["default_mic"] == vcable.SOURCE and toasts[-1][0] == "ok"
 
 
-def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server,
+def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server, qapp,
                                                                 monkeypatch):
     from soundboard.online.network import net
     from soundboard.features.setup.wizard import cablestep, setupwizard
     w, _ = window
     w.cfg.route = "cable"   # a cable user (a new one starts on the mic)
+    from conftest import process_events
     monkeypatch.setattr(net, "allowed", lambda feature: feature != "setup_downloads")
     cablestep.resume_after_restart(True)   # no registry, no error
     wiz = setupwizard.SetupWizard(w)
@@ -110,8 +111,9 @@ def test_setup_guide_makes_the_cable_with_no_download_or_restart(window, server,
         assert wiz.btn_restart.isHidden()
         wiz.install_cable()
         assert server["installs"] == 1 and wiz.cable_ok()
+        # (the devices are re-scanned on the device thread)
+        assert process_events(qapp, lambda: "Installed and connected" in wiz.cable_status.text(), 5)
         assert w.cfg.main_device == vcable.SINK_DESC
-        assert "Installed and connected" in wiz.cable_status.text()
     finally:
         wiz.done(0)
         wiz.deleteLater()
@@ -744,3 +746,209 @@ def test_the_users_own_unmaximise_is_kept(window, qapp):
     qapp.processEvents()
     qapp.processEvents()
     assert not w.isMaximized() and not w.cfg.window_maximized
+
+
+def _plugging_window(qapp, monkeypatch, state):
+    """A window as the app starts it, whose sound server has what `state` lists; the
+    devices the engine is given land in state["opened"]."""
+    from engine.capture import appaudio
+    from soundboard.linux import audio
+    from soundboard.linux import ui
+
+    class Watch:
+        alive, generation, server_gen = True, 1, 1
+
+        def start(self):
+            return True
+
+        def stop(self):
+            pass
+    state["watch"] = Watch()
+    monkeypatch.setattr(audio, "watch", state["watch"])
+    monkeypatch.setattr(ui, "DEVICES_SETTLE_S", 0.05)
+    monkeypatch.setattr(engine, "list_devices", lambda kind: [
+        {"name": n, "index": i} for i, n in enumerate(state[kind])])
+    monkeypatch.setattr(engine, "find_device", lambda kind, name: (
+        state[kind].index(name) if name in state[kind] else None))
+    monkeypatch.setattr(engine, "list_name", lambda index: state["output"][index])
+    monkeypatch.setattr(audio, "default_now", lambda kind: (state[kind] or [None])[-1])
+    monkeypatch.setattr(appaudio, "default_output_name", lambda: (state["output"] or [None])[-1])
+    monkeypatch.setattr(engine, "default_device_name", lambda kind: (state[kind] or [None])[-1])
+    calls = state["opened"] = []
+    w = _starting_window(qapp, monkeypatch, calls)
+    w._default_timer.setInterval(50)
+    _wait(qapp, 1.2)
+    calls.clear()
+    return w
+
+
+def _plugged(state, **lists):
+    state.update(lists)
+    state["watch"].generation += 1
+    state["watch"].server_gen += 1
+
+
+def _names(cb):
+    return [cb.itemData(i) for i in range(cb.count()) if cb.itemData(i)]
+
+
+def test_speakers_and_a_mic_plugged_in_are_used_by_themselves(qapp, app_dir, server, monkeypatch):
+    """Nothing noticed them on Linux: the boxes kept the old lists until Re-scan, and the
+    headphones stayed on an output that was gone."""
+    from conftest import process_events
+    state = {"output": ["Dummy Output"], "input": []}
+    w = _plugging_window(qapp, monkeypatch, state)
+    try:
+        assert _names(w.cb_mic) == []
+        _plugged(state, output=["Speakers"], input=["Desk Mic"])
+        assert process_events(qapp, lambda: w.cfg.mon_device == "Speakers"
+                              and w.cfg.mic_device == "Desk Mic", 5)
+        assert process_events(qapp, lambda: all(
+            want in [c[:2] for c in state["opened"]]
+            for want in (("set_mon_device", "Speakers"), ("set_mic_device", "Desk Mic"))), 5)
+        assert _names(w.cb_mon) == ["Speakers"] and _names(w.cb_mic) == ["Desk Mic"]
+    finally:
+        _close(qapp, w)
+
+
+def test_a_second_mic_plugged_in_is_offered_and_changes_nothing(qapp, app_dir, server,
+                                                                monkeypatch):
+    from conftest import process_events
+    state = {"output": ["Speakers"], "input": ["Desk Mic"]}
+    w = _plugging_window(qapp, monkeypatch, state)
+    closed = []
+    monkeypatch.setattr(engine.Engine, "close_streams", lambda self: closed.append(1))
+    try:
+        _plugged(state, input=["Desk Mic", "Headset Mic"])
+        assert process_events(qapp, lambda: "Headset Mic" in _names(w.cb_mic), 5)
+        assert w.cfg.mic_device == "Desk Mic" and w.cb_mic.currentData() == "Desk Mic"
+        _plugged(state, input=["Desk Mic"])   # ...and out again
+        assert process_events(qapp, lambda: "Headset Mic" not in _names(w.cb_mic), 5)
+        assert not closed   # the sound that's playing goes on
+        assert ("set_mic_device", "Headset Mic") not in [c[:2] for c in state["opened"]]
+    finally:
+        _close(qapp, w)
+
+
+def test_speakers_picked_by_hand_stay_when_others_are_plugged_in(qapp, app_dir, server,
+                                                                 monkeypatch):
+    from conftest import process_events
+    state = {"output": ["Speakers"], "input": ["Desk Mic"]}
+    w = _plugging_window(qapp, monkeypatch, state)
+    try:
+        w.cfg.mon_follows_default = False
+        _plugged(state, output=["Speakers", "Headset"])
+        assert process_events(qapp, lambda: "Headset" in _names(w.cb_mon), 5)
+        _wait(qapp, 0.3)
+        assert w.cfg.mon_device == "Speakers"
+    finally:
+        _close(qapp, w)
+
+
+def test_onion_boards_own_mic_as_the_last_output_is_no_default(monkeypatch):
+    from soundboard.linux import appaudio, audio, directmic
+    monkeypatch.setattr(audio, "default_now", lambda kind: directmic.SINK_DESC)
+    assert appaudio.default_output_name() is None
+    monkeypatch.setattr(audio, "default_now", lambda kind: "Speakers")
+    assert appaudio.default_output_name() == "Speakers"
+
+
+def test_the_open_setup_guide_shows_what_was_plugged_in(qapp, app_dir, server, monkeypatch):
+    """Its first step kept the devices from when it opened: a new user plugging in the mic
+    the guide asks for still read that there was none."""
+    from conftest import process_events
+    from soundboard.features.setup.wizard import setupwizard
+    state = {"output": ["Dummy Output"], "input": []}
+    w = _plugging_window(qapp, monkeypatch, state)
+    wiz = setupwizard.SetupWizard(w)
+    try:
+        assert wiz._no_mics and wiz.stack.currentIndex() == wiz.dev_index
+        wiz.chk_send.setChecked(False)
+        first = wiz.stack.widget(0)
+        _plugged(state, output=["Other", "Speakers"], input=["Other Mic", "Desk Mic"])
+        assert process_events(qapp, lambda: wiz.stack.widget(0) is not first, 5)
+        assert not wiz._no_mics and wiz._tile_mic() == "Desk Mic" == w.cfg.mic_device
+        assert w.cfg.mon_device == "Speakers"          # the defaults, not the first listed
+        assert not wiz.chk_send.isChecked()            # as they left it
+        assert wiz.stack.count() == 7 and not wiz.stack.widget(0).isHidden()
+        wiz.go(wiz.look_index)                         # another step stays where it is
+        second = wiz.stack.widget(0)
+        _plugged(state, input=["Desk Mic"])
+        assert process_events(qapp, lambda: wiz.stack.widget(0) is not second, 5)
+        assert wiz.stack.currentIndex() == wiz.look_index and wiz.stack.widget(0).isHidden()
+    finally:
+        wiz.done(0)
+        wiz.deleteLater()
+        _close(qapp, w)
+
+
+def test_the_wheel_pressed_in_a_text_box_pastes_instead_of_scrolling(qapp):
+    """Upstream's middle-click scrolling (2.17.0) took the press from every text box on a
+    page that scrolls: Linux's middle-click paste did nothing there."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QWidget
+    from soundboard.ui.kit import autoscroll
+    area = QScrollArea()
+    body = QWidget()
+    body.setFixedSize(300, 2000)
+    line, button, text = QLineEdit(body), QPushButton("x", body), QPlainTextEdit(body)
+    text.setPlainText("a\n" * 200)
+    for i, w in enumerate((line, button, text)):
+        w.setGeometry(10, 10 + 100 * i, 200, 80)
+    area.setWidget(body)
+    area.resize(400, 400)
+    area.show()
+    qapp.processEvents()
+
+    def scrolls(w):
+        return autoscroll._area_at(area, w.mapTo(area, QPoint(50, 40)))
+    try:
+        assert scrolls(line) is None and scrolls(text) is None
+        assert scrolls(button) is area
+        line.setReadOnly(True)      # nothing can be pasted there: it scrolls, as a label does
+        text.setReadOnly(True)
+        assert scrolls(line) is area and scrolls(text) is text
+    finally:
+        area.close()
+        area.deleteLater()
+
+
+def test_whats_new_leaves_out_what_is_only_for_windows():
+    from soundboard.features.setup.guides import whatsnew
+    for version, left in (("2.17.0", 3), ("2.18.0", 4)):
+        note = next(n for n in whatsnew.recent() if n.version == version)
+        said = " ".join([note.headline, *(w for i in note.items for w in i[1:])])
+        assert len(note.items) == left
+        assert not any(w in said for w in ("Windows", "Voicemeeter", "mic set-up", "my mic",
+                                           "mic effect"))
+
+
+def test_a_number_typed_on_wayland_ends_when_no_more_digits_come(monkeypatch):
+    """The X server takes Alt for up while a Wayland window has the keyboard: #56 played
+    #5, then #6. With X11's own keys the held key still ends it."""
+    from types import SimpleNamespace
+
+    from soundboard.control.hotkeys import winkeys
+    from soundboard.linux import ui
+    from soundboard.ui.window import numberkeys
+    portal, played, now = [True], [], [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    monkeypatch.setattr(winkeys, "held_mods", lambda: 0)
+    mw = SimpleNamespace(hotkeys=SimpleNamespace(by_portal=lambda: portal[0]),
+                         cfg=SimpleNamespace(number_keys="alt"),
+                         hkctl=SimpleNamespace(hotkeys_on=True))
+    keys = SimpleNamespace(mw=mw, _typed="", play=played.append,
+                           _watch=SimpleNamespace(isActive=lambda: True, stop=lambda: None))
+    digit, look = numberkeys.NumberKeys.digit, numberkeys.NumberKeys._look
+    for d in "56":
+        digit(keys, numberkeys.DIGIT + d)
+        now[0] += ui.NUMBER_WAIT_S / 2
+        look(keys)
+        assert played == []
+    now[0] += ui.NUMBER_WAIT_S
+    look(keys)
+    assert played == ["56"] and keys._typed == ""
+    portal[0] = False
+    digit(keys, numberkeys.DIGIT + "7")
+    look(keys)
+    assert played == ["56", "7"]

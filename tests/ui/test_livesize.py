@@ -5,6 +5,7 @@ import sys
 
 import pytest
 from PySide6.QtCore import QSize
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from soundboard.ui.window.appearance import fitcontrol, livesize
@@ -91,7 +92,7 @@ def _stuck(window):  # noqa: F811
     sidebar shut and opened could leave."""
     f = window.fitctl._fit
     for step, _axis, run in window.fitctl._bar_steps:
-        if step in (63, 65):
+        if step in (64, 66):
             i = next(i for i, s in enumerate(f.steps) if s[2] is run)
             f._apply(i, True)
             f._at[i] = (99999, 99999, False)
@@ -200,7 +201,7 @@ def test_the_mini_player_goes_once_the_board_fits_again(window, qapp, monkeypatc
     monkeypatch.setattr(fitcontrol, "SETTLE_MS", 0)
     window.show()
     window.tabs.setCurrentWidget(window.sounds_page)
-    window.resize(1800, 756)
+    window.resize(1800, 800)
     _idle(qapp)
     window.fitctl._refit()
     assert window.fitctl._fit.compact_count() == 0
@@ -399,3 +400,20 @@ def test_clicking_back_in_again_fits_nothing_new(window, qapp, monkeypatch):  # 
     fitctl.window_activated()
     _idle(qapp)
     assert fits                                 # another size: tried again
+
+
+def test_one_big_step_while_held_still_lays_the_pads_out(window, qapp):  # noqa: F811
+    """Dragged off maximised by its title bar, the window gets its new size in one step:
+    the pads stayed as wide apart as their old columns, one over the other."""
+    grid, laid = window.grid, []
+    window.resize(1700, 900)
+    window.show()
+    qapp.processEvents()
+    grid._shape = grid._shape or (1, 1)   # (it has been laid out)
+    window.liveresize.drag(True)
+    grid.resizeEvent(QResizeEvent(QSize(800, 600), QSize(1500, 600)))   # the pads first...
+    window.liveresize._hold_pads(True)                                  # ...then _freeze
+    grid.relayout = lambda *_a, **_k: laid.append(1)
+    window.liveresize.drag(False)
+    del grid.relayout
+    assert laid

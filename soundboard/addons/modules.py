@@ -140,8 +140,14 @@ class ModuleInfo:
     loaded: bool = False
 
     def resolved_command(self, extra: Sequence[str] = ()) -> list[str]:
-        """argv for a service module, with {python} and {dir} filled in."""
+        """argv for a service module, with {python} and {dir} filled in. Not on the
+        window's thread, as cpp_runtime can take many seconds: command_line there, with
+        runtime_step on a thread of its own."""
         cpp_runtime(self.path / ".venv")   # an install from before this came gets it here
+        return self.command_line(extra)
+
+    def command_line(self, extra: Sequence[str] = ()) -> list[str]:
+        """resolved_command's argv only: nothing is looked through or copied."""
         return [self._fill(a) for a in self.command] + list(extra)
 
     def _fill(self, arg: str, base_python: str = "python") -> str:
@@ -186,6 +192,7 @@ CPP_RUNTIME = ("MSVCP140.dll", "MSVCP140_1.dll", "MSVCP140_2.dll", "VCRUNTIME140
 # in the .venv: given once, not looked at again (a new name when the list above grows, so
 # add-ons set up before get the new file too)
 CPP_RUNTIME_DONE = "cpp-runtime-2.done"
+_runtime_lock = threading.Lock()   # one at a time: a second start waits for the first's copies
 
 
 def _runtime_files() -> list[Path]:
@@ -200,6 +207,18 @@ def _runtime_files() -> list[Path]:
     return [f for f in found if f is not None]
 
 
+def _runtime_due(venv: Path) -> bool:
+    return (venv / "Lib" / "site-packages").is_dir() and not (venv / CPP_RUNTIME_DONE).exists()
+
+
+def runtime_step(venv: Path) -> Callable[[], object] | None:
+    """What's left to do before `venv`'s add-on starts: cpp_runtime, to call off the
+    window's thread, or None (nearly always). It looks through the whole environment, so
+    the first click on an AI voice after an update that changed CPP_RUNTIME_DONE's name
+    froze the window for 15 s."""
+    return (lambda: cpp_runtime(venv)) if _runtime_due(venv) else None
+
+
 def cpp_runtime(venv: Path) -> int:
     """Give an add-on's environment Microsoft's C++ runtime: a copy of the app's own
     (_runtime_files) next to every package in it that has compiled code. A new PC
@@ -208,10 +227,16 @@ def cpp_runtime(venv: Path) -> int:
     voices said "aren't fully installed" and live voice's install stopped at its
     download step; PyTorch (importing a voice model, the voice trainer) needs
     the last two of CPP_RUNTIME as well. A package that brings its own copy keeps it.
-    Returns how many files were copied; cheap once done (the marker), and never raises."""
+    Returns how many files were copied; cheap once done (the marker), and never raises.
+    Slow when it isn't: never on the window's thread (runtime_step)."""
+    with _runtime_lock:
+        return _cpp_runtime(venv)
+
+
+def _cpp_runtime(venv: Path) -> int:
     try:
         site = venv / "Lib" / "site-packages"
-        if not site.is_dir() or (venv / CPP_RUNTIME_DONE).exists():
+        if not _runtime_due(venv):
             return 0
         have = _runtime_files()
         if not have:
@@ -222,7 +247,11 @@ def cpp_runtime(venv: Path) -> int:
         for folder in folders:
             for f in have:
                 if not (folder / f.name).exists():
-                    shutil.copy2(f, folder / f.name)
+                    # whole or not at all: the app can quit half-way through a copy,
+                    # and the next start would take half a file for the package's own
+                    part = folder / (f.name + ".part")
+                    shutil.copy2(f, part)
+                    os.replace(part, folder / f.name)
                     n += 1
         (venv / CPP_RUNTIME_DONE).write_text(f"{len(folders)} folders\n", encoding="utf-8")
         if n:
@@ -636,6 +665,7 @@ def install_zip(path: Path, module_id: str, kind: str,
     in it) into `base` (%APPDATA%\\OnionBoard\\modules): unpacked beside it first,
     checked, then swapped for any copy already there, so a failed install leaves the
     old one working. Returns the installed module. Raises ModuleError."""
+    from soundboard.core.upkeep import updates
     base = base if base is not None else library.APP_DIR / "modules"
     try:
         z = zipfile.ZipFile(path)
@@ -664,18 +694,17 @@ def install_zip(path: Path, module_id: str, kind: str,
         dest, old = base / module_id, staging / f"{module_id}.old"
         carried: list[str] = []
         if dest.exists():
-            os.rename(dest, old)
+            updates.when_free(os.rename, dest, old)
             carried = _carry_env(old, staging / module_id)
         try:
-            os.rename(staging / module_id, dest)
+            updates.when_free(os.rename, staging / module_id, dest)
         except OSError:
             if old.exists() and not dest.exists():
                 for name in carried:           # its environment goes back with it
                     os.rename(staging / module_id / name, old / name)
-                os.rename(old, dest)           # put the working copy back
+                updates.when_free(os.rename, old, dest)   # put the working copy back
             raise
     except OSError as e:
-        from soundboard.core.upkeep import updates
         if module_id in updates.OWN_ADDONS.values():   # (never a name someone made up)
             updates.report_failure(module_id, "", "swap", updates.failure_reason(e))
         raise ModuleError(_("it couldn't be installed ({error})", error=errors.plain(e))) from e
@@ -792,20 +821,34 @@ def is_base_copy(info: ModuleInfo, module_id: str, base: Path | None = None) -> 
         return False
 
 
-def remove_env(info: ModuleInfo) -> None:
-    """Delete what a service's install made in its folder (its .venv), keeping the
-    add-on itself: moved aside in one step, so it's either set up or not, then deleted.
-    Nothing there is fine. Raises ModuleError (a file in it still in use)."""
-    venv = info.path / ".venv"
-    if not venv.exists():
-        return
-    gone = info.path / f".venv-old-{uuid.uuid4().hex[:8]}"
-    try:
-        os.rename(venv, gone)
-    except OSError as e:
-        raise ModuleError(_("it couldn't be removed ({error})", error=errors.plain(e))) from e
-    _rmtree(gone)
-    log.info("removed the environment of module %s", info.id)
+def can_remove(info: ModuleInfo, module_id: str, made: Sequence[str] = (),
+               base: Path | None = None) -> bool:
+    """Whether Remove has anything to delete: the copy installed into `base`, or, for one
+    that came with the app (its own files stay), something its install made: its .venv or
+    a folder of `made`."""
+    if is_base_copy(info, module_id, base):
+        return info.path.exists()
+    return any((info.path / name).exists() for name in (".venv", *made))
+
+
+def remove_env(info: ModuleInfo, made: Sequence[str] = ()) -> None:
+    """Delete what a service's install made in its folder (its .venv and the folders of
+    `made`), keeping the add-on itself: each moved aside in one step, so it's either set
+    up or not, then deleted. Nothing there is fine. Raises ModuleError (a file in it
+    still in use)."""
+    for name in (".venv", *made):
+        folder = info.path / name
+        if not folder.exists():
+            continue
+        gone = info.path / f"{name}-old-{uuid.uuid4().hex[:8]}"
+        try:
+            os.rename(folder, gone)
+        except OSError as e:
+            raise ModuleError(_("it couldn't be removed ({error})",
+                                error=errors.plain(e))) from e
+        _rmtree(gone)
+        log.info("removed %s of module %s", "the environment" if name == ".venv" else name,
+                 info.id)
 
 
 # Add-on copies left in %APPDATA%\OnionBoard (and its modules\): install_zip's and
@@ -999,7 +1042,8 @@ OUTPUT_WHY = (
     ("denied", r"WinError 5\b|Access is denied|PermissionError|\[Errno 13\]|Unable to copy"),
     ("build", r"Failed building wheel|Failed to build|subprocess-exited-with-error|"
               r"Microsoft Visual C\+\+|metadata-generation-failed"),
-    ("memory", r"MemoryError|out of memory"),
+    ("memory", r"MemoryError|out of memory|bad allocation|bad_alloc|WinError 1455\b|"
+               r"paging file is too small"),
     # venv made the folder but couldn't put pip in it ("...ensurepip... returned
     # non-zero exit status 1")
     ("ensurepip", r"ensurepip"),
@@ -1250,6 +1294,10 @@ def _install(info: ModuleInfo, on_line: Callable[[str], object],
             if why == "ensurepip" and not (why := _pip_by_hand(info.path / ".venv",
                                                               info.path, since)):
                 break
+            if (why == "no-match" and word == "pip"
+                    and pyget.get_instead(info.path, py, on_note or on_line)):
+                _rmtree(info.path / ".venv")   # all of it again, with the Python it got
+                return _install(info, on_line, on_note)
             on_line(_("failed (exit code {code})", code=code))
             _step_failed(info, argv, word, last, f"failed (exit code {code})", why, code)
             if words := _why_words(why, failure):   # the last line is what the toast shows

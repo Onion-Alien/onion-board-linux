@@ -30,7 +30,7 @@ from soundboard.ui.kit.controls.hotkeypick import pretty_key
 from soundboard.ui.kit.visuals.pixels import snap_to_pixels
 from soundboard.sounds.boards import thumbs
 from soundboard.features.sounds.overlays.overlaylayout import (
-    EXTRAS, PLACED, TILES, WORDS, around, free_spot, shown, size_of, span)
+    EXTRAS, PLACED, TILES, WINDOW, WORDS, around, free_spot, shown, size_of, span)
 from soundboard.features.sounds.overlays.overlaylook import look
 from soundboard.features.sounds.overlays.overlaysettings import SWITCH_KEYS, key_label, place
 
@@ -147,18 +147,22 @@ class OverlayFace(QWidget):
         return part not in ("live", "mic", "voice") or part in self.ov.switches()
 
     def _placed(self) -> dict[str, QRectF] | None:
-        """Where each piece that shows is, with a layout: one that turned up since it was
-        made (a first preset's name) goes under the rest."""
+        """Where each piece that shows is, with a layout, and the overlay's own box if it has
+        one: a piece that turned up since it was made (a first preset's name) goes under the
+        rest."""
         layout = self._layout()
         if layout is None:
             return None
         __, __, cols, rows = self._shape()
         at = shown(layout, cols, rows)
         out = {part: r for part, r in at.items()
-               if self._on(part) and self._there(part) and not r.isEmpty()}
+               if part != WINDOW and self._on(part) and self._there(part)
+               and not r.isEmpty()}
         for part in PLACED:
             if part not in at and self._on(part) and self._there(part):
                 out[part] = free_spot(list(out.values()), at[TILES], *size_of(part))
+        if WINDOW in at and self._on("background"):   # (nothing to see of it without one)
+            out[WINDOW] = at[WINDOW]
         return out
 
     def _boxes(self) -> dict[str, QRectF] | None:
@@ -167,7 +171,8 @@ class OverlayFace(QWidget):
         if at is None:
             return None
         box, pad = around(at.values()), self._pad()
-        return {part: r.translated(pad - box.x(), pad - box.y()) for part, r in at.items()}
+        return {part: r.translated(pad - box.x(), pad - box.y()) for part, r in at.items()
+                if part != WINDOW}
 
     def pieces(self) -> dict[str, QRectF]:
         """Each piece that shows and where it's painted, a layout or not: what's moved."""
@@ -415,6 +420,7 @@ class OverlayFace(QWidget):
                 tuple(m and (m.id, m.name, m.color, self._ready(m), m.image,
                              thumbs.ready(m.image) if m.image else False)
                       for m in self._tiles()),
+                tuple(map(ov.number, self._tiles())),
                 self._by_pad(), tuple(map(self._pad_key, range(len(self._tiles())))),
                 (ov.s.pad_play, ov.s.pad_close, pads.playstation),
                 self._hover, self._flash(), bool(self.playing), self._all_paused())
@@ -1005,6 +1011,18 @@ class OverlayFace(QWidget):
                 p.drawRoundedRect(badge, 5, 5)
                 p.setPen(QColor(T["badge_text"]))
                 p.drawText(badge, Qt.AlignmentFlag.AlignCenter, button)
+        elif (n := self.ov.number(meta)) and self._on("badges"):   # its number, same place
+            f.setPointSizeF(8.5)
+            p.setFont(f)
+            wide = p.fontMetrics().horizontalAdvance(f"#{n}") + 2
+            left = self._badge(r, key_label(raw), f).right() + 4 if raw else r.left() + 7
+            if r.right() - 9 - wide >= left:
+                box = QRectF(r.right() - 9 - wide, r.top() + 7, wide, 17)
+                if self._on_pic(meta):
+                    p.setPen(_SHADOW)
+                    p.drawText(box.translated(1, 1), Qt.AlignmentFlag.AlignCenter, f"#{n}")
+                p.setPen(_WHITE if self._on_pic(meta) else QColor(L["tile_text"]))
+                p.drawText(box, Qt.AlignmentFlag.AlignCenter, f"#{n}")
         if not self._on("names"):
             return
         # name, along the bottom (the picture shows above it): white with a shadow on a

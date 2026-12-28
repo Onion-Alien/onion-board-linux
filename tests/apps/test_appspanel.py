@@ -12,12 +12,14 @@ from soundboard.sounds.library import Config
 from soundboard.features.apps import appcapture, appspanel
 from soundboard.features.apps.appspanel import AppsTab
 from soundboard.ui.kit.widgets import Meter
+from conftest import clips_saved
 from enginemix import mix
 
 
 class FakeCapture:
     made = []
     fail = False
+    gone = False   # the program closed since it was listed
     slow = False   # Windows still opening it (start(wait=False) returned already)
 
     def __init__(self, pid, sink, include_tree=True, name=""):
@@ -28,6 +30,9 @@ class FakeCapture:
         FakeCapture.made.append(self)
 
     def start(self, timeout=0, wait=True):
+        if FakeCapture.gone:
+            self.error, self.ended = "That program isn't running any more.", True
+            return False
         if FakeCapture.fail:
             self.error = "Windows refused (fake)."
             return False
@@ -54,8 +59,9 @@ class FakeCapture:
 def tab(qapp, monkeypatch):
     monkeypatch.setattr(appaudio, "AppCapture", FakeCapture)
     monkeypatch.setattr(appaudio, "list_apps", lambda strict=False, **_: [])
+    monkeypatch.setattr(appaudio, "is_running", lambda pid, started=None: True)
     FakeCapture.made = []
-    FakeCapture.fail = FakeCapture.slow = False
+    FakeCapture.fail = FakeCapture.slow = FakeCapture.gone = False
     cfg = Config()
     saved = []
     t = AppsTab(Engine(), cfg, lambda: saved.append(1), Meter)
@@ -325,6 +331,64 @@ def test_a_capture_that_dies_is_restarted_and_a_restarted_program_is_followed(ta
     cap2 = row.capture
     tab._on_apps([music(pid=102)])               # same .exe, new process
     assert row.capture is not cap2 and row.capture.pid == 102 and cap2.stopped
+
+
+def test_a_program_that_hangs_closing_is_closed(tab, monkeypatch):
+    """One that crashed or hangs closing stays in Windows' process list, exited, for
+    many seconds: its card stayed, and Send on it could only fail."""
+    tab._on_apps([music(pid=100)], {100: "music.exe"})
+    row = tab.rows["music.exe"]
+    row.btn_send.setChecked(True)
+    n = len(FakeCapture.made)
+    row.capture.ended = True
+    monkeypatch.setattr(appaudio, "is_running", lambda pid, started=None: False)
+    monkeypatch.setattr(appaudio, "another_copy", lambda path, same: None)
+    tab._on_apps([], {100: "music.exe"})         # no sound session, but still listed
+    assert row.app is None and not row.sending and "Not running" in row.sub.text()
+    assert len(FakeCapture.made) == n            # not captured again
+    monkeypatch.setattr(appaudio, "is_running", lambda pid, started=None: True)
+    tab._on_apps([music(pid=101)], {100: "music.exe", 101: "music.exe"})
+    assert row.sending and row.capture.pid == 101
+
+
+def test_sending_moves_to_the_programs_other_process(tab, monkeypatch):
+    """The process it was known by closed, and another of the same program goes on."""
+    tab._on_apps([music(pid=100)], {100: "music.exe"})
+    row = tab.rows["music.exe"]
+    row.btn_send.setChecked(True)
+    row.capture.ended = True
+    monkeypatch.setattr(appaudio, "is_running", lambda pid, started=None: pid != 100)
+    asked = []
+    monkeypatch.setattr(appaudio, "another_copy",
+                        lambda path, same: asked.append((path, same(path.upper()))) or 101)
+    tab._on_apps([], {101: "music.exe"})
+    assert row.sending and row.capture.pid == 101 and row.app.pid == 101
+    assert asked == [(r"C:\Programs\music.exe", True)]
+
+
+def test_a_program_that_closed_just_before_its_capture_is_no_error(tab, monkeypatch, caplog):
+    said = []
+    monkeypatch.setattr(appcapture.busy, "toast", lambda w, text, kind, **_: said.append(text))
+    tab._on_apps([music(pid=100)])
+    row = tab.rows["music.exe"]
+    row.btn_send.setChecked(True)
+    row.capture.ended = True
+    FakeCapture.gone = True
+    tab._on_apps([music(pid=100)])               # closed right after it was listed
+    assert not row.sending and row.app is None and "Not running" in row.sub.text()
+    assert not row.status_error and tab.engine.aux == () and said == []
+    FakeCapture.gone = False
+    tab._on_apps([music(pid=101)])               # started again before the next listing
+    assert row.sending and row.capture.pid == 101
+    row.btn_send.setChecked(False)
+    FakeCapture.gone = True
+    row.btn_send.setChecked(True)                # clicked just after it closed: say so
+    assert not row.sending and said == ["That program isn't running any more."]
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    tab._on_apps([music(pid=101)])
+    row = tab.rows["music.exe"]
+    row.btn_send.setChecked(True)                # still listed: that is worth a report
+    assert [r.funcName for r in caplog.records if r.levelname == "WARNING"] == ["_gone"]
 
 
 def test_a_capture_that_errors_says_so_and_stops_sending(tab):
@@ -824,6 +888,7 @@ def test_record_waits_for_sound_then_keeps_a_clip_without_sending(tab, monkeypat
     assert row.rec.triggered and row.btn_rec.text().startswith("Stop")
 
     row.btn_rec.setChecked(False)                # click again: the clip is handed over
+    clips_saved()
     assert not clips
     assert len(tab.shelf.shelf.clips) == 1
     c = tab.shelf.shelf.clips[0]
@@ -848,6 +913,7 @@ def test_record_that_never_hears_anything_saves_nothing(tab, monkeypatch, tmp_pa
     row.btn_rec.setChecked(True)
     row.capture.sink(np.zeros((4800, 2), np.float32))
     row.btn_rec.setChecked(False)
+    clips_saved()
     from soundboard.ui.kit import toast
     assert clips == []
     assert any("didn't make a sound" in t.words() for t in toast.shown(tab))
@@ -858,10 +924,11 @@ def test_failed_record_save_does_not_claim_success(tab, monkeypatch):
     row = tab.rows["music.exe"]
     def fail(*args):
         raise OSError("disk full")
-    monkeypatch.setattr(tab.shelf, "add", fail)
+    monkeypatch.setattr(tab.shelf.shelf, "add", fail)
     row.btn_rec.setChecked(True)
     row.capture.sink(np.full((48000, 2), 0.3, np.float32))
     row.btn_rec.setChecked(False)
+    clips_saved()
     from soundboard.ui.kit import toast
     assert not tab.shelf.shelf.clips
     assert any("Couldn't save the clip" in t.words() for t in toast.shown(tab))
@@ -879,6 +946,7 @@ def test_record_and_send_share_one_capture(tab, monkeypatch, tmp_path):
     tab.stop_all()
     assert row.rec is not None
     row.btn_rec.setChecked(False)
+    clips_saved()
     assert FakeCapture.made[0].stopped and row.capture is None
 
 

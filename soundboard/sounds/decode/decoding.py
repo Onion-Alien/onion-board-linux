@@ -3,6 +3,7 @@ second at a time), loading a library sound as it plays, and writing the library'
 copies (FLAC or MP3)."""
 from __future__ import annotations
 
+import codecs
 import contextlib
 import itertools
 import logging
@@ -13,7 +14,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -29,9 +30,10 @@ from soundboard.sounds import paths
 from soundboard.sounds.storage.cachefiles import (_NPY_HEAD, _refused, cache_path, load_cached,
                                                   store_cached)
 from soundboard.sounds.config import SoundMeta
-from soundboard.sounds.decode.levels import (I16, _block_rms, _gain, _i16, level_gain, peaks,
-                                             to_int16)
+from soundboard.sounds.decode.levels import (I16, _block_rms, _gain, _i16, import_limiter,
+                                             level_gain, peaks, to_int16)
 from soundboard.sounds.decode.sfread import SoundReader
+from soundboard.win import winpath
 
 log = logging.getLogger("soundboard.sounds.library")
 
@@ -57,19 +59,40 @@ FORMATS = ("wav,w64,rf64,mp3,ogg,flac,aac,loas,ac3,eac3,dts,truehd,mov,mp4,m4a,a
            "mlp,shn,tak,mpc,mpc8,gsm")
 
 
+_skipped: frozenset[str] = frozenset()   # copies ffmpegget's check found don't start
+
+
+def skip_ffmpeg(paths: Iterable[str]) -> None:
+    """_ffmpeg passes these over from now on, while there's another one."""
+    global _skipped
+    _skipped = frozenset(os.path.normcase(p) for p in paths)
+
+
 def _ffmpeg() -> str | None:
-    """The app's own FFmpeg (ffmpegget downloads it there when winget can't fix one),
-    else ffmpeg on PATH, or where winget links it (the installer gets it through
-    winget, and a process started before that doesn't see the new PATH yet). Without
-    the right to make links (most PCs), winget makes no WinGet\\Links\\ffmpeg.exe: it puts
-    the package's bin folder on the user's PATH instead, so that folder is looked in too
-    (the app the installer opens would otherwise call a fine FFmpeg broken)."""
+    """The FFmpeg to use: the first there is that isn't one of skip_ffmpeg's. With
+    nothing but those, the first of them: broken, not missing."""
+    first = None
+    for exe in _ffmpegs():
+        if os.path.normcase(exe) not in _skipped:
+            return exe
+        first = first or exe
+    return first
+
+
+def _ffmpegs() -> Iterator[str]:
+    """Where FFmpeg is, best first. The app's own (ffmpegget downloads it there when
+    winget can't fix one), else ffmpeg on PATH, or where winget links it (the installer
+    gets it through winget, and a process started before that doesn't see the new PATH
+    yet). Without the right to make links (most PCs), winget makes no
+    WinGet\\Links\\ffmpeg.exe: it puts the package's bin folder on the user's PATH
+    instead, so that folder is looked in too (the app the installer opens would otherwise
+    call a fine FFmpeg broken)."""
     own = paths.APP_DIR / "ffmpeg" / "bin" / "ffmpeg.exe"
     if os.name == "nt" and _is_file(own):
-        return str(own)
+        yield str(own)
     found = shutil.which("ffmpeg")
     if found:
-        return found
+        yield found
     for env, sub in (("LOCALAPPDATA", "Microsoft/WinGet"),   # per-user install
                      ("ProgramFiles", "WinGet")):            # machine-wide install
         base = os.environ.get(env)
@@ -77,14 +100,17 @@ def _ffmpeg() -> str | None:
             continue
         link = Path(base) / sub / "Links" / "ffmpeg.exe"
         if _is_file(link):
-            return str(link)
+            yield str(link)
         try:   # Packages\Gyan.FFmpeg.Essentials_<source>\ffmpeg-<version>-essentials_build\bin
             for exe in (Path(base) / sub / "Packages").glob("Gyan.FFmpeg*/*/bin/ffmpeg.exe"):
                 if _is_file(exe):
-                    return str(exe)
+                    yield str(exe)
         except OSError:
             pass
-    return None
+
+
+def _needs_ffmpeg() -> str:
+    return _("This file needs FFmpeg to play. Get it in Settings > Updates.")
 
 
 def _ffmpeg_words(stderr: str) -> str:
@@ -110,12 +136,14 @@ STREAM_S = 15
 class NeedsFFmpeg(RuntimeError):
     """The file needs FFmpeg to be read and there's none: not a download gone wrong."""
     dl_why = "no-ffmpeg"   # errors.download_reason
+    ffmpeg = ""            # the copy that wouldn't start ("": there's none)
 
 
 class DecodeError(RuntimeError):
     """FFmpeg couldn't decode the file; carries dl_why when the cause is known
     (no audio stream, unreadable/damaged file, decode timeout) so a downloaded file
     with no audio isn't counted as an unknown download failure."""
+    ffmpeg: str | None = None   # the copy that said so (None: FFmpeg wasn't asked)
 
     def __init__(self, msg: str, dl_why: str = "", kind: str = ""):
         super().__init__(msg)
@@ -123,6 +151,89 @@ class DecodeError(RuntimeError):
             self.dl_why = dl_why
         if kind:
             self.kind = kind
+
+
+class Gone(RuntimeError):
+    """The sound's file isn't there: moved, deleted, or (`no_drive`) on a drive that isn't."""
+
+    def __init__(self, path: str):
+        root = os.path.splitdrive(path)[0]
+        self.no_drive = bool(root) and not os.path.exists(root + os.sep)
+        super().__init__(
+            _("the drive it's on isn't connected (it was at {path})", path=path)
+            if self.no_drive else _("its file is gone (it was at {path})", path=path))
+
+
+# how files that never hold a sound start: pictures, programs, MIDI notes, zips
+_NOT_SOUND = (b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"MZ", b"MThd", b"PK\x03\x04", b"%PDF",
+              b"Rar!", b"7z\xbc\xaf")
+
+
+def not_a_sound(path: str) -> bool:
+    """Plainly not sound or video, by how it starts: a picture, a program, or only text (a
+    web page saved as "song.mp3", a playlist). FFmpeg wouldn't help with one."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(512)
+    except OSError:
+        return False
+    if head.startswith(_NOT_SOUND) or not head.strip(b"\0"):
+        return True
+    text = head.removeprefix(b"\xef\xbb\xbf")
+    if not all(b >= 32 or b in b"\t\r\n" for b in text):
+        return False
+    if text.lstrip()[:1] in b"<#[{":   # in an older encoding too
+        return True
+    try:   # (not `final`: the last letter may be cut in half)
+        codecs.getincrementaldecoder("utf-8")().decode(text)
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+def _is_aac(path: str) -> bool:
+    """Bare AAC, whatever its name: libsndfile takes it for a broken MP3 and gives a bit of
+    it. Its header is an MP3's but for the layer, which is 0."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(10)
+            if head[:3] == b"ID3" and len(head) == 10:   # tags first: past them
+                a, b, c, d = head[6:]
+                f.seek(10 + (a << 21 | b << 14 | c << 7 | d))
+                head = f.read(2)
+    except OSError:
+        return False
+    return len(head) >= 2 and head[0] == 0xFF and head[1] & 0xF6 == 0xF0
+
+
+WHOLE = 1 << 22   # the biggest piece FFmpeg takes of a WAV at once
+
+
+def _loose_aac(path: str) -> int:
+    """How many bytes of AAC a WAV holds with nothing between its frames that says where one
+    ends (`ffmpeg -c:a copy sound.wav`), else 0. Cut into pieces, as FFmpeg reads a WAV,
+    nearly every frame is broken; in one piece it finds them all."""
+    try:
+        with open(path, "rb") as f:
+            if (head := f.read(12))[:4] != b"RIFF" or head[8:] != b"WAVE":
+                return 0
+            tag = 0
+            while len(chunk := f.read(8)) == 8:
+                name, size = chunk[:4], int.from_bytes(chunk[4:], "little")
+                if name == b"data":
+                    start = f.tell()
+                    first = f.read(2)
+                    framed = len(first) < 2 or first[0] == 0xFF and first[1] & 0xF6 == 0xF0
+                    return 0 if framed or tag != 0xFF else min(
+                        size, os.path.getsize(path) - start)
+                skip = size + size % 2
+                if name == b"fmt ":
+                    tag = int.from_bytes(f.read(2), "little")
+                    skip -= 2
+                f.seek(skip, os.SEEK_CUR)
+    except OSError:
+        pass
+    return 0
 
 
 class _SourceError(Exception):
@@ -150,6 +261,8 @@ def _sf_pieces(f, left: int):
 @contextlib.contextmanager
 def _sf_source(path: str):
     """(rate, pieces) of the file's first MAX_SECONDS, by libsndfile."""
+    if _is_aac(path):
+        raise _SourceError from ValueError("AAC")
     try:
         f = SoundReader(path)
     except Exception as e:  # noqa: BLE001
@@ -214,7 +327,9 @@ def _ffmpeg_pieces(path: str, p: subprocess.Popen, err, watch: _Stopwatch):
             dl_why, kind = "", f"ffmpeg-exit-{code & 0xFFFFFFFF}"
         else:
             dl_why, kind = "", ""
-        raise DecodeError(_ffmpeg_words(msg), dl_why=dl_why, kind=kind)
+        # (one that ends with no word of why is itself broken or blocked)
+        words = _needs_ffmpeg() if kind else _ffmpeg_words(msg)
+        raise DecodeError(words, dl_why=dl_why, kind=kind)
 
 
 @contextlib.contextmanager
@@ -223,24 +338,38 @@ def _ffmpeg_source(path: str, cause: BaseException | None = None):
     its output at once). The process is gone when this ends, however it ends."""
     ff = _ffmpeg()
     if not ff:
+        if not_a_sound(path):
+            raise DecodeError(_("It isn't a sound file that can be read, or it's damaged."),
+                              dl_why="unsupported") from cause
         from soundboard.core.reports import usage  # the name only, never the file
         usage.used_once("needs-ffmpeg")   # once a run: every pad and file asks again
-        raise NeedsFFmpeg(_("This file needs FFmpeg to play. Get it in "
-                            "Settings > Updates.")) from cause
+        raise NeedsFFmpeg(_needs_ffmpeg()) from cause
+    whole = []
+    if loose := _loose_aac(path):
+        if loose > WHOLE - 65536:   # (it rounds down to the WAV's block size, 2 bytes long)
+            raise DecodeError(_("It isn't a sound file that can be read, or it's damaged."),
+                              dl_why="unsupported") from cause
+        whole = ["-fflags", "+noparse", "-max_size", str(WHOLE)]
     with tempfile.TemporaryFile() as err:
         try:
-            p = subprocess.Popen([ff, "-v", "error", "-format_whitelist", FORMATS,
+            p = subprocess.Popen([ff, "-v", "error", "-format_whitelist", FORMATS, *whole,
                                   "-i", path, "-vn", "-t", str(MAX_SECONDS),
                                   "-f", "f32le", "-ac", "2", "-ar", str(SR), "-"],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as e:   # a broken ffmpeg: about the file's format, not the disk
-            raise RuntimeError(str(e)) from e
+            log.warning("FFmpeg wouldn't start: %s", e)
+            broken = NeedsFFmpeg(_needs_ffmpeg())
+            broken.ffmpeg = ff
+            raise broken from e
         out = p.stdout
         assert out is not None   # stdout=PIPE
         watch = _Stopwatch(p, out)
         try:
             yield SR, _ffmpeg_pieces(path, p, err, watch)
+        except DecodeError as e:
+            e.ffmpeg = ff
+            raise
         finally:
             watch.done.set()
             if p.poll() is None:
@@ -273,7 +402,7 @@ def _read(path: str, sid: str | None = None,
     stream_ok (an import): a sound of LONG_S and up that will play from its file
     (sounds.stream) gets no cache: a _Long with audio None."""
     if not os.path.exists(path):   # moved or deleted: ffmpeg's own words were shown
-        raise RuntimeError(_("its file is gone (it was at {path})", path=path))
+        raise Gone(path)
     try:
         return _read_from(path, sid, store, None, stream_ok)
     except _SourceError as e:
@@ -331,27 +460,27 @@ def _stream(pieces, rate: int, sid: str, store: Path | None, via_ffmpeg: bool,
     and write the stored copy and the int16 cache. Exactly what decode → write_stored →
     level_gain → store_cached make of the whole thing: to_int16 turns a sound that
     goes over full scale down with the limiter (_under_full_scale, run a second at a
-    time from the start), else only rounds it. Which one is known only at the end, so
-    both are written and the right one kept.
+    time from the start), else only rounds it. The two are the same up to the first
+    sample over the limiter's ceiling, so its copy starts there, and the rounded one
+    stops at the first over full scale: two whole copies of a long song (1.4 GB each
+    for two hours) are written only when it stays between the two.
     cache=False: a sound that will play from its file (sounds.stream): no cache, only
     its level, the stored copy and its waveform file (wave_path)."""
     if not cache:
         return _measure(pieces, rate, sid, store, via_ffmpeg)
-    from engine.dsp.sendfx import Limiter
     rs = soxr.ResampleStream(rate, SR, 2, dtype="float32", quality="VHQ") if rate != SR else None
     paths.CACHE_DIR.mkdir(parents=True, exist_ok=True)
     dest = cache_path(sid)
     tag = uuid.uuid4().hex[:8]   # unique: another thread may be writing this sound's cache
     tmp = {False: dest.with_name(f"{sid}.{tag}.tmp.npy"),
            True: dest.with_name(f"{sid}.{tag}.lim.tmp.npy")}
-    lim = Limiter(SR, ceiling_db=-0.05)
+    lim = import_limiter()
     st = {"n": 0, "lim_n": 0, "skip": lim.la, "peak": 0.0}
     rms: list[np.ndarray] = []
     try:
         with contextlib.ExitStack() as stack:
-            files = {k: stack.enter_context(open(p, "wb")) for k, p in tmp.items()}
-            for f in files.values():
-                f.write(bytes(_NPY_HEAD))
+            files = {False: stack.enter_context(open(tmp[False], "wb"))}
+            files[False].write(bytes(_NPY_HEAD))
             out = stack.enter_context(_stored_writer(store)) if store is not None else None
 
             def limited(y):
@@ -359,15 +488,30 @@ def _stream(pieces, rate: int, sid: str, store: Path | None, via_ffmpeg: bool,
                 y, st["skip"] = y[d:], st["skip"] - d
                 y = y[:st["n"] - st["lim_n"]]
                 if len(y):
-                    files[True].write(_i16(y).tobytes())
+                    if True in files:
+                        files[True].write(_i16(y).tobytes())
                     st["lim_n"] += len(y)
+
+            def start_limited():
+                f = files[True] = stack.enter_context(open(tmp[True], "wb"))
+                files[False].flush()
+                left = _NPY_HEAD + st["lim_n"] * 4
+                with open(tmp[False], "rb") as same:
+                    while left:
+                        left -= f.write(same.read(min(left, 1 << 22)))
 
             def second(x):
                 st["peak"] = max(st["peak"], float(np.max(np.abs(x))))
+                if True not in files and st["peak"] > 0.999 * lim.ceiling:
+                    start_limited()
+                if False in files and st["peak"] > 1.0:
+                    files.pop(False).close()
+                    tmp[False].unlink(missing_ok=True)
                 rms.append(_block_rms(x))
                 if out is not None:
                     out.write(x)
-                files[False].write(_i16(x).tobytes())
+                if False in files:
+                    files[False].write(_i16(x).tobytes())
                 st["n"] += len(x)
                 limited(lim.process(x))
 
@@ -464,6 +608,10 @@ def load_original(meta: SoundMeta) -> np.ndarray:
             return got  # pyright: ignore[reportReturnType]  # stands in for the array
     data = load_cached(meta.id)
     if data is None:
+        if os.path.exists(meta.file):
+            # held, refused or only in the cloud: what Windows says. The decoders say it
+            # isn't a sound, or to get FFmpeg
+            winpath.check_readable(meta.file)
         got = _read(meta.file, meta.id)   # a long one goes straight into the cache
         data = got.audio if isinstance(got, _Long) else store_cached(meta.id, got[0])
     assert data is not None   # (only an import's read leaves a long one uncached)
@@ -472,11 +620,15 @@ def load_original(meta: SoundMeta) -> np.ndarray:
 
 def decode_int16(path: str) -> tuple[np.ndarray, float]:
     """(int16 audio, level_gain) of a file that isn't a sound of the library (a link
-    played before it's added). A long one is streamed into a cache file of its own
-    (mapped; prune_cache takes it once nothing plays it), like an import."""
-    got = _read(path, f"play-{uuid.uuid4().hex[:10]}")
+    played before it's added). A long one is streamed into a cache file of its own,
+    like an import, and the file is deleted while it's mapped: its room (11 MB a minute)
+    is free again once nothing plays it, or the app is gone. They used to stay until the
+    library was next loaded. One that can't go yet is left for prune_cache."""
+    sid = f"play-{uuid.uuid4().hex[:10]}"
+    got = _read(path, sid)
     if isinstance(got, _Long):
         assert got.audio is not None   # (only an import's read leaves a long one uncached)
+        cachefiles.unlink_cache(sid)
         return got.audio, got.gain
     return to_int16(got[0]), level_gain(got[0])
 

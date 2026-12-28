@@ -542,7 +542,7 @@ def test_an_output_whose_lane_wont_play_isnt_logged_as_opened(monkeypatch, caplo
     fake_devices(monkeypatch, rate=SR)
     e = Engine()
     plays = [False]
-    monkeypatch.setattr(e, "native_follow", lambda key, name: plays[0])
+    monkeypatch.setattr(e, "native_follow", lambda key, name, *_a: plays[0])
     caplog.set_level(logging.INFO, logger="engine.playback")
     opened = lambda: [r for r in caplog.records  # noqa: E731
                       if r.getMessage().startswith("opened main output")]
@@ -1155,10 +1155,8 @@ def _twin_jacks(monkeypatch):
              "max_output_channels": 0},
             {"name": "Microphone (HD Audio)", "hostapi": 0, "max_input_channels": 2,
              "max_output_channels": 0}]
-    monkeypatch.setattr(eng.sd, "query_hostapis", lambda i=None: (
-        [{"name": "Windows WASAPI"}] if i is None
-        else {"name": "Windows WASAPI", "default_input_device": 2,
-              "default_output_device": 0}))
+    api = {"name": "Windows WASAPI", "default_input_device": 2, "default_output_device": 0}
+    monkeypatch.setattr(eng.sd, "query_hostapis", lambda i=None: [api] if i is None else api)
     monkeypatch.setattr(eng.sd, "query_devices", lambda i=None: devs if i is None else devs[i])
 
 

@@ -120,11 +120,16 @@ def test_started_while_the_installer_replaces_files_it_quits_quietly(monkeypatch
 
 
 def test_files_replaced_while_it_loads_quit_quietly_too(monkeypatch, tmp_path):
-    """The mark came while the heavy import ran: its error isn't shown either (without
-    the mark, it is: a real broken install must still say so)."""
+    """The mark came while the heavy import ran: nothing is shown either (without the
+    mark, the box says what to do: a real broken install must still say so)."""
     import types
 
     import pytest
+
+    from soundboard.core.startup import brokenstart
+    boxes = []
+    monkeypatch.setattr(brokenstart, "_message_box", lambda text: boxes.append(text) or False)
+    monkeypatch.setattr(brokenstart, "WAIT_S", 0.0)
 
     class Half(types.ModuleType):   # its import fails half-way, like half-copied Qt
         def __getattr__(self, name):
@@ -143,11 +148,12 @@ def test_files_replaced_while_it_loads_quit_quietly_too(monkeypatch, tmp_path):
     main_py = str(Path(__file__).resolve().parent.parent.parent / "main.py")
     with pytest.raises(SystemExit) as out:
         runpy.run_path(main_py, run_name="__main__")
-    assert out.value.code == 0
+    assert out.value.code == 0 and boxes == []
     (tmp_path / bootmark.INSTALLING).unlink()
     monkeypatch.setattr(bootmark, "start", lambda *a, **k: None)
-    with pytest.raises(ImportError):
+    with pytest.raises(SystemExit) as out:
         runpy.run_path(main_py, run_name="__main__")
+    assert out.value.code == 1 and len(boxes) == 1 and "install Onion Board again" in boxes[0]
 
 
 def test_the_installer_marks_the_files_and_clears_it_before_opening_the_app():
@@ -163,6 +169,41 @@ def test_the_installer_marks_the_files_and_clears_it_before_opening_the_app():
     opens = [ln for ln in run.splitlines() if not ln.startswith(";") and (
         "postinstall" in ln or "Check: Relaunch" in ln)]
     assert len(opens) == 2 and all("BeforeInstall: EndInstallingMark" in ln for ln in opens)
+
+
+def test_two_setups_never_replace_the_files_at_once():
+    """Opened twice, or by a copy opened during its own update: the second deleted what the
+    first had just put in, and the app it opened had no PySide6.QtNetwork (or, with the
+    second giving up half-way, 46 of its 465 files). Tried for real with two installers."""
+    from pathlib import Path
+    iss = (Path(__file__).resolve().parent.parent.parent / "tools" / "packaging" / "installer"
+           / "OnionBoard.iss").read_text(encoding="utf-8")
+
+    def body(name):
+        at = iss.index(name)
+        return iss[at:iss.index("\nend;\n", at)]
+    # refused before anything is closed, deleted or marked
+    prepare = body("function PrepareToInstall")
+    assert prepare.index("if not TakeInstallLock") < prepare.index("StopDiscordHelper")
+    assert "DLLGetLastError = 183" in body("function TakeInstallLock")
+    # and the refused one never opens the app in the middle of the other's copying
+    lock = body("function TakeInstallLock")
+    said = [lock.index(s) for s in ("OtherSetup := False", "NewMutex(", "OtherSetup := True")]
+    assert said == sorted(said)
+    assert "Relaunch and not FilesIn and not OtherSetup and" in body("procedure DeinitializeSetup")
+    # let go of with the mark, and never the mark of the setup that came after
+    end = body("procedure EndInstallingMark")
+    assert "InstallingMark := ''" in end and "CloseHandle(InstallLock)" in end
+    # what one cut off half-way left would fail every later update
+    check = body("procedure CheckInternalNotInUse")
+    assert check.index("_internal.chk") < check.index("InternalFree(Tries)")
+    # with no _internal beside it, it's the only copy: put back, before "nothing there, done"
+    left = check[check.index("if DirExists(ExpandConstant('{app}\\_internal.chk'))"):]
+    both, only = left[:left.index("InternalFree(Tries)")].split("else if RenameFile(", 1)
+    assert "if DirExists(ExpandConstant('{app}\\_internal')) then" in both and "DelTree(" in both
+    assert "DelTree(" not in only
+    assert (check.index("RenameFile(")
+            < check.index("if not DirExists(ExpandConstant('{app}\\_internal'))"))
 
 
 def test_the_uninstaller_removes_the_app_folder_the_mark_made():
@@ -292,6 +333,46 @@ def test_the_stall_file_names_each_thread_and_starts_fresh(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert "(splash):" in text and "the last start's note" not in text
     assert "(startup-stall)" not in text   # not its own stack
+
+
+def test_a_slow_starts_stacks_are_let_go_of_on_the_ui_thread():
+    """Reading the threads' stacks on the watch's own thread could make it the last to hold
+    what the code there had in its variables: a Qt object freed there corrupts the heap."""
+    import threading
+    from soundboard.core.runtime import uigc
+    uigc.let_go()
+    gone, go, inside = [], threading.Event(), threading.Event()
+
+    class Held:
+        def __del__(self):
+            gone.append(threading.get_ident())
+
+    def loading():
+        held = Held()
+        inside.set()
+        go.wait(10)
+        assert held is not None
+
+    read = bootmark.traceback_of   # the code read finishes while its stack is being read
+
+    def slow_read(frame, frames):
+        text = read(frame, frames)
+        if "in loading" in text:
+            go.set()
+            worker.join(10)
+        return text
+    worker = threading.Thread(target=loading, name="loader", daemon=True)
+    worker.start()
+    assert inside.wait(10)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(bootmark, "traceback_of", slow_read)
+        out = []
+        watch = threading.Thread(target=lambda: out.append(bootmark._stacks()), daemon=True)
+        watch.start()
+        watch.join(10)
+    assert "(loader)" in out[0]
+    uigc.let_go()
+    assert gone == [threading.get_ident()]
 
 
 def test_the_stall_watch_survives_threads_busy_making_frames(tmp_path):
@@ -529,6 +610,32 @@ def test_failed_appends_safe_summary_to_local_log(tmp_path):
     expected = "Startup failed (stage=window): RuntimeError@soundboard/ui/window/mainwindow.py:1"
     assert expected in log_text
     assert "secret user path" not in log_text
+
+
+def test_an_older_starts_stall_file_isnt_the_last_ones(tmp_path):
+    """A slow start that went fine leaves startup-stall.txt behind. The next copy, ended
+    before its own watch began, was then counted as stalled where that older one waited."""
+    stall = tmp_path / bootmark.STALL_NAME
+    stall.write_text('Thread 0x1 (MainThread):\n  File "soundboard/ui/window/updatecontrol.py"'
+                     ', line 332, in _wait_for\n', encoding="utf-8")
+    old = stall.stat().st_mtime - 60
+    os.utime(stall, (old, old))
+    bootmark.start("2.14.1", tmp_path)
+    bootmark.stage("window", tmp_path)
+    bootmark.start("2.15.1", tmp_path)
+    assert bootmark.previous()[0] == "2.14.1" and bootmark.previous_stall() == ""
+    bootmark.clear(tmp_path)
+
+
+def test_a_file_that_didnt_load_says_what_was_up_with_it(tmp_path):
+    bootmark.start("2.16.0", tmp_path)
+    bootmark.failed(ModuleNotFoundError("no", name="x", path=str(tmp_path / "x.pyd")), tmp_path)
+    bootmark.start("2.16.0", tmp_path)
+    assert bootmark.previous_file() == "gone"
+    (tmp_path / bootmark.NAME).write_text('{"version": "1.0", "file": "C:/me"}', encoding="utf-8")
+    bootmark.start("2.16.0", tmp_path)
+    assert bootmark.previous_file() == ""   # only its own few words
+    bootmark.clear(tmp_path)
 
 
 def test_start_captures_previous_stall_before_watch_clears_it(tmp_path):

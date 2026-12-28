@@ -55,6 +55,10 @@ NAT_WAIT_S = 0.08           # with the native pump: the longest wait for its nex
 EARLY_S = 0.002             # the feed itself takes the mic: it looks again this long before
                             # the next block is due (blocks come a bit early now and then)
 BLOCK_S = BLOCK / RATE
+MIC_NOTHING = 1e-8          # a mic peak under this is no sound: less than one 24-bit step. A mic
+                            # muted in Windows, or at 0% there, comes as about 1e-10, not zeros
+MIC_NEW_S = 1.0             # the clean mic gone this long (Windows' audio restarted): whether
+                            # sound came from it is asked again
 OTHER_BOARD_MS = 1000       # another board wrote this recently: it's still running
 BATCH_S = 0.03              # with the cushion on, the clean mic is taken this much at a
                             # time, not every block: the effect reads CUSHION_S behind, so
@@ -65,6 +69,9 @@ BATCH_S = 0.03              # with the cushion on, the clean mic is taken this m
                             # dry. (Batched work is cheaper too: a sound block of 30 ms costs
                             # about half per ms of one of 10.)
 RENDER_MAX = 4 * BLOCK      # most frames rendered in one engine call (a batch)
+SKIP_LOOK_S = 5.0           # how often the feed asks the native pump what it passed over
+SKIP_SAID_S = 0.03          # ...and more than this of the mic is said in the log (less is
+                            # the first block or two when the mic comes back)
 NATIVE_RETRY_S = 1.0       # the native pump wouldn't start: not tried again for this long
 BATCH_REST_S = 3.0          # the effect said the board was late: each block as it comes for
                             # this long. A batch uses 20 ms of the cushion, and while the UI
@@ -151,6 +158,36 @@ def effect_ran_lately(within_ms: int = 1000, path: Path | None = None) -> bool:
     except (OSError, ValueError, struct.error):
         return False
     return magic == MAGIC and last != 0 and 0 <= _tick() - last < within_ms
+
+
+def watch_mic(guid: str | None, path: Path | None = None):
+    """The board sends elsewhere and waits for the effect to run on the mic with endpoint
+    GUID `guid`: only that mic's effect marks its blocks then (effect_ran_lately). Without
+    it, the effect running on any other mic looked like this one's. Not while a board (a
+    second copy of the app) sends into a mic."""
+    try:
+        with open(path or ring_path(), "r+b", buffering=0) as f:
+            raw = f.read(88)
+            wrote, enabled = struct.unpack_from("<QI", raw, 24)   # board_tick, enabled
+            if struct.unpack_from("<2I", raw, 0) == (MAGIC, VERSION) and not (
+                    enabled and _recent(_tick() - wrote, OTHER_BOARD_MS)):
+                f.seek(112)   # only_mic
+                f.write(struct.pack("<I", mic_hash(guid)))
+    except (OSError, struct.error):   # (not made yet: nothing runs either)
+        log.debug("couldn't note which mic to watch", exc_info=True)
+
+
+def effect_ever_ran(path: Path | None = None) -> bool:
+    """The effect ran a block on some mic since the ring file was made (its last-block tick,
+    as effect_ran_lately reads it, but however long ago)."""
+    try:
+        with open(path or ring_path(), "rb", buffering=0) as f:
+            raw = f.read(80)
+        magic, = struct.unpack_from("<I", raw, 0)
+        last, = struct.unpack_from("<Q", raw, 72)
+    except (OSError, ValueError, struct.error):
+        return False
+    return magic == MAGIC and last != 0
 
 
 def make_ring_ok(path: Path) -> bool:
@@ -445,6 +482,8 @@ class DirectMicStream:
         self._nat_on = False         # it runs the steady state now
         self._nat_retry = 0.0        # perf_counter: no new try before this
         self._nat_buf = np.zeros((BLOCK, 2), np.float32)
+        self._skip_look = 0.0        # perf_counter: when it's asked what it passed over
+        self._skipped = 0            # clean-mic frames it had passed over when last asked
         self._late_seen: int | None = None   # the effect's late count, all instances
         self._rest_until = 0.0      # perf_counter: no batches before this (BATCH_REST_S)
         if path is None:
@@ -479,13 +518,18 @@ class DirectMicStream:
         self._fed_period = BLOCK_S
         self._fed_here = True
         self._due_at: float | None = None
-        # since when (perf_counter) the clean mic has been nothing but exact zeros
+        # since when (perf_counter) the clean mic has been nothing but silence (MIC_NOTHING)
         self._zeros_since: float | None = None
+        self._only: str | None = None   # only_mic's mic
+        self._heard = False          # sound came from it since it was picked, or came back
+        self._gone_at: float | None = None   # perf_counter: when it stopped coming
         # what has failed on the feed's thread and been logged: once each, not every block
         self._logged: set[str] = set()
 
     def only_mic(self, guid: str | None):
         """RingWriter.set_only_mic: the board sends into this mic (endpoint GUID) only."""
+        if guid != self._only:   # (another mic: not heard yet)
+            self._only, self._heard, self._zeros_since = guid, False, None
         self._ring.set_only_mic(guid)
 
     def start(self):
@@ -558,12 +602,35 @@ class DirectMicStream:
             return 0
 
     def mic_silent_s(self) -> float:
-        """How long the clean mic has been nothing but exact zeros: a mic stuck that way
-        after an audio restart (every app hears nothing). A quiet room still has noise,
-        so a working mic is never at it long. 0 at the first real sample, and without
-        any clean mic (nobody records the mic: nothing to tell)."""
+        """How long the clean mic has been nothing but silence (MIC_NOTHING): muted, switched
+        off, stuck that way after an audio restart, or its noise removal shutting it until
+        you talk (see mic_heard). 0 at the first real sample, and without any clean mic
+        (nobody records the mic: nothing to tell)."""
         since = self._zeros_since
         return 0.0 if since is None or not self.mic_live else time.perf_counter() - since
+
+    def mic_heard(self) -> bool:
+        """Sound has come from this mic since it was picked or Windows' audio restarted: it
+        works. Silent again after that says nothing about it: a headset's noise removal
+        sends exact zeros between words, for as long as nobody talks."""
+        return self._heard and self.mic_live
+
+    def _mic_level(self, peak: float):
+        """The clean mic's next stretch peaked at `peak`."""
+        if peak >= MIC_NOTHING:
+            self._zeros_since, self._heard = None, True
+        elif self._zeros_since is None:
+            self._zeros_since = time.perf_counter()
+
+    def _mic_came(self):
+        """The clean mic comes (again), or from another of the effect's streams."""
+        gone, self._gone_at = self._gone_at, None
+        if gone is not None and time.perf_counter() - gone >= MIC_NEW_S:
+            self._heard = False
+        self._zeros_since = None
+
+    def _mic_went(self):
+        self._gone_at, self._zeros_since = time.perf_counter(), None
 
     def pump(self) -> bool:
         """Take whatever clean mic came in and send the same stretch out. Safe from any
@@ -631,6 +698,7 @@ class DirectMicStream:
                 self._nat_retry = time.perf_counter() + NATIVE_RETRY_S / 4
                 return
             link.engine.mic_flags(*link.flags())
+            self._skipped = self._native_skipped()
             # (-1: no clean mic, the pump keeps time itself until it comes)
             r = link.engine.mic_start(link.lane, self._ring.address(),
                                       self._mic_pos if self.mic_live else -1)
@@ -638,6 +706,7 @@ class DirectMicStream:
             self._log_once("native pump start")
         if r == 0:
             self._nat_on = True
+            self._skip_look = 0.0
             if "native pump on" not in self._logged:
                 self._logged.add("native pump on")
                 log.info("native mic pump runs what's sent")
@@ -674,6 +743,7 @@ class DirectMicStream:
         nat = link.engine
         self._native_drain(insert=True)
         self._native_live(nat.mic_live())
+        self._native_skips()
         ok = nat.mic_state() == 1   # nativeengine.MIC_RUNNING
         if ok:
             try:
@@ -688,6 +758,24 @@ class DirectMicStream:
         self._native_end()
         return False
 
+    def _native_skipped(self) -> int:
+        return int(self._link().engine.counters().get("mic_skipped", 0))
+
+    def _native_skips(self):
+        """Say in the log when the pump passed over some of the mic: held up for more than
+        half the ring, it goes on from the newest (the effect sent your plain voice
+        meanwhile, with no sounds), and nothing else showed it."""
+        now = time.perf_counter()
+        if now < self._skip_look:
+            return
+        self._skip_look = now + SKIP_LOOK_S
+        n, was = self._native_skipped(), self._skipped
+        self._skipped = n
+        secs = (n - was) / (self.mic_rate or RATE)
+        if secs > SKIP_SAID_S:
+            log.info("the native mic pump was held up: it passed over %.0f ms of the mic",
+                     secs * 1000)
+
     def _native_live(self, rate: int):
         """The native pump takes the clean mic at `rate`, or (0) it stopped coming and the
         pump keeps time itself: what _pump does when that happens, here too (the board's
@@ -696,10 +784,10 @@ class DirectMicStream:
             if not self.mic_live or rate != self.mic_rate:   # (it started over on the mic)
                 self.mic_live, self.mic_rate = True, rate
                 self._publisher = int(self._ring._get("publisher"))
-                self._zeros_since = None
+                self._mic_came()
         elif self.mic_live:
             self.mic_live = False
-            self._zeros_since = None
+            self._mic_went()
             self._fed_at = None
             self._stopped()
 
@@ -714,10 +802,7 @@ class DirectMicStream:
                 self._render(n, BLOCK)
                 continue
             x = buf[:n].copy()
-            if x.any():
-                self._zeros_since = None
-            elif self._zeros_since is None:
-                self._zeros_since = time.perf_counter()
+            self._mic_level(float(np.abs(x).max()))
             self._fed_at, self._fed_period = time.perf_counter(), BLOCK_S
             y = None
             if self._mic_callback is not None:
@@ -732,7 +817,7 @@ class DirectMicStream:
         pk, n = nat.mic_quiet_take()   # (none handed over, quiet: only how far it went)
         if n:
             if pk >= 0:
-                self._zeros_since = None if pk else self._zeros_since or time.perf_counter()
+                self._mic_level(pk)
             self._link().track(n, pk)
 
     def _native_end(self, drain: bool = True):
@@ -770,7 +855,7 @@ class DirectMicStream:
                 self._publisher = publisher
                 self._mic_pos, self.mic_rate, self._acc = wp, rate, 0.0   # (re)start here
                 self.mic_live = True
-                self._zeros_since = None
+                self._mic_came()
                 ring.heartbeat()
                 return
             if gap == 0:
@@ -784,10 +869,7 @@ class DirectMicStream:
                 return
             x = ring.read_mic(self._mic_pos, gap)
             self._mic_pos = wp
-            if x.any():
-                self._zeros_since = None
-            elif self._zeros_since is None:
-                self._zeros_since = time.perf_counter()
+            self._mic_level(float(np.abs(x).max()))
             # (never counted as more than a block: after a hiccup two can come at once,
             # and the next one is still only a block away)
             self._fed_at, self._fed_period = time.perf_counter(), min(gap / rate, BLOCK_S)
@@ -810,7 +892,7 @@ class DirectMicStream:
             return
         if self.mic_live:   # the mic stopped: keep time from here on our own
             self.mic_live = False
-            self._zeros_since = None
+            self._mic_went()
             self._fed_at = None
             ring.clear_sync()
             self._stopped()

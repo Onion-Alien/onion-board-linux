@@ -27,10 +27,10 @@ from PySide6.QtWidgets import (
 from soundboard.core.reports import usage
 from engine.mic import cableremove, destination
 from soundboard.i18n import _
-from soundboard.ui.kit import a11y, busy
+from soundboard.ui.kit import a11y
 from soundboard.ui.kit.visuals import icons
 from soundboard.features.setup.devices import alsosend
-from soundboard.ui.kit.layout.responsive import BODY_SIDE
+from soundboard.ui.kit.layout.responsive import BODY_END, BODY_SIDE
 from soundboard.ui.kit.panels.panel import (
     EqPanel,
     Flow,
@@ -136,7 +136,7 @@ class SetupPageBuild:
         devices, the recorded test, EQ, levelling."""
         mw = self.mw
         c = mw.cfg
-        page = WidthScroll(lambda: mw._pages.width() - SHUT_W - 2 * BODY_SIDE,
+        page = WidthScroll(lambda: mw._pages.width() - SHUT_W - BODY_SIDE - BODY_END,
                            lambda: mw.fitctl._setup_one_col())
         page.setWidgetResizable(True)
         page.setFrameShape(QFrame.Shape.NoFrame)
@@ -253,6 +253,7 @@ class SetupPageBuild:
         rp.setContentsMargins(0, 0, 0, 0)
         rp.setSpacing(10)
         mw.cb_route = CutCombo(whole_names=True)
+        mw.cb_route.setPlaceholderText(_("Pick a device"))   # (no cable, only Voicemeeter)
         self._device_box(mw.cb_route)
         rp_label = QLabel(_("Send to"))
         rp_label.setBuddy(mw.cb_route)   # a screen reader reads the label as the box's name
@@ -444,10 +445,7 @@ class SetupPageBuild:
         mw.btn_cablefix = QPushButton(_("Fix the cable: both ends to 48 kHz"))
         mw.btn_cablefix.setToolTip(_("Sets the cable's playback and recording side to 48 kHz, "
                                        "so it passes your sound through without converting it"))
-        mw.btn_cablefix.clicked.connect(lambda: busy.run_busy(
-            mw.btn_cablefix, _("Switching the cable to 48 kHz…"), mw.micctl.fix_cable_format,
-            lambda ok: _("✓ Done") if ok and not mw.micctl.cable_bad
-            else _("Couldn't, see below")))
+        mw.btn_cablefix.clicked.connect(mw.micctl.fix_cable_clicked)
         mw.btn_cablefix.hide()
         cv.addWidget(mw.btn_cablefix, 0, Qt.AlignmentFlag.AlignLeft)
         self._clean_line(cv)   # your mic, cleaned: its switch (all of it in Settings → Audio)
@@ -597,7 +595,8 @@ class SetupPageBuild:
             card = clean.settings_card(mw)
             card.fit_height()
             mid = mw.mapToGlobal(mw.rect().center())
-            card.place_at(mid.x() - card.width() // 2, mid.y() - card.height() // 2)
+            card.place_at(mid.x() - card.width() // 2, mid.y() - card.height() // 2,
+                          grows=clean.offer_height())   # (Strong's download, once picked)
             mw.setup_clean_card = card   # (tests: the open one)
             card.exec()
             clean.settings_back()

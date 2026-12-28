@@ -18,7 +18,6 @@ servers and Piper voice packs that read out what you type).
 from __future__ import annotations
 
 import html
-import json
 import logging
 import re
 import threading
@@ -37,7 +36,8 @@ from soundboard.addons import modules as mods
 from soundboard.i18n import _
 from soundboard.speech.ai import aivoice
 from soundboard.speech.ai import aivoicelist as avl
-from soundboard.ui.kit import busy
+from soundboard.speech.voices import piper
+from soundboard.ui.kit import busy, worker
 from soundboard.ui.kit.visuals import icons
 from soundboard.features.voice.ai.aivoicebrowser import Previewer, hear_button
 from soundboard.ui.bun.alive.bunnywidget import BunnyWidget
@@ -54,6 +54,7 @@ from soundboard.features.voice.ai.aivoicecards import (ALL, FAVS, KINDS, KIND_IC
                                               LANGS, MINE, AiVoiceCards,
                                               art_key, emoji_icon, voice_icon,
                                               voice_kind)
+from soundboard.features.voice.ai.aivoicelook import imported_voices, read_voices  # noqa: F401
 from soundboard.features.voice.ai.aivoicemine import AiVoiceMine
 from soundboard.features.voice.ai.aivoiceimport import ImportSection
 from soundboard.features.voice.ai.aivoicesections import (ROBOT_H, ROBOT_PAD, SECTION_GAP, GetBox,
@@ -67,31 +68,6 @@ log = logging.getLogger(__name__)
 
 BACKUP_LABELS = [(_("A built-in voice (still hides yours)"), "voice"),
                  (_("My real voice"), "mic"), (_("Silence"), "mute")]
-
-
-def read_voices(module: mods.ModuleInfo | None,
-                mine: list[dict] | None = None) -> list[dict]:
-    """The add-on's voices.json "voices" (id, name, description, emoji…), first brought
-    up to date with the app's built-in voices and your own (`mine`, else read from
-    your file) when it's the installed copy (aivoicelist.sync); [] if unreadable."""
-    if module is None:
-        return []
-    try:
-        voices = avl.sync(module.path, avl.Store().voices if mine is None else mine,
-                          aiaddon.removable(module))
-        if voices:
-            return voices + imported_voices(module)
-        data = json.loads((module.path / "voices.json").read_text(encoding="utf-8"))
-        return [v for v in data.get("voices", [])
-                if isinstance(v, dict) and isinstance(v.get("id"), str) and v.get("name")]
-    except (OSError, ValueError, AttributeError):
-        return []
-
-
-def imported_voices(module: mods.ModuleInfo) -> list[dict]:
-    """Your imported voices, when this add-on can run them (aivoiceimport)."""
-    from soundboard.speech.ai import aivoiceimport
-    return aivoiceimport.Store().panel_voices() if aivoiceimport.version_ok(module) else []
 
 
 def model_downloaded(module: mods.ModuleInfo | None) -> bool:
@@ -139,6 +115,7 @@ class AiVoicePanel(AiVoiceCards, AiVoiceMine, AiVoiceRun, QWidget):
     _install_note = Signal(str)     # our own words for the card, shown as they are
     _install_done = Signal(bool, str)
     _sampled = Signal(object, object, str)   # a Hear it sample is made (Previewer)
+    _looked = Signal(object)        # a worker looked inside this add-on's model
 
     def __init__(self, controller: aivoice.AiVoiceController, settings: dict | None,
                  module_list: list[mods.ModuleInfo], engine=None, steps: bool = False):
@@ -176,6 +153,7 @@ class AiVoicePanel(AiVoiceCards, AiVoiceMine, AiVoiceRun, QWidget):
         self.previewer = Previewer(
             self, lambda: self.module if self.module is not None and self.module.installed
             else None, self._play_sample if engine is not None else None)
+        self._looked.connect(self._model_looked)
         self._sampled.connect(lambda b, d, e: self.previewer.done(b, d, e, self._say))
 
         v = QVBoxLayout(self)
@@ -524,7 +502,9 @@ class AiVoicePanel(AiVoiceCards, AiVoiceMine, AiVoiceRun, QWidget):
 
     # ------------------------------------------------------------ modules
     def set_modules(self, module_list: list[mods.ModuleInfo], voices: list[dict] | None = None):
-        """`voices`: the add-on's read_voices(), when a worker already read them."""
+        """`voices`: the add-on's read_voices(), when a worker already read them. Else
+        they're listed now, and again if a look inside the model (on a worker: its file
+        can take seconds on a slow disk) says it has other speakers than they use."""
         self.module = next((m for m in module_list
                             if m.id == aivoice.MODULE_ID and not m.error), None)
         self.sec_import.set_modules(module_list)
@@ -536,6 +516,23 @@ class AiVoicePanel(AiVoiceCards, AiVoiceMine, AiVoiceRun, QWidget):
         self.lbl_credits.setText(self.module.credits if self.module else "")
         self._refresh()
         self.computer.addon_changed()
+        m = self.module
+        if voices is None and m is not None and avl.not_looked(m.path):
+            def look():
+                avl.model_speakers(m.path)
+                return m
+            worker.start(look, self._looked, "ai-voices-model", error=worker.SKIP, owner=self)
+
+    def _model_looked(self, module: mods.ModuleInfo):
+        """The model's speakers are known now: the voices again, if that changes them."""
+        if module is not self.module:   # removed or updated meanwhile
+            return
+        voices = read_voices(module, self.store.voices)
+        if voices != self.voices:
+            self.voices = voices
+            self._fill_tiles()
+            self.voices_changed.emit()
+            self._refresh()
 
     def ready(self) -> bool:
         """Installed, its model downloaded and its voices there: it works offline."""
@@ -686,7 +683,8 @@ class AiVoicePanel(AiVoiceCards, AiVoiceMine, AiVoiceRun, QWidget):
         log.info("AI voices: removing the add-on")
 
         def go():
-            aiaddon.remove(m)
+            with piper.let_go():
+                aiaddon.remove(m)
 
         def done(_r=None):
             self.modules_changed.emit()
@@ -759,9 +757,10 @@ class AiVoicePanel(AiVoiceCards, AiVoiceMine, AiVoiceRun, QWidget):
 
         def work():
             try:
-                info = self._newer_addon(m, progress) if update else m
-                ok = mods.install(info, lambda line: busy.emit(self._install_line, line),
-                                  on_note=lambda t: busy.emit(self._install_note, t))
+                with piper.let_go():   # its reader of the computer voices runs in its folder
+                    info = self._newer_addon(m, progress) if update else m
+                    ok = mods.install(info, lambda line: busy.emit(self._install_line, line),
+                                      on_note=lambda t: busy.emit(self._install_note, t))
                 busy.emit(self._install_done, ok, "")
             except Exception as e:  # noqa: BLE001 - the buttons must come back
                 if not isinstance(e, (mods.ModuleError, OSError, updates.UpdateError)):

@@ -21,7 +21,7 @@ import logging
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from ctypes import c_char_p, c_double, c_float, c_int, c_int64, c_uint32, c_void_p
 from pathlib import Path
 from typing import Any
@@ -29,10 +29,11 @@ from typing import Any
 import numpy as np
 
 from engine.dsp import nativedsp
+from engine.playback import openwhy
 
 log = logging.getLogger(__name__)
 
-ABI = 24
+ABI = 28
 NAME = "obengine.dll" if sys.platform == "win32" else "libobengine.so"
 RATE = 48000
 PERIOD_MS = 10
@@ -45,6 +46,7 @@ LANE_SEND, LANE_HEAR, LANE_STREAM = 0, 1, 2
 LANE_COPY, MAX_COPIES = 3, 8
 NLANES = LANE_COPY + MAX_COPIES
 LANES = {"main": LANE_SEND, "mon": LANE_HEAR, "obs": LANE_STREAM}
+KEY_OF = {lane: key for key, lane in LANES.items()}   # (any other lane: a copy)
 RING_RADIO, RING_MIC, RING_AUX = 0, 1, 2
 RING_SENT = RING_AUX + 32   # what's sent, for headphones that hear it (Hear what they hear)
 WHERE_ENDED, WHERE_QUEUED = -1.0, -2.0   # (where())
@@ -165,7 +167,7 @@ def mono_tune() -> tuple:
     global _MONO
     if _MONO is None:
         from engine.dsp.sendfx import SmartMono
-        b = SmartMono(RATE)._bank
+        b = SmartMono.bank(RATE)
         coef = np.ascontiguousarray((b / b[:, :, 3:4])[:, :, [0, 1, 2, 4, 5]], np.float64)
         _MONO = (coef.ravel(), (SmartMono.FLIP_BELOW, SmartMono.UNFLIP_ABOVE, SmartMono.MAX_GAIN))
     return _MONO
@@ -184,7 +186,7 @@ def _declare(lib):
         ("ob_eng_params_size", [], i),
         ("ob_eng_lanes", [], i),
         ("ob_eng_max_aux", [], i),
-        ("ob_eng_open", [i, c_char_p, i, i], i),
+        ("ob_eng_open", [i, c_char_p, c_char_p, i, i, i, i], i),
         ("ob_eng_close", [i], None),
         ("ob_eng_pull", [i], i),
         ("ob_eng_running", [i], i),
@@ -234,6 +236,7 @@ def _declare(lib):
         ("ob_mp_voice", [vp], i),
         ("ob_eng_sound_voice", [i, vp], i),
         ("ob_eng_open_way", [i], i),
+        ("ob_eng_open_err", [i], i),
         ("ob_eng_open_ways", [vp, i], i),
         ("ob_eng_open_fail", [u], None),
         ("ob_mp_voice_blocks", [], i64),
@@ -245,6 +248,7 @@ def _declare(lib):
         ("ob_mp_rnnoise", [vp, vp, vp], i),
         ("ob_mp_deepfilter", [vp], i),
         ("ob_df_starting", [i], None),
+        ("ob_df_run", [vp, vp, u], c_double),
         ("ob_mp_clean_strong_err", [], i),
         ("ob_mp_clean", [i, i, f, c_double, i], None),
         ("ob_mp_clean_meter", [vp], None),
@@ -297,7 +301,9 @@ def load(path: Path | None = None) -> tuple[Any, Any] | None:
     except (OSError, AttributeError) as ex:
         global _WHY, FAULT
         _WHY, FAULT = str(ex) or type(ex).__name__, nativedsp.fault(path, ex)
-        log.error("native playback engine not loaded (%s): no sound plays", ex)
+        # (counted with its reason by usage.audio_dlls, not as a log line too)
+        log.error("native playback engine not loaded (%s): no sound plays", ex,
+                  extra={"counted": True})
         return None
     return lib, hold
 
@@ -358,33 +364,55 @@ class NativeEngine:
         self._page_lock = threading.Lock()
         self._paged: dict[int, list] = {}
         self._retired: list[tuple[np.ndarray, list[int]]] = []
-        self._open_logged: dict[tuple[int, str], tuple[int, int]] = {}
+        self._open_logged: dict[tuple[int, str], tuple] = {}
+        # each lane's last failed open: (openwhy's word, miniaudio's number)
+        self.open_why: list[tuple[str, int]] = [(openwhy.OTHER, 0)] * NLANES
+        # how bad a failed open is right now (Engine: only info while Windows' audio
+        # restarts for the mic effect, as no device opens then)
+        self.fault_level: Callable[[], int] = lambda: logging.WARNING
 
     # ------------------------------------------------------------------ devices
-    def open(self, lane: int, name: str | None, null: bool = False) -> bool:
-        """Play `lane` on `name` (None: the default device; `null`: no real device, tests)."""
+    def open(self, lane: int, name: str | None, null: bool = False,
+             endpoint: str | None = None, only: bool = False) -> bool:
+        """Play `lane` on `name` (None: the default device; `null`: no real device, tests).
+        `endpoint`: that device's id (devicelist.endpoint_of), as two can have one name;
+        `only`: never another device of that name in its place."""
         with self.lock:
             self._claim((lane,))
+            alone_ok = not self._maybe_used(lane, name or "")
         r = -3
         try:   # (the slow part: tries up to every way, without the lock)
-            r = self.lib.ob_eng_open(lane, (name or "").encode("utf-8"), 1 if null else 0,
-                                     PERIOD_MS)
+            r = self.lib.ob_eng_open(lane, (name or "").encode("utf-8"),
+                                     (endpoint or "").encode("ascii", "ignore"),
+                                     1 if only else 0, 1 if null else 0, PERIOD_MS,
+                                     1 if alone_ok else 0)
         finally:
             with self.lock:
                 self._done((lane,), (name or "") if r == 0 else None)
         way = self.open_way(lane) if r == 0 else -1
+        err = int(self.hold.ob_eng_open_err(lane))
+        why = openwhy.native(r, err)
+        if r and r != -4 and openwhy.service_down():
+            why = openwhy.SERVICE
+        self.open_why[lane] = (why, err)
         # the watchdog tries a failing device again and again: each outcome is a warning
         # the first time in a row, then quiet till the device opens as asked
         key = (lane, name or "")
-        quiet = self._open_logged.get(key) == (r, way)
-        self._open_logged[key] = (r, way)
-        lvl = logging.DEBUG if quiet else logging.WARNING
+        # (r -2, unplugged: nothing is wrong, it's opened once it's back)
+        lvl = logging.INFO if r == -2 else self.fault_level()
+        was = self._open_logged.get(key)
+        if was is not None and was[:2] == (r, way) and was[2] >= lvl:
+            lvl = logging.DEBUG
+        else:
+            self._open_logged[key] = (r, way, lvl)
+        extra = openwhy.extra(KEY_OF.get(lane, "copy"), why, err)
         if r == -4:
             log.log(lvl, "native engine lane %d: more than one device is called %r; not "
-                    "guessing which", lane, name)
+                    "guessing which", lane, name, extra=extra)
             return False
         if r:
-            log.log(lvl, "native engine lane %d: can't open %r any way (%d)", lane, name, r)
+            log.log(lvl, "native engine lane %d: can't open %r any way (%d): %s %d", lane, name,
+                    r, why, err, extra=extra)
             return False
         ways = self.open_ways()
         if name and lane != LANE_HEAR and way == len(ways) - 1:
@@ -393,16 +421,47 @@ class NativeEngine:
             # engine refuses that itself: this is for a DLL that doesn't)
             self.close(lane)
             log.log(lvl, "native engine lane %d: %r won't open; not playing it on the default "
-                    "device instead", lane, name)
+                    "device instead", lane, name, extra=extra)
             return False
         if way > 0:   # (the engine tried again itself: say how it got there)
-            log.log(lvl, "native engine lane %d: %r didn't open as asked; it plays with %s",
-                    lane, name or "default", ways[way])
+            log.log(lvl, "native engine lane %d: %r didn't open as asked (%s %d); it plays with "
+                    "%s", lane, name or "default", why, err, ways[way],
+                    extra=extra | {"way": openwhy.WAYS.get(ways[way], "")})
         else:
             del self._open_logged[key]
         log.info("native engine lane %d playing on %r at %d Hz", lane, name or "default",
                  self.hold.ob_eng_device_rate(lane))
         return True
+
+    def _maybe_used(self, lane: int, name: str) -> bool:
+        """(under the lock) Another output of ours plays on that device, or may: one on the
+        default device can be on any, one opening right now hasn't said. Then `lane` doesn't
+        get it to itself (exclusive mode), which would stop the other."""
+        stand_in = len(self.open_ways()) - 1
+        for k, at in enumerate(self.device):
+            if k == lane or at == "pulled":   # (pulled: on no device)
+                continue
+            if self._busy[k]:
+                return True
+            if at is None:
+                continue
+            if not at or not name or self.open_way(k) == stand_in or self._same(at, name):
+                return True
+        return False
+
+    @staticmethod
+    def _same(a: str, b: str) -> bool:
+        """One device's name, or that and one a list cut short (as the engine matches them)."""
+        return a == b or (min(len(a), len(b)) >= 24 and (a.startswith(b) or b.startswith(a)))
+
+    def alone_on(self, name: str) -> list[int]:
+        """The lanes that have the device `name` to themselves (exclusive mode): no other
+        output opens on it till they let go."""
+        ways = self.open_ways()
+        with self.lock:
+            return [k for k, at in enumerate(self.device)
+                    if at and at != "pulled" and self._same(at, name)
+                    and ways[max(self.open_way(k), 0)] == "exclusive mode"]
 
     def open_way(self, lane: int) -> int:
         """How the lane's device opened: 0 as asked, else an index into open_ways(); -1 not
@@ -781,7 +840,7 @@ class NativeEngine:
         return int(a[0]), int(a[1]), int(a[2])
 
     COUNTERS = ("lanes_made", "lanes_open", "big_blocks", "big_bytes", "pitch_bufs",
-                "pump_wakes", "pump_live_wakes")
+                "pump_wakes", "pump_live_wakes", "mic_skipped")
     LANE_COUNTERS = ("mode", "stage_slots", "stage_pitch_bufs", "callback_max_ns",
                      "late_callbacks", "aa_misses", "idle_skips", "limiter_skips")
     CALLBACK_BINS = 16
@@ -959,8 +1018,14 @@ class NativeEngine:
         finally:
             self.lib.ob_df_starting(0)
 
+    def deepfilter_run(self, run, inst: int, n: int) -> float:
+        """One run of a plugin of Python's own (its `run`, its instance, the samples): the
+        seconds it took, without the wait for Python's lock afterwards."""
+        return self.lib.ob_df_run(ctypes.cast(run, ctypes.c_void_p), inst, n)
+
     def mic_clean_strong_err(self) -> int:
-        """Strong status in the pump: 0 OK, 1 no DLL, 2 didn't start, 3 too slow, 4 stalled."""
+        """Strong status in the pump: 0 OK, 1 no DLL, 2 didn't start, 3 too slow, 4 stalled
+        for good, 5 stalled and tried again (deepfilter.TRIED_AGAIN)."""
         return int(self.hold.ob_mp_clean_strong_err())
 
     def mic_clean(self, on: bool, strength: int = 2, volume: float = 1.0,
@@ -990,7 +1055,7 @@ class NativeEngine:
         return int(self.hold.ob_eng_frames(lane))
 
     def since(self, lane: int) -> float:
-        """Seconds since the lane's last callback (-1: none yet)."""
+        """Seconds since the lane's last callback (-1: none since it opened)."""
         return float(self.hold.ob_eng_since(lane))
 
     def meter(self, lane: int) -> tuple[float, float, float]:

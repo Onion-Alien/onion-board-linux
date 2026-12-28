@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -188,6 +190,30 @@ def test_the_trainer_download_stays_inside_its_folder(train_py, tmp_path):
     assert train_py._inside(tmp_path, "../evil.py") is None
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the Windows build script")
+def test_the_copy_the_build_ships_can_make_the_voice(tmp_path):
+    """The build's add-ons step, run for real: the shipped trainer lacked the export tools,
+    so every Make the voice ended in "[WinError 267] The directory name is invalid"."""
+    build = (ROOT / "tools" / "build.ps1").read_text(encoding="utf-8")
+    step = build[build.index("    foreach ($m in Get-ChildItem addons -Directory"):
+                 build.index("    # Licences travel with the binaries")]
+    assert "dist\\OnionBoard" in step
+    script = tmp_path / "step.ps1"
+    script.write_text(step.replace("dist\\OnionBoard", str(tmp_path / "app")),
+                      encoding="utf-8-sig")
+    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                    str(script)], cwd=ROOT, check=True, timeout=120,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+    shipped = tmp_path / "app" / "modules" / "voice-trainer"
+    spec = importlib.util.spec_from_file_location("vt_shipped", shipped / "train.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    tools = ROOT / "addons" / "ai-voices" / "tools"
+    assert mod.tools_dir() == shipped.resolve() / "tools"
+    assert ({f.name for f in mod.tools_dir().iterdir()}
+            == {f.name for f in tools.glob("*.py")})
+
+
 def test_driver_refuses_to_train_without_the_trainer(train_py, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(train_py, "TRAINER", tmp_path / "missing")
     monkeypatch.setattr(train_py, "TRAINER_MAIN", tmp_path / "missing" / "x.py")
@@ -361,6 +387,48 @@ def test_a_good_card_offers_the_add_on_then_training(section, tmp_path):
     section.set_modules([fake_module(tmp_path)])
     assert not section.b_train.isHidden() and section.b_get.isHidden()
     assert section.control.can_train()
+
+
+def _press_remove(section, qapp, monkeypatch) -> list[str]:
+    """Pick Remove in the card's menu: what it said once it was done."""
+    from soundboard.ui.kit import busy
+    toasts: list[str] = []
+    monkeypatch.setattr(busy, "toast", lambda _w, text, *_a, **_k: toasts.append(text))
+    section.b_remove.trigger()
+    assert process_events(qapp, lambda: bool(toasts) and section.more.isEnabled())
+    return toasts
+
+
+@pytest.mark.parametrize("gpu", [None, vt.Gpu("RTX", 12.0, 8.6)])
+def test_no_remove_for_a_trainer_that_was_never_installed(section, tmp_path, gpu):
+    """Its code comes with the app: Remove had nothing to delete, said it had, and the
+    menu stayed as it was."""
+    section.control.gpu = gpu
+    section.set_modules([fake_module(tmp_path, installed=False)])
+    assert not section.b_remove.isVisible() and section.more.isHidden()
+
+
+@pytest.mark.parametrize("gpu", [None, vt.Gpu("RTX", 12.0, 8.6)])
+def test_remove_takes_all_its_install_added_and_then_goes(section, tmp_path, qapp, monkeypatch,
+                                                          gpu):
+    section.control.gpu = gpu
+    m = fake_module(tmp_path)
+    (m.path / "train.py").write_text("")
+    (m.path / "beatrice-trainer" / "assets").mkdir(parents=True)     # the big download
+    section.set_modules([m])
+    assert section.b_remove.isVisible() and not section.more.isHidden()
+    assert _press_remove(section, qapp, monkeypatch) == ["The voice trainer is removed."]
+    assert [f.name for f in m.path.iterdir()] == ["train.py"]
+    assert not section.b_remove.isVisible() and section.more.isHidden()
+
+
+def test_remove_takes_a_downloaded_trainer_whole(section, app_dir, qapp, monkeypatch):
+    m = fake_module(app_dir / "modules", installed=False)     # downloaded, not set up yet
+    section.set_modules([m])
+    assert section.b_remove.isVisible()
+    _press_remove(section, qapp, monkeypatch)
+    assert not m.path.exists()
+    assert not section.b_remove.isVisible() and section.more.isHidden()
 
 
 def test_a_stopped_training_gets_a_row(section, tmp_path):

@@ -98,6 +98,7 @@ from soundboard.core.reports import usageevents
 from soundboard.core.reports.usageevents import (DAILY, event, FEATURE_ON, FEATURE_USED, merged,  # noqa: F401  (usage.X keeps working)
                                                  older, place, RUN, RUN_READY, set_context, TAB,
                                                  TIMING)
+from soundboard.core.runtime import quitclock
 from soundboard.core.reports.usagetrace import exc_trace, thread_tag
 from soundboard.core.reports.usagereports import (ALL_HELD_MARK, BUSY, GC_SWEEP_MARK,  # noqa: F401  (usage.X keeps working)
                                                   IN_DIALOG_MARK, mark_running, mark_stopped,
@@ -119,8 +120,8 @@ from soundboard.core.reports.usagenames import (ADDONS, ADDON_FAILS, AI_SERVICES
                                                 AUTOPLAY_WHEN, BUGS_MAX, BUN_GAMES, CLIP_ACTIONS,
                                                 DAY_S, DL_FAILS, FEATURES, IMPROVE, IMPROVE_MORE,
                                                 LANG_RE, LIVE_CONTROLS, LIVE_PRESETS, LIVE_TABS,
-                                                MIC_FAILS, MIC_KINDS, MIC_NO_LOAD, MIC_RAISED,
-                                                MIC_STUCK, MIC_TESTS, MIC_UNSTARTED,
+                                                MIC_FAILS, MIC_KINDS, MIC_NO_LOAD, MIC_NOT_RUNNING,
+                                                MIC_RAISED, MIC_STUCK, MIC_TESTS, MIC_UNSTARTED,
                                                 OVERLAY_BUTTONS, OWN_VOICE, PACKS, PHONE_PARTS,
                                                 PRESS_MODES, RECOVERY, RECOVERY_FAILS, ROUTES,
                                                 SETTINGS_PAGES, SPLASH_RARES, STEPS, STORE_SITES,
@@ -253,8 +254,13 @@ def started(cfg) -> None:
     """At start: count this launch for the next daily count's `launches/`, and when
     another version ran here last, keep `updated/<from>-to-<to>` for the next send
     (however it was updated: *Update now*, the installer, a download). Nothing piles
-    up while the count is off; the version is noted either way."""
+    up while the count is off; the version is noted either way. What that version left
+    waiting is marked as its own first (usageevents.after_update)."""
     old, cfg.stats_version = cfg.stats_version, __version__
+    if old != __version__ and isinstance(cfg.stats_events, list):
+        cfg.stats_events = usageevents.after_update(
+            [e for e in cfg.stats_events if isinstance(e, dict)],
+            old if re.fullmatch(VERSION_RE, old or "") else "")
     if not enabled() or not net.allowed(FEATURE):
         return
     cfg.stats_launches = max(0, int(cfg.stats_launches or 0)) + 1
@@ -362,7 +368,7 @@ def voice_used(kind: str, voice: str, on: bool = True) -> None:
         used(f"{kind}-used-{word}")
 
 
-def ffmpeg_state(cfg, state: str, fault: str = "") -> None:
+def ffmpeg_state(cfg, state: str, fault: str = "", whose: str = "") -> None:
     """Remember a broken copy or failed get until a later check verifies it works.
     The marker survives daily sends and restarts; missing on a new install is normal,
     and an unknown check or a cancelled get cannot prove recovery. A check that only
@@ -370,7 +376,8 @@ def ffmpeg_state(cfg, state: str, fault: str = "") -> None:
     new ffmpeg.exe can outlast it, and it works a moment later. If the get it starts
     then fails, get-failed still counts. Only fixed feature
     names are counted, never a path or error message; a broken one also with `fault`
-    (ffmpegget.Health.fault: `gone`, `err-193`, `exit-N`) by failed().
+    (ffmpegget.Health.fault: `gone`, `err-193`, `exit-N`) and `whose` copy it is
+    (`scoop`, `python`...) by failed().
     On purpose, only this count's own switch (and Offline / Tor) stop it, not FFmpeg's
     download switch: the check that finds a broken copy is local, so with that switch off
     a broken copy still counts, no get runs (so no get-failed), and a copy the user fixes
@@ -385,7 +392,7 @@ def ffmpeg_state(cfg, state: str, fault: str = "") -> None:
         cfg.stats_ffmpeg_failed = True
         if state == "broken":
             used("ffmpeg-broken")
-            failed("ffmpeg-broken", fault)
+            failed("ffmpeg-broken", fault, whose)
     elif state == "ok" and cfg.stats_ffmpeg_failed:
         used("ffmpeg-recovered")
         cfg.stats_ffmpeg_failed = False
@@ -520,6 +527,10 @@ def features_now(cfg) -> list[str]:
     out += _overlay_now(cfg.overlay)
     if cfg.scoped_hotkeys:
         out.append("scoped-hotkeys")
+    if cfg.number_keys:
+        out.append("number-keys")
+        if cfg.number_keys != "alt":
+            out.append("number-keys-other-hold")
     if cfg.eq_enabled:
         out.append("eq-on")
     if cfg.duck_db < 0:
@@ -546,10 +557,43 @@ def _overlay_now(raw) -> list[str]:
     views = raw.get("views")
     views = views if isinstance(views, list) else []
     layouts = [raw, *(v for v in views if isinstance(v, dict))]
-    return [k for k, on in (("overlay-has-presets", raw.get("presets")),
-                            ("overlay-has-views", views),
-                            ("overlay-has-layout", any(v.get("layout") for v in layouts)),
-                            ("overlay-hold", raw.get("mode") == "hold")) if on]
+    out = [k for k, on in (("overlay-has-presets", raw.get("presets")),
+                           ("overlay-has-views", views),
+                           ("overlay-has-layout", any(v.get("layout") for v in layouts)),
+                           ("overlay-has-window", any(
+                               isinstance(d, dict) and d.get("id") == "window"
+                               for v in layouts for d in v.get("layout") or ())),
+                           ("overlay-hold", raw.get("mode") == "hold")) if on]
+    out += _overlay_changed(raw)
+    return [*out, "overlay-customised"] if out else []
+
+
+def _overlay_changed(raw: dict) -> list[str]:
+    """Which of the overlay's settings aren't the default, in any of its views (a preset
+    can have its own size, background and colours): names only, never what they're set to."""
+    from soundboard.features.sounds.overlays.overlaysettings import COLOURS, OverlaySettings
+    usual = OverlaySettings()
+    try:
+        s = OverlaySettings.from_dict(raw)
+    except Exception as e:  # noqa: BLE001  (damaged settings never stop the count)
+        log.info("overlay settings not counted: %s", type(e).__name__)
+        return []
+    looks = [vars(s), *(vars(v) for v in s.views)]
+
+    def differs(key: str, *where: dict) -> bool:
+        default = getattr(usual, key)
+        return any(d.get(key, default) != default for d in where)
+
+    return [k for k, on in (
+        ("overlay-colours", any(differs(c, vars(s), *s.presets) for c in COLOURS)),
+        ("overlay-position", differs("position", *looks)),
+        ("overlay-monitor", differs("monitor", *looks)),
+        ("overlay-size", differs("scale", *looks, *s.presets)),
+        ("overlay-opacity", differs("opacity", *looks, *s.presets)),
+        ("overlay-hidden-parts", differs("hidden", *looks)),
+        ("overlay-keys", differs("keys", vars(s))),
+        ("overlay-stays-open", differs("close_after_play", vars(s))),
+        ("overlay-autohide", differs("autohide", vars(s)))) if on]
 
 
 def _has_hotkeys_on(cfg, on_it) -> bool:
@@ -646,7 +690,7 @@ def tab_opened(cfg, key: str) -> None:
         cfg.stats_tabs = [*tabs, key]
 
 
-TIMED = ("download", "mic-setup")   # what timed() measures
+TIMED = ("download", "mic-setup", "device-gone")   # what timed() measures
 MAX_TIMED = 40   # different (what, words) per send: past it, more of the same only
 _timed: dict[tuple, list[float]] = {}   # (what, words) -> [n, total s, longest s, shortest s]
 
@@ -770,7 +814,10 @@ def _warned_event(kind: str, where: str, frames: list[str], trace: dict | None =
 
 # the counts that only said "another reason" or "timed out", given a detail by failed()
 FAILED = ("dl-other", "search-other", "search-timeout", "ffmpeg-broken", "ffmpeg-get",
-          "mic-code-1", "mic-code", "addon-other", "addon-step", "audio-dll")
+          "ffmpeg-passed", "mic-code-1", "mic-code", "addon-other", "addon-step",
+          "audio-dll", "helper", "speech-start", "voice-describe", "voice-import",
+          "custom-voice", "pack",
+          "radio-station", "radio-list", "file-window", "midi-open")
 # one part of a failed() detail: a word or number we made (`helper`, `http-403`,
 # `err-10013`), or an error's type with the deepest of our own lines
 # (`OSError@soundboard/addons/modules.py:771`); never a message, a path or a link
@@ -1135,7 +1182,7 @@ def at_quit(cfg, app_dir: Path | None = None):
     t.start()
 
     def finish() -> bool:
-        t.join(max(0.0, end - time.monotonic()))
+        t.join(quitclock.left(max(0.0, end - time.monotonic())))
         if not (done and done[0]):
             return False
         _forget_uses(cfg, uses)

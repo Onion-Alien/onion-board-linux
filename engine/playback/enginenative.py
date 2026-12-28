@@ -28,13 +28,15 @@ your voice is changed."""
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
+import weakref
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from engine.playback import nativeengine
+from engine.playback import nativeengine, openwhy
 from engine.dsp.dsp import butter
 from engine.dsp import liveknobs, volumeline
 from engine.playback.engineparts import _aa_taps
@@ -163,6 +165,8 @@ class EngineNative:
         _last_cb: dict[str, float]
         obs_stream: Any
 
+        def _fault_level(self) -> int: ...
+
         copies: tuple
         main_tap: Any
         _rec_buf: Any
@@ -196,6 +200,9 @@ class EngineNative:
         # the native playback engine (nativeengine: None when its DLL didn't load, and
         # then nothing plays)
         self.native = nativeengine.get()
+        if self.native is not None:   # (weakly: the native engine outlives this one in tests)
+            level = weakref.WeakMethod(self._fault_level)
+            self.native.fault_level = lambda: f() if (f := level()) else logging.WARNING
         self._nat_sig: dict[str, tuple] = {}     # what each lane's Params were made from
         self._nat_lowcut = 0                     # the low cut the send lane's sounds have
         # (voice, out) -> the lane's mixing count when a seek was sent: its place is the
@@ -254,9 +261,11 @@ class EngineNative:
         self._nat_sv_lock = threading.Lock()
 
     # ----------------------------------------------------------------- devices
-    def native_follow(self, out: str, name: str | None) -> bool:
-        """(device thread) Output `out`'s stream opened on `name` (None: closed): its lane
-        goes with it. False: the lane wouldn't open there (the output plays nothing)."""
+    def native_follow(self, out: str, name: str | None, endpoint: str | None = None,
+                      only: bool = False) -> bool:
+        """(device thread) Output `out`'s stream opened on `name` (None: closed; `endpoint`,
+        `only`: nativeengine.open): its lane goes with it. False: the lane wouldn't open
+        there (the output plays nothing)."""
         nat = self.native
         if nat is None or out not in LANES:
             return True
@@ -265,7 +274,7 @@ class EngineNative:
         if name is None:
             nat.close(lane)
             return True
-        return nat.open(lane, name)
+        return nat.open(lane, name, endpoint=endpoint, only=only)
 
     def native_down(self, out: str) -> bool:
         """Output `out`'s lane was opened but its device has stopped (unplugged, taken by
@@ -280,8 +289,19 @@ class EngineNative:
             return False
         if not nat.alive(lane):
             return True
+        if sys.platform == "win32":   # (native_quiet tells a silent one there)
+            return False
         # (a pulled lane is called back by its Python stream, which has its own watch)
         return nat.device[lane] != "pulled" and nat.since(lane) > STALL_S
+
+    def native_quiet(self, out: str) -> float:
+        """Seconds output `out`'s lane has been open without asking for a block, though its
+        device says it plays (DirectSound never says it stopped: a headset pulled out left
+        that lane silent for good); -1: not one since it opened, 0: nothing to tell."""
+        nat = self.native
+        if nat is None or out not in LANES or not nat.is_open(LANES[out]):
+            return 0.0
+        return 0.0 if nat.device[LANES[out]] == "pulled" else nat.since(LANES[out])
 
     # ----------------------------------------------------------------- voices
     def _native_fits(self, v: Voice, data, rate: int) -> bool:
@@ -1049,9 +1069,14 @@ class EngineNative:
         code = strong_err() if strong_err is not None else 0
         if code and code != self._nat_strong_err:
             from engine.dsp.voicefx import deepfilter
-            lvl = logging.INFO if code in self._nat_strong_warned else logging.WARNING
-            self._nat_strong_warned.add(code)   # (a warning once per reason, a run)
-            log.log(lvl, "Clean mic Strong fell back to Normal: %s", deepfilter.error_text(code))
+            if code == deepfilter.TRIED_AGAIN:
+                log.info("Clean mic Strong stopped answering: Normal cleans until it's back")
+            else:
+                lvl = logging.INFO if code in self._nat_strong_warned else logging.WARNING
+                self._nat_strong_warned.add(code)   # (a warning once per reason, a run)
+                log.log(lvl, "Clean mic Strong fell back to Normal: %s",
+                        deepfilter.error_text(code),
+                        extra={"why": deepfilter.ERROR_WHY.get(code, "other")})
         self._nat_strong_err = code
 
     def _native_pump_ended(self):
@@ -1411,7 +1436,8 @@ class NativeCopy:
     over in C++ (Params.copies) into its RING_SENT, which follows the drift between the two
     clocks."""
 
-    def __init__(self, nat: nativeengine.NativeEngine, name: str, null: bool = False):
+    def __init__(self, nat: nativeengine.NativeEngine, name: str, null: bool = False,
+                 endpoint: str | None = None, only: bool = False):
         free = [k for k in range(nativeengine.LANE_COPY, nativeengine.NLANES)
                 if not nat.is_open(k)]
         if not free:
@@ -1420,8 +1446,10 @@ class NativeCopy:
         self.rate = nativeengine.RATE
         self._rs: StreamResampler | None = None
         self._down_since: float | None = None
-        if not nat.open(self.lane, name, null=null):
-            raise RuntimeError(f"the native engine can't open {name!r}")
+        self._made = time.monotonic()
+        if not nat.open(self.lane, name, null=null, endpoint=endpoint, only=only):
+            raise openwhy.WontOpen(f"the native engine can't open {name!r}",
+                                   *nat.open_why[self.lane])
         try:
             nat.params(self.lane, nativeengine.Params(sent=1.0, send=1.0, out=1.0))
             nat.active(self.lane, True)
@@ -1432,16 +1460,24 @@ class NativeCopy:
     @property
     def last_cb(self) -> float:
         """(for the watchdog) now while its stream plays, else when it first went down
-        (0.0 once closed)."""
+        (0.0 once closed) or last asked for a block."""
         if not self.nat.is_open(self.lane):
             return 0.0
         now = time.monotonic()
         if self.nat.alive(self.lane):
             self._down_since = None
-            return now
+            quiet = self.nat.since(self.lane)
+            if quiet > STALL_S:   # it says it plays, and nothing asks for blocks
+                return now - quiet
+            return self._made if quiet < 0 else now
         if self._down_since is None:
             self._down_since = now
         return self._down_since
+
+    @property
+    def playing(self) -> bool:
+        """Its device says it plays (it may still ask for nothing: last_cb)."""
+        return self.nat.alive(self.lane)
 
     def write(self, mix: np.ndarray, rate: int = 0):
         """(Python's send mix, at `rate`: the engine's main rate) into the lane's ring."""

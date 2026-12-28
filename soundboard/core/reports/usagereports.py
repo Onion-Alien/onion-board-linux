@@ -5,10 +5,11 @@ here sends anything."""
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 from soundboard import __version__
-from soundboard.core.reports.usageevents import event, place
+from soundboard.core.reports.usageevents import event, place, since_start
 from soundboard.core.reports.usagetrace import SOURCE_FILE, report_thread, text_attrs, text_trace
 
 RUNNING = "running.txt"     # in the app folder while the app runs (mark_running)
@@ -95,7 +96,51 @@ BUSY = 0.3   # a thread using this share of a core or more was working, not wait
 IN_DIALOG_MARK = "inside a window's own event loop"   # hangwatch.IN_DIALOG_NOTE
 ALL_HELD_MARK = "every thread was held up"   # hangwatch.ALL_HELD_NOTE
 GC_SWEEP_MARK = "a full garbage sweep over the whole app"   # hangwatch.GC_SWEEP_NOTE
+_GC_SWEEP_S = re.compile(rf"{GC_SWEEP_MARK} ran meanwhile: (\d{{1,5}}\.\d) s")
 NO_CPU_MARK = "the app used no CPU meanwhile"   # hangwatch.NO_CPU_NOTE
+
+
+PAUSED_MARK = "nothing in the app could run meanwhile"   # hangwatch.PAUSED_NOTE
+STANDBY_MARK = "this PC sleeps in Modern Standby"   # hangwatch.STANDBY_NOTE
+AWOKE_MARK = "the PC had just woken from sleep"   # hangwatch.AWOKE_NOTE
+# hangwatch.NATIVE_NOTE: names nativewhere.said_name let through, and nothing else
+_NATIVE = re.compile(r"^Window is in: ([a-z0-9_.\-]{1,45}(?:, [a-z0-9_.\-]{1,45}){0,5})$", re.M)
+
+
+# hangwatch.CALL_NOTE: the name of a Windows call (nativewhere._call_at)
+_NATIVE_CALL = re.compile(r"^Window waits in: ([A-Za-z0-9]{1,60})$", re.M)
+
+
+# hangwatch.SCREENS_NOTE: a count
+_SCREENS = re.compile(r"^Screens changed meanwhile: (\d{1,4})$", re.M)
+# hangwatch.LATE_NOTE: how long, each time
+_LOCK_WAIT = re.compile(r"^Watch waited for Python's lock: (\d{1,6}) ms", re.M)
+
+
+def _screen_changes(window: str) -> int | None:
+    m = _SCREENS.search(window)
+    return int(m.group(1)) if m else None
+
+
+def _lock_wait_ms(window: str) -> int | None:
+    m = _LOCK_WAIT.search(window)
+    return int(m.group(1)) if m else None
+
+
+def _gc_sweep_s(window: str) -> float | None:
+    """How long that sweep took; 0.1 also for less (an event leaves a 0 out)."""
+    m = _GC_SWEEP_S.search(window)
+    return max(0.1, float(m.group(1))) if m else None
+
+
+def _native(window: str) -> list[str] | None:
+    m = _NATIVE.search(window)
+    return m.group(1).split(", ") if m else None
+
+
+def _native_call(window: str) -> str | None:
+    m = _NATIVE_CALL.search(window)
+    return m.group(1) if m else None
 
 
 def _blocked_in(stack: str) -> str:
@@ -169,6 +214,24 @@ def _memory(window: str) -> list[str]:
     return out
 
 
+def app_use(window: str) -> dict:
+    """The app's own memory in a report (hangwatch.app_use), in MB: then (`app_mb`), how
+    much of it was in RAM (`app_ram_mb`) and, for a freeze, once started (`app_start_mb`);
+    its open `handles` and `threads` (`py_threads` of them Python's), and the memory
+    Windows had left for any app (`left_mb`). Only what the report has."""
+    out = {}
+    for pattern, keys in (
+            (r"^App memory: (\d+) MB(?:, (\d+) MB of it in RAM)?", ("app_mb", "app_ram_mb")),
+            (r"^App memory once started: (\d+) MB", ("app_start_mb",)),
+            (r"^App handles: (\d+), threads: (\d+)(?:, (\d+) of them Python's)?",
+             ("handles", "threads", "py_threads")),
+            (r"^Memory left on the PC: (\d+) MB", ("left_mb",))):
+        m = re.search(pattern, window, re.M)
+        if m:
+            out.update({k: int(v) for k, v in zip(keys, m.groups()) if v is not None})
+    return out
+
+
 def _freeze_attrs(head: str, window: str, others: str) -> dict:
     """What a freeze report says: where it was stuck (place), the library call it was
     stuck in, how long, who was busy and how full the PC's memory was. Each only when
@@ -179,12 +242,20 @@ def _freeze_attrs(head: str, window: str, others: str) -> dict:
     return {**place(_frames(window)), "stuck_in": _blocked_in(window),
             "in_dialog": IN_DIALOG_MARK in window,
             "all_held": ALL_HELD_MARK in window,   # the whole app, not the window alone
-            "gc_sweep": GC_SWEEP_MARK in window,   # uigc's deep sweep held it
+            "gc_sweep": GC_SWEEP_MARK in window,   # uigc's deep sweep ran meanwhile...
+            "gc_sweep_s": _gc_sweep_s(window),     # ...for this long: it held it, or not
             "no_cpu": NO_CPU_MARK in window,       # nobody was busy: Windows wasn't running it
+            "paused": PAUSED_MARK in window,       # nothing of the app ran, Python or not
+            "modern_standby": STANDBY_MARK in window,
+            "just_woke": AWOKE_MARK in window,
+            "native": _native(window),             # the files the window was in
+            "native_call": _native_call(window),   # the Windows call it waited in
+            "lock_wait_ms": _lock_wait_ms(window),   # other threads kept Python's lock
+            "screen_changes": _screen_changes(window),   # Windows was busy changing the screens
             "lasted": _lasted(head).removeprefix("lasted-"), "lasted_s": _lasted_s(head),
             "busy": who, "busy_at": at, "trace": text_trace(window), "thread": "MainThread",
             "memory": next((int(m[4:]) for m in mem if m.startswith("mem-")), None),
-            "paging": "paging" in mem}
+            "paging": "paging" in mem, **app_use(window)}
 
 
 def _error_type(stack: str) -> str:
@@ -236,7 +307,7 @@ def _report_event(path: Path, at: float | None = None) -> dict | None:
     if "froze for" in head.split("\n", 1)[0]:
         return event("freeze", at=at, version=ver, **_freeze_attrs(head, stack, "".join(others)))
     kind = "crash" if re.search(r"^Fatal:", head, re.M) else "error"
-    attrs = _error_attrs(stack, report_thread(head))
+    attrs = {**_error_attrs(stack, report_thread(head)), **app_use(text.split("\n\n", 1)[0])}
     if not attrs["type"] and not attrs.get("file"):
         attrs["type"] = UNREAD_TYPE   # never a blank error/<version>: say it wasn't read
     return event(kind, at=at, version=ver, **attrs)
@@ -330,7 +401,7 @@ def _prev_log_error(prev_log: str) -> str:
 
 def startup_failed(app_dir: Path, version: str, pid: int = 0, native: str = "",
                    started: float = 0.0, why: str = "", state: dict | None = None,
-                   stall: str = "") -> dict | None:
+                   stall: str = "", file: str = "") -> dict | None:
     """A `startup_failed` event for a run that died before it started (bootmark.py's
     breadcrumb was left behind): a crash while Qt or a module loaded, which left no
     report and no running.txt. Adds what ended it when it's known -- a Python error,
@@ -348,7 +419,7 @@ def startup_failed(app_dir: Path, version: str, pid: int = 0, native: str = "",
     from soundboard.core.startup import bootmark
     from soundboard.core.diagnostics import exitwatch
     if why and not why.startswith(bootmark.STAGE_PREFIX):   # it died of a Python error
-        return event("startup_failed", version=version, detail=why)
+        return event("startup_failed", version=version, detail=why, file=file)
     if isinstance(state, dict) and isinstance(state.get("qt_fatal"), dict):
         qt_attrs = exitwatch.qt_fatal_attrs(state)
         where = qt_attrs.get("qt_where", "")
@@ -364,15 +435,20 @@ def startup_failed(app_dir: Path, version: str, pid: int = 0, native: str = "",
                          detail="@".join(p for p in (ev["code"], ev["module"]) if p))
     if any(ev["kind"] == "not-responding" for ev in events):
         return event("startup_failed", version=version, detail="not-responding")
-    if started and exitwatch.boot_time() > started:
+    if started and max(exitwatch.boot_time(), exitwatch.logon_time()) > started:
         return None   # like an unclean exit's pc-restarted: not the app's problem
+    # nothing says what ended it: would Windows have logged a crash, and how soon after was
+    # the app opened again (someone who ended it by hand does that at once)
+    more: dict = {"crash_log": exitwatch.crash_log()}
+    if started and (again := time.time() - since_start() - started) >= 0:
+        more["again_s"] = min(int(again), 86400)
     frame = bootmark.stall_frame(stall)
     if frame:
-        return event("startup_failed", version=version, detail=f"stalled@{frame}")
+        return event("startup_failed", version=version, detail=f"stalled@{frame}", **more)
     log_err = _prev_log_error(exitwatch._prev_log(Path(app_dir)))
     if log_err:
-        return event("startup_failed", version=version, detail=log_err)
-    return event("startup_failed", version=version, detail=why or NO_TRACE)
+        return event("startup_failed", version=version, detail=log_err, **more)
+    return event("startup_failed", version=version, detail=why or NO_TRACE, **more)
 
 
 NO_TRACE = "no-trace"   # a start that died leaving nothing that says why (an older breadcrumb)

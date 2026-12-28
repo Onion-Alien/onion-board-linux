@@ -1,5 +1,6 @@
 """Clean mic's Strong: DeepFilterNet, downloaded on first use (voicefx.deepfilter, the
 Cleaner handing the mic to it, the card offering the download)."""
+import ctypes
 import os
 import shutil
 import subprocess
@@ -165,6 +166,51 @@ def test_it_stops_long_before_the_plugin_would_end_the_app(monkeypatch):
     assert deepfilter.GIVE_UP < 100   # the plugin ends the process at a second of delay
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own Sleep is the plugin")
+def test_a_busy_app_is_not_a_slow_plugin(monkeypatch):
+    """The bug: a run was timed by Python, so the wait to get Python's lock back afterwards
+    counted as the plugin's own time. A window busy for a second read as "too slow on this
+    PC" and Strong stayed off, though the plugin had never been late."""
+    from engine.playback import nativeengine
+    engine = nativeengine.get()
+    assert engine is not None
+    k32, winmm = ctypes.WinDLL("kernel32"), ctypes.WinDLL("winmm")
+    p = object.__new__(deepfilter._Plugin)
+    p.broken, p._late, p._calm, p._engine = "", 0, 0, engine
+    p._in, p._out = np.zeros(F, np.float32), np.zeros(F, np.float32)
+    # a plugin that takes 1 ms in native code, with Python's lock let go: Sleep(1)
+    run = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_ulong)
+    p._d = types.SimpleNamespace(run=run(ctypes.cast(k32.Sleep, ctypes.c_void_p).value))
+    p._h = 1
+    done = threading.Event()
+
+    def busy():
+        while not done.is_set():
+            sum(range(200))
+    was = sys.getswitchinterval()
+    t = threading.Thread(target=busy, daemon=True)
+    winmm.timeBeginPeriod(1)
+    try:
+        sys.setswitchinterval(0.1)   # the busy thread keeps the lock this long each time
+        t.start()
+        t0 = time.perf_counter()
+        for _ in range(8):
+            assert p.run(np.zeros(F, np.float32)) is not None
+        waited = time.perf_counter() - t0
+    finally:
+        sys.setswitchinterval(was)
+        done.set()
+        winmm.timeEndPeriod(1)
+        t.join(10)
+    assert waited > 8 * F / deepfilter.RATE * 2   # by Python's clock every one was late
+    assert p._late <= 2                           # (the PC itself may hiccup)
+    # what the plugin really takes still counts
+    monkeypatch.setattr(deepfilter, "GIVE_UP", p._late + 3)
+    p._h = 15
+    assert [p.run(np.zeros(F, np.float32)) is None for _ in range(3)] == [False, False, True]
+    assert "too slow" in p.broken
+
+
 # ---------------------------------------------------------------- one DLL per plugin
 def test_each_plugin_has_a_dll_of_its_own(app_dir, monkeypatch):
     """Two plugins of one loaded deep_filter.dll end the app: they share parts of the model
@@ -318,6 +364,43 @@ def test_stream_that_stalls_gives_up(monkeypatch):
     finally:
         hang.set()
         s.close()
+
+
+def test_the_python_cleaner_tries_a_stalled_strong_again(monkeypatch):
+    """One hold-up kept Strong off until Clean mic was set again; now it's tried again
+    three times before the card says it stopped."""
+    if not cleanmic.available():
+        pytest.skip("no RNNoise here")
+    go = threading.Event()
+    go.set()
+    p = FakePlugin(go)
+    monkeypatch.setattr(deepfilter, "plugin", lambda use: p)
+    monkeypatch.setattr(deepfilter, "AGAIN_S", (0.2, 0.2, 0.2), raising=False)
+    monkeypatch.setattr(cleanmic, "STRONG_AFTER_S", 0.1)
+    c = cleanmic.Cleaner(48000, "strong")
+
+    def until(what):
+        for _ in range(3000):
+            c.process(np.full(480, 0.1, np.float32))
+            if what():
+                return
+            time.sleep(0.001)
+        raise AssertionError("not in time")
+    try:
+        for left in (3, 2, 1, 0):
+            until(lambda: c._deep is not None and c._deep.ready)
+            until(lambda enough=p.runs + 5: p.runs > enough)
+            go.clear()
+            until(lambda: c._deep is None)
+            go.set()
+            assert c.note == ("" if left else "it stopped answering")
+        for _ in range(100):
+            c.process(np.full(480, 0.1, np.float32))
+        assert c._deep is None   # for good
+    finally:
+        go.set()
+        if c._deep is not None:
+            c._deep.close()
 
 
 def test_clip_is_lined_up_with_the_recording(fake_plugin, monkeypatch):
@@ -553,6 +636,44 @@ def test_a_failed_or_cancelled_download_can_be_tried_again(card, qapp, monkeypat
     assert c.get_box.isHidden() and c.s["strength"] == "light"
 
 
+def test_cancel_on_a_stuck_download_works_at_once(card, qapp, monkeypatch):
+    """Cancel went grey till the connection gave up, up to 30 s. The first one, ending
+    late, says nothing on the card and doesn't end the one started after it."""
+    p, _saved = card
+    c = p.clean
+    there, unstick, second, runs = (threading.Event(), threading.Event(), threading.Event(), [])
+
+    def download(progress=None, cancelled=None):
+        runs.append(1)
+        if len(runs) == 1:
+            there.set()
+            unstick.wait(10)
+            progress(50, 100)
+            raise updates.UpdateError("the download failed (timed out)")
+        second.wait(10)
+        raise updates.UpdateError("the download failed (offline)")
+    monkeypatch.setattr(deepfilter, "download", download)
+    try:
+        c.b_strength["strong"].click()
+        c.b_get.click()
+        assert there.wait(10)
+        c.b_cancel.click()
+        assert not c._getting and c.b_cancel.isHidden() and not c.b_get.isHidden()
+        assert "one-time download" in c.lbl_get.text()
+        c.b_get.click()
+        unstick.set()
+        _wait(qapp, lambda: len(runs) == 2 and sum(
+            t.name == "clean-mic-strong-get" for t in threading.enumerate()) == 1)
+        qapp.processEvents()
+        assert c._getting and c.lbl_get.text() == "Downloading Strong…"
+        second.set()
+        _wait(qapp, lambda: not c._getting)
+        assert "offline" in c.lbl_get.text() and c.b_get.text() == "Try again"
+    finally:
+        unstick.set()
+        second.set()
+
+
 def test_when_strong_stops_the_card_says_so_and_shows_normal(card, monkeypatch):
     p, _saved = card
     c = p.clean
@@ -579,6 +700,9 @@ def test_when_strong_stops_in_the_mic_pump_the_card_says_so(card):
     c.b_strength["strong"].click()
     p.chain.pump_strong_err = lambda: 0       # the pump cleans, Strong running
     c._tick()
+    assert c.s["strength"] == "strong" and c.lbl_fallback.isHidden()
+    p.chain.pump_strong_err = lambda: deepfilter.TRIED_AGAIN   # it may come back:
+    c._tick()                                                  # the choice stays
     assert c.s["strength"] == "strong" and c.lbl_fallback.isHidden()
     p.chain.pump_strong_err = lambda: 4
     c._tick()

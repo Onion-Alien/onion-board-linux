@@ -30,8 +30,12 @@ import json
 import logging
 import os
 import re
+import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+
+from soundboard.core.diagnostics import exitwatch
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +44,11 @@ CLIENTS = (("discord", "Discord"), ("discordptb", "Discord PTB"),
            ("discordcanary", "Discord Canary"), ("discorddevelopment", "Discord Development"))
 MAX_JSON = 400_000   # the store is ~10 kB; per-user volumes can grow it
 LOG_BLOCK, LOG_HEADER = 32768, 7   # a LevelDB log's blocks and each fragment's header (_unframed)
+STEPS = 256          # how many steps of a decoding loop go by between looks at the clock (_breathe)
+WORK_S, PAUSE_MAX_S = 0.001, 0.01   # it pauses after this much work, for as long as that took
+# this thread's reads pause for the window; off for the one on quit: no window left to
+# keep smooth, and quitting waits for it (AlertControl.discord_quit)
+PAUSES: ContextVar[bool] = ContextVar("discord_read_pauses", default=True)
 
 # what's wrong, in the order it matters: the first ones wipe sounds out completely
 STUDIO = "studio"            # Studio profile, on the mic: Discord skips Onion Board
@@ -123,12 +132,29 @@ def _files(folder: Path) -> list[Path]:
     return sorted(files, key=rank, reverse=True)
 
 
+def _breathe(since: float) -> float:
+    """Called now and then by the decoding loops, with when they last paused: after WORK_S
+    of work, a pause as long as the work took. A loop in Python takes its lock straight
+    back each time the window gets a turn, so the window waited again after every small
+    step: 3.5x slower while a 10 MB table was read, for seconds on a slow PC. Half the
+    time is the window's this way, on a fast PC and a slow one. Returns the new start."""
+    worked = time.perf_counter() - since
+    if worked < WORK_S or not PAUSES.get():
+        return since
+    time.sleep(min(worked, PAUSE_MAX_S))
+    return time.perf_counter()
+
+
 def _unframed(data: bytes) -> bytes:
     """A LevelDB log without its framing: 32 kB blocks of fragments, each with a 7-byte
     header (crc 4, length 2, type 1), so a record can be cut in two by a header. Anything
     that doesn't read as that: the bytes as they are, for the scan to do what it can."""
     out, i = bytearray(), 0
+    step, since = 0, time.perf_counter()
     while i + LOG_HEADER <= len(data):
+        step += 1
+        if not step % STEPS:
+            since = _breathe(since)
         left = LOG_BLOCK - i % LOG_BLOCK
         if left < LOG_HEADER:   # too small for a header: padding up to the next block
             i += left
@@ -167,7 +193,11 @@ def unsnappy(b: bytes) -> bytearray:
         raise ValueError("bad snappy length")
     out = bytearray(n)
     o = 0
+    step, since = 0, time.perf_counter()
     while i < end:
+        step += 1
+        if not step % STEPS:
+            since = _breathe(since)
         tag = b[i]
         i += 1
         kind = tag & 3
@@ -226,7 +256,9 @@ def table_blocks(data: bytes) -> list[bytes | bytearray]:
     nrest = int.from_bytes(idx[-4:], "little")
     end = len(idx) - 4 - 4 * nrest
     out, i = [], 0
+    since = time.perf_counter()
     while i < end:
+        since = _breathe(since)   # many small blocks, each too short for a pause of its own
         _shared, i = _varint(idx, i)
         nonshared, i = _varint(idx, i)
         vlen, i = _varint(idx, i)
@@ -238,6 +270,43 @@ def table_blocks(data: bytes) -> list[bytes | bytearray]:
     return out
 
 
+STORE_START = b'{"default":{'
+
+
+def _newest_store(blocks: list[bytes | bytearray]) -> dict | None:
+    """The store written last in a table's blocks. A table is sorted by key, and one key's
+    versions newest first (LevelDB's InternalKeyComparator): the other way round from a
+    log. So only a key's first entry counts, also when its older ones run on into the
+    next block, and a key whose first entry is a deletion has no store. The same store
+    under several keys (another site address): the one with the highest sequence number."""
+    found, newest, last = None, -1, None
+    step, since = 0, time.perf_counter()
+    for blk in blocks:
+        end = len(blk) - 4 - 4 * int.from_bytes(blk[-4:], "little")
+        i, key = 0, b""
+        while i < end:
+            step += 1
+            if not step % STEPS:
+                since = _breathe(since)
+            shared, i = _varint(blk, i)
+            nonshared, i = _varint(blk, i)
+            size, i = _varint(blk, i)
+            # (a key is stored as what differs from the one before)
+            key = key[:shared] + bytes(blk[i:i + nonshared])
+            at = i + nonshared
+            i = at + size
+            # a key ends in 8 bytes: its type (0: deleted), then its sequence number
+            user, mark = key[:-8], int.from_bytes(key[-8:], "little")
+            if user == last:
+                continue   # an older version
+            last = user
+            if mark & 0xFF and mark >> 8 > newest and blk.find(STORE_START, at, i) >= 0:
+                store = _latest_store(blk[at:i])
+                if store is not None:
+                    found, newest = store, mark >> 8
+    return found
+
+
 # the parsed store per table file: tables never change once written
 _TABLES: dict[tuple, dict | None] = {}
 
@@ -246,10 +315,11 @@ def _table_store(f: Path, data: bytes, st) -> dict | None:
     key = (str(f), st.st_size, st.st_mtime)
     if key not in _TABLES:
         found = None
+        exitwatch.reading_table(len(data))
         try:
-            for blk in table_blocks(data):
-                found = _latest_store(blk) or found
+            found = _newest_store(table_blocks(data))
         except (ValueError, IndexError):
+            exitwatch.bad_table()
             log.debug("couldn't read %s", f, exc_info=True)
         _TABLES[key] = found
     return _TABLES[key]
@@ -264,7 +334,7 @@ def _latest_store(data: bytes | bytearray) -> dict | None:
     dec = json.JSONDecoder()
     pos = len(data)
     while True:
-        j = data.rfind(b'{"default":{', 0, pos)
+        j = data.rfind(STORE_START, 0, pos)
         if j < 0:
             return None
         pos = j

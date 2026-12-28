@@ -209,7 +209,6 @@ class RadioTab(RadioMap, RadioSearch, RadioInfo, QWidget):
         self._active = False       # is_active() as last reported
         self._flash_until = 0.0
         self._reloading = False   # ↻ was pressed: say how the refresh went
-        self.clip_error = ""      # set by whoever saves a clip_ready clip, when it can't
         self._fed_by: Station | None = None   # the station the clip buffers hold
         self.favorites: list[Station] = [s for s in map(Station.from_saved,
                                                         cfg.radio.get("favorites", [])) if s]
@@ -293,7 +292,8 @@ class RadioTab(RadioMap, RadioSearch, RadioInfo, QWidget):
         self.info.setTextFormat(Qt.TextFormat.RichText)
         self.info.setObjectName("muted")
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        self.info.linkActivated.connect(lambda _link: self._on_live(True))   # Send to others
+        self.info.linkActivated.connect(   # Try again, or Send to others
+            lambda link: self._reload() if link == "again" else self._on_live(True))
         v.addWidget(self.info)
 
         # Who hears the radio: asked once, on the first station, then remembered
@@ -651,12 +651,11 @@ class RadioTab(RadioMap, RadioSearch, RadioInfo, QWidget):
         self._map("set_theme", *(theme.T[k] for k in ("bg", "accent", "accent2", "text")))
 
     def shutdown(self):
+        self.finish_recording()
         self.deadcheck.shutdown()
         self.timer.stop()
         self._search_timer.stop()
         self._type_timer.stop()
-        if self.recorder.recording:
-            self.recorder.stop()
         self.player.shutdown()
 
 

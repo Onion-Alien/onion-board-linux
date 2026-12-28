@@ -29,6 +29,10 @@ from pathlib import Path
 from soundboard.core import profile
 from soundboard.win import winpath
 
+# In a folder that refuses new files, Windows' "access denied" makes tempfile try this many
+# names: 2 billion, so the app never got any further. Set here as main.py loads this first.
+tempfile.TMP_MAX = min(tempfile.TMP_MAX, 1000)
+
 NAME = "starting.txt"
 
 # the installer's mark and the one-off commands: soundboard/core/upkeep/installmark.py (main.py
@@ -46,6 +50,7 @@ _STALL_FRAME_RE = re.compile(r'File "(?:[^"]*[\\/])?(' + _OURS + r')", line (\d+
 _OWN_FILE_RE = re.compile(r"(?:.*/)?(" + _OURS + r")")
 STAGE_PREFIX = "stage-"   # previous_why() for a start that died with no Python error
 LOG_NAME = "onionboard.log"
+FILE_STATES = ("gone", "held", "refused", "there")   # brokenstart.file_state's words
 
 
 def app_dir() -> Path:
@@ -59,13 +64,14 @@ _previous: tuple[str, int] = ("", 0)
 _previous_at = 0.0
 _previous_why = ""
 _previous_stall = ""
+_previous_file = ""
 
 
 def start(version: str, directory: Path | None = None) -> None:
     """Read the last run's breadcrumb, then leave this run's: call once, at the top of
     main.py, for a normal launch (not the one-off helper commands). `previous()` then
     says what the last run left behind, and `previous_at()` when."""
-    global _previous, _previous_at, _previous_why, _previous_stall
+    global _previous, _previous_at, _previous_why, _previous_stall, _previous_file
     # No automatic garbage collection from here on: uigc.UiCollector runs it on the UI
     # thread once the window is up, and until then a collection could run on whichever
     # thread allocated past the threshold (the stall watch below, a loader, the audio)
@@ -83,6 +89,7 @@ def start(version: str, directory: Path | None = None) -> None:
         _previous, _previous_why = ("", 0), ""
     _previous_at = written(path) if _previous[0] else 0.0
     _previous_stall = _read_stall(path) if _previous[0] else ""
+    _previous_file = _file(path) if _previous[0] else ""
     mark(version, path)
 
 
@@ -91,6 +98,8 @@ def start(version: str, directory: Path | None = None) -> None:
 _UPDATE_FILE = "update-startup.json"
 _UPDATE_LIMIT = 3
 _UPDATE_MAX_AGE = 7 * 86400
+_SETUP_MAX_AGE = 10 * 60    # nobody waits longer than this for an installer
+_HIDDEN_MAX_AGE = 15 * 60   # an install takes a minute or two: later, someone opened it
 _update_recovery = False
 
 
@@ -116,11 +125,37 @@ def _save_update_state(directory: Path, state: dict) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def arm_update(directory: Path, target: str, title: str, action: str) -> None:
+def arm_update(directory: Path, target: str, title: str, action: str,
+               hidden: bool = False) -> None:
     """An installer for `target` is about to start. `title` and `action` are the box's
-    words in the user's language: the new version can't look them up that early."""
+    words in the user's language: the new version can't look them up that early.
+    `hidden`: the app was in the tray, so the new version starts there too."""
     _save_update_state(directory, {"target": target, "at": time.time(), "pid": 0,
-                                    "failures": 0, "title": title, "action": action})
+                                    "failures": 0, "title": title, "action": action,
+                                    "hidden": hidden})
+
+
+def setup_started(directory: Path, pid: int) -> None:
+    """The installer arm_update was for runs as `pid` (setup_running)."""
+    state = _update_state(directory)
+    if state:
+        _save_update_state(directory, state | {"setup": pid})
+
+
+def setup_running(version: str, directory: Path) -> str:
+    """The version an update's installer is still busy with, or "". Windows can check a
+    fresh installer for minutes before it shows or closes anything, and people opened the
+    app again meanwhile: this copy (`version`) is the one being replaced."""
+    state = _update_state(directory)
+    target = str(state.get("target", ""))
+    try:
+        if (not _VERSION_RE.fullmatch(target) or target == version
+                or not 0 <= time.time() - state["at"] <= _SETUP_MAX_AGE):
+            return ""
+        name = os.path.basename(_program(int(state["setup"]))).lower()
+    except (KeyError, TypeError, ValueError):
+        return ""
+    return target if name.startswith("onionboardsetup") else ""
 
 
 def disarm_update(directory: Path) -> None:
@@ -131,24 +166,28 @@ def disarm_update(directory: Path) -> None:
         pass
 
 
-def update_started(version: str, directory: Path) -> None:
-    """Count a previous incomplete start of exactly the version the updater installed."""
+def update_started(version: str, directory: Path) -> bool:
+    """Count a previous incomplete start of exactly the version the updater installed.
+    True when it should start in the tray: its first start, right after an update that
+    ran while the app was hidden there."""
     global _update_recovery
     _update_recovery = False
     state = _update_state(directory)
     if state.get("target") != version:
-        return
+        return False
     try:
-        if not 0 <= time.time() - state["at"] <= _UPDATE_MAX_AGE:
-            return
+        age = time.time() - state["at"]
+        if not 0 <= age <= _UPDATE_MAX_AGE:
+            return False
         pid = int(state["pid"])
         if pid == os.getpid() or still_running(pid):
-            return
+            return False
         failures = int(state["failures"]) + bool(pid)
         _save_update_state(directory, state | {"pid": os.getpid(), "failures": failures})
         _update_recovery = failures >= _UPDATE_LIMIT
+        return state.get("hidden") is True and not pid and age <= _HIDDEN_MAX_AGE
     except (OSError, KeyError, TypeError, ValueError):
-        return
+        return False
 
 
 def show_update_recovery(directory: Path, releases: str) -> None:
@@ -178,8 +217,11 @@ def update_ready(directory: Path) -> bool:
 
 def _read_stall(directory: Path) -> str:
     """Read any startup-stall.txt left by a previous failed start before watch_stall
-    unlinks it."""
+    unlinks it. Not one older than that start: a slow start that went fine leaves its own
+    behind, and a copy that died before its watch began was said to have stalled there."""
     try:
+        if (directory / STALL_NAME).stat().st_mtime < _began(directory):
+            return ""
         return (directory / STALL_NAME).read_text(encoding="utf-8", errors="replace")[:64_000]
     except OSError:
         return ""
@@ -188,8 +230,15 @@ def _read_stall(directory: Path) -> str:
 def still_running(pid: int) -> bool:
     """`pid` is another process running this same exe (not this one, never off
     Windows): a copy of the app that's still starting, not one that died."""
+    # the same program: a reused pid now belongs to something else
+    name = _program(pid)
+    return bool(name) and os.path.normcase(name) == os.path.normcase(sys.executable)
+
+
+def _program(pid: int) -> str:
+    """The exe another running process was started from; "" when there's none."""
     if not pid or pid == os.getpid() or os.name != "nt":
-        return False
+        return ""
     import ctypes
     from ctypes import wintypes as wt
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -201,17 +250,16 @@ def still_running(pid: int) -> bool:
     k32.CloseHandle.argtypes = (wt.HANDLE,)
     h = k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
-        return False   # gone (or not ours to look at: then it isn't this app either)
+        return ""   # gone (or not ours to look at: then it isn't this app either)
     try:
         code = wt.DWORD()
         if not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != 259:
-            return False   # STILL_ACTIVE: anything else, it has ended
+            return ""   # STILL_ACTIVE: anything else, it has ended
         buf = ctypes.create_unicode_buffer(1024)
         size = wt.DWORD(len(buf))
         if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
-            return False
-        # the same program: a reused pid now belongs to something else
-        return os.path.normcase(buf.value) == os.path.normcase(sys.executable)
+            return ""
+        return buf.value
     finally:
         k32.CloseHandle(h)
 
@@ -227,6 +275,12 @@ def previous_why() -> str:
     (`AttributeError@soundboard/core/app.py:650`), else how far it got (`stage-window`),
     or "" (none left, or one from a version that didn't write these down)."""
     return _previous_why
+
+
+def previous_file() -> str:
+    """What was up with the file the last start couldn't load (brokenstart.file_state),
+    or ""."""
+    return _previous_file
 
 
 def previous_at() -> float:
@@ -268,7 +322,7 @@ _mine: dict = {}   # this run's breadcrumb as last written (stage() and failed()
 def mark(version: str, directory: Path | None = None) -> Path | None:
     """Leave this run's breadcrumb (best effort: it never stops or slows a start)."""
     _mine.clear()
-    _mine.update(version=version, pid=os.getpid(), stage="boot")
+    _mine.update(version=version, pid=os.getpid(), stage="boot", at=int(time.time()))
     return _write(directory)
 
 
@@ -290,6 +344,11 @@ def _still_mine(directory: Path | None) -> bool:
         return False
     path = Path(directory) if directory is not None else app_dir()
     return read(path)[1] == os.getpid()
+
+
+def starting(directory: Path | None = None) -> bool:
+    """This run is still on its way up: its breadcrumb is there."""
+    return _still_mine(directory)
 
 
 def stage(name: str, directory: Path | None = None) -> None:
@@ -322,6 +381,9 @@ def failed(exc: BaseException, directory: Path | None = None) -> None:
         err = text if _ERROR_RE.fullmatch(text) else (
             name if _ERROR_RE.fullmatch(name) else "Unnamed")
         _mine["error"] = err
+        from soundboard.core.startup import brokenstart
+        if state := brokenstart.file_state(exc):
+            _mine["file"] = state
         _write(directory)
         _log_failure(directory, err)
     except Exception:  # noqa: BLE001 - never hide the error being raised
@@ -354,6 +416,24 @@ def read(directory: Path) -> tuple[str, int]:
         return version, int(data.get("pid") or 0)
     except (OSError, ValueError, AttributeError, TypeError):
         return ("", 0)
+
+
+def _began(directory: Path) -> float:
+    """When the start that left `directory`'s breadcrumb began, or 0 (older versions
+    didn't write it down)."""
+    try:
+        return float(json.loads((Path(directory) / NAME).read_text(encoding="utf-8"))["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
+def _file(directory: Path) -> str:
+    """previous_file's word from `directory`'s breadcrumb."""
+    try:
+        said = json.loads((Path(directory) / NAME).read_text(encoding="utf-8")).get("file")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return said if said in FILE_STATES else ""
 
 
 def why(directory: Path) -> str:
@@ -425,21 +505,33 @@ def _stall_loop(stop, path: Path, seconds: float) -> None:
             return
 
 
+def traceback_of(frame, frames: int) -> str:
+    """`frame`'s stack as text, its `frames` innermost."""
+    import traceback
+    return "".join(traceback.format_stack(frame, limit=frames))
+
+
 def _stacks(frames: int = STALL_FRAMES) -> str:
     """Every other thread's stack (its `frames` innermost), innermost frame last, as
-    faulthandler's dump named them. Also the audio watchdog's dump at a stall."""
+    faulthandler's dump named them. The UI thread lets go of the frames
+    (uigc.let_go_on_ui): one holds all its code's variables, and a Qt object freed on
+    this thread corrupts the heap."""
     import sys
     import threading
-    import traceback
+    from soundboard.core.runtime import uigc
     names = {t.ident: t.name for t in threading.enumerate()}
     me = threading.get_ident()
-    out = []
-    for ident, frame in sys._current_frames().items():
-        if ident == me:
-            continue
-        out.append(f"Thread {ident:#x} ({names.get(ident, '?')}):\n")
-        out.extend(traceback.format_stack(frame, limit=frames))
-        out.append("\n")
+    out, frame, now = [], None, sys._current_frames()
+    try:
+        for ident, frame in now.items():
+            if ident == me:
+                continue
+            out.append(f"Thread {ident:#x} ({names.get(ident, '?')}):\n")
+            out.append(traceback_of(frame, frames))
+            out.append("\n")
+    finally:
+        with uigc.let_go_on_ui(now):
+            del now, frame
     return "".join(out)
 
 

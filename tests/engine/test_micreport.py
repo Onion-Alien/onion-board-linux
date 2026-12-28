@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import time
 
 import pytest
 
@@ -47,7 +48,7 @@ def looks(monkeypatch, **over):
     fine = {"dll_lines": ([], []), "log_lines": ([], []), "ring_lines_causes": ([], []),
             "service_lines": ([], []), "event_lines": ([], []), "protection_lines": [],
             "device_lines": [], "mic_check_lines": ([], []), "_run_by_eapo": False,
-            "_voice_clarity_on": False,
+            "_voice_clarity_on": False, "_clarity_kept": False,
             "ring_only_for_another": ([], [])}
     fx = over.pop("fx", lambda g: {micdiag.FX % 6: micdiag.CLSID})
     for name, value in {**fine, **over}.items():
@@ -59,6 +60,7 @@ def looks(monkeypatch, **over):
     ({"dll_lines": ([], ["effect-not-registered"])}, "effect-not-registered"),
     ({"dll_lines": (["effect file: not there"], ["effect-file-missing"])}, "effect-file-missing"),
     ({"_voice_clarity_on": True}, "voice-clarity-on"),
+    ({"_clarity_kept": True}, "voice-clarity-kept"),
     ({"log_lines": ([], ["log-file-denied"])}, "log-file-denied"),
     ({"event_lines": ([], ["blocked-by-code-integrity"])}, "blocked-by-code-integrity"),
     ({"mic_check_lines": ([], ["mic-held-exclusively"])}, "mic-held-exclusively"),
@@ -121,6 +123,9 @@ def test_a_look_never_fails_the_step(monkeypatch, tmp_path):
     monkeypatch.setattr(micdiag, "report_path", boom)
     micdiag.begin(["install", GUID])   # no exception
     assert not micdiag.active()
+    monkeypatch.setattr(micdiag, "report_path", lambda: tmp_path / "no folder" / "r.log")
+    micdiag.begin(["install", GUID])
+    assert not micdiag.active()
 
 
 class Cfg:
@@ -128,8 +133,10 @@ class Cfg:
 
 
 @pytest.fixture
-def sends(monkeypatch):
+def sends(monkeypatch, tmp_path):
     got = []
+    monkeypatch.setattr(micreport.paths, "APP_DIR", tmp_path)   # (another copy's mark)
+    monkeypatch.setattr(micreport, "_mine", set())
     monkeypatch.setattr(micreport, "_sends", 0)
     monkeypatch.setattr(micreport, "allowed", lambda cfg: True)
     monkeypatch.setattr(micreport, "build", lambda kind, mic, guid=None: f"{kind} {mic}")
@@ -195,6 +202,54 @@ def test_later_stages_show_only_what_changed():
     assert "tuning" not in "\n".join(micdiag.fx_lines({a: "x", b: "1"}))
 
 
+def test_a_drivers_own_value_and_a_missing_effect_say_so(monkeypatch):
+    """A Realtek driver's own value going 0 -> 3 read as Voice Clarity coming back, and an
+    effect that isn't on the PC was only a "?"."""
+    monkeypatch.setattr(micdiag, "_effect_name", lambda c: "")
+    from engine.mic import micstate
+    gone = "{17AB05B2-E3B4-43FE-885B-06B84E251E5D}"
+    monkeypatch.setattr(micstate, "effect_registered", lambda c: c != gone, raising=False)
+    changed, = micdiag.fx_changes({"{00123682-6AD4},0": "0"}, {"{00123682-6AD4},0": "3"})
+    assert "0 -> 3" in changed and "the driver's own" in changed
+    lines = micdiag.fx_lines({micdiag.FX % 15: gone, micdiag.FX % 0: gone})
+    assert [("NOT ON THIS PC" in s) for s in lines] == [True, False, False]
+
+
+def test_each_stage_says_which_effects_windows_uses(monkeypatch, tmp_path):
+    import uuid
+    now = [micdiag.OWN_EFFECTS]
+    monkeypatch.setattr(micdiag, "report_path", lambda: tmp_path / "r.log")
+    monkeypatch.setattr(micdiag, "findings", lambda g, code=None: [])
+    monkeypatch.setattr(micdiag, "fx_dump", lambda g: {micdiag.FX % 7: "b"})
+    monkeypatch.setattr(micdiag, "_key_values", lambda root, path: {
+        micdiag.EFFECT_SET: micdiag.OWN_EFFECTS,
+        micdiag.EFFECT_SET_NOW: b"A" * 8 + uuid.UUID(now[0]).bytes_le})
+    micdiag.begin(["install", GUID])
+    micdiag.stage("after the write", [GUID])
+    micdiag.stage("the same", [GUID])
+    now[0] = micdiag.VOICE_CLARITY
+    micdiag.stage("after the restart", [GUID])
+    micdiag.end(0)
+    said = [s for s in (tmp_path / "r.log").read_text(encoding="utf-8").splitlines()
+            if "in use:" in s]
+    assert len(said) == 2 and said[0].endswith("in use: Device Default Effects")
+    assert "Device Default Effects, in use: Voice Clarity" in said[1]
+
+
+def test_a_refused_mic_says_windows_microphone_access(monkeypatch):
+    from engine.capture import appaudio
+    monkeypatch.setattr(appaudio, "mic_open_report", lambda guid, during=None: {
+        "opens": False, "hr": 0x80070005, "call": "Initialize"})
+    monkeypatch.setattr(micdiag, "_audiodg_files", lambda: (None, "no"))
+    set_at = int((time.time() - 40 + 11644473600) * 1e7)
+    monkeypatch.setattr(micdiag, "_key_values", lambda root, path: {
+        "Value": "Deny", "LastSetTime": set_at} if path.endswith("NonPackaged") else {})
+    lines, causes = micdiag.mic_check_lines(GUID)
+    said, = [s for s in lines if "microphone access" in s]
+    assert "desktop apps Deny (set 4" in said and "policy none" in said
+    assert "mic-wont-open" in causes
+
+
 def test_source_runs_never_send(monkeypatch):
     monkeypatch.delenv("ONIONBOARD_NO_STATS", raising=False)
     assert not micreport.allowed(Cfg())   # (a test run isn't frozen)
@@ -234,7 +289,99 @@ def test_a_windows_report_that_isnt_a_crash_isnt_called_one(monkeypatch):
     for real in (crash, error):
         monkeypatch.setattr(micdiag, "_events", events([leak, real]))
         lines, causes = micdiag.event_lines()
-        assert "audio-engine-crashed" in causes and "audio engine crashes this week: 1" in lines
+        assert any(c.startswith("audio-engine-crashed") for c in causes)
+        assert "audio engine crashes this week: 1" in lines
+
+
+# Windows' own words for one crash of the audio engine: event 1000, then two reports of it
+_CRASH_TEXT = ("AUDIODG.EXE | 10.0.26100.1 | a8202546 | {module} | 10.0.26100.1 | 363d4cb0 | "
+               "{code} | 0000000000112f75 | 0xcc0 | 0x1dd916e80455fb2 | "
+               "C:\\WINDOWS\\system32\\AUDIODG.EXE | C:\\WINDOWS\\SYSTEM32\\{module} | 01b4f74e")
+_REPORT_TEXT = "0 | APPCRASH | Not available | 0 | AUDIODG.EXE | 10.0.26100.1 | c0000374"
+
+
+def _crash_log(monkeypatch, tmp_path, effect_log, module="ntdll.dll", code="c0000374",
+               reports=("2026-12-25T01:40:51", "2026-12-25T01:40:52")):
+    """event_lines() on a PC whose audio engine (process 3264, started 2026-12-21 17:12:47)
+    crashed at 2026-12-25 01:40:49, with that log of the effect's."""
+    events = [{"id": 1001, "time": t, "text": _REPORT_TEXT} for t in reversed(reports)]
+    events.append({"id": 1000, "time": "2026-12-25T01:40:49",
+                   "text": _CRASH_TEXT.format(module=module, code=code)})
+    monkeypatch.setattr(micdiag, "_events", lambda channel, query, count: (
+        events if "EventID=1000" in query else [], ""))
+    monkeypatch.setattr(micdiag, "data_dir", lambda: tmp_path)
+    monkeypatch.setenv("ProgramData", str(tmp_path))
+    if effect_log is not None:
+        (tmp_path / micdiag.APO_LOG).write_text(effect_log, encoding="utf-8")
+    return micdiag.event_lines()
+
+
+_LOADED = ("2026-12-21 02:55:10 pid 22684: unlock\n"
+           "2026-12-21 17:13:23 pid 3264: dll loaded in AUDIODG.EXE\n"
+           "2026-12-21 17:13:35 pid 3264: lock: 48000 Hz, 2 ch, float32\n")
+
+
+def test_one_audio_engine_crash_is_counted_once(monkeypatch, tmp_path):
+    """Windows writes up to three events about one crash: the log said "3 crashes"."""
+    lines, causes = _crash_log(monkeypatch, tmp_path, _LOADED)
+    assert "audio engine crashes this week: 1" in lines
+    # with no event 1000 (cleared, or cut off) its reports still count, once
+    monkeypatch.setattr(micdiag, "_events", lambda channel, query, count: (
+        [{"id": 1001, "time": t, "text": _REPORT_TEXT}
+         for t in ("2026-12-25T09:00:00", "2026-12-25T01:40:52", "2026-12-25T01:40:51")]
+        if "EventID=1000" in query else [], ""))
+    lines, causes = micdiag.event_lines()
+    assert "audio engine crashes this week: 2" in lines and causes == ["audio-engine-crashed"]
+
+
+@pytest.mark.parametrize("effect_log, cause, said", [
+    (_LOADED, "audio-engine-crashed-effect-running", "running then"),
+    (_LOADED + "2026-12-21 22:12:25 pid 3264: unlock\n", "audio-engine-crashed-effect-stopped",
+     "loaded there but stopped, its last line there 75.5 h before"),
+    ("2026-12-21 02:55:10 pid 22684: unlock\n", "audio-engine-crashed-without-effect",
+     "never loaded there"),
+    # the same process number, but before that process started: another one
+    ("2026-12-20 01:00:00 pid 3264: dll loaded in AUDIODG.EXE\n",
+     "audio-engine-crashed-without-effect", "never loaded there"),
+    ("2026-12-26 02:34:50 pid 3360: dll loaded in AUDIODG.EXE\n", "audio-engine-crashed",
+     "can't tell (its log starts later)"),
+    (None, "audio-engine-crashed", "can't tell (FileNotFoundError)")])
+def test_an_audio_engine_crash_says_if_the_effect_was_in_it(monkeypatch, tmp_path, effect_log,
+                                                            cause, said):
+    """Damaged memory is always noticed in ntdll.dll, whoever did it. The log said only that
+    the audio engine crashed, not whether the effect was even in that process."""
+    lines, causes = _crash_log(monkeypatch, tmp_path, effect_log)
+    assert causes == [cause]
+    line = next(x for x in lines if "c0000374 in ntdll.dll" in x and "the effect:" in x)
+    assert said in line and "ran 80.5 h" in line
+
+
+def test_an_audio_engine_crash_in_our_own_file_says_so(monkeypatch, tmp_path):
+    _lines, causes = _crash_log(monkeypatch, tmp_path, _LOADED, "obmic-5f176815cecf.dll",
+                                "c0000005")
+    assert causes == ["audio-engine-crashed-in-effect"]
+
+
+def test_an_audio_engine_crash_names_the_effects_in_it(monkeypatch, tmp_path):
+    """From Windows' own report of it, which only an admin may read."""
+    import os
+    died = 1798162849   # 2026-12-25 01:40:49
+    report = tmp_path / "Microsoft" / "Windows" / "WER" / "ReportArchive" / "AppCrash_AUDIODG.EXE_1"
+    report.mkdir(parents=True)
+    windows = os.environ["SystemRoot"]
+    (report / "Report.wer").write_text(
+        "Version=1\nEventType=APPCRASH\n"
+        f"LoadedModule[0]={windows}\\system32\\AUDIODG.EXE\n"
+        f"LoadedModule[1]={windows}\\SYSTEM32\\ntdll.dll\n"
+        "LoadedModule[2]=C:\\Program Files\\Onion Board Mic\\obmic-5f176815cecf.dll\n"
+        f"LoadedModule[3]={windows}\\System32\\DriverStore\\FileRepository\\x\\RltkAPOU642.dll\n",
+        encoding="utf-16")
+    os.utime(report, (died + 5, died + 5))
+    lines, _causes = _crash_log(monkeypatch, tmp_path, _LOADED)
+    assert "    loaded in it: obmic-5f176815cecf.dll, RltkAPOU642.dll" in lines
+    os.utime(report, (died - 86400, died - 86400))   # another crash's
+    lines, _causes = _crash_log(monkeypatch, tmp_path, _LOADED)
+    assert "    loaded in it: Windows kept no report" in lines
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows' byte-range locks")
@@ -400,6 +547,65 @@ def test_mic_check_requires_ring_tick_to_advance_during_open(monkeypatch, tmp_pa
     assert micdiag.read_ring_head(bad) is None
 
 
+@pytest.mark.parametrize("frames,ran,said,cause", [
+    (4800, True, "4800 frames, the effect ran on it: yes", []),
+    (4800, False, "4800 frames, the effect ran on it: NO", ["effect-not-run-on-sound"]),
+    (0, False, "0 frames, the effect ran on it: NO", ["mic-gives-no-sound"]),
+])
+def test_the_log_says_if_the_mic_or_only_the_effect_was_dead(monkeypatch, tmp_path, frames,
+                                                             ran, said, cause):
+    """A log said the effect was started on the mic and its last block was 6 s old, and
+    nothing in it told a mic that gives no sound from an effect Windows skips."""
+    import struct
+
+    from engine.capture import appaudio
+    from engine.mic import micring
+    ring = tmp_path / "ring2.bin"
+    raw = bytearray(micring.new_ring_bytes())
+    struct.pack_into("<Q", raw, 72, micring._tick() - 6200)
+    ring.write_bytes(bytes(raw))
+
+    def opened(guid, during):
+        if ran:
+            struct.pack_into("<Q", raw, 72, micring._tick())
+            ring.write_bytes(bytes(raw))
+        during()
+        return {"opens": True, "format": "44100 Hz", "frames": frames}
+    monkeypatch.setattr(appaudio, "mic_open_report", opened)
+    monkeypatch.setattr(micdiag, "ring_path", lambda: ring)
+    monkeypatch.setattr(micdiag, "_audiodg_files", lambda: (None, "can't look inside it"))
+    monkeypatch.setattr(micdiag, "_still_running", lambda guid: True)
+    lines, causes = micdiag.mic_check_lines(GUID)
+    assert any(line.endswith(said) for line in lines), lines
+    assert causes == cause
+
+
+def test_the_app_s_own_mic_is_in_the_log_and_never_costs_the_rest(monkeypatch, tmp_path):
+    from engine.mic import directmic
+    monkeypatch.setattr(directmic, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(micdiag, "report_path", lambda: tmp_path / "none.log")
+    monkeypatch.setattr(micdiag, "snapshot", lambda g: ["=== now", "verdict: nothing-found"])
+    log = micreport.build("not-running", "Mic", GUID, lambda guid: f"own mic, asked of {guid}")
+    assert f"own mic, asked of {GUID}" in log
+
+    def fails(guid):
+        raise OSError("no")
+    log = micreport.build("not-running", "Mic", GUID, fails)
+    assert "verdict: nothing-found" in log and "own mic: can't tell, OSError" in log
+
+
+def test_the_log_says_when_the_mic_is_back_under_another_id(monkeypatch, tmp_path):
+    """Log 1500 read as Windows taking the effect off a mic; it was never on that id."""
+    from engine.mic import directmic
+    monkeypatch.setattr(directmic, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(micdiag, "report_path", lambda: tmp_path / "none.log")
+    monkeypatch.setattr(micdiag, "snapshot", lambda g: ["=== now", "verdict: settings-lost"])
+    for was, said in (("{old}", True), (GUID.lower(), False), (None, False)):
+        monkeypatch.setattr(directmic, "worked_on", lambda mic, was=was: was)
+        log = micreport.build("taken-off", "Mic", GUID)
+        assert ("under another id: {old}" in log) is said
+
+
 def test_an_effect_already_running_isnt_called_not_loaded(monkeypatch, tmp_path):
     """One start of the effect serves every app, so with the board's own stream on the mic
     opening it again writes nothing: five logs said engine-did-not-load-effect though the
@@ -516,3 +722,163 @@ def test_spawn_never_waits_for_the_thread_to_get_going(monkeypatch):
     assert time.monotonic() - t0 < 0.5
     assert done.wait(5)
     assert names == ["mic-log"]
+
+
+@pytest.mark.parametrize("behind, runs", [(5900, True), (0, False), (5900, False)])
+def test_the_look_tells_a_running_effect_by_its_own_count(monkeypatch, tmp_path, behind, runs):
+    """Five logs of one failure (1442-1446) had three different clean-mic counts, so the
+    effect ran on, and each said its last block was 5.9 s old: the log shows both, from
+    two looks, and names it. An effect that really stopped is only "no new block"."""
+    import struct
+
+    from engine.mic import micring
+    ring = tmp_path / "ring2.bin"
+    raw = bytearray(micring.new_ring_bytes())
+    count = [1_000_000]
+
+    def write():
+        struct.pack_into("<Q", raw, 56, count[0])
+        struct.pack_into("<Q", raw, 72, count[0] // 48 if not runs else 10_000 + count[0] // 48)
+        ring.write_bytes(bytes(raw))
+
+    def later(_s):
+        if runs:
+            count[0] += 24_000   # 500 ms of blocks
+            write()
+    write()
+    monkeypatch.setattr(micdiag, "ring_path", lambda: ring)
+    monkeypatch.setattr(micdiag.time, "sleep", later)
+    monkeypatch.setattr(micdiag, "_tick", lambda: 10_000 + 1_024_000 // 48 + behind)
+    (line,), causes = micdiag.ring_moving()
+    if runs:
+        assert "+24000 clean-mic frames" in line and "+500 ms" in line, line
+        assert "5900 ms behind" in line, line
+        assert causes == ["effect-runs-but-reads-as-stopped"]
+    else:
+        assert "no new block" in line and not causes, line
+
+
+def test_a_working_effect_is_not_called_stopped(monkeypatch, tmp_path):
+    heads = iter([(48_000, 1000, 6), (72_000, 1500, 6)])
+    monkeypatch.setattr(micdiag, "read_ring_head", lambda: next(heads))
+    monkeypatch.setattr(micdiag.time, "sleep", lambda s: None)
+    monkeypatch.setattr(micdiag, "_tick", lambda: 1510)
+    assert micdiag.ring_moving()[1] == []
+
+
+def test_five_copies_send_one_log(tmp_path):
+    """One failure sent five logs in the same second, each built on its own: a copy counts
+    only its own (MAX_SENDS). Five real processes at once, one folder: one log goes."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    go = tmp_path / "go"
+    code = ("import sys, time, pathlib\n"
+            "from soundboard.sounds import paths\n"
+            "paths.APP_DIR = pathlib.Path(sys.argv[1])\n"
+            "from soundboard.online.services import micreport as m\n"
+            "m.allowed = lambda cfg: True\n"
+            "m.build = lambda kind, mic, guid=None: 'log'\n"
+            "m._post = lambda kind, body: print('SENT', flush=True) or True\n"
+            "m._spawn = lambda run: run()\n"
+            "print('ready', flush=True)\n"
+            "end = time.time() + 60\n"
+            "while not pathlib.Path(sys.argv[2]).exists() and time.time() < end:\n"
+            "    time.sleep(0.001)\n"
+            "m.send(None, 'not-running', 'Mic', still=lambda: True)\n")
+    folder = tmp_path / "app"
+    folder.mkdir()
+    root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "APPDATA": str(tmp_path), "LOCALAPPDATA": str(tmp_path),
+           "PYTHONPATH": os.pathsep.join([str(root), os.environ.get("PYTHONPATH", "")])}
+    copies = [subprocess.Popen([sys.executable, "-c", code, str(folder), str(go)], cwd=root,
+                               env=env, stdout=subprocess.PIPE, text=True) for _ in range(5)]
+    try:
+        for p in copies:
+            assert p.stdout is not None and p.stdout.readline().strip() == "ready"
+        go.touch()
+        said = [p.communicate(timeout=60)[0].split() for p in copies]
+    finally:
+        for p in copies:
+            p.kill()
+    assert sum(said, []) == ["SENT"]
+
+
+def test_an_old_mark_goes_and_the_next_failure_is_sent(monkeypatch, sends):
+    """Another copy's mark holds a log back for SAME_S only, and only its own kind."""
+    now = [1_000_000 * micreport.SAME_S + 5.0]
+    monkeypatch.setattr(micreport.time, "time", lambda: now[0])
+    import os
+    n = int(now[0] // micreport.SAME_S)
+    mark = micreport.paths.APP_DIR / f"{micreport.MARK}not-running-{n}"
+    mark.touch()
+    os.utime(mark, (now[0], now[0]))
+    micreport.send(Cfg(), "not-running", "Mic")
+    assert not sends
+    micreport.send(Cfg(), "code-8", "Mic")
+    assert [k for k, _ in sends] == ["code-8"]
+    now[0] += 2 * micreport.SAME_S
+    micreport.send(Cfg(), "not-running", "Mic")
+    assert [k for k, _ in sends] == ["code-8", "not-running"]
+    assert not mark.exists()
+
+
+def test_the_app_opened_again_after_a_failed_set_up_sends_no_second_log(monkeypatch, sends):
+    """A mic log pair: code-8, the app closed and opened again, and 8 s later not-running,
+    the same mic still without the effect."""
+    micreport.send(Cfg(), "code-8", "Mic")
+    monkeypatch.setattr(micreport, "_mine", set())   # (opened again)
+    monkeypatch.setattr(micreport, "_sends", 0)
+    micreport.send(Cfg(), "not-running", "Mic")
+    assert [k for k, _ in sends] == ["code-8"]
+    micreport.send(Cfg(), "taken-off", "Mic")   # another failure's
+    now = micreport.time.time() + 2 * micreport.SAME_S
+    monkeypatch.setattr(micreport.time, "time", lambda: now)
+    micreport.send(Cfg(), "not-running", "Mic")
+    assert [k for k, _ in sends] == ["code-8", "taken-off", "not-running"]
+
+
+def test_the_look_says_how_many_copies_run():
+    (line,), _ = micdiag._copies()
+    assert "copies of this app running: " in line and "shutting down: no" in line, line
+    assert "started ?" not in line
+
+
+def test_the_look_says_how_the_mics_driver_streams():
+    fmt = bytes.fromhex("4100000001000000feff020080bb000000650400060018001600")
+    assert micdiag.stream_line({micdiag.EVENT_DRIVEN: 1, micdiag.DEVICE_FORMAT: fmt}) == \
+        "driven by events: 1, device format: 48000 Hz, 2 ch, 24 bit, tag 0xfffe"
+    for none in ({}, {micdiag.DEVICE_FORMAT: b"\x41"}):
+        assert micdiag.stream_line(none) == "driven by events: does not say, device format: ?"
+
+
+def test_the_look_says_when_the_mics_settings_and_driver_last_changed(monkeypatch):
+    """Five PCs' mics lost the effect's settings and no log could say to what: a driver put
+    on again changes both keys at the same time, another program only the settings."""
+    keys = {rf"{micdiag.CAPTURE_KEY}\{GUID}\Properties":
+            {"{b3f8fa53-0004-438e-9003-51a46e139bfc},2": "{1}.USB\\VID_1\\5"},
+            r"SYSTEM\CurrentControlSet\Enum\USB\VID_1\5": {"Driver": r"{4d36}\0001"}}
+    monkeypatch.setattr(micdiag, "_key_values", lambda root, path: keys.get(path, {}))
+    asked = []
+    monkeypatch.setattr(micdiag, "_changed", lambda path: asked.append(path) or "60 s ago")
+    line = micdiag.device_lines(GUID)[-1]
+    assert "its effect settings 60 s ago, its driver 60 s ago, Windows started " in line, line
+    assert asked == [rf"{micdiag.CAPTURE_KEY}\{GUID}\FxProperties",
+                     rf"{micdiag.CLASS_KEY}\{{4d36}}\0001"]
+
+
+@pytest.mark.parametrize("flag, said", [(b"\xff\xff", "offered"), (b"\0\0", "not offered"),
+                                        (None, "doesn't say")])
+def test_the_look_says_if_the_mic_offers_raw_streams(monkeypatch, flag, said):
+    props = {} if flag is None else {"{8943b373-388c-4395-b557-bc6dbaffafdb},2":
+                                     b"\x0b\0\0\0\x01\0\0\0" + flag + b"\0\0"}
+    monkeypatch.setattr(micdiag, "_key_values", lambda root, path:
+                        props if path.endswith("Properties") else {})
+    assert f"  raw streams (no effects in them): {said}" in micdiag.device_lines(GUID)
+
+
+def test_when_a_registry_key_last_changed():
+    said = micdiag._changed(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+    assert said.endswith(" s ago") and float(said.split()[0]) > -5, said
+    assert micdiag._changed(r"SOFTWARE\Onion Board\not there") == "? (FileNotFoundError)"

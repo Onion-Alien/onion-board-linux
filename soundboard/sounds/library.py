@@ -49,7 +49,8 @@ from soundboard.sounds.boards.tags import (CATEGORY_MAX, clean_tags, group_pack_
                                            merge_tags, one_line, plain_name, SOUND_NAME_MAX,
                                            split_tag, sub_names, SUB_SEP, sub_tag)
 from soundboard.sounds.config import (  # noqa: F401
-    AUDIO_EXTS, BASIC_TABS_OFF, clean_fade, clean_hotkey, clean_programs, clean_volume_line,
+    AUDIO_EXTS, BASIC_TABS_OFF, IMPORT_EXTS, clean_fade, clean_hotkey, clean_programs,
+    clean_volume_line,
     clean_setting, clean_wait, Config, CONFIG_VERSION, field_names, fits_type, lined, set_fade,
     LIST_ROWS, LOAD_TRIES, MAX_COOLDOWN_S, MAX_DELAY_S, MAX_FADE_S, migrate_from_soundboard,
     MIGRATION_ERRORS, MIGRATIONS,
@@ -62,8 +63,8 @@ from soundboard.sounds.storage.cachefiles import (CACHE_GRACE_S, cache_keep, cac
                                                   render_cached, REVERSE_CHUNK, store_cached,
                                                   unlink_cache)
 from soundboard.sounds.decode.decoding import (decode, decode_int16, _ffmpeg, _ffmpeg_source,  # noqa: F401
-                                               FFMPEG_TIMEOUT, _ffmpeg_words, load_original,
-                                               load_sound, MAX_SECONDS, MP3_QUALITY,
+                                               skip_ffmpeg, FFMPEG_TIMEOUT, _ffmpeg_words,
+                                               load_original, load_sound, MAX_SECONDS, MP3_QUALITY,
                                                original_frames, original_length, original_peaks,
                                                PEAK_CHUNK, PEAK_READS, _read, _sf_pieces,
                                                stored_ext, _stream, STREAM_S, write_stored)

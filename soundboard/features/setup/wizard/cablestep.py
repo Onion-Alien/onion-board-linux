@@ -9,6 +9,7 @@ import subprocess
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QSizePolicy, QSpacerItem, QVBoxLayout, QWidget)
+from shiboken6 import isValid as qt_valid
 
 from engine.mic import cableremove, directmic, michelper
 from engine.playback import engine as eng
@@ -30,6 +31,7 @@ from soundboard.ui.kit.dialogs.modalframe import ModalDialog
 from soundboard.ui.kit.layout.layouts import take_out, widgets_of
 from soundboard.core.diagnostics import errors
 from soundboard.i18n import _
+from soundboard.win import systools
 from soundboard.features.setup.wizard.wizardkit import (BUN_H, BUN_PAD, HEADER_GAP, NOWHERE,
                                            SECTION_GAP, SETTLE_MS, TITLE_CSS, _bad, _cable_text,
                                            _card, _header, _label, _ok, _working_title,
@@ -202,10 +204,7 @@ class CableStep(WizardStep):
         buttons.addWidget(self.cable_or)
         buttons.addWidget(self.btn_cable)
         self.btn_recheck = QPushButton(_("⟳  Check again"))
-        self.btn_recheck.clicked.connect(lambda: busy.run_busy(
-            self.btn_recheck, _("Checking…"), self.recheck_cable,
-            lambda _r: None if self.route_ok() else _("Still not found: checked just now"),
-            ms=3500))
+        self.btn_recheck.clicked.connect(self._check_again)
         buttons.addWidget(self.btn_recheck)
         self.btn_restart = QPushButton(_("⟲  Restart my PC now"))
         self.btn_restart.setObjectName("primary")
@@ -356,11 +355,22 @@ class CableStep(WizardStep):
         elif choice == NOWHERE:
             self.win.routectl.set_route("off")
         else:
-            self.win.routectl.set_route("device", choice)
+            self._opening = pick = object()   # (of two quick picks, the last one counts)
+
+            def opened():
+                if self._opening is pick:
+                    self._opening = None
+                    self._if_open(lambda: self.recheck_cable(rescan=False))
+            self.win.routectl.set_route("device", choice, then=opened)
         self.recheck_cable(rescan=False)
 
+    _opening: object | None = None   # the device picked, while it's being opened
+
     def cable_ok(self) -> bool:
-        return bool(eng.virtual_outputs())
+        # (Voicemeeter alone is no cable: the step said Installed with nothing to install.
+        # On the cable route one of its inputs is what's used until another is picked)
+        return bool(self.win.devctl.cables()) or (
+            self.win.cfg.route == "cable" and self.win.routectl._cable_out() is not None)
 
     def route_ok(self) -> bool:
         """Step 3 is done: the cable is there, the mic effect is on the mic, another
@@ -371,7 +381,7 @@ class CableStep(WizardStep):
         if route == "mic":
             return directmic.works(directmic.status(self.win.cfg.mic_device))
         if route == "device":   # picked, and it opened
-            return (self.win.routectl._main_name() is not None
+            return (self._opening is None and self.win.routectl._main_name() is not None
                     and "main" not in self.win.engine.errors_snapshot())
         return self.cable_ok()
 
@@ -406,12 +416,39 @@ class CableStep(WizardStep):
                                 else _("Where do your sounds go?"))
         self.send_words.setVisible(driver)
 
+    def _check_again(self):
+        if busy.is_busy(self.btn_recheck):
+            return
+        release = busy.hold(self.btn_recheck, _("Checking…"))
+
+        def looked():
+            self.recheck_cable(rescan=False)
+            release(None if self.route_ok() else _("Still not found: checked just now"), 3500)
+        self._rescan(looked, lambda: release(_("Didn't work, try again")))
+
+    def _rescan(self, then, failed=None):
+        """Re-scan the devices on the device thread (a slow driver never holds the
+        window), then then(), or failed() if it raised. Neither once the guide's closed."""
+        win = self.win
+
+        def scanned(_msg):
+            win._vb_setup = None   # installed or removed since: look again
+            self._if_open(then)
+        win.devctl._when_devices_free(
+            lambda: win.devctl._refresh_off_ui(scanned, failed=lambda: self._if_open(failed)))
+
+    def _if_open(self, fn):
+        """fn() (a device change's answer), unless the guide was closed meanwhile."""
+        if fn is not None and qt_valid(self) and self.timer.isActive():
+            fn()   # (closing the guide stops its timer)
+
     def recheck_cable(self, rescan: bool = True):
+        if rescan:   # picks up a driver installed while we're open
+            self._rescan(lambda: self.recheck_cable(rescan=False))
+            return
         if not self.setup_show.on:
             self._held_h = 0
             self._set_room(0)
-        if rescan:
-            self.win.devctl.refresh_devices()   # picks up a driver installed while we're open
         self.btn_restart.hide()
         busy = self._proc is not None
         self.cable_bar.setVisible(busy)
@@ -442,7 +479,9 @@ class CableStep(WizardStep):
                                       and not self.route_ok())
         # another way already works (the cable, a device): the mic is then an option in
         # the row below, not the big button that looked like it had to be set up again
-        other_works = route != "mic" and not attaching and self.route_ok()
+        # (being opened: as if it works, so nothing jumps in for a moment)
+        opening = route == "device" and self._opening is not None
+        other_works = route != "mic" and not attaching and (opening or self.route_ok())
         if other_works:
             self.btn_attach.hide()
         self.btn_mic_instead.setVisible(other_works and not busy and not self.setup_show.on)
@@ -518,9 +557,12 @@ class CableStep(WizardStep):
             dev = self.win.routectl._main_name()
             ok = self.route_ok()
             self.status_card.set_state(
-                "ok" if ok else "warn" if dev else "",
-                _("Working") if ok else _("Not working") if dev else "")
-            if route == "off":
+                "busy" if opening else "ok" if ok else "warn" if dev else "",
+                _("Setting up") if opening else _("Working") if ok
+                else _("Not working") if dev else "")
+            if opening:
+                self.cable_status.setText(_("Checking…"))
+            elif route == "off":
                 self.cable_status.setText(_("<b style='color:{colour}'>Sending nowhere.</b> "
                                             "Only you hear your sounds (and a device set to "
                                             "Clean, for streaming under Also play on).",
@@ -540,7 +582,7 @@ class CableStep(WizardStep):
             self.btn_recheck.hide()
         elif self.cable_ok():
             if not eng.is_virtual(self.win.cfg.main_device):
-                self.win.cfg.main_device = eng.virtual_outputs()[0]
+                self.win.cfg.main_device = self.win.devctl.cables()[0]
             self._open_cable()
             self.status_card.set_state("ok", _("Installed"))
             resume_after_restart(False)
@@ -646,7 +688,7 @@ class CableStep(WizardStep):
             more = 0
             for label, text in ((card.title, _working_title()),
                                 (self.cable_status, self._working_words())):
-                probe = QLabel(text)
+                probe = type(label)(text)
                 probe.setFont(label.font())
                 probe.setStyleSheet(label.styleSheet())
                 probe.setWordWrap(True)
@@ -728,7 +770,7 @@ class CableStep(WizardStep):
             status = self._status_file()
             status.unlink(missing_ok=True)
             proc = subprocess.Popen(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                [systools.tool("powershell"), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                  str(script), "-Silent", "-StatusFile", str(status)],
                 creationflags=subprocess.CREATE_NO_WINDOW)
         except OSError as e:

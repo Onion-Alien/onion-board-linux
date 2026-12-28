@@ -1,16 +1,27 @@
 """exitwatch.py: why the last run ended without closing itself."""
 import json
+import logging
+import os
 import subprocess
 import sys
 import textwrap
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from soundboard import __version__
 from soundboard.core.diagnostics import applog, exitwatch
 from soundboard.core.reports import usage
+
+
+@pytest.fixture(autouse=True)
+def this_pc(monkeypatch):
+    """Never this PC's own Windows log (pc_attrs' tests put the real one back)."""
+    real = exitwatch.pc_attrs
+    monkeypatch.setattr(exitwatch, "pc_attrs", dict)
+    return real
 
 
 @pytest.fixture
@@ -217,7 +228,10 @@ def test_check_last_counts_it_and_saves_a_report_not_counted_twice(app_dir, monk
         app_dir, state, native, usage.event("unclean_exit", version="1.9.8"))
     assert event["attrs"] == {"version": "1.9.8", "why": "native-crash",
                               "detail": "access-violation@engine/playback/engine.py:1090",
-                              "closing": "yes", "lasted_s": 60}
+                              "closing": "yes", "lasted_s": 60,
+                              "trace": ["soundboard/core/app.py:500:main",
+                                        "engine/playback/engine.py:1090:_callback",
+                                        "PySide6.QtCore:3:exec"]}
     # read with the run that crashed (it came in with no run, so its events couldn't
     # be matched), not with this fresh start's place and screen
     assert event["from_run"] == "r-0123456789ab"
@@ -283,6 +297,51 @@ def test_a_native_error_that_was_caught_is_cleared_at_the_next_heartbeat(app_dir
     assert caplog.text.count("caught and survived") == 1
 
 
+def test_a_caught_native_error_says_which_and_from_where(app_dir, monkeypatch):
+    """The count only said that one was caught: neither the error nor its line."""
+    from soundboard.core.reports import usagelog
+    counter = usagelog._Counter()
+    logger = logging.getLogger(exitwatch.__name__)
+    monkeypatch.setattr(logger, "handlers", [counter])
+    w = exitwatch.start(app_dir)
+    user = "C:/" + "Users" + "/someone/"
+    home = user + "AppData/Local/Programs/OnionBoard/_internal/"
+    w._native.write(
+        _COM + "Windows fatal exception: access violation\n\n"
+        "Stack (most recent call first):\n"
+        f'  File "{home}comtypes/client/dynamic.py", line 12 in __getattr__\n'
+        '  File "soundboard\\control\\winkeys.py", line 459 in _hook\n'
+        '  File "threading.py", line 994 in run\n'
+        f'  File "{user}secret.py", line 3 in mine\n')
+    w._native.flush()
+    w._survived()
+    w.stopped()
+    (one,) = [p["attrs"] for p in counter.waiting.values()]
+    assert one["native"] == "access-violation"
+    assert one["trace"] == ["<outside>", "threading:994:run",
+                            "soundboard/control/winkeys.py:459:_hook",
+                            "comtypes.client.dynamic:12:__getattr__"]
+    assert "someone" not in str(one)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own errors")
+def test_a_real_caught_error_says_which_and_from_where(tmp_path):
+    """The real thing, in a Python of its own: a bad read that ctypes turns into an OSError."""
+    code = ("import ctypes, logging, sys; from pathlib import Path\n"
+            "from soundboard.core.diagnostics import exitwatch\n"
+            "from soundboard.core.reports import usagelog\n"
+            "c = usagelog._Counter(); logging.getLogger().addHandler(c)\n"
+            "w = exitwatch.start(Path(sys.argv[1]))\n"
+            "try:\n    ctypes.string_at(8)\nexcept OSError:\n    pass\n"
+            "w._survived(); w.stopped()\n"
+            "print([p['attrs'] for p in c.waiting.values()])\n")
+    root = Path(exitwatch.__file__).parents[3]
+    out = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=root, timeout=60,
+                         capture_output=True, text=True, check=True).stdout
+    assert "'native': 'access-violation'" in out
+    assert "'ctypes:" in out and ":string_at'" in out
+
+
 _COM = ("Windows fatal exception: code 0x8001010d\n\n"
         "Thread 0x00004bbc (most recent call first):\n"
         '  File "threading.py", line 359 in wait\n'
@@ -313,13 +372,59 @@ def test_a_thread_that_was_only_running_is_never_blamed():
 
 def test_the_report_says_where_in_the_dll():
     """The fault's offset in the DLL goes in the saved report (to look the function
-    up), never in the count."""
+    up), never in the count's tag."""
     events = [{"kind": "windows-error", "code": "access-violation", "module": "Qt6Gui.dll",
                "offset": "0x1c8d8"}]
     kind, tag = exitwatch.diagnose({}, _native(), events, 0.0)
     assert "0x1c8d8" not in tag
     text = exitwatch.report_text({}, _native(), events, kind, tag, "")
     assert "Qt6Gui.dll+0x1c8d8" in text
+
+
+def test_where_in_the_dll_is_read_from_windows_own_words(app_dir, monkeypatch):
+    """Windows writes the offset as 16 hex digits with no 0x. Only 0x... was taken, so no
+    crash ever said where in the DLL it was."""
+    data = ["OnionBoard.exe", "2.15.0.0", "6849acf5", "python313.dll", "3.13.5150.1013",
+            "6849ac8c", "c0000005", "0000000000157469", "0x1f40", "0x1dd94e0f9fca40d"]
+    events = exitwatch.parse_events(_events(("Application Error", data)), 0x1F40)
+    assert [(e["module"], e["offset"]) for e in events] == [("python313.dll", "0x157469")]
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: events)
+    event, path = exitwatch.check_last(app_dir, {}, _native(), usage.event("unclean_exit"))
+    assert event["attrs"]["offset"] == "0x157469"
+    assert "python313.dll+0x157469" in path.read_text(encoding="utf-8")
+
+
+def test_a_native_crash_says_what_was_read_of_discords_files(app_dir, monkeypatch, tmp_path):
+    from soundboard.features.setup import discordcfg
+    monkeypatch.setattr(discordcfg, "_TABLES", {})
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    exitwatch.start(app_dir)
+    try:
+        # the second one's index block (100 bytes at 0, compressed) is damaged
+        broken = (b"\xff" * 100 + b"\x01" * 4900 + b"\0\0\0\x64" + b"\0" * 36
+                  + bytes.fromhex("57fb808b247547db"))
+        for name, body in (("1.ldb", b"x" * 3000), ("2.ldb", broken)):
+            f = tmp_path / name
+            f.write_bytes(body)
+            for _ in range(2):   # (a table read before isn't read again)
+                discordcfg.file_store(f)
+        # saved by itself: the crash can come while a table is being read
+        assert exitwatch.read_last(app_dir)[0]["discord"]["kb"] == 4
+        state = dict(exitwatch._current[0].state)
+    finally:
+        exitwatch.stopped()
+    event, path = exitwatch.check_last(app_dir, state, _native(), usage.event("unclean_exit"))
+    assert {k: v for k, v in event["attrs"].items() if k.startswith("discord")} == {
+        "discord_tables": 2, "discord_bad": 1, "discord_kb": 4}
+    assert "Discord:  tables 2, bad 1, kb 4" in path.read_text(encoding="utf-8")
+    # only a native crash's
+    event, _ = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert not [k for k in event["attrs"] if k.startswith("discord")]
+
+
+@pytest.mark.parametrize("seen", [None, "full", {"tables": "C:\\x", "bad": -1, "kb": True}])
+def test_discord_numbers_that_make_no_sense_are_left_out(seen):
+    assert exitwatch.discord_attrs({"discord": seen}) == {}
 
 
 def test_a_dump_of_a_harmless_code_cut_off_by_a_crash_is_a_crash():
@@ -807,6 +912,23 @@ def test_a_quit_step_is_on_disk_at_once_not_at_the_next_check_in(app_dir, monkey
     w.stopped()
 
 
+def test_a_quit_step_is_saved_though_a_scanner_has_the_file_open(app_dir, monkeypatch):
+    """Windows won't replace a file something has open (a virus scan, a backup): that save
+    was dropped, and an app ended before the next check-in never said where its quit was."""
+    monkeypatch.setattr(exitwatch, "QUITTING_BEAT_S", 30.0)
+    w = exitwatch.start(app_dir)
+    exitwatch.quitting()
+    with open(app_dir / exitwatch.STATE, encoding="utf-8"):
+        exitwatch.quitting_step("cfg.save")
+        time.sleep(0.2)
+    seen, deadline = "", time.time() + 2
+    while seen != "cfg.save" and time.time() < deadline:
+        time.sleep(0.05)
+        seen = exitwatch.read_last(app_dir)[0].get("quit_step", "")
+    w.stopped()
+    assert seen == "cfg.save"
+
+
 def test_a_quit_windows_ended_as_not_responding_says_which_step_it_was_on():
     """A hang Windows logs mid-quit names the quit's step (the window's hang watch is
     off by then, so there's never a stuck line); a stuck line still comes first."""
@@ -818,3 +940,521 @@ def test_a_quit_windows_ended_as_not_responding_says_which_step_it_was_on():
         "not-responding", "soundboard/core/app.py:12")
     assert exitwatch.diagnose({"quit_step": "Engine.shutdown"}, "", events, 0) == (
         "not-responding", "")   # (a step from a quit that wasn't on: not trusted)
+
+
+# ------------------------------------------------- what "ended" used to hide
+
+def _ran(app_dir, **state):
+    """A run that left its marks behind: running.txt and (with `state`) the black box."""
+    (app_dir / usage.RUNNING).write_text("9.9.9", encoding="utf-8")
+    now = time.time()
+    (app_dir / exitwatch.STATE).write_text(json.dumps(
+        {"version": "9.9.9", "pid": 42, "started": now - 600, "alive": now - 500,
+         "stuck_s": 0, "quitting": False, "run": "r-0123456789ab", **state}), encoding="utf-8")
+
+
+def _quiet_windows(monkeypatch, log="on", booted=0.0):
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: booted)
+    monkeypatch.setattr(exitwatch, "crash_log", lambda: log, raising=False)
+
+
+def _why(app_dir):
+    state, native = exitwatch.read_last(app_dir)
+    event, _ = exitwatch.check_last(app_dir, state, native,
+                                    usage.event("unclean_exit", version="9.9.9"))
+    return event and event["attrs"]
+
+
+@pytest.mark.parametrize("left", ["zeros", "nothing"])
+def test_a_power_cut_that_took_the_black_box_is_not_ended(app_dir, monkeypatch, left):
+    """A real power cut (2.16.0, in a virtual PC): running.txt was there, and last-run.json
+    came back as zeros (or not at all), written just before the PC started again. It was
+    counted as "ended", with nothing else known."""
+    _ran(app_dir)
+    box = app_dir / exitwatch.STATE
+    box.write_bytes(bytes(221)) if left == "zeros" else box.unlink()
+    _quiet_windows(monkeypatch, booted=time.time() + 5)
+    assert _why(app_dir) is None
+
+
+def test_a_lost_black_box_without_a_restart_says_so(app_dir, monkeypatch):
+    _ran(app_dir)
+    import os
+    now = time.time()
+    (app_dir / exitwatch.STATE).write_bytes(bytes(221))
+    os.utime(app_dir / usage.RUNNING, (now - 90, now - 90))
+    os.utime(app_dir / exitwatch.STATE, (now - 60, now - 60))
+    monkeypatch.setattr(exitwatch, "LOOK_AGAIN_S", 0, raising=False)
+    _quiet_windows(monkeypatch, booted=now - 9000)
+    assert _why(app_dir) == {"version": "9.9.9", "why": "ended", "box": "blank",
+                             "crash_log": "on", "lasted_s": 30}
+
+
+def test_a_qt_fatal_windows_never_logged_is_a_crash(app_dir, monkeypatch):
+    """With Windows' error reporting service off nothing is logged, and Qt's own last
+    words were sent under "ended"."""
+    _ran(app_dir)
+    (app_dir / exitwatch.QT_FATAL).write_text(
+        "message: Cannot create window: no screens available\nthread: MainThread\n"
+        "frame: soundboard/ui/kit/toast.py:12:show\n", encoding="utf-8")
+    _quiet_windows(monkeypatch, log="off")
+    attrs = _why(app_dir)
+    assert (attrs["why"], attrs["detail"]) == ("native-crash",
+                                              "qt-fatal@soundboard/ui/kit/toast.py:12")
+
+
+@pytest.mark.parametrize("log", ["on", "off", "unread"])
+def test_ended_says_whether_windows_would_have_logged_a_crash(app_dir, monkeypatch, log):
+    _ran(app_dir)
+    _quiet_windows(monkeypatch, log=log)
+    attrs = _why(app_dir)
+    assert (attrs["why"], attrs["crash_log"]) == ("ended", log)
+    assert "box" not in attrs and "exited" not in attrs
+
+
+def test_a_crash_windows_logs_a_moment_later_is_found(app_dir, monkeypatch):
+    """Opened again at once after a crash: Windows' entry can come a second later."""
+    _ran(app_dir, alive=time.time() - 3)
+    _quiet_windows(monkeypatch)
+    answers = [[], [{"kind": "windows-error", "code": "fast-fail", "module": "Qt6Core.dll"}]]
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: answers.pop(0))
+    monkeypatch.setattr(exitwatch, "LOOK_AGAIN_S", 0, raising=False)
+    assert _why(app_dir)["why"] == "windows-error"
+
+
+DYING_APP = r'''
+import ctypes, faulthandler, sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from soundboard.core.diagnostics import exitwatch
+from soundboard.core.reports import usagereports
+d = Path(sys.argv[2])
+exitwatch.read_last(d); exitwatch.arm_early(d)
+usagereports.mark_running(d); exitwatch.start(d)
+if sys.argv[3] == "python-fatal":
+    ctypes.pythonapi.Py_FatalError(b"a made up one")
+if sys.argv[3] == "clean":
+    usagereports.mark_stopped(d); exitwatch.stopped()
+'''
+
+
+def _dies(app_dir, way):
+    exe = Path(sys.base_prefix) / "pythonw.exe"   # no console: as the built app
+    subprocess.run([str(exe), "-c", DYING_APP, str(Path(exitwatch.__file__).parents[3]),
+                    str(app_dir), way], timeout=60, creationflags=0x00000008)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own C library")
+def test_a_python_fatal_error_is_kept(app_dir, monkeypatch):
+    """Python switches faulthandler off, writes its last words to an error stream a
+    windowed app doesn't have, and aborts with nothing in Windows' log: always "ended"."""
+    _dies(app_dir, "python-fatal")
+    _quiet_windows(monkeypatch)
+    attrs = _why(app_dir)
+    assert (attrs["why"], attrs["detail"]) == ("native-crash", "a-made-up-one")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own C library")
+def test_python_ending_without_a_quit_says_so_and_a_clean_one_leaves_nothing(
+        app_dir, monkeypatch):
+    _quiet_windows(monkeypatch)
+    monkeypatch.setattr(exitwatch, "LOOK_AGAIN_S", 0, raising=False)
+    _dies(app_dir, "return")
+    attrs = _why(app_dir)
+    assert (attrs["why"], attrs["exited"]) == ("ended", "yes")
+    _dies(app_dir, "clean")
+    assert list(app_dir.glob("*.txt")) == [] and not (app_dir / exitwatch.STATE).exists()
+
+
+def test_a_quit_cut_off_says_how_long_each_slow_step_took(app_dir, monkeypatch):
+    """`closing_s` runs to when Windows wrote its log, seconds after End task had stopped
+    the app: a quit cut off half a second in was read as one that took 6 s. The report has
+    the app's own clock too, with each slow step's seconds."""
+    now = [100.0]
+    monkeypatch.setattr(exitwatch, "time", SimpleNamespace(
+        monotonic=lambda: now[0], time=lambda: 1767323000.0 + now[0],
+        strftime=time.strftime, localtime=time.localtime))
+    w = exitwatch.start(app_dir)
+    exitwatch.task_manager()
+    exitwatch.quitting()
+
+    def on_disk(step):
+        end = time.monotonic() + 5
+        while (exitwatch.read_last(app_dir)[0].get("quit_step") != step
+               and time.monotonic() < end):
+            time.sleep(0.01)
+    for step, took in (("MoveControl.shut_down", 0.1), ("Config.save", 4.1), ("tor.shutdown", 1)):
+        exitwatch.quitting_step(step)
+        on_disk(step)
+        now[0] += took
+    exitwatch.quitting_step("MainWindow._finish_count_at_quit")
+    on_disk("MainWindow._finish_count_at_quit")
+    state, _native = exitwatch.read_last(app_dir)
+    w._stop.set()
+    w._wake.set()
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [
+        {"kind": "not-responding", "code": "", "module": "", "offset": "",
+         "at": state["quit_at"] + 11}])
+    event, path = exitwatch.check_last(app_dir, state, "", {"name": "unclean_exit"})
+    attrs = event["attrs"]
+    assert attrs["closing_step"] == "MainWindow._finish_count_at_quit"
+    assert attrs["closing_step_s"] == 0
+    assert attrs["closing_ran_s"] == 5.2 and attrs["closing_s"] == 11
+    assert attrs["closing_slow"] == ["Config.save:4.1", "tor.shutdown:1.0"]
+    assert "Config.save:4.1" in path.read_text(encoding="utf-8")
+    # nothing but our own step names and plain numbers is ever sent
+    assert exitwatch.quit_attrs({"quit_slow": {"C:/x y": 2, "Config.save": "z"},
+                                 "quit_step": "Config.save", "quit_step_s": "9",
+                                 "quit_at": "?", "alive": 1}) == {}
+
+
+# ------------------------------------------------------------------- the PC's memory
+
+def test_a_crash_says_how_much_memory_was_left(app_dir, monkeypatch):
+    """Qt ends the app when Windows has no memory left (Qt6Gui.dll, or a C++ exception):
+    without these numbers it looks the same as a bug of ours."""
+    from soundboard.core.diagnostics import hangwatch
+    left = [900 << 20, 3 << 20, 40 << 20]
+    monkeypatch.setattr(hangwatch, "memory_left",
+                        lambda: left.pop(0) if len(left) > 1 else left[0])
+    monkeypatch.setattr(hangwatch, "own_memory",
+                        lambda: hangwatch.OwnMemory(310 << 20, None, 0))
+    monkeypatch.setattr(exitwatch, "HEARTBEAT_S", 0.02)
+    exitwatch.start(app_dir)
+    state, deadline = {}, time.time() + 5
+    while state.get("memory", {}).get("left") != 40 and time.time() < deadline:
+        time.sleep(0.02)
+        state, _ = exitwatch.read_last(app_dir)
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [
+        {"kind": "windows-error", "code": "cpp-exception", "module": "KERNELBASE.dll",
+         "offset": "0xc56ca"}])
+    event, path = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    attrs = event["attrs"]
+    assert (attrs["left_mb"], attrs["left_low_mb"], attrs["app_mb"]) == (40, 3, 310)
+    assert "Memory:   left_mb 40, left_low_mb 3, app_mb 310" in path.read_text(encoding="utf-8")
+
+
+def _drawing_buffer(tmp_path, spoil: str) -> tuple[dict, str]:
+    """A real window whose drawing buffer Windows refuses after `spoil`, in a process of its
+    own with the app's own message handler and black box: (what the next start sends, the
+    saved report)."""
+    script = tmp_path / "buffer.py"
+    script.write_text(textwrap.dedent(f"""
+        import ctypes, pathlib, sys
+        sys.path.insert(0, {str(Path(exitwatch.__file__).parents[3])!r})
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QWidget
+        from soundboard.core.diagnostics import applog, exitwatch
+        folder = pathlib.Path({str(tmp_path)!r})
+        app = QApplication([])
+        applog.install_hooks(folder / applog.LOG_NAME, "9.9.9")
+        exitwatch.start(folder)
+        w = QWidget()
+        w.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+        w.setAttribute(Qt.WA_ShowWithoutActivating)
+        w.setAttribute(Qt.WA_TranslucentBackground)   # see-through and empty: nothing shows
+        w.move(-9000, -9000)
+        size = 300, 200
+        """) + textwrap.dedent(spoil) + textwrap.dedent("""
+        w.resize(*size)
+        w.show()
+        for _ in range(50):
+            app.processEvents()
+        """), encoding="utf-8")
+    r = subprocess.run([sys.executable, "-I", str(script)], timeout=60, capture_output=True,
+                       env={**os.environ, "QT_QPA_PLATFORM": "windows"})
+    assert r.returncode & 0xFFFFFFFF == 0xC0000409, (hex(r.returncode), r.stderr)
+    state, native = exitwatch.read_last(tmp_path)
+    event, path = exitwatch.check_last(tmp_path, state, native, usage.event("unclean_exit"))
+    assert event["attrs"]["qt_fatal"] == "createdib-createdibsection-failed"
+    return event["attrs"], path.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' drawing buffers")
+def test_a_window_qt_cant_draw_says_which_limit_was_hit(app_dir, tmp_path, monkeypatch):
+    """Qt says the same words, "CreateDIBSection failed", with no GDI objects left and for
+    a window of an impossible size: the numbers beside them tell the two apart."""
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [
+        {"kind": "windows-error", "code": "fast-fail", "module": "Qt6Core.dll"}])
+    full, huge = tmp_path / "full", tmp_path / "huge"
+    full.mkdir()
+    huge.mkdir()
+    out, text = _drawing_buffer(full, """
+        make = ctypes.windll.gdi32.CreateRectRgn
+        while make(0, 0, 1, 1):
+            pass
+        """)
+    assert out["gdi_objects"] > 9_000 and out["user_objects"] < 1_000
+    assert (out["buffer_w"], out["buffer_h"]) == (300, 200)
+    assert out["left_mb"] > 0 and out["app_mb"] > 0
+    assert f"gdi_objects {out['gdi_objects']}" in text
+    out, _text = _drawing_buffer(huge, "size = 40_000, 30_020")
+    assert out["gdi_objects"] < 1_000
+    assert (out["buffer_w"], out["buffer_h"]) == (40_000, 30_000)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' object counts")
+def test_a_second_thread_gets_the_object_counts_too(monkeypatch):
+    """Qt can end the app while the heartbeat's thread is still looking the Windows calls
+    up: the report then went without the counts."""
+    import ctypes
+    from soundboard.core.diagnostics import procdetail
+    monkeypatch.setattr(procdetail, "_api", None)
+    real, seen = ctypes.WinDLL, []
+
+    def slow(*a, **k):   # what another thread is told in the middle of it
+        if not seen:
+            seen.append(None)
+            seen[0] = procdetail.gui_objects()
+        return real(*a, **k)
+    monkeypatch.setattr(ctypes, "WinDLL", slow)
+    assert procdetail.gui_objects() is not None
+    assert seen[0] is not None
+
+
+def test_the_buffer_size_comes_only_from_qts_own_words():
+    size = exitwatch._buffer_size
+    assert size("createDIB: CreateDIBSection failed (1872x1057, format: 6)") == {
+        "buffer_w": 1900, "buffer_h": 1100}
+    assert size("Cannot create window (1872x1057)") == {} == size("")
+    assert exitwatch.qt_fatal_attrs({"qt_fatal": {
+        "message": "createDIB: CreateDIBSection failed (12x40, format: 6)"}}) == {
+        "qt_fatal": "createdib-createdibsection-failed", "buffer_w": 0, "buffer_h": 0}
+
+
+def test_the_numbers_at_the_end_win_over_the_last_heartbeats(app_dir, monkeypatch):
+    """A heartbeat is up to 30 s old: what was left when Qt gave up is what counts."""
+    monkeypatch.setattr(exitwatch, "memory_now", lambda: {"left": 2, "app": 900, "gdi": 9_990})
+    exitwatch.note_qt_fatal(app_dir, "createDIB: CreateDIBSection failed (9x9, format: 6)")
+    (app_dir / exitwatch.STATE).write_text(json.dumps({"run": "r-0123456789ab", "memory": {
+        "left": 800, "low": 700, "app": 300, "gdi": 60, "user": 70}}), "utf-8")
+    state, _ = exitwatch.read_last(app_dir)
+    assert exitwatch.memory_attrs(state) == {"left_mb": 2, "left_low_mb": 2, "app_mb": 900,
+                                             "gdi_objects": 9_990, "user_objects": 70}
+
+
+@pytest.mark.parametrize("memory", [None, "full", {}, {"left": "C:\\x", "low": -1, "app": True}])
+def test_memory_numbers_that_make_no_sense_are_left_out(memory):
+    assert exitwatch.memory_attrs({"memory": memory}) == {}
+
+
+# ----------------------------------------------------------- a run told only once
+
+def _start_again(app_dir):
+    """What a start does with the last run: read it, mark this one, explain it."""
+    last = exitwatch.read_last(app_dir)
+    unclean = usage.mark_running(app_dir)
+    return exitwatch.check_last(app_dir, *last, unclean)[0]
+
+
+def test_a_run_is_told_once_when_its_file_cant_be_replaced(app_dir, monkeypatch):
+    """last-run.json held by another program stays the old run's: every start after it
+    reported that same run again (one stuck quit was counted three times)."""
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    monkeypatch.setattr(exitwatch, "logon_time", lambda: 0.0)
+    monkeypatch.setattr(exitwatch, "LOOK_AGAIN_S", 0)
+    now = time.time() - 9000
+    (app_dir / exitwatch.STATE).write_text(json.dumps({
+        "version": "2.16.0", "pid": 1, "run": "r-0123456789ab", "started": now - 535,
+        "alive": now, "quitting": True, "quit_step": "AlertControl.discord_quit"}), "utf-8")
+    (app_dir / "running.txt").write_text("2.16.0", "utf-8")
+    first = _start_again(app_dir)
+    assert first["from_run"] == "r-0123456789ab" and first["attrs"]["lasted_s"] == 535
+    for _ in range(2):   # (the runs since couldn't write theirs, and were ended)
+        again = _start_again(app_dir)
+        assert "from_run" not in again and "lasted_s" not in again["attrs"]
+        assert (again["attrs"]["why"], again["attrs"]["box"]) == ("ended", "old")
+    # one that could write it is explained as always
+    (app_dir / exitwatch.STATE).write_text(json.dumps({
+        "pid": 2, "run": "r-ba9876543210", "started": now, "alive": now + 60}), "utf-8")
+    assert _start_again(app_dir)["from_run"] == "r-ba9876543210"
+
+
+@pytest.mark.parametrize("boot, logon, said", [(0, 0, None), (5000, 0, "yes"), (0, 5000, "yes"),
+                                               (900, 900, None)])
+def test_a_quit_cut_off_says_whether_the_pc_restarted(app_dir, monkeypatch, boot, logon, said):
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: float(boot))
+    monkeypatch.setattr(exitwatch, "logon_time", lambda: float(logon))
+    state = {"pid": 1, "started": 900.0, "alive": 1000.0, "quitting": True}
+    event, _ = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert event["attrs"]["why"] == "while-closing"
+    assert event["attrs"].get("pc_restarted") == said
+
+
+@pytest.mark.parametrize("boot, said", [(0, None), (5000, "yes")])
+def test_a_run_that_ended_frozen_says_for_how_long_and_whether_the_pc_restarted(
+        app_dir, monkeypatch, boot, said):
+    """Ended within seconds of the freeze, or after minutes of it, or by the PC going down:
+    all three read the same before."""
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: float(boot))
+    monkeypatch.setattr(exitwatch, "logon_time", lambda: 0.0)
+    state = {"pid": 1, "started": 100.0, "alive": 1000.0, "stuck_s": 95.4}
+    event, _ = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert (event["attrs"]["why"], event["attrs"]["stuck_s"]) == ("frozen", 95)
+    assert event["attrs"].get("pc_restarted") == said
+
+
+def test_only_a_frozen_run_says_how_long_the_window_was_stuck(app_dir, monkeypatch):
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    monkeypatch.setattr(exitwatch, "LOOK_AGAIN_S", 0)
+    state = {"pid": 1, "started": 100.0, "alive": 1000.0, "stuck_s": 0.0}
+    event, _ = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert event["attrs"]["why"] == "ended" and "stuck_s" not in event["attrs"]
+
+
+STUCK = ["soundboard/features/routing/routecontrol.py:86:set_route",
+         "engine/playback/engineparts.py:181:held"]
+
+
+@pytest.mark.parametrize("events, why", [([], "frozen"), (
+    [{"kind": "not-responding", "code": "", "module": "", "offset": ""}], "not-responding")])
+def test_a_run_that_ended_frozen_says_what_led_there(app_dir, monkeypatch, events, why):
+    """The line alone was the lock every device call waits at: never who had called it."""
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: events)
+    monkeypatch.setattr(exitwatch, "boot_time", lambda: 0.0)
+    monkeypatch.setattr(exitwatch, "logon_time", lambda: 0.0)
+    w = exitwatch.start(app_dir)
+    many = [f"soundboard/x.py:{n}:f" for n in range(30)]
+    w.note_stuck("engine/playback/engineparts.py:181", 6.0, many + STUCK)
+    state, _ = exitwatch.read_last(app_dir)
+    event, text = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert event["attrs"]["why"] == why
+    assert event["attrs"]["stack"] == (many + STUCK)[-usage.usageevents.MAX_STACK:]
+    w.note_unstuck()   # it answered again: a later end isn't about this
+    assert "stuck_stack" not in exitwatch.read_last(app_dir)[0]
+    w.stopped()
+
+
+@pytest.mark.parametrize("stack", [
+    None, "soundboard/x.py:1:f", 7, STUCK[-1:],
+    [r"D:\private\x.py:1:f", "other/x.py:1:f", 5, None, "soundboard/x.py:1:f Bob's"]])
+def test_only_our_own_lines_are_sent_as_the_way_there(app_dir, monkeypatch, stack):
+    """last-run.json is a file anyone can edit: nothing but our files, lines and functions."""
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    state = {"pid": 1, "started": 100.0, "alive": 1000.0, "stuck_s": 95.4,
+             "stuck_where": "engine/playback/engineparts.py:181", "stuck_stack": stack}
+    event, _ = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert event["attrs"]["why"] == "frozen" and "stack" not in event["attrs"]
+
+
+def _event(provider, number, *data, at="2026-12-26T19:00:29.0000000Z"):
+    d = "".join(f"<Data>{x}</Data>" for x in data)
+    return ('<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">'
+            f"<System><Provider Name='{provider}'/><EventID>{number}</EventID>"
+            f"<TimeCreated SystemTime='{at}'/></System><EventData>{d}</EventData></Event>")
+
+
+def test_a_native_crash_says_its_whole_stack(app_dir, monkeypatch):
+    """`detail` is our deepest line. One PC's crash there was in what that line had called
+    (the log, Windows' audio), and nothing said which."""
+    native = ("Windows fatal exception: access violation\n\n"
+              "Stack (most recent call first):\n"
+              '  File "logging\\__init__.py", line 1777 in isEnabledFor\n'
+              '  File "soundboard\\core\\app.py", line 278 in modules_prune\n'
+              '  File "threading.py", line 994 in run\n'
+              r'  File "D:\\Other\\bob\\secret.py", line 3 in mine' "\n")
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    event, _ = exitwatch.check_last(app_dir, {}, native, usage.event("unclean_exit"))
+    assert event["attrs"]["detail"] == "access-violation@soundboard/core/app.py:278"
+    assert event["attrs"]["trace"] == ["<outside>", "threading:994:run",
+                                       "soundboard/core/app.py:278:modules_prune",
+                                       "logging:1777:isEnabledFor"]
+    assert "bob" not in json.dumps(event)
+
+
+def test_a_crash_between_two_heartbeats_says_when_it_was(app_dir, monkeypatch):
+    """A crash 29 s in was counted as "0 s": only the heartbeats' time was looked at."""
+    data = ["OnionBoard.exe", "2.16.0.0", "0", "python313.dll", "3.13", "0", "c0000005",
+            "0000000000157469", "0x1f40"]
+    events = exitwatch.parse_events(_event("Application Error", 1000, *data), 0x1F40)
+    crashed = events[0]["at"]
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: events)
+
+    def lasted(started, alive):
+        state = {"started": crashed - started, "alive": crashed - alive}
+        event, _ = exitwatch.check_last(app_dir, state, _native(), usage.event("unclean_exit"))
+        return event["attrs"]["lasted_s"]
+    assert lasted(29, 29) == 29
+    assert lasted(330, 12) == 330
+    assert lasted(900, 600) == 300   # another time's: the heartbeat is what's known
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    assert lasted(60, 30) == 30
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own log")
+def test_a_native_crash_says_if_the_pc_itself_is_in_trouble(app_dir, monkeypatch, this_pc):
+    logs = {"Application": "".join((
+                _event("Application Error", 1000, "OnionBoard.exe", "2.16.0"),
+                _event("Application Error", 1000, "secretgame.exe", "1"),
+                _event("Application Error", 1000, "SecretGame.exe", "1"),
+                _event("Application Error", 1000, "firefox.exe", "1"))),
+            "System": "".join((
+                _event("Microsoft-Windows-WHEA-Logger", 19, "x"),
+                _event("Microsoft-Windows-WHEA-Logger", 47, "x"),
+                _event("Microsoft-Windows-WER-SystemErrorReporting", 1001, "0x1a")))}
+    monkeypatch.setattr(exitwatch, "_event_log", lambda name, which, most: logs[name])
+    monkeypatch.setattr(exitwatch, "windows_events", lambda pid: [])
+    monkeypatch.setattr(exitwatch, "pc_attrs", this_pc)
+    state = {"other_dlls": 3}
+    event, path = exitwatch.check_last(app_dir, state, _native(), usage.event("unclean_exit"))
+    assert {k: v for k, v in event["attrs"].items() if k.startswith(("pc_", "other_"))} == {
+        "other_dlls": 3, "pc_crashes": 3, "pc_crashed_apps": 2, "pc_blue_screens": 1,
+        "pc_hw_errors": 2}
+    assert "secretgame" not in json.dumps(event).lower()
+    assert "Other programs' files inside it: 3" in path.read_text(encoding="utf-8")
+    # only a native crash's
+    event, _ = exitwatch.check_last(app_dir, state, "", usage.event("unclean_exit"))
+    assert not [k for k in event["attrs"] if k.startswith(("pc_", "other_"))]
+    # a log that doesn't answer says nothing, rather than none
+    monkeypatch.setattr(exitwatch, "_event_log", lambda name, which, most: None)
+    assert this_pc() == {}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own log")
+def test_windows_understands_what_its_log_is_asked(this_pc):
+    """The real wevtutil: a question it can't read is an error, not "no crashes"."""
+    said = this_pc()
+    assert set(said) == {"pc_crashes", "pc_crashed_apps", "pc_blue_screens", "pc_hw_errors"}
+    assert all(isinstance(v, int) and 0 <= v <= exitwatch.PC_EVENTS for v in said.values())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' list of loaded files")
+def test_only_other_programs_files_are_counted(tmp_path, monkeypatch):
+    import ctypes
+    import shutil
+
+    from soundboard.core.diagnostics import nativewhere
+    before = nativewhere.others(tmp_path / "app")
+    copy = tmp_path / "their" / "overlay.dll"
+    copy.parent.mkdir()
+    shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "version.dll", copy)
+    dll = ctypes.WinDLL(str(copy))
+    try:
+        assert nativewhere.others(tmp_path / "app") == before + 1
+        assert nativewhere.others(tmp_path / "their") == before   # the app's own folder
+        w = SimpleNamespace(dir=tmp_path, state={}, _beats=0)   # (no heartbeat thread)
+        note = exitwatch.ExitWatch._note_others
+        note(w)
+        assert exitwatch.other_dlls_attrs(w.state)["other_dlls"] >= before
+        asked = []   # it takes a while: at the start, the first heartbeat, then now and then
+        monkeypatch.setattr(nativewhere, "others", lambda _dir: asked.append(w._beats) or 7)
+        for _ in range(3 * exitwatch.OTHERS_EVERY):
+            note(w)
+        assert asked == [2, 11, 21, 31]
+    finally:
+        free = ctypes.WinDLL("kernel32").FreeLibrary
+        free.argtypes = (ctypes.c_void_p,)
+        free(dll._handle)
+
+
+def test_the_security_page_lists_every_number_a_native_crash_sends():
+    said = (Path(__file__).resolve().parents[2] / "SECURITY.md").read_text(encoding="utf-8")
+    for name in ("trace", "other_dlls", "pc_crashes", "pc_crashed_apps", "pc_blue_screens",
+                 "pc_hw_errors", "offset", "discord_tables", "lasted_s"):
+        assert f"`{name}`" in said, name

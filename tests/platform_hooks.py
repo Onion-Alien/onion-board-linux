@@ -160,6 +160,7 @@ WINDOWS_ONLY = {
         "test_a_bluetooth_mic_on_for_sound_only_names_its_headset",
         "test_a_cut_short_name_two_mics_share_picks_neither",
         "test_a_data_folder_that_cant_be_made_safe_stops_the_admin_step",
+        "test_a_moved_mic_is_repaired_by_the_helper_of_the_version_before",
         "test_a_set_up_that_raised_counts_where_and_offers_the_cable",
         "test_a_silent_mic_is_never_called_done",
         "test_a_status_check_from_before_forget_status_is_dropped",
@@ -196,6 +197,13 @@ WINDOWS_ONLY = {
         "test_medium_footer_uses_the_width_without_empty_control_gaps",
         "test_others_hear_it_keeps_its_words_in_the_tightest_levels_strip",
         "test_setup_two_columns_never_shut_the_rail")},
+    "tests/voice/test_rvc_voices.py::"
+    "test_a_voice_that_fails_its_test_line_says_why[crash-wont-run-words3]":
+        "a Windows crash's exit code (Linux's end at 255)",
+    "tests/online/test_ffmpegget.py::test_getting_ffmpeg_past_a_dead_shim_keeps_wingets":
+        "winget; here a second FFmpeg on PATH is used",
+    "tests/ui/test_release_tabs.py::test_theme_art_does_not_load_every_picture_plugin":
+        "asks Windows (kernel32) which picture plugins Qt loaded",
     "tests/engine/test_mapped.py::test_warm_and_prefetch_ask_for_minutes_not_the_whole_file":
         "Windows' PrefetchVirtualMemory (not used on Linux)",
     "tests/control/test_midi.py::test_the_hotkey_dialog_takes_bare_f12":
@@ -442,6 +450,25 @@ WINDOWS_ONLY = {
         "test_a_slow_device_query_holds_the_window_once_not_on_every_ask",
         "test_the_engine_finds_its_device_while_it_holds_the_device_lock",
     )},
+    **{f"tests/voice/test_ai_voice_click_freeze.py::{name}": "copying Microsoft's C++ runtime "
+       "into an add-on (Linux's add-ons need none: modules.runtime_step is None)" for name in (
+        "test_a_click_on_a_voice_never_waits_for_the_walk",
+        "test_switched_off_during_the_walk_no_helper_starts",
+        "test_off_and_on_again_during_the_walk_starts_one_helper",
+        "test_the_trainer_starts_without_waiting_for_the_walk",
+        "test_a_copy_cut_off_half_way_is_never_taken_for_the_file",
+    )},
+    "tests/engine/test_appaudio.py::test_a_session_whose_process_has_exited_is_no_program":
+        "Windows' sound sessions and paths (Linux: tests/test_linux_appaudio.py)",
+    **{f"tests/engine/test_directmic.py::{name}": "stopping Windows' audio services and the "
+       "admin step (Linux makes a mic of its own: tests/test_linux_directmic.py)" for name in (
+        "test_a_dependent_stuck_stopping_is_ended_and_the_audio_stops",
+        "test_a_dependent_that_refuses_to_stop_is_ended_and_the_audio_stops",
+        "test_an_admin_step_says_it_started",
+        "test_a_step_hung_on_a_frozen_audio_engine_doesnt_refuse_the_next_one",
+        "test_a_step_still_at_work_is_waited_for_and_its_audio_left_alone",
+        "test_a_step_that_never_ends_is_refused_with_what_to_do",
+    )},
     "tests/engine/test_appaudio.py::test_stop_without_waiting_returns_at_once_and_feeds_nothing_more":
         "fakes Windows' capture thread (Linux: tests/test_linux_appaudio.py)",
     # 2.8.2 to 2.9.5
@@ -558,6 +585,128 @@ WINDOWS_ONLY = {
         "test_clownfish_is_found_on_the_mic[slots2-None-True]",
         "test_clownfish_is_found_on_the_mic[slots3-None-True]",
         "test_clownfish_is_found_on_the_mic[slots4-{80E0C6D1-9465-43B2-9BD5-27A3A56CF1B3}-True]")},
+    # 2.16.0 to main, 2026-12-26
+    **{f"tests/addons/test_addon_install_fails.py::{name}":
+       "the PC's Python (py.exe) and the private one from nuget.org (Linux: the "
+       "distribution's python3, tests/test_linux_modules.py)"
+       for name in (
+        "test_a_free_threaded_python_isnt_used",
+        "test_no_packages_and_no_python_to_be_got_is_the_same_failure",
+        "test_no_packages_for_its_own_python_either_fails_once",
+        "test_no_packages_for_the_pcs_python_gets_the_add_on_its_own")},
+    **{f"tests/control/test_winkeys.py::{name}":
+       "the Windows hotkey thread's restarts (Linux: linux/keys.py's own thread, or the "
+       "portal)"
+       for name in (
+        "test_a_thread_that_ran_a_while_gets_its_quick_tries_back",
+        "test_no_room_for_a_hotkey_thread_is_tried_again_later")},
+    "tests/core/test_bootmark.py::test_files_replaced_while_it_loads_quit_quietly_too":
+        "Windows' message box, and an installer replacing the files (Linux: one AppImage)",
+    **{f"tests/core/test_update_resilience.py::{name}":
+       "the Windows installer's switches and its log (Linux: tests/test_linux_updates.py)"
+       for name in (
+        "test_the_installer_shows_nothing_for_an_app_in_the_tray",
+        "test_the_installers_log_says_why_it_didnt_finish")},
+    "tests/ui/test_engine_card.py::test_a_repair_that_couldnt_install_says_so":
+        "a repair the Windows installer couldn't finish (its log)",
+    **{f"tests/engine/test_default_output.py::{name}":
+       "Windows making VB-Cable its default output (Linux: the app's own cable, not VB-Cable)"
+       for name in (
+        "test_a_failed_switch_says_how_and_isnt_tried_again",
+        "test_keep_the_cable",
+        "test_the_headset_just_unplugged_isnt_what_it_goes_back_to",
+        "test_windows_switching_to_the_cable_is_put_back",
+        "test_with_nothing_plugged_in_it_waits_for_an_output")},
+    **{f"tests/engine/test_device_stalls.py::{name}":
+       "a quiet output or a new mic gets 3 s on Linux, for PulseAudio's own gap at a start "
+       "(linux/engine.py's START_S, native_down)"
+       for name in (
+        "test_a_lane_that_says_it_plays_but_does_not_is_reopened_without_a_loop",
+        "test_a_mic_slow_to_start_is_not_closed_before_its_first_sound",
+        "test_a_night_asleep_is_not_time_without_sound",
+        "test_a_reopen_that_waits_for_windows_does_not_hide_that_all_were_silent",
+        "test_how_long_a_device_was_gone_is_counted")},
+    **{f"tests/engine/test_device_thread.py::{name}":
+       "PortAudio's list and its restart (Linux's lists are the sound server's: "
+       "tests/test_linux_audio.py)"
+       for name in (
+        "test_a_rescan_never_closes_the_mic_while_another_thread_has_the_devices",
+        "test_a_rescan_that_cant_read_the_list_leaves_the_error_to_the_next_ask",
+        "test_no_mic_opens_between_a_rescan_s_close_and_portaudio_s_restart",
+        "test_the_device_list_is_read_once_until_the_next_rescan")},
+    **{f"tests/engine/test_directmic.py::{name}":
+       "the Windows mic effect (Linux makes a mic of its own: tests/test_linux_directmic.py)"
+       for name in (
+        "test_a_mic_back_under_a_new_id_needs_the_repair",
+        "test_a_mic_windows_took_it_off_is_not_logged_as_not_running",
+        "test_a_set_up_that_didnt_start_sends_one_log",
+        "test_an_effect_missing_beside_it_is_left_out_of_the_list",
+        "test_not_running_is_counted_with_its_reason",
+        "test_only_the_same_mic_counts_as_back_under_a_new_id",
+        "test_run_elevated_can_ask_for_the_real_error",
+        "test_taking_it_off_a_mic_isnt_failed_by_a_dead_one",
+        "test_the_mic_it_worked_on_is_kept_for_the_next_start")},
+    **{f"tests/routing/test_effect_not_running.py::{name}":
+       "Windows not running the mic effect (Linux has none: MicControl._direct_not_running is "
+       "off)"
+       for name in (
+        "test_an_idle_mic_moves_nobody_back_either",
+        "test_another_mic_is_tried_afresh",
+        "test_it_stops_later_and_runs_again",
+        "test_never_loaded_the_cable_carries_the_sounds",
+        "test_on_the_cable_only_the_picked_mics_effect_counts",
+        "test_still_starting_after_a_set_up_is_not_stopped",
+        "test_the_cable_instead_is_counted_once")},
+    "tests/engine/test_discordtalk.py::test_the_helper_waits_for_the_app_that_started_it_to_end":
+        "the helper that puts Discord's settings back (Linux leaves them alone)",
+    **{f"tests/engine/test_same_name_outputs.py::{name}":
+       "Windows' device ids tell two outputs of one name apart (Linux: linux/audio.py names "
+       "each its own way)"
+       for name in (
+        "test_a_device_listed_twice_for_a_moment_plays_on",
+        "test_a_pick_in_the_window_plays_and_is_saved",
+        "test_a_picked_one_is_kept_by_windows_id",
+        "test_a_scan_in_that_moment_doesnt_tie_the_app_to_the_old_entry",
+        "test_also_play_on_reaches_the_second_one",
+        "test_each_of_two_plays_when_picked",
+        "test_no_rescans_while_only_the_other_one_is_there",
+        "test_the_default_output_is_the_right_one_of_two",
+        "test_the_headphones_follow_the_second_one_as_windows_default",
+        "test_the_window_says_two_devices_share_the_name",
+        "test_when_it_cant_tell_it_says_so")},
+    **{f"tests/routing/test_late_device_list.py::{name}":
+       "PortAudio's list, late (Linux's is the sound server's)"
+       for name in (
+        "test_a_late_list_still_finds_the_first_mic_and_headphones",
+        "test_a_late_list_still_sends_the_sounds_into_the_cable",
+        "test_a_list_in_time_is_picked_from_once")},
+    "tests/voice/test_speech_second_way.py":
+        "Windows' speech, by PowerShell or the app's helper (Linux: eSpeak, linux/tts.py)",
+    **{f"tests/engine/test_nativeengine.py::{name}":
+       "WASAPI's exclusive mode, the last way in when a device won't open shared (Linux: the "
+       "sound server shares every device)"
+       for name in (
+        "test_a_device_another_output_plays_on_is_never_taken_for_one_alone",
+        "test_headphones_get_a_device_another_output_is_leaving",
+        "test_headphones_that_stand_in_on_the_default_device_may_be_on_any")},
+    **{f"tests/engine/test_micreport.py::{name}":
+       "what a Windows report reads: the registry, the crash list, the up time (Linux: "
+       "tests/test_linux_micreport.py)"
+       for name in (
+        "test_an_audio_engine_crash_names_the_effects_in_it",
+        "test_the_look_says_how_many_copies_run",
+        "test_the_look_says_when_the_mics_settings_and_driver_last_changed",
+        "test_when_a_registry_key_last_changed")},
+    **{f"tests/setup/test_virtualmicbox.py::{name}":
+       "the mic effect on a Focusrite, and VB-Cable instead (Linux: a mic of the app's own)"
+       for name in (
+        "test_a_focusrite_gets_the_cable_box_with_nothing_tried",
+        "test_try_anyway_on_a_focusrite_runs_the_set_up")},
+    "tests/online/test_pyget.py::test_why_python_couldnt_be_got_is_counted":
+        "getting a Python from nuget.org (Linux never does: linux/pyget.py)",
+    "tests/control/test_midi_helper.py":
+        "Windows' MIDI service and the helper that goes round it (Linux: ALSA, "
+        "tests/test_linux_platform.py)",
 }
 
 # Tests that fail on Linux for a reason that isn't a missing Linux hook: they still run
@@ -568,6 +717,12 @@ _FONT = ("DejaVu Sans (Linux's usual font) is wider than Windows' Segoe UI and i
          "under its middle, against limits measured with Segoe UI (the main window on Xvfb "
          "looks right)")
 LINUX_KNOWN = {
+    "tests/engine/test_micpump.py::"
+    "test_it_keeps_the_ring_a_block_ahead_of_a_reader_without_the_clean_mic":
+        "timing on a busy machine: one late wake-up of the pump in 0.4 s (passes on a calm one)",
+    "tests/ui/test_title_accents.py::test_a_titles_capitals_keep_their_accents":
+        "DejaVu Sans squeezes the dots of 'Ä' and 'İ' to a row above a plain 'A' (2 wanted); "
+        "every row of the letter is painted, so nothing is cut off",
     "tests/ui/test_output_rail.py::test_card_lines_start_in_one_place_whatever_else_is_on": _FONT,
     "tests/ui/test_output_rail.py::test_collapsed_output_has_equal_visible_vertical_gaps": _FONT,
     "tests/ui/test_output_rail.py::test_output_card_icons_and_words_share_keylines": _FONT,
@@ -575,6 +730,14 @@ LINUX_KNOWN = {
         "the test window's mic goes out here (the stand-in sound server has one), so muted "
         "says 'Mic', as designed, not 'Muted' "
         "(test_muted_with_the_mic_on_the_rail_button_keeps_a_word is that case)",
+    "tests/sounds/test_overlay_views.py::test_overlay_shows_fits_the_window_it_has_now":
+        "DejaVu Sans' widths: 560 px is where the side rail switches, so it's open there coming "
+        "from a narrower window and folded from a wider one, and the page beside it has another "
+        "width (224 and 243 px for the choice); the words fit both ways",
+    "tests/setup/test_setup_polish.py::"
+    "test_voice_only_keeps_the_strip_whole_and_gives_it_back":
+        "DejaVu Sans' widths: the side rail folds at 760 px, before the 700 the test ends at, and "
+        "its room lets all three groups back in (657 px of 679); nothing is cut at any width",
     "tests/voice/test_voicepanel.py::test_say_bar_fit_settles_when_nothing_changes":
         "DejaVu Sans' widths: at 600 px the Say bar has 432 px beside Say and Stop, and Read "
         "by's icon (48) with Save as sound (137) leaves the box 247 (it needs 175), so Save "
@@ -617,6 +780,19 @@ LINUX_KNOWN = {
 
 # upstream's "Windows isn't running the mic effect" check: switched off on Linux,
 # where there's no effect (linux/ui.py; tests/test_linux_directmic.py)
+WINDOWS_ONLY.update({
+    f"tests/engine/test_added_input.py::{name}": "Windows' list of devices against PortAudio's "
+    "old one (Linux reads its lists again itself: tests/test_linux_ui.py's plugged-in tests)"
+    for name in (
+        "test_a_device_enabled_in_windows_joins_the_mic_box",
+        "test_a_write_that_adds_nothing_doesnt_rescan",
+        "test_a_busy_device_thread_waits_for_the_next_tick",
+        "test_a_device_disabled_in_windows_leaves_the_mic_box",
+        "test_a_device_portaudio_wont_drop_is_rescanned_for_once",
+        "test_the_picked_mic_switched_off_stays_picked")})
+WINDOWS_ONLY["tests/routing/test_route.py::"
+             "test_the_cable_with_its_mic_end_switched_off_in_windows_is_no_green"] = \
+    "a cable's mic end can't be switched off here (Linux's cable has both ends or none)"
 WINDOWS_ONLY.update({
     f"tests/engine/test_directmic.py::{name}": "the Windows mic effect's not-running check"
     for name in (

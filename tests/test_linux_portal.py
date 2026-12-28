@@ -74,10 +74,11 @@ class FakePortal:
         self._thread.join(5)
         self.conn.close()
 
-    def press(self, session, sid, down=True):
+    def press(self, session, sid, down=True, at=0):
+        """at: the desktop's time stamp in ms (GNOME gives them)."""
         from jeepney import new_signal
         self.conn.send(new_signal(self._emitter, "Activated" if down else "Deactivated",
-                                  "osta{sv}", (session, sid, 0, {})))
+                                  "osta{sv}", (session, sid, at, {})))
 
     def answer_now(self):
         self._respond(*self.held.pop())
@@ -306,6 +307,7 @@ def test_hotkey_actions_are_described_in_words():
     assert said("__overlay__") == "Open the in-game overlay"
     assert said("ab12") == "Airhorn"
     assert said(RANDOM + "Memes") == "Random from Memes"
+    assert said("__digit__:5") == "Play by number: 5"
     assert said(PICK_VOICE + "My robot") == "Voice: My robot"
     one = aivoicelist.BUILT_IN[0]
     assert said(PICK_AI + one["id"]) == f"AI voice: {one['name']}"
@@ -495,6 +497,101 @@ def hotkeys(bus, monkeypatch):
     yield start
     for s in made:
         s.stop(5)
+
+
+GNOME_REPEAT = """\
+org.gnome.desktop.peripherals.keyboard delay uint32 500
+org.gnome.desktop.peripherals.keyboard numlock-state false
+org.gnome.desktop.peripherals.keyboard remember-numlock-state true
+org.gnome.desktop.peripherals.keyboard repeat true
+org.gnome.desktop.peripherals.keyboard repeat-interval uint32 30
+"""
+
+
+@pytest.fixture
+def gnome(hotkeys, monkeypatch, tmp_path):
+    """`gnome(*stamps)`: GNOME says these Activated of one hotkey, a stamp each (ms after the
+    first; "up" = Deactivated); what the app was told, as "down" / "up". `gnome.settings`:
+    the user's key repeat settings, as a stand-in gsettings prints them."""
+    settings, tool = tmp_path / "settings", tmp_path / "bin" / "gsettings"
+    settings.write_text(GNOME_REPEAT)
+    tool.parent.mkdir()
+    tool.write_text(f"#!/bin/sh\ncat '{settings}'\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
+    monkeypatch.setattr(portal, "FRESH_S", 0.0, raising=False)
+    fake, s, began = FakePortal(), hotkeys(), [320768]
+    told = []
+    s.on_fired = lambda a: told.append((a, "down"))
+    s.on_released = lambda a: told.append((a, "up"))
+    s.register({"ctrl+alt+x": "play:x", "f8": "end"})
+    assert _until(lambda: s.failed)
+
+    def say(*stamps):
+        told.clear()
+        at = 0
+        for x in stamps:
+            up = x == "up"
+            at = at if up else x
+            fake.press(fake.sessions[-1], "combo-ctrl_alt_x", not up, began[0] + at)
+        began[0] += at + 10000
+        fake.press(fake.sessions[-1], "combo-f8")   # (its press comes after all of them)
+        fake.press(fake.sessions[-1], "combo-f8", False)
+        assert _until(lambda: ("end", "up") in told)
+        return [what for a, what in told if a != "end"]
+    say.settings, say.told = settings, told
+    yield say
+    fake.close()
+
+
+GNOME_HOLD = (0, 502, 532, 562, 592, 623)     # GNOME 50's own stamps
+
+
+def test_gnomes_key_repeat_is_one_press(gnome):
+    assert gnome(*GNOME_HOLD, "up") == ["down", "up"]
+    assert gnome(0, 577, 630, 660, "up") == ["down", "up"]          # a busy PC's
+    assert gnome(0, 577, "up") == ["down", "up", "down", "up"]      # (let go then: a press)
+    # another key pressed meanwhile ends the repeat, not the hold
+    assert gnome(0, 502, 532, "up") == ["down", "up"]
+
+
+@pytest.mark.parametrize("first", [(0,), GNOME_HOLD], ids=["tap", "held"])
+@pytest.mark.parametrize("gap", [120, 246, 425, 1124, 60000])
+def test_a_press_after_ctrl_came_up_first_counts(gnome, first, gap):
+    """GNOME says nothing when Ctrl, Alt or Shift comes up before the key: the key counted as
+    held for good, and every press after it was lost until one was let go the other way."""
+    again = first[-1] + (gap if len(first) == 1 or gap > 130 else 135)
+    assert gnome(*first, again, again + 200) == ["down", "up", "down", "up", "down"]
+    assert gnome(0, "up") == ["up", "down", "up"]    # (still held from before: a new press)
+
+
+def test_a_press_when_the_first_repeat_was_due_counts(gnome):
+    """A held key goes on repeating, a press doesn't (it comes a moment late)."""
+    assert gnome(0, 560) == ["down"]                 # not known yet
+    assert _until(lambda: len(gnome.told) == 5, 2)   # (the other key's two are in there)
+    assert [what for a, what in gnome.told if a != "end"] == ["down", "up", "down"]
+
+
+def test_the_users_own_repeat_speed_counts(gnome):
+    s = gnome.settings
+    slow = GNOME_REPEAT.replace("uint32 500", "uint32 900")
+    s.write_text(slow.replace("uint32 30", "uint32 200"))
+    assert gnome(0, 903, 1103, 1304, "up") == ["down", "up"]
+    assert gnome(0, 950, 1150, 1351, "up") == ["down", "up"]
+    assert gnome(0, 502, "up") == ["down", "up", "down", "up"]
+    s.write_text(GNOME_REPEAT.replace("uint32 500", "uint32 250").replace("uint32 30", "uint32 15"))
+    # (changed just now, and a held key still doesn't go off at each repeat)
+    assert gnome(0, 252, 267, 282, 297, "up") == ["down", "up"]
+    s.write_text(GNOME_REPEAT.replace("repeat true", "repeat false"))
+    assert gnome(0, 400, 802, "up") == ["down", "up"] * 3
+
+
+def test_without_the_repeat_settings_only_the_desktop_ends_a_press(gnome, monkeypatch):
+    gnome.settings.unlink()
+    assert gnome(0, 246, 1000, "up") == ["down", "up"]
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
+    assert portal.key_repeat() is None
 
 
 def _whys(caplog):

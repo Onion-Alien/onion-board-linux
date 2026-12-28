@@ -23,8 +23,10 @@ from soundboard.ui.kit.visuals import icons
 
 Step = tuple[int, str, Callable[[bool], object]]   # (priority, "w" / "h", apply(compact))
 
-BODY_SIDE = 14         # the gap around the window's content (beside the tab rail too)...
-BODY_SIDE_TIGHT = 8    # ...and beside the rail in a narrow window
+BODY_SIDE = 22         # the gap beside the tab rail (the cards add their edge's 2)...
+BODY_SIDE_TIGHT = 10   # ...in a narrow window
+BODY_END = 12          # ...and at the window's edge, where the pages' scroll bars are
+BODY_FOOT = 16         # under the foot's panel
 SEARCH_MIN_W = 220    # the Sounds tab's search box, until the window gets narrow
 SEARCH_TIGHT_W = 130  # ...then this, until it gets very narrow
 # ...and its most: a few words go in it, so past this it's only a longer empty bar
@@ -207,6 +209,15 @@ class Fitter:
         self._layouts: list[QLayout] | None = None
         self._hidden: list[QLayout] = []   # hidden parts' own layouts (_visible_layouts)
         self._known: QSize | None = None
+        # parts of the window no step changes anything in (the Setup page): measured
+        # afresh once a fit, then only if a step's touch() says so. Its cards took most
+        # of every measure while it showed. `_again`: the layouts each later need() of
+        # this fit measures afresh (None: the first one, all of them)
+        self.still: list[QWidget] = []
+        self._again: list[QLayout] | None = None
+        # a step (its apply function's id) -> the least room the window needs with it
+        # undone (set_least): not tried in _give_back when that's already too much
+        self._least: dict[int, Callable[[], int]] = {}
         # the window's edge is being dragged (FitControl.live): need() trusts the sizes
         # Qt has cached, a step's touch() having dropped those it changed. Walking and
         # invalidating every layout made Qt measure the whole window again on each
@@ -243,6 +254,11 @@ class Fitter:
             self._own_axis.add(id(apply))
         self.steps.append((priority, axis, apply))
         self.steps.sort(key=lambda s: s[0])   # stable: same priority keeps its order
+
+    def set_least(self, apply: Callable[[bool], object], least: Callable[[], int]):
+        """`least()`: along the step's axis, no less than this is needed with it undone.
+        For a step that's dear to undo and do again, only to see that it doesn't fit."""
+        self._least[id(apply)] = least
 
     def extend(self, steps: list[Step]):
         """A tab's steps. Its width steps give up width only: a page too tall for the
@@ -323,13 +339,18 @@ class Fitter:
         if self._known is not None:
             return QSize(self._known)
         if not self.live:
-            for lay in (self._layouts if self._layouts is not None
+            for lay in (self._again if self._again is not None
+                        else self._layouts if self._layouts is not None
                         else _visible_layouts(self.root)):
                 if qt_valid(lay):
                     lay.invalidate()
         need = self.root.minimumSizeHint()
         if self._layouts is not None:
             self._known = QSize(need)
+            if self._again is None:
+                still = {id(lay) for part in self.still if qt_valid(part)
+                         for lay in part.findChildren(QLayout)}
+                self._again = [lay for lay in self._layouts if id(lay) not in still]
         return need
 
     def _over(self, size: QSize, axis: str) -> bool:
@@ -351,6 +372,12 @@ class Fitter:
         was it, and the speed button, the radio's volume and Say's Stop went first for
         nothing, staying hidden until the window grew past 1100."""
         for i in reversed(new[:-1]):
+            _, axis, step = self.steps[i]
+            least = self._least.get(id(step))
+            if least is not None:
+                self.need()   # (its sizes fresh)
+                if least() > (size.width() if axis == "w" else size.height()):
+                    continue
             self._apply(i, False)
             if self._fits(size):
                 del self._at[i]
@@ -397,6 +424,7 @@ class Fitter:
         # shows, hides or retitles things, so the layouts stay the same meanwhile)
         self._hidden = []
         self._layouts = [] if self.live else _visible_layouts(self.root, self._hidden)
+        self._again = None
         self._known = None
         with hold_updates(self.root):
             keep_as = self._start_from_kept(size)
@@ -425,7 +453,9 @@ class Fitter:
             # grown: bring back what fits again, last-hidden first. Height first: the mixer
             # needs the width steps still on to come back, and those given back while it
             # was hidden left it hidden at a size it fits (back from the mini player)
-            for axis in ("h", "w"):
+            # (trying everything again: height once more after, the width steps on until then
+            # can take height, as the shut rail and the search box on its own row do)
+            for axis in ("h", "w", "h") if self._retry_all else ("h", "w"):
                 for i in sorted((i for i in self._at if self.steps[i][1] == axis),
                                 reverse=True):
                     if i not in self._at:
@@ -447,6 +477,17 @@ class Fitter:
                         if self._fits(size):
                             break
                         if j not in self._at and self.steps[j][1] == axis:
+                            self._apply(j, True)
+                            self._at[j] = (dim["w"], dim["h"], False)
+                            room.append(j)
+                    # a row back in sight can be too wide with its buttons' words on (given
+                    # back while it was away): the other axis' steps fold them. Without it
+                    # the categories stayed away once the window had been tiny
+                    other = "w" if axis == "h" else "h"
+                    for j, (_, ax, _fn) in enumerate(self.steps):
+                        if self._over(size, axis) or not self._over(size, other):
+                            break
+                        if j not in self._at and ax == other:
                             self._apply(j, True)
                             self._at[j] = (dim["w"], dim["h"], False)
                             room.append(j)
@@ -472,7 +513,7 @@ class Fitter:
                 self._kept[keep_as] = self.applied()
             return need
         finally:
-            self._layouts = self._known = None
+            self._layouts = self._known = self._again = None
             self._hidden = []
 
     def compact_count(self) -> int:

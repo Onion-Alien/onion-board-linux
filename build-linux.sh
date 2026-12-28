@@ -129,6 +129,9 @@ for m in addons/*/; do
   (cd "$m" && find . \( -name .venv -o -name .python -o -name __pycache__ \) -prune -o -type f ! -name '*.pyc' ! -name '*.bat' \
      -exec cp --parents {} "../../dist/OnionBoard/modules/$name/" \;)
 done
+# the voice trainer makes its voice with the AI voices add-on's export tools (tools/build.ps1)
+mkdir -p dist/OnionBoard/modules/voice-trainer/tools
+cp addons/ai-voices/tools/*.py dist/OnionBoard/modules/voice-trainer/tools/
 
 # licences travel with the binaries (Qt is LGPL; see tools/buildtools/make_notices.py), and the
 # system libraries copied from this machine (tools/linux_notices.py, needs dpkg).

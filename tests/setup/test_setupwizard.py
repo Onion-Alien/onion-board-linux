@@ -1,6 +1,7 @@
 """The quick-setup guide, on Qt's offscreen platform with fake devices: picks reach
 the config and engine, the cable page reacts to the cable being there or not, and
 finishing marks setup done (only when the cable exists)."""
+import os
 import sys
 import time
 
@@ -9,6 +10,7 @@ from PySide6.QtCore import QEvent, QObject, QRect
 from PySide6.QtGui import QScreen
 from PySide6.QtWidgets import QApplication, QDialog, QLabel
 
+from conftest import devices_done
 from soundboard import i18n
 from engine.playback import engine
 from soundboard.sounds import library
@@ -101,7 +103,6 @@ def test_picks_reach_config_and_engine(wizard, devices):
     # virtual cables are never offered as the mic or the headphones
     mics = [b.property("device") for b in wiz.mic_group.buttons()]
     assert mics == ["Headset Mic (USB)", "Desk Mic"]
-    from conftest import devices_done
     wiz.mic_group.buttons()[1].click()
     assert w.cfg.mic_device == "Desk Mic"
     devices_done(w)   # opened on the device thread
@@ -227,6 +228,7 @@ def test_installer_needing_a_restart_offers_restart_not_reinstall(wizard, device
     wiz.go(1)
     wiz._cable_tries, wiz._proc = 1, _DoneProc(setupwizard.RESTART_NEEDED)
     wiz._tick()
+    devices_done(w)
     assert "restart" in wiz.cable_status.text()
     assert not wiz.btn_restart.isHidden() and wiz.btn_cable.isHidden()
 
@@ -237,6 +239,7 @@ def test_failed_install_offers_to_try_again(wizard, devices):
     wiz.go(1)
     wiz._cable_tries, wiz._proc = 1, _DoneProc(1)
     wiz._tick()
+    devices_done(w)
     assert "didn't work" in wiz.cable_status.text()
     assert not wiz.btn_cable.isHidden() and wiz.btn_restart.isHidden()
 
@@ -253,6 +256,7 @@ def test_restart_marker_counts_only_until_the_pc_restarts(wizard, devices, app_d
     assert cablestep.cable_restart_pending()       # written this boot
     wiz.go(1)
     wiz.recheck_cable()
+    devices_done(w)
     # restart, or have the installer try waking it once more (never a reinstall)
     assert not wiz.btn_restart.isHidden() and "without restarting" in wiz.btn_cable.text()
 
@@ -260,6 +264,7 @@ def test_restart_marker_counts_only_until_the_pc_restarts(wizard, devices, app_d
     os.utime(marker, (past, past))
     assert not cablestep.cable_restart_pending()
     wiz.recheck_cable()
+    devices_done(w)
     assert wiz.btn_restart.isHidden() and not wiz.btn_cable.isHidden()
 
 
@@ -308,6 +313,8 @@ def test_install_shows_bun_building_and_each_step(wizard, devices, app_dir, monk
     devices["cable"] = True
     proc.rc = 0
     wiz._tick()
+    assert wiz.bun_cable.building   # still at it while the devices are looked through
+    devices_done(w)
     assert not wiz.bun_cable.building and wiz.bun_cable.prop == "star"
     assert wiz.cable_bar.isHidden() and "Installed" in wiz.cable_status.text()
 
@@ -321,10 +328,34 @@ def test_install_that_still_needs_a_restart_stops_bun(wizard, devices, monkeypat
     wiz.install_cable()
     proc.rc = setupwizard.RESTART_NEEDED
     wiz._tick()
+    devices_done(w)
     assert not wiz.bun_cable.building and wiz.bun_cable.prop == "plug"
     assert "open by itself" in wiz.cable_status.text()
     # the installer already tried waking it, so only the restart is offered
     assert not wiz.btn_restart.isHidden() and wiz.btn_cable.isHidden()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_the_cable_install_starts_with_powershell_gone_from_path(wizard, devices, monkeypatch):
+    """A PC whose PATH has lost PowerShell's folder: "couldn't start the cable installer"."""
+    devices["cable"] = False
+    _w, wiz = wizard
+    wiz.go(1)
+    monkeypatch.setenv("PATH", os.pathsep.join(
+        p for p in os.environ["PATH"].split(os.pathsep) if "powershell" not in p.lower()))
+    popen, asked = setupwizard.subprocess.Popen, []
+    monkeypatch.setattr(cablestep, "_installer", None)   # (both put back afterwards)
+    monkeypatch.setattr(wiz, "_proc", None)
+    monkeypatch.setattr(setupwizard.subprocess, "Popen",
+                        lambda a, **kw: asked.append(a) or _RunningProc())
+    wiz.install_cable()
+    # the program it picked, started for real, with nothing to install
+    with popen([asked[0][0], "-NoProfile", "-Command", "exit 7"],
+               creationflags=setupwizard.subprocess.CREATE_NO_WINDOW) as p:
+        assert p.wait(30) == 7
+    assert asked[0][1:5] == ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+    assert asked[0][5].endswith("install-vbcable.ps1")
+    assert asked[0][6:8] == ["-Silent", "-StatusFile"]
 
 
 def test_restart_needed_reopens_the_guide_after_it_then_clears(wizard, devices, resume):
@@ -333,9 +364,11 @@ def test_restart_needed_reopens_the_guide_after_it_then_clears(wizard, devices, 
     wiz.go(1)
     wiz._cable_tries, wiz._proc = 1, _DoneProc(setupwizard.RESTART_NEEDED)
     wiz._tick()
+    devices_done(w)
     assert resume[-1] is True          # come back by itself after the restart
     devices["cable"] = True
     wiz.recheck_cable()
+    devices_done(w)
     assert resume[-1] is False         # works now: nothing to come back for
 
 
@@ -446,6 +479,7 @@ def test_mid_install_the_guide_stays_put_and_a_reopened_one_picks_it_up(
         assert len(starts) == 1                    # never a second install
         proc.rc = 0
         again._tick()
+        devices_done(w)
         assert not busy.is_busy(again.btn_next) and cablestep._installer is None
     finally:
         again.done(0)
@@ -515,7 +549,6 @@ def test_cancelling_the_guide_keeps_an_unplugged_device(qapp, app_dir, devices):
         saved = saved_config(w)
         assert (saved.mic_device, saved.mon_device) == ("Unplugged Mic",
                                                         "Unplugged Headphones")
-        from conftest import devices_done
         devices_done(w)   # reopened on the device thread
         assert devices["picked"]["set_mic_device"] == "Unplugged Mic"   # engine too
     finally:
@@ -1418,7 +1451,6 @@ def test_picks_open_the_device_off_the_ui_thread(wizard, devices, monkeypatch, q
     import threading
     import time
 
-    from conftest import devices_done
     w, wiz = wizard
     devices_done(w)
 
@@ -1459,9 +1491,9 @@ def _settings_writers(monkeypatch) -> list:
     from soundboard.sounds import saving
     real, threads = saving._write, []
 
-    def write(snap):
+    def write(snap, **kw):
         threads.append(threading.current_thread())
-        return real(snap)
+        return real(snap, **kw)
     monkeypatch.setattr(saving, "_write", write)
     return threads
 
@@ -1475,7 +1507,6 @@ def test_the_cable_page_and_closing_never_wait_on_the_ui_thread(wizard, devices,
     are back, and the settings were written on another thread."""
     import threading
 
-    from conftest import devices_done
     w, wiz = wizard
     devices_done(w)
 
@@ -1823,15 +1854,18 @@ def test_a_later_guide_keeps_the_look_and_tabs_steps(wizard):
 
 def test_the_seasonal_look_is_the_one_on_offer(monkeypatch):
     import datetime
+    from soundboard.style import palettes
     from soundboard.ui.kit.appearance import theme
+    monkeypatch.setattr(theme, "LIMITED_FROM", palettes.LIMITED_FROM)
     for day, seasonal in ((datetime.date(2026, 10, 20), "Halloween"),
                           (datetime.date(2026, 11, 5), "Fireworks"),
                           (datetime.date(2026, 12, 5), "Christmas"),
-                          (datetime.date(2027, 1, 5), lookstep.SEASONAL_OFF)):
+                          (datetime.date(2027, 1, 5), "Northern Lights"),
+                          (datetime.date(2027, 2, 5), lookstep.SEASONAL_OFF)):
         monkeypatch.setattr(theme, "_today", lambda day=day: day)
         looks = lookstep.look_themes()
         assert looks[2] == seasonal
-        assert not {"Halloween", "Fireworks", "Christmas"} - {seasonal} & set(looks)
+        assert not (set(theme.LIMITED) - {seasonal}) & set(looks)
         assert len(looks) == len(set(looks)) == 9
 
 

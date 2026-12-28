@@ -19,8 +19,9 @@ Found as the app starts (and *Install updates by themselves* is ticked, the defa
 a newer version installs itself: behind the loading screen, which shows the download's
 percentage, before the window opens (UpdateControl.update_at_start). A download too slow
 to wait for carries on behind the window and installs at the next start. If that check
-was too slow, in the window a few seconds later, unless a sound is playing or the
-window is in the tray (then it waits for *Restart to update*).
+was too slow, in the window a few seconds later, unless a sound is playing. Started
+into the tray, it installs with nothing on screen at the first quiet moment (no game, no
+sound, nobody recording the mic: UpdateControl._install_hidden) and comes back there.
 Found later, it's only announced, and nothing is downloaded until the user presses
 *Update now*. Either way the release's OnionBoardSetup.exe is fetched from the
 project's own GitHub release, checked against the SHA-256 GitHub lists for it, and run
@@ -39,6 +40,8 @@ import logging
 import os
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -78,8 +81,16 @@ SETTLE_S = 30 * 60       # how long any other release is out before it's offered
 LIMIT = 1 << 20          # the API's answer is a few KB
 MAX_SIZE = 400 << 20     # the installer is ~180 MB
 CHUNK = 1 << 20
+PROGRESS_S = 0.1         # between two progress() calls: each one is work for the window
+STUCK_S = 10             # a download with nothing new for this long is stuck
 RETRY_DELAYS = (1, 2, 4)
 RETRYABLE_HTTP = {408, 429, 500, 502, 503, 504}
+# failure_reason()'s words for what may be gone a moment later: worth another try
+PASSING = frozenset({"http-timeout", "incomplete-download", "range-invalid", "process-locked",
+                     "access-denied", "proxy-error", "io-error", "dns", "refused", "reset",
+                     "unreachable", "net-blocked", "tls",
+                     *(f"http-{code}" for code in RETRYABLE_HTTP)})
+HELD_WAIT_S = (0.5, 1, 2)   # between tries at a file or folder Windows says is in use
 _PART_MAX_AGE = 7 * 86400
 _transfer_locks = weakref.WeakValueDictionary()
 _transfer_guard = threading.Lock()
@@ -119,10 +130,16 @@ def failure_reason(e: BaseException) -> str:
     code = getattr(e, "winerror", None)
     if code in (225, 226):
         return "av-blocked"
+    if code in (577, 1260, 4551):   # Smart App Control, or the PC's own rules
+        return "policy-blocked"
     if code == 1223:
         return "uac-cancelled"
     if code == 740:
         return "elevation-required"
+    if code == 10013:   # a firewall or antivirus: a PermissionError, but not about a file
+        return "net-blocked"
+    if code in (10050, 10051, 10065):
+        return "unreachable"
     if code in (32, 33) or getattr(e, "errno", None) == errno.EBUSY:
         return "process-locked"
     if code == 112 or getattr(e, "errno", None) == errno.ENOSPC:
@@ -141,9 +158,56 @@ def failure_reason(e: BaseException) -> str:
         return "incomplete-download"
     if isinstance(e, net.ProxyError):
         return "proxy-error"
+    if isinstance(e, socket.gaierror):
+        return "dns"
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return "cert"
+    if isinstance(e, ssl.SSLError):
+        return "tls"
+    if isinstance(e, ConnectionRefusedError):
+        return "refused"
+    if isinstance(e, ConnectionError):
+        return "reset"
     if isinstance(e, OSError):
         return "io-error"
+    cause = getattr(e, "__cause__", None)
+    if cause is not None:   # one of our own errors, made from what really happened
+        return failure_reason(cause)
     return "unknown"
+
+
+def when_free(move: Callable[[Path, Path], object], src: Path, to: Path) -> None:
+    """move(src, to) (os.rename, os.replace), tried again for a few seconds while Windows
+    says it's in use: a virus scan of files just written, a program that's closing."""
+    for delay in (*HELD_WAIT_S, None):
+        try:
+            move(src, to)
+            return
+        except OSError as e:
+            if delay is None or failure_reason(e) not in {"process-locked", "access-denied"}:
+                raise
+            log.info("%s is in use (%s): trying again", src.name, failure_reason(e))
+            time.sleep(delay)
+
+
+def install_failure() -> str:
+    """Why the last update's installer left this version in place, from its log, as one
+    word from a fixed list (start_install removes the log before each one)."""
+    try:
+        with INSTALL_LOG.open("rb") as f:
+            f.seek(max(0, INSTALL_LOG.stat().st_size - (1 << 18)))
+            text = f.read().decode("utf-8", "replace")
+    except FileNotFoundError:
+        return "installer-never-ran"
+    except OSError:
+        return "version-unchanged"
+    if "Installation process succeeded" in text:
+        return "installed-elsewhere"   # another copy of the app than this one
+    if "is in use; stopping" in text:
+        return "files-in-use"
+    if "Rolling back changes" in text:
+        return "rolled-back"
+    return "installer-cut-off"
 
 
 def report_failure(component: str, version: str, stage: str, reason: str) -> None:
@@ -207,7 +271,7 @@ def _get(url: str, feature: str = FEATURE,
             if attempt or e.code not in (502, 503, 504):
                 raise
             if cancelled is not None and cancelled():
-                raise UpdateError(_("cancelled")) from e
+                raise UpdateError(_("cancelled"), "cancelled") from e
     raise AssertionError("release lookup exhausted without a result")
 
 
@@ -482,10 +546,7 @@ def fetch(url: str, sha256: str, dest: Path, trusted: tuple[str, ...], max_size:
                 break
             except (OSError, http.client.HTTPException, UpdateError) as e:
                 reason = failure_reason(e)
-                transient = (reason in {"http-timeout", "incomplete-download", "range-invalid",
-                                        "process-locked", "io-error"}
-                             or isinstance(e, urllib.error.HTTPError) and e.code in RETRYABLE_HTTP)
-                delay = next(delays, None) if transient else None
+                delay = next(delays, None) if reason in PASSING else None
                 if isinstance(e, urllib.error.HTTPError):
                     hint = e.headers.get("Retry-After", "") if e.headers else ""
                     e.close()
@@ -498,7 +559,7 @@ def fetch(url: str, sha256: str, dest: Path, trusted: tuple[str, ...], max_size:
                     check()
                     time.sleep(min(remaining, 0.2))
         check()
-        os.replace(part, dest)
+        when_free(os.replace, part, dest)   # (a virus scanner may still be reading it)
         return dest
     except net.TooBig:
         _discard(part)
@@ -572,11 +633,13 @@ def _fetch_part(url: str, feature: str, part: Path, sha256: str, size: int, limi
             raise net.TooBig(total)
         if total and shutil.disk_usage(part.parent).free < total - offset:
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-        done = offset
+        done, shown = offset, float("-inf")
         with part.open("ab" if offset else "wb") as f:
             while True:
                 check()
-                data = r.read(CHUNK)
+                # what has arrived, not a whole CHUNK: on a slow line that was half a
+                # minute with no progress and a Cancel nobody listened to
+                data = r.read1(CHUNK)
                 check()
                 if not data:
                     break
@@ -584,7 +647,9 @@ def _fetch_part(url: str, feature: str, part: Path, sha256: str, size: int, limi
                 if done > limit:
                     raise net.TooBig()
                 f.write(data)
-                if progress is not None:
+                now = time.monotonic()
+                if progress is not None and (now - shown >= PROGRESS_S or done == total):
+                    shown = now
                     progress(done, total)
     if done < total:
         raise http.client.IncompleteRead(b"", total - done)
@@ -604,12 +669,12 @@ def swap_folder(staged: Path, dest: Path) -> None:
     if dest.exists():
         if old.exists():
             shutil.rmtree(old)
-        os.replace(dest, old)
+        when_free(os.replace, dest, old)
     try:
-        os.replace(staged, dest)
+        when_free(os.replace, staged, dest)
     except OSError:
         if old.exists() and not dest.exists():
-            os.replace(old, dest)
+            when_free(os.replace, old, dest)
         raise
     shutil.rmtree(old, ignore_errors=True)
 
@@ -618,8 +683,9 @@ def fetch_addon(offer, asset: str, downloads: str, max_size: int, local_env: str
                 progress: Callable[[int, int], object] | None = None,
                 cancelled: Callable[[], bool] | None = None, feature: str = "addons") -> Path:
     """An add-on offer's zip on this PC: its local zip (local_env), or downloaded into
-    UPDATES_DIR and checked against its SHA-256. Raises UpdateError. Call off the UI
-    thread."""
+    UPDATES_DIR and checked against its SHA-256. Raises UpdateError; one that stopped is
+    counted with its reason, also when it was cancelled (`cancelled-stuck`: nothing had
+    arrived for STUCK_S, so the connection was why). Call off the UI thread."""
     if offer.local is not None:
         if not offer.local.is_file():
             log.warning("add-on %s: the local zip from %s isn't there", asset, local_env)
@@ -628,23 +694,35 @@ def fetch_addon(offer, asset: str, downloads: str, max_size: int, local_env: str
         return offer.local
     dest = UPDATES_DIR / f"{asset.removesuffix('.zip')}-{offer.version}.zip"
     log.info("add-on %s %s: downloading (%s bytes)", asset, offer.version, offer.size or "?")
+    heard = time.monotonic()
+
+    def arrived(done: int, total: int) -> None:
+        nonlocal heard
+        heard = time.monotonic()
+        if progress is not None:
+            progress(done, total)
     try:
         return fetch(offer.url, offer.sha256, dest, (downloads,), max_size, "add-on",
-                     offer.size, progress, cancelled, feature, resilient=True)
+                     offer.size, arrived, cancelled, feature, resilient=True)
     except UpdateError as e:
-        if e.reason not in {"cancelled", "disabled"}:
-            report_failure(OWN_ADDONS.get(asset, "add-on"), offer.version, "download", e.reason)
-        log.warning("add-on %s %s: download failed: %s", asset, offer.version, e)
+        stuck = e.reason == "cancelled" and time.monotonic() - heard >= STUCK_S
+        reason = "cancelled-stuck" if stuck else e.reason
+        report_failure(OWN_ADDONS.get(asset, "add-on"), offer.version, "download", reason)
+        if e.reason in {"cancelled", "disabled"}:   # the user's choice: nothing went wrong
+            log.info("add-on %s %s: download stopped (%s)", asset, offer.version, reason)
+        else:
+            log.warning("add-on %s %s: download failed: %s", asset, offer.version, e)
         raise
 
 
-def installer_args(path: Path) -> list[str]:
+def installer_args(path: Path, hidden: bool = False) -> list[str]:
     """Run the installer over this copy with no questions, keeping the user's
     shortcut choice but never the one-off extras (the virtual cable would ask Windows
     for permission, live voice downloads ~300 MB; FFmpeg is skipped on /RELAUNCH), then
-    open the app again (/RELAUNCH, see tools/packaging/installer/OnionBoard.iss)."""
-    return [str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
-            "/MERGETASKS=!vbcable,!livevoice", "/RELAUNCH=1",
+    open the app again (/RELAUNCH, see tools/packaging/installer/OnionBoard.iss).
+    `hidden`: without the installer's progress window."""
+    return [str(path), "/VERYSILENT" if hidden else "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+            "/CLOSEAPPLICATIONS", "/MERGETASKS=!vbcable,!livevoice", "/RELAUNCH=1",
             f"/LOG={INSTALL_LOG}"]
 
 
@@ -679,15 +757,18 @@ def installer_env(env: dict[str, str] | None = None,
     return net.own_env(env)
 
 
-def start_install(path: Path, sha256: str, version: str = "") -> None:
+def start_install(path: Path, sha256: str, version: str = "", hidden: bool = False) -> None:
     """Start the installer on its own; the caller then quits the app so it can
     replace the files. The file is checked against `sha256` once more first; one held by
-    a virus scanner gets a few tries. Raises OSError, or UpdateError if it isn't the
+    a virus scanner gets a few tries. `hidden`: the app is in the tray, so nothing shows
+    and the new version starts there. Raises OSError, or UpdateError if it isn't the
     right file any more."""
     flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
              | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
     from soundboard.core.startup import bootmark
 
+    with contextlib.suppress(OSError):
+        INSTALL_LOG.unlink(missing_ok=True)   # what's there afterwards is this one's
     for attempt in range(4):
         armed = False
         try:
@@ -698,12 +779,15 @@ def start_install(path: Path, sha256: str, version: str = "") -> None:
             if version and can_install():
                 try:
                     bootmark.arm_update(APP_DIR, version, _("The update didn't finish"),
-                                        _("Open the download page"))
+                                        _("Open the download page"), hidden)
                     armed = True
                 except OSError:
                     report_failure("board", version, "startup", "health-marker-unavailable")
-            subprocess.Popen(installer_args(path), creationflags=flags, close_fds=True,
+            p = subprocess.Popen(installer_args(path, hidden), creationflags=flags, close_fds=True,
                              cwd=str(path.parent), env=installer_env())
+            if armed:
+                with contextlib.suppress(OSError):
+                    bootmark.setup_started(APP_DIR, p.pid)
             break
         except OSError as e:
             if armed:

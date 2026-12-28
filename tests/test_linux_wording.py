@@ -146,6 +146,8 @@ NOT_ON_LINUX = {
      "Windows isn't running Onion Board on this mic"):
         "the mic effect never ran (linux/directmic.py: installed_on() is empty, so never)",
     ("engine/mic/micdiag.py", ""): "the mic effect's start log (Windows' mic effect only)",
+    ("engine/playback/enginedevices.py", "Windows' audio service isn't running"):
+        "Windows' audio service (asked of its service manager: none on Linux)",
     ("engine/capture/appmics.py", "not Windows"): "a reason in the mic effect's start log",
     ("soundboard/core/diagnostics/applog.py", "Windows-"):
         "the log's Windows version line (only on Windows)",
@@ -207,6 +209,12 @@ NOT_ON_LINUX = {
     ("soundboard/features/setup/wizard/cablestep.py",
      "<b style='color:{colour}'>It still isn't showing"):
         "installer outcome (no restart on Linux)",
+    ("soundboard/features/setup/guides/whatsnew.py", "Did 2.16.0 switch you to Voicemeeter"):
+        "2.17.0's note: Linux leaves it out (linux/ui.py patch_whats_new)",
+    ("soundboard/features/setup/guides/whatsnew.py", "It recovers by itself when Windows' sound"):
+        "2.17.0's note: Linux leaves it out (linux/ui.py patch_whats_new)",
+    ("soundboard/features/setup/guides/whatsnew.py", "The mic effect repairs itself, with no"):
+        "2.18.0's note: Linux leaves it out (linux/ui.py patch_whats_new)",
     ("soundboard/features/setup/guides/whatsnew.py", "They install and start even when Windows"):
         "a past release's note, about Windows",
     ("soundboard/features/setup/guides/whatsnew.py", "If Windows switches your sound"):
@@ -295,6 +303,20 @@ NOT_ON_LINUX = {
     ("soundboard/online/services/messages.py", "Windows: "):
         "a problem report's label (the value says Linux)",
     ("engine/capture/appmics.py", "SOFTWARE\\Microsoft"): "registry keys",
+    **{(f, "Windows blocked a part of Onion Board"): "Smart App Control or a PC's rules "
+       "refusing a DLL (nativedsp.blocked: Windows' own error numbers)" for f in (
+        "soundboard/core/diagnostics/errors.py", "soundboard/ui/window/mainwindow.py",
+        "engine/dsp/nativedsp.py")},
+    ("soundboard/core/diagnostics/exitwatch.py", "(Provider[@Name='Microsoft-Windows-WHEA"):
+        "a search of Windows' event log",
+    ("soundboard/core/diagnostics/exitwatch.py", ")) or (Provider[@Name='Microsoft-Windows"):
+        "a search of Windows' event log",
+    ("soundboard/features/routing/devicecontrol.py", "%s device %r is listed by Windows"):
+        "a log line",
+    ("soundboard/ui/window/notices/statuscontrol.py", "Windows' <b>Voice Clarity</b> had"):
+        "the Windows mic effect's Voice Clarity (no effect on Linux)",
+    ("soundboard/win/filedialog.py", "Software\\Microsoft"): "registry keys",
+    ("engine/mic/voicemeeter.py", ""): "Voicemeeter's own registry key and DLL",
 }
 
 

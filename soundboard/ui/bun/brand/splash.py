@@ -31,6 +31,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from soundboard import __version__
 from soundboard.core import profile
+from soundboard.core.diagnostics import hangwatch
 from soundboard.ui.kit.appearance import theme
 from soundboard.ui.bun.draw.bunny import sparkle
 from soundboard.i18n import _
@@ -47,15 +48,21 @@ PULSE_S = 1.35   # one complete left-to-right wave
 FRAME = 1 / 30   # seconds between repaints while pumping (the Qt fallback)
 NATIVE_FPS = 30
 NATIVE_SHARE = 0.1   # at most this much of the time goes to drawing it (frame_wait)
-# while it's up, Python hands the GIL over every 0.5 ms instead of every 5: each frame
-# takes the GIL dozens of times, and a busy UI thread would otherwise hold it 5 ms each
-SWITCH_S = 0.0005
+# while it's up, Python hands the GIL over every 1 ms instead of every 5: each frame
+# takes the GIL dozens of times, and a busy UI thread would otherwise hold it 5 ms each.
+# Never under 1 ms: Windows waits for it in whole milliseconds, so every waiting thread
+# (this one, the stall watch) then spins a core until it's let go. At 0.5 ms, with one
+# core to share, a loop of Python (the app being loaded) got 25 times less done beside it
+SWITCH_S = 0.001
+# with less than this for the app to ask Windows for, no frame is drawn (enough_memory):
+# a frame needs well under 1 MB, the rest is for what else asks meanwhile
+MEMORY_MIN = 64 << 20
 # library.CONFIG_PATH, without importing library (numpy, soundfile...) this early
 CONFIG = profile.base() / "config.json"
 
 _splash: Splash | NativeSplash | None = None
 _last = 0.0
-_surfaces: dict[tuple, QImage] = {}   # the panel and its text, drawn once
+_surfaces: dict[tuple, QImage] = {}   # the panel and its text, drawn once (the newest only)
 _animate = True
 _show = splashacts.Show()   # this launch's act (splashacts.pick, in show())
 # what it says under the name ("" = Starting…) and a bar 0..1 instead of the dots
@@ -144,6 +151,9 @@ def _surface(w: float, h: float, scale: float, still: bool = False) -> QImage:
                 splashacts.still(p, _show, _bun_rect(w))
         finally:
             p.end()
+        # an update's every percent is a panel of its own: a hundred kept took 24 MB
+        # (four times that at a display scale of 200 %)
+        _surfaces.clear()
         _surfaces[key] = img
     return img
 
@@ -251,13 +261,23 @@ def paint_frame(p: QPainter, t: float, w: float, h: float, scale: float = 1.0,
         p.drawEllipse(QPointF(w / 2 + (i - 1) * 16, DOTS_Y - 5 * move), radius, radius)
 
 
-def frame_wait(spent: float) -> float:
-    """How long the native splash rests after a frame that took `spent` seconds: the
-    rest of its 1/NATIVE_FPS, but never less than keeps it to NATIVE_SHARE of the time.
-    A frame takes ~1 ms on a fast PC (30 a second, unchanged); on a PC slow enough
-    that one takes 10 ms, 30 a second would take a third of the time the start itself
-    needs, so it draws fewer instead."""
-    return max(0.0, 1 / NATIVE_FPS - spent, spent * (1 / NATIVE_SHARE - 1))
+def frame_wait(spent: float, cost: float | None = None) -> float:
+    """How long the native splash rests after a frame that took `spent` seconds, `cost` of
+    them the processor's (the rest it waited for Python's lock, which costs the start
+    nothing; None: all of it): the rest of its 1/NATIVE_FPS, but never less than keeps it
+    to NATIVE_SHARE of the time. A frame takes ~1 ms on a fast PC (30 a second,
+    unchanged); on a PC slow enough that one takes 10 ms, 30 a second would take a third
+    of the time the start itself needs, so it draws fewer instead."""
+    cost = spent if cost is None else cost
+    return max(0.002, 1 / NATIVE_FPS - spent, cost / NATIVE_SHARE - spent)
+
+
+def enough_memory() -> bool:
+    """Whether Windows has room for a frame (unknown counts as yes). Without it Qt can't
+    draw and ends the whole app, in the middle of a start or an update, and no `except`
+    here catches that: the picture stands still instead."""
+    left = hangwatch.memory_left()
+    return left is None or left >= MEMORY_MIN
 
 
 def _animations_enabled() -> bool:
@@ -416,6 +436,8 @@ class Splash(QWidget):
         self._t0 = time.monotonic()
 
     def paintEvent(self, ev):
+        if not enough_memory():
+            return
         p = QPainter(self)
         snap_to_pixels(p)
         paint_frame(p, time.monotonic() - self._t0, self.width(), self.height(),
@@ -492,19 +514,32 @@ class NativeSplash:
 
     def off_taskbar(self):
         """Take its taskbar button away, so the main window's comes up alone instead of
-        next to it while the window shows and he waves."""
-        if self._hwnd:
+        next to it while the window shows and he waves. Not with Explorer hung: Windows
+        waits for it there, however long that takes, and the main window with it."""
+        if not self._hwnd:
+            return
+        from soundboard.win import traycalls
+        if traycalls.explorer_answers(traycalls.UI_ANSWER_MS):
             drop_taskbar_button(self._hwnd)
+        else:
+            log.info("Explorer doesn't answer: the loading screen keeps its taskbar button")
 
     def deleteLater(self):
         pass
 
     def _run(self):
+        import ctypes
+        # Windows' 1 ms timer (app.fine_timer asks for it too, later): on the usual 15.6 ms
+        # one, a 1 ms wait for the GIL (SWITCH_S) lasts a whole tick
+        winmm = ctypes.windll.winmm
+        fine = winmm.timeBeginPeriod(1) == 0
         try:
             self._loop()
         except Exception:  # noqa: BLE001 - a splash must never stop the app starting
             log.debug("native splash failed", exc_info=True)
         finally:
+            if fine:
+                winmm.timeEndPeriod(1)
             self._up.set()
             if self._leave is not None:   # it said goodbye on its own: tidy up after
                 self._switch_back()
@@ -653,6 +688,7 @@ class NativeSplash:
         blend = BLENDFUNCTION(0, 0, 255, 1)   # AC_SRC_OVER, per-pixel alpha
         msg = wt.MSG()
         t0 = time.monotonic()
+        short = [False]   # it stood still for want of memory
 
         def draw() -> bool:
             """One frame; False once it's done (stopped, or his goodbye is over)."""
@@ -664,6 +700,11 @@ class NativeSplash:
                 leaving = (start - self._leave) / splashacts.GOODBYE_S
                 if leaving >= 1:
                     return False
+            if not enough_memory():   # the last frame stays up
+                if not short[0]:
+                    short[0] = True
+                    log.warning("loading screen: standing still, Windows is out of memory")
+                return True
             img.fill(Qt.GlobalColor.transparent)
             p = QPainter(img)
             try:
@@ -679,11 +720,14 @@ class NativeSplash:
             return True
 
         pressed = [False]   # a mouse button was down at the last look
+        cost = None   # a frame's processor time: averaged, as Windows counts it in 15.6 ms steps
         try:
             while True:
-                start = time.monotonic()
+                start, used = time.monotonic(), time.thread_time()
                 if not draw():
                     break
+                used = time.thread_time() - used
+                cost = min(used, 0.005) if cost is None else cost + (used - cost) * 0.1
                 if not self._up.is_set():
                     self._front0 = user.GetForegroundWindow() or 0
                     self._shown_tick = ctypes.windll.kernel32.GetTickCount()
@@ -697,12 +741,13 @@ class NativeSplash:
                         # ordinary windows (on top, then not: it isn't kept there)
                         user.SetWindowPos(hwnd, H(-1), 0, 0, 0, 0, 0x13)   # HWND_TOPMOST
                         user.SetWindowPos(hwnd, H(-2), 0, 0, 0, 0, 0x13)   # HWND_NOTOPMOST
-                    _set_icon(user, hwnd, k)
+                    if enough_memory():
+                        _set_icon(user, hwnd, k)
                     self.ok = True
                     self._up.set()
                     if (took := time.monotonic() - self._born) > 1:
                         log.info("loading screen: first frame took %.1f s", took)
-                until = time.monotonic() + frame_wait(time.monotonic() - start)
+                until = time.monotonic() + frame_wait(time.monotonic() - start, cost)
                 while True:
                     # a mouse button just went down on another window: the card goes
                     # behind it, as any window does when you click the one under it
@@ -858,7 +903,8 @@ def pump():
     if now - _last < FRAME:
         return
     _last = now
-    _splash.update()
+    if enough_memory():   # (else the last frame stays up)
+        _splash.update()
     QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
 
 

@@ -78,3 +78,5 @@ vendor/
 
 # written by the Linux release build (linux.yml)
 soundboard/linux/_build.py
+# The CC0 recordings the animal, Fart and Drum kit voices download, same.
+!packs/voice-sounds/**

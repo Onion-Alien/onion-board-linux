@@ -102,7 +102,7 @@ extern "C" int ob_leveler(const float *x, float *y, i64 n, int ch, int rate, dou
 
 namespace {
 
-constexpr int ABI = 24;
+constexpr int ABI = 28;
 constexpr int RATE = 48000;            // what every sound is made at, and each lane runs at
 constexpr int CH = 2;
 constexpr int MAX_COPIES = 8;          // Also play on devices (LANE_COPY + k)
@@ -564,6 +564,7 @@ struct Lane {
     // made the first time that many are sent (ob_eng_params, Python's thread), kept from then
     std::atomic<Staged *> staged[MAX_STAGED] = {};
     std::atomic<void *> svoice{nullptr};   // a voice on the sounds (ob_eng_sound_voice)
+    std::atomic<int> open_err{0};    // why it last didn't open as asked (ob_eng_open_err)
     std::atomic<int> open_way{-1};   // how its device opened (ob_eng_open_way)
     std::atomic<int> nstaged{0};
     int stage_pitched = 0;      // a stage was ever sent pitched (ob_eng_params' thread alone)
@@ -3193,6 +3194,7 @@ constexpr int QCAP = 128;            // blocks queued for Python / its answers (
 constexpr int PENDING = 64;          // blocks taken, waiting for their insert (0.64 s)
 constexpr i64 MIC_LIVE_MS = 150, ALIVE_MS = 250, AHEAD_MS = 50;   // micring's
 constexpr i64 POS_MAX = (i64)1 << 52;
+constexpr i64 GAP_MAX = (i64)1 << 30;   // the most one gap counts for: past it the position is junk
 constexpr int DECLICK = 120;         // 2.5 ms: the offset ramp when the voice's source changes
 constexpr double MIN_WAIT_S = 0.015; // an insert is waited for at least this long...
 constexpr double MAX_WAIT_S = 0.25;  // ...and never longer than this
@@ -3330,7 +3332,7 @@ struct Pump {
     // volume and hearing yourself (mic check, Test voice) with the howl guard
     std::atomic<int> f_level{0}, f_hear{0}, howled{0};
     double tune[9] = {0};             // sendfx.VoiceLeveler's (ob_mp_level)
-    double lv[5] = {0};               // ...its state
+    double lv[8] = {0};               // ...its state
     double pw[2] = {0.0, 0.0};        // each channel's power, averaged (_mic_channels)
     int dead = -1, hear_was = 0;
     void *howl = nullptr;             // made once, at RATE
@@ -3368,6 +3370,7 @@ struct Pump {
     Block cblk;                       // a block of the pump's own clock
     std::atomic<i64> st[ST_N];
     std::atomic<i64> wakes{0}, live_wakes{0};   // passes of its loop, ...with the clean mic coming
+    std::atomic<i64> skipped{0};      // clean-mic frames it never sent: it started over past them
 #if defined(_WIN32)
     HANDLE th = nullptr;
 #else
@@ -3519,6 +3522,10 @@ void restart(i64 wp, int rate, u32 pub) {
     Pump &P = g_pump;
     if (P.live_rate.load(std::memory_order_relaxed))
         emit_ready(true);
+    if (P.mic_rate && wp > P.mic_pos) {   // (it had a place in it: what came since is passed over)
+        i64 gap = wp - P.mic_pos;
+        P.skipped.fetch_add(gap < GAP_MAX ? gap : GAP_MAX, std::memory_order_relaxed);
+    }
     P.publisher = pub;
     P.mic_pos = P.mic0 = wp;
     P.mic_rate = rate;
@@ -3797,7 +3804,13 @@ constexpr int DF_PRIME = 2 * CL_FRAME;  // 20 ms silence prime for worker thread
 constexpr int DF_GIVE_UP = 40;          // late runs before we stop (plugin panics at ~100)
 constexpr double DF_STALL_S = 0.5;      // shortfall with nothing back -> stopped answering
 constexpr double DF_START_S = 10.0;     // wait to start -> didn't start
-constexpr int DF_OK = 0, DF_NO_DLL = 1, DF_NO_START = 2, DF_TOO_SLOW = 3, DF_STALLED = 4;
+// A stall may be one hold-up of a busy PC: Normal cleans, and Strong is tried again after so
+// much mic time, unless it has used its tries up (it gets them back after a good while).
+constexpr double DF_AGAIN_S[] = {2.0, 10.0, 30.0};
+constexpr int DF_TRIES = 3;
+constexpr double DF_GOOD_S = 300.0;
+constexpr int DF_OK = 0, DF_NO_DLL = 1, DF_NO_START = 2, DF_TOO_SLOW = 3, DF_STALLED = 4,
+              DF_AGAIN = 5;   // (stalled, and it's tried again)
 
 struct DeepWorker {
     std::atomic<LadspaDescriptorFn> desc_fn{nullptr};
@@ -4076,6 +4089,8 @@ struct Clean {
     i64 df_gen = 0;
     int df_ready = 0;
     double df_start_t = 0.0, df_short_s = 0.0;
+    int df_stalls = 0;                  // stalls since it was picked (or worked for DF_GOOD_S)
+    double df_wait_s = 0.0, df_good_s = 0.0;   // mic time: waited since a stall, good since
     float df_have[8 * CL_FRAME];
     int df_have_n = 0;
     std::atomic<float> level{0.0f};     // the cleaned voice's peak (the card's meter)
@@ -4193,6 +4208,19 @@ void clean_send(Clean &c, const CleanCfg &cf, float *y) {
     }
 }
 
+// Strong gave nothing back for too long, or didn't get going again after that: Normal cleans
+void df_stalled(Clean &c) {
+    if (c.df_good_s >= DF_GOOD_S)
+        c.df_stalls = 0;
+    g_deep.err.store(c.df_stalls++ < DF_TRIES ? DF_AGAIN : DF_STALLED, std::memory_order_release);
+    g_deep.active.store(0, std::memory_order_release);
+    df_wake();
+    c.df_gen = 0;
+    c.df_ready = 0;
+    c.df_wait_s = 0.0;
+    c.df_good_s = 0.0;
+}
+
 // A block of n mono samples (n <= BLOCK) cleaned in place (Cleaner.process)
 void clean_run(Clean &c, const CleanCfg &cf, float *x, int n) {
     if (c.fresh)
@@ -4207,14 +4235,21 @@ void clean_run(Clean &c, const CleanCfg &cf, float *x, int n) {
             c.df_short_s = 0.0;
         }
     } else {
+        c.df_wait_s += (double)n / RATE;
         if (!c.df_gen) {
             if (!g_deep.desc_fn.load(std::memory_order_acquire)) {
                 g_deep.err.store(DF_NO_DLL, std::memory_order_release);
             } else {
                 int brk = g_deep.broken.load(std::memory_order_acquire);
+                const int err = g_deep.err.load(std::memory_order_acquire);
+                if (err == DF_OK)   // just picked
+                    c.df_stalls = 0;
                 if (brk != DF_OK) {
                     g_deep.err.store(brk, std::memory_order_release);
-                } else if (g_deep.err.load(std::memory_order_acquire) == DF_OK) {
+                } else if (err == DF_OK ||
+                           (err == DF_AGAIN &&
+                            c.df_wait_s >= DF_AGAIN_S[c.df_stalls > 0 && c.df_stalls <= DF_TRIES
+                                                           ? c.df_stalls - 1 : 0])) {
                     i64 ng = g_deep.want_gen.load(std::memory_order_relaxed) + 1;
                     g_deep.want_gen.store(ng, std::memory_order_release);
                     g_deep.active.store(1, std::memory_order_release);
@@ -4222,13 +4257,17 @@ void clean_run(Clean &c, const CleanCfg &cf, float *x, int n) {
                     c.df_gen = ng;
                     c.df_ready = 0;
                     c.df_start_t = now_s();
+                    c.df_wait_s = 0.0;
                     c.df_short_s = 0.0;
+                    c.df_good_s = 0.0;
                     c.df_have_n = 0;
                 }
             }
         }
         if (c.df_gen) {
-            if (g_deep.err.load(std::memory_order_acquire) != DF_OK) {
+            int err = g_deep.err.load(std::memory_order_acquire);
+            const bool again = err == DF_AGAIN && !c.df_ready;
+            if (err != DF_OK && !again) {
                 g_deep.active.store(0, std::memory_order_release);
                 df_wake();
                 c.df_gen = 0;
@@ -4243,6 +4282,11 @@ void clean_run(Clean &c, const CleanCfg &cf, float *x, int n) {
                     c.df_have_n = DF_PRIME;
                     c.df_ready = 1;
                     c.df_short_s = 0.0;
+                    if (again)   // (unless its thread has just said it's too slow)
+                        g_deep.err.compare_exchange_strong(err, DF_OK);
+                } else if (again) {   // still held up: that was one of its tries
+                    if (c.df_wait_s > DF_START_S)
+                        df_stalled(c);
                 } else if (now_s() - c.df_start_t > DF_START_S) {
                     g_deep.err.store(DF_NO_START, std::memory_order_release);
                     g_deep.active.store(0, std::memory_order_release);
@@ -4287,6 +4331,7 @@ void clean_run(Clean &c, const CleanCfg &cf, float *x, int n) {
                 if (c.df_have_n > 0)
                     memmove(c.df_have, c.df_have + CL_FRAME, sizeof(float) * (size_t)c.df_have_n);
                 c.df_short_s = 0.0;
+                c.df_good_s += (double)CL_FRAME / RATE;
             } else {
                 int have = c.df_have_n, lead = CL_FRAME - have;
                 memset(c.y, 0, sizeof(float) * (size_t)lead);
@@ -4294,13 +4339,8 @@ void clean_run(Clean &c, const CleanCfg &cf, float *x, int n) {
                     memcpy(c.y + lead, c.df_have, sizeof(float) * (size_t)have);
                 c.df_have_n = 0;
                 c.df_short_s += (double)lead / RATE;
-                if (c.df_short_s > DF_STALL_S) {
-                    g_deep.err.store(DF_STALLED, std::memory_order_release);
-                    g_deep.active.store(0, std::memory_order_release);
-                    df_wake();
-                    c.df_gen = 0;
-                    c.df_ready = 0;
-                }
+                if (c.df_short_s > DF_STALL_S)
+                    df_stalled(c);
             }
         } else if (net) {
             bool silent = true;
@@ -4669,29 +4709,110 @@ const OpenWay OPEN_WAYS[] = {
     {0, ma_share_mode_exclusive, 0, 0, 0},                     // exclusive mode
     {0, ma_share_mode_shared, 0, 0, 1},                        // the default device
 };
+constexpr int SETTLE_MS = 300;   // how long another backend's stream must keep running to count
 constexpr int OPEN_N = (int)(sizeof(OPEN_WAYS) / sizeof(OPEN_WAYS[0]));
 std::atomic<u32> g_open_fail{0};   // (tests) the ways that fail on purpose, one bit each
+constexpr int NULL_REFUSES = 2;   // (open_way's null_backend) the null device, refused by miniaudio
+constexpr u32 FAIL_ONCE = 1u << 31;   // ...and "as asked" only the first time
+
+void nap_ms(int ms) {
+#if defined(_WIN32)
+    Sleep((DWORD)ms);
+#else
+    timespec d{0, ms * 1000000L};
+    nanosleep(&d, nullptr);
+#endif
+}
+
+// (open_way) miniaudio's own answer, kept for ob_eng_open_err; true when it failed
+bool open_failed(Lane *L, ma_result r) {
+    L->open_err.store((int)r, std::memory_order_relaxed);
+    return r != MA_SUCCESS;
+}
+
+#if defined(_WIN32)
+// "{76e2...}" as the 16 bytes of a GUID; false when it isn't one
+bool guid_of(const char *s, unsigned char out[16]) {
+    // (its first three numbers are stored low byte first)
+    static const int at[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+    if (*s++ != '{')
+        return false;
+    int n = 0;
+    for (; n < 32 && *s; ++s) {
+        int v = *s >= '0' && *s <= '9' ? *s - '0' : (*s | 32) >= 'a' && (*s | 32) <= 'f'
+                    ? (*s | 32) - 'a' + 10 : -1;
+        if (v < 0) {
+            if (*s != '-')
+                return false;
+            continue;
+        }
+        unsigned char &b = out[at[n / 2]];
+        b = (unsigned char)(n % 2 ? b | v : v << 4);
+        ++n;
+    }
+    return n == 32 && *s == '}';
+}
+
+// `id` is the Windows endpoint `guid`: WASAPI's id ends in it ("{0.0.0.00000000}.{76e2...}"),
+// DirectSound's is it. (WinMM only numbers its devices: never.)
+bool is_endpoint(ma_backend backend, const ma_device_id &id, const unsigned char guid[16]) {
+    if (backend == ma_backend_dsound)
+        return memcmp(id.dsound, guid, 16) == 0;
+    if (backend != ma_backend_wasapi)
+        return false;
+    char tail[40] = {0};
+    size_t n = wcsnlen(id.wasapi, sizeof(id.wasapi) / sizeof(id.wasapi[0]));
+    if (n < 38)
+        return false;
+    for (int i = 0; i < 38; ++i)
+        tail[i] = (char)id.wasapi[n - 38 + i];
+    unsigned char got[16];
+    return guid_of(tail, got) && memcmp(got, guid, 16) == 0;
+}
+#endif
 
 // the lane's device opened one way: 0, -2 the named device isn't there, -3 it failed, -4 more
-// than one device has that name (which one is meant can't be told)
-int open_way(Lane *L, const OpenWay &w, const char *name, int null_backend, int period_ms) {
+// than one device has that name (which one is meant can't be told). `endpoint`, `only`: see
+// ob_eng_open
+int open_way(Lane *L, const OpenWay &w, const char *name, const char *endpoint, int only,
+             int null_backend, int period_ms) {
     ma_backend nul[] = {ma_backend_null};
     ma_backend one[] = {(ma_backend)(w.backend - 1)};
     const ma_backend *be = null_backend ? nul : (w.backend ? one : nullptr);
-    if (ma_context_init(be, be ? 1 : 0, nullptr, &L->ctx) != MA_SUCCESS)
+    if (open_failed(L, ma_context_init(be, be ? 1 : 0, nullptr, &L->ctx)))
         return -3;
     com_settle(&L->ctx);
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+    if (null_backend == NULL_REFUSES)
+        cfg.deviceType = ma_device_type_loopback;   // (the null backend has none)
     ma_device_id id;
     if (name && *name && !null_backend && !w.any_device) {
         ma_device_info *outs = nullptr;
         ma_uint32 n_out = 0;
-        if (ma_context_get_devices(&L->ctx, &outs, &n_out, nullptr, nullptr) != MA_SUCCESS) {
+        if (open_failed(L, ma_context_get_devices(&L->ctx, &outs, &n_out, nullptr, nullptr))) {
             ma_context_uninit(&L->ctx);
             return -3;
         }
         int found = -1, hits = 0;
-        for (ma_uint32 i = 0; i < n_out; ++i)
+#if defined(_WIN32)
+        unsigned char guid[16];
+        if (endpoint && guid_of(endpoint, guid)) {
+            for (ma_uint32 i = 0; i < n_out && !hits; ++i)
+                if (is_endpoint(L->ctx.backend, outs[i].id, guid)) {
+                    found = (int)i;
+                    hits = 1;
+                }
+            if (!hits && only) {   // (its name is another device's too: not that one)
+                ma_context_uninit(&L->ctx);
+                return -2;
+            }
+        }
+#else
+        (void)endpoint;
+        (void)only;
+#endif
+        const bool by_id = hits > 0;
+        for (ma_uint32 i = 0; i < n_out && !by_id; ++i)
             if (same_name(outs[i].name, name)) {
                 if (found < 0)
                     found = (int)i;
@@ -4733,27 +4854,43 @@ int open_way(Lane *L, const OpenWay &w, const char *name, int null_backend, int 
     cfg.notificationCallback = on_note;
     cfg.pUserData = L;
     cfg.noClip = MA_TRUE;   // (the chain holds it inside full scale itself)
-    if (ma_device_init(&L->ctx, &cfg, &L->dev) != MA_SUCCESS) {
+    if (open_failed(L, ma_device_init(&L->ctx, &cfg, &L->dev))) {
         ma_context_uninit(&L->ctx);
         return -3;
     }
     L->open = 1;
     L->mode.store(1, std::memory_order_release);
     L->rate.store((int)L->dev.playback.internalSampleRate, std::memory_order_relaxed);
-    if (ma_device_start(&L->dev) != MA_SUCCESS) {
+    L->running.store(1, std::memory_order_release);   // (first: a stop right after isn't lost)
+    if (open_failed(L, ma_device_start(&L->dev))) {
         close_lane(L);
         return -3;
     }
-    L->running.store(1, std::memory_order_release);
+    // DirectSound and WinMM say they opened a device another app has to itself, then stop
+    // within a tenth of a second: that's not playing
+    if (w.backend && !null_backend)
+        for (int waited = 0; waited < SETTLE_MS; waited += 10) {
+            nap_ms(10);
+            if (!L->running.load(std::memory_order_acquire)) {
+                close_lane(L);
+                L->open_err.store((int)MA_BUSY, std::memory_order_relaxed);
+                return -3;
+            }
+        }
     return 0;
 }
 
 // Play the lane on the device `name` (empty: the default one). When it won't open as asked,
 // the engine tries again itself: a bigger buffer, other backends, exclusive mode, then the
 // default device (ob_eng_open_way says which one it took). A device that isn't there isn't
-// stood in for (the app says so instead). 0 = playing; -2 = no such device; -3 = it didn't
+// stood in for (the app says so instead). `alone_ok` 0: never exclusive mode, another output
+// of ours may be on that device. 0 = playing; -2 = no such device; -3 = it didn't
 // open any way; -4 = more than one device has that name.
-OB_API int ob_eng_open(int lane, const char *name, int null_backend, int period_ms) {
+// `endpoint` (Windows, else NULL): the device's endpoint GUID ("{76e2...}"), as two can share
+// a name. Not there (Windows gave the device a new one as it came back): the name finds it,
+// unless `only` (that name is known to be another device's too).
+OB_API int ob_eng_open(int lane, const char *name, const char *endpoint, int only,
+                       int null_backend, int period_ms, int alone_ok) {
     if (!lane_ok(lane))
         return -1;
     Lane *L = lane_get(lane);
@@ -4761,6 +4898,7 @@ OB_API int ob_eng_open(int lane, const char *name, int null_backend, int period_
         return -3;
     open_rings(L);
     int r = -3;
+    int err = 0;   // miniaudio's answer to the first way that failed: the one that says why
     bool there = false;   // the named device was found (it won't open): the default may stand in
     for (int k = 0; k < OPEN_N; ++k) {
         close_lane(L);
@@ -4769,14 +4907,41 @@ OB_API int ob_eng_open(int lane, const char *name, int null_backend, int period_
         // what others hear, the stream output or a copy (nativeengine.open says the same)
         if (OPEN_WAYS[k].any_device && (!(name && *name) || !there || lane != LANE_HEAR))
             break;   // (asked for the default: tried already; a device not there: refused)
-        int got = (g_open_fail.load(std::memory_order_relaxed) >> k) & 1
-                      ? -3 : open_way(L, OPEN_WAYS[k], name, null_backend, period_ms);
+        u32 fail = g_open_fail.load(std::memory_order_relaxed);
+        if (OPEN_WAYS[k].share == ma_share_mode_exclusive) {
+            // it stops everything else on the device, and keeps it off for as long as we play
+            if (!alone_ok)
+                continue;
+            // held for a moment only (the ways above take a while)? Then share it after all
+            if ((!(fail & 1) || (fail & FAIL_ONCE)) &&
+                open_way(L, OPEN_WAYS[0], name, endpoint, only, null_backend, period_ms) == 0) {
+                L->open_err.store(err, std::memory_order_relaxed);
+                L->open_way.store(0, std::memory_order_relaxed);
+                return 0;
+            }
+        }
+#if defined(_WIN32)
+        // another app has it to itself: WinMM can't open it either, and Windows' own waveOutOpen
+        // leaves a handle behind each time it's refused
+        if (OPEN_WAYS[k].backend == 1 + ma_backend_winmm && name && *name &&
+            err == (int)MA_BUSY)
+            continue;
+#endif
+        bool refuse = (fail >> k) & 1;
+        int got = refuse && !null_backend
+                      ? -3 : open_way(L, OPEN_WAYS[k], name, endpoint, only,
+                                      refuse ? NULL_REFUSES : null_backend, period_ms);
+        if (got == -3 && !err)
+            err = L->open_err.load(std::memory_order_relaxed);
+        L->open_err.store(err, std::memory_order_relaxed);
         if (got == 0) {
             L->open_way.store(k, std::memory_order_relaxed);
             return 0;
         }
-        if (got == -4)
-            return -4;   // (no other way can tell them apart either)
+        // no other way can tell them apart either. (WinMM alone can't, as it has no endpoint
+        // ids: then what the ways before it said stands)
+        if (got == -4 && k == 0)
+            return -4;
         if (got == -3)
             there = true;
         if (k == 0 || got == -3)
@@ -4790,6 +4955,13 @@ OB_API int ob_eng_open(int lane, const char *name, int null_backend, int period_
 OB_API int ob_eng_open_way(int lane) {
     Lane *L = lane_ok(lane) ? lane_if(lane) : nullptr;
     return L ? L->open_way.load(std::memory_order_relaxed) : -1;
+}
+
+// Why the lane's last ob_eng_open didn't open as asked: miniaudio's ma_result (-19 busy, -6
+// not allowed, -200 the format, ...), 0 when it did or the device simply isn't there.
+OB_API int ob_eng_open_err(int lane) {
+    Lane *L = lane_ok(lane) ? lane_if(lane) : nullptr;
+    return L ? L->open_err.load(std::memory_order_relaxed) : 0;
 }
 
 // The ways ob_eng_open tries, in order, as a "|"-separated list of names into `out`.
@@ -5478,11 +5650,13 @@ OB_API void ob_eng_stats(int lane, i64 *out) {
 
 // Numbers for measuring (none of them change what plays), the first `n` of: [lanes made,
 // lanes open, big blocks held, their bytes, pitch buffers made, mic pump passes, ...with the
-// clean mic coming]. Returns how many it wrote.
+// clean mic coming, clean-mic frames the pump passed over (held up for more than half the
+// ring, or the mic stopped, changed or jumped: it goes on from the newest)]. Returns how many
+// it wrote.
 OB_API int ob_eng_counters(i64 *out, int n) {
     if (!out || n <= 0)
         return 0;
-    i64 v[7] = {0};
+    i64 v[8] = {0};
     for (int k = 0; k < LANES; ++k)
         if (Lane *L = lane_if(k)) {
             ++v[0];
@@ -5493,7 +5667,8 @@ OB_API int ob_eng_counters(i64 *out, int n) {
     v[4] = g_pitch_bufs.load(std::memory_order_relaxed);
     v[5] = mp::g_pump.wakes.load(std::memory_order_relaxed);
     v[6] = mp::g_pump.live_wakes.load(std::memory_order_relaxed);
-    int m = n < 7 ? n : 7;
+    v[7] = mp::g_pump.skipped.load(std::memory_order_relaxed);
+    int m = n < 8 ? n : 8;
     for (int k = 0; k < m; ++k)
         out[k] = v[k];
     return m;
@@ -5590,6 +5765,7 @@ OB_API int ob_mp_start(int lane, void *ring, i64 mic_pos) {
     P.pw[0] = P.pw[1] = 0.0;   // the mic's way in starts over (as a new VoiceLeveler would)
     P.dead = -1;
     P.lv[0] = -60.0, P.lv[1] = 0.0, P.lv[2] = NAN, P.lv[3] = 0.0, P.lv[4] = 0.0;
+    P.lv[5] = -65.0, P.lv[6] = 0.0, P.lv[7] = -120.0;
     P.hear_was = 0;
     P.howled.store(0, std::memory_order_relaxed);
     if (!P.howl)
@@ -5811,8 +5987,18 @@ OB_API void ob_df_starting(int on) {
         mp::df_start_unlock();
 }
 
+// One run of a plugin Python holds, and how long it took (seconds). Timed in here: Python's
+// own clock also counts the wait for its lock after the call, so a busy app read as a plugin
+// too slow for this PC.
+OB_API double ob_df_run(void *run, void *inst, unsigned int n) {
+    double t0 = mp::now_s();
+    ((void (*)(void *, unsigned long))run)(inst, (unsigned long)n);
+    return mp::now_s() - t0;
+}
+
 // Strong (DeepFilterNet) status in the pump: 0 OK, 1 no DLL / bad plugin, 2 didn't start,
-// 3 too slow on this PC, 4 stopped answering (stalled).
+// 3 too slow on this PC, 4 stopped answering (stalled) for good, 5 stalled: Normal cleans and
+// it's tried again.
 OB_API int ob_mp_clean_strong_err() {
     return mp::g_deep.err.load(std::memory_order_acquire);
 }
@@ -5870,7 +6056,9 @@ OB_API int ob_mp_clean_run(float *x, int n, int block, int fresh, int strength, 
     }
     if (fresh)
         c.fresh = 1;
-    CleanCfg cf{strength < 0 ? 0 : (strength > 2 ? 2 : strength), volume, sense, agc != 0};
+    // (one user of Strong's worker at a time: not while the pump may be it)
+    const int most = g_pump.state.load(std::memory_order_acquire) == RUNNING ? CL_NORMAL : CL_STRONG;
+    CleanCfg cf{strength < 0 ? 0 : (strength > most ? most : strength), volume, sense, agc != 0};
     for (int i = 0; i < n; i += block)
         clean_run(c, cf, x + i, n - i < block ? n - i : block);
     return 0;

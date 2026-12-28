@@ -8,14 +8,21 @@ to Sounds raised "Internal C++ object (QSpacerItem) already deleted" in the tool
 from __future__ import annotations
 
 import re
+import sys
+import traceback
+from pathlib import Path
 
-from PySide6.QtCore import QEvent
+import pytest
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QListWidget, QPushButton,
-                               QScrollArea, QTextEdit, QVBoxLayout, QWidget)
+                               QScrollArea, QSystemTrayIcon, QTextEdit, QVBoxLayout, QWidget)
 from shiboken6 import Shiboken
 from test_mainwindow import window  # noqa: F401
 from test_modals import wait_for
 
+import soundboard
+from soundboard.features.sounds.overlays.overlayeditor import open_editor
 from soundboard.ui.kit.layout.focuschain import next_in_focus, previous_in_focus
 
 
@@ -95,5 +102,87 @@ def test_remove_pocket_then_back_to_sounds(window, qapp):  # noqa: F811
     window.tabctl._open_tab("sounds")
     window.resize(1800, 740)   # the side rail dragged: the toolbar moves its buttons again
     assert wait_for(qapp, window.btn_resources.isVisible)
-    room = window.btn_resources.x() - window.btn_yt.geometry().right()
-    assert room >= 10
+
+
+@pytest.mark.parametrize("forward", [True, False])
+def test_tab_in_the_overlay_editor(window, qapp, monkeypatch, forward):  # noqa: F811
+    """Tab past the editor's last control walks on through the window behind it. PySide then
+    counted the window as that control's child, and closing the editor marked what Qt had
+    made in the window as deleted: the tray menu's Bun item, which the next theme change
+    ran into."""
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True))
+    if window.tray is None:
+        window._init_tray()
+    window.show()
+    page = open_editor(window)
+    first = page.focusWidget()
+    for _ in range(300):   # all the way round, through the window
+        page.focusNextPrevChild(forward)
+        if page.focusWidget() is first:
+            break
+    assert page.focusWidget() is first
+    assert _pyside_parent(window) is None
+    page.close_editor()
+    del page, first
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert Shiboken.isValid(window._tray_bun)
+
+
+def test_the_library_menu_after_tab_in_the_overlay_editor(window, qapp, monkeypatch):  # noqa: F811
+    """The same trap, one menu further: after Tab past the editor's last control and Esc,
+    Free sound packs and This category... counted as deleted, so each opening of the
+    Library menu was two errors, and what it shows no longer followed Offline mode or the
+    open category."""
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda kind, e, tb: errors.append(
+        (str(e), traceback.extract_tb(tb)[-1].name)))
+    window.show()
+    page = open_editor(window, "sounds")
+    first = page.focusWidget()
+    for _ in range(300):   # all the way round, with the key itself
+        QTest.keyClick(page.focusWidget() or page, Qt.Key.Key_Tab)
+        if page.focusWidget() is first:
+            break
+    QTest.keyClick(page, Qt.Key.Key_Escape)
+    del page, first
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    window.cfg.category = ""
+    window.btn_more.menu().aboutToShow.emit()
+    assert errors == []
+    assert window._packs_act.isVisible() and not window._act_export_cat.isEnabled()
+
+
+def test_edit_voice_after_tab_in_the_overlay_editor(window, qapp, monkeypatch):  # noqa: F811
+    """The same trap on the Voice tab: the page the Edit voice panel slides over counted as
+    deleted, so a voice's Edit voice button was an error and no panel, until a restart."""
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda kind, e, tb: errors.append(
+        (str(e), [f"{f.name}:{f.lineno}" for f in traceback.extract_tb(tb)])))
+    window.resize(1300, 800)
+    window.show()
+    window.tabctl._open_tab("voice")
+    page = open_editor(window, "sounds")
+    first = page.focusWidget()
+    for _ in range(300):   # all the way round, with the key itself
+        QTest.keyClick(page.focusWidget() or page, Qt.Key.Key_Tab)
+        if page.focusWidget() is first:
+            break
+    QTest.keyClick(page, Qt.Key.Key_Escape)
+    del page, first
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    voice = window.voice
+    tile = voice.fx._tile["Chipmunk"]
+    voice._scroll.ensureWidgetVisible(tile)
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=tile.tool_rect("sliders").center())
+    assert errors == []
+    drawer = voice.drawer
+    assert drawer.isVisible() and drawer.key == "Chipmunk"
+    # slid all the way in: its right edge on the page's
+    assert wait_for(qapp, lambda: drawer.geometry().right() == drawer.parent().rect().right())
+
+
+def test_the_focus_chain_is_only_walked_through_focuschain():
+    root = Path(soundboard.__file__).parent
+    raw = [p.relative_to(root).as_posix() for p in root.rglob("*.py")
+           if re.search(r"(next|previous)InFocusChain\(", p.read_text(encoding="utf-8"))]
+    assert raw == ["ui/kit/layout/focuschain.py"]

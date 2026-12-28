@@ -126,5 +126,7 @@
   "Not covered by these: links you open in your own browser (Support, Discord, GitHub, release pages).": "这些不包括：你在自己浏览器里打开的链接（支持、Discord, GitHub、版本页面）。",
   "Remove {start} to {end} from the file itself (saves as MP3; the old file goes to the Trash)": "从文件本身移除 {start} 至 {end}（另存为 MP3；旧文件移至回收站）",
   "Removed {length} from “{name}”. The old file is in the Trash.": "已从“{name}”中移除 {length}。旧文件在回收站里。",
-  "{start} to {end} ({length}) will be removed from “{name}”'s file itself. The file will be saved as an MP3, and the old file goes to the Trash.\n\nOther cuts and unsaved effects stay as drafts.": "{start} 至 {end}（{length}）将从“{name}”的文件本身中移除。文件将保存为 MP3，旧文件移至回收站。\n\n其他剪除和未保存的效果将保留为草稿。"
+  "{start} to {end} ({length}) will be removed from “{name}”'s file itself. The file will be saved as an MP3, and the old file goes to the Trash.\n\nOther cuts and unsaved effects stay as drafts.": "{start} 至 {end}（{length}）将从“{name}”的文件本身中移除。文件将保存为 MP3，旧文件移至回收站。\n\n其他剪除和未保存的效果将保留为草稿。",
+  "<span style='color:{status}'>Onion Board can't open {devices}, so its pads don't work. Unplug it and plug it back in. If that doesn't help, restart your PC.</span>": "<span style='color:{status}'>Onion Board 打不开 {devices}，所以它的按钮用不了。把它拔下来再插回去。如果还不行，就重启电脑。</span>",
+  "For buttons and scripts on another PC, at home or away. Put the free app Tailscale on both and sign in to the same account: nobody outside your Tailscale network can connect.": "适合另一台电脑上的按钮和脚本，在家或在外都能用。在两台电脑上都装好免费应用 Tailscale，并登录同一个账号：你的 Tailscale 网络之外没人能连接。"
 }

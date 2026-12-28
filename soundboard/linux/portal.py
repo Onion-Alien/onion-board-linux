@@ -24,6 +24,10 @@ changed set is turned down, the keys that worked before are bound again without 
 ones, and those aren't asked for again until a hotkey is set (`register({})`: the capture
 pauses them).
 
+GNOME repeats Activated while a shortcut is held, and says nothing at all when Ctrl, Alt or
+Shift comes up before the key: a press of a key still counted as held is told from a repeat
+by GNOME's own time stamps (`Shortcuts._repeated`).
+
 A portal that restarts (an update, a crash) has forgotten the session and which app this
 connection is ("An app id is required"): everything starts over on a new connection.
 """
@@ -63,6 +67,13 @@ describe: Callable[[str], str] = str
 REGISTER_TRIES = 5      # the portal may not have noticed a just-written .desktop file
 REGISTER_WAIT_S = 0.4
 LATE_S = 0.05           # a press this soon after the app saw the key come up is an old one
+# How far a key repeat's time stamp may be off (ms). On GNOME 50 the first came 502-503 ms
+# after the press, then one every 30-31; with the CPU overloaded up to 77 ms late.
+EARLY_MS, EXACT_MS, LATE_MS = 5, 15, 100
+HAND_MS = 50            # nobody lets go of a hotkey and presses it again within this
+# The user's key repeat settings are read again when they're older than this: before a press
+# counts as a new one (with old ones a held key could go off at every repeat), else
+FRESH_S, SETTINGS_S = 2.0, 60.0
 # Set = binding may start. linux/ui.py clears it while the app starts and sets it once
 # its windows are up: GNOME's "allow these shortcuts?" dialog has no parent, so one
 # opened before the window (and the first start's setup guide) ended up under them,
@@ -190,11 +201,37 @@ def available() -> bool:
         conn.close()
 
 
+def _desktops() -> list[str]:
+    import os
+    return os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+
+
 def _known_desktop() -> bool:
     """GNOME or Plasma: they have the portal, and say which key each shortcut got."""
-    import os
-    names = os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+    names = _desktops()
     return "GNOME" in names or "KDE" in names
+
+
+def key_repeat() -> tuple[int, int] | None:
+    """GNOME's key repeat: (ms until the first one, ms between them), (0, 0) when it's off,
+    None: not GNOME, or it can't be read (the portal doesn't tell apps)."""
+    if "GNOME" not in _desktops():
+        return None
+    import subprocess
+
+    from soundboard.linux import host_env
+    schema = "org.gnome.desktop.peripherals.keyboard"
+    try:
+        out = subprocess.run(["gsettings", "list-recursively", schema], capture_output=True,
+                             text=True, timeout=2, env=host_env()).stdout
+        got = {words[1]: words[-1] for line in out.splitlines()
+               if len(words := line.split()) >= 3}
+        if got["repeat"] == "false":
+            return 0, 0
+        return int(got["delay"]), int(got["repeat-interval"])
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        log.debug("GNOME's key repeat settings can't be read", exc_info=True)
+        return None
 
 
 def _connect():
@@ -258,6 +295,10 @@ class Shortcuts:
         self._bound_at = 0.0
         self._down: dict[str, str] = {}      # ids of the keys held -> what they set off
         self._let_go: dict[str, float] = {}  # ids the app saw come up itself, and when
+        self._last: dict[str, tuple[int, bool]] = {}   # id -> its last Activated's time stamp
+        #                                      (ms), and whether that was a key repeat
+        self._repeat: tuple[int, int] | None = None    # key_repeat(), when it was needed last
+        self._repeat_at = 0.0
         self._owners = collections.deque()   # the portal came or went (this connection)
         self._thread = threading.Thread(target=self._run, daemon=True, name="portal-hotkeys")
         self._thread.start()
@@ -286,6 +327,34 @@ class Shortcuts:
         act = self._down.pop(sid, None)
         if act is not None:
             self.on_released(act)
+
+    def _repeated(self, sid: str, stamp: int) -> bool | None:
+        """Is this Activated of a key that counts as held only key repeat? If not, the key
+        came up without a word from the desktop (`let_go`) and was pressed again. None: it
+        may be a press just when the first repeat was due, or that one, late; only a held
+        key goes on repeating. Only GNOME repeats them that we know of: elsewhere, and
+        without time stamps, the desktop's Deactivated is all there is."""
+        last, repeating = self._last.get(sid, (0, False))
+        gap = (stamp - last) % 2**32   # (it starts over after 49 days)
+        if not stamp or not last or gap < HAND_MS:
+            return True
+
+        def fits() -> bool | None:
+            if self._repeat is None:
+                return True
+            delay, interval = self._repeat
+            if not delay:
+                return False
+            if repeating:
+                return gap <= interval + LATE_MS
+            if delay + EXACT_MS < gap <= delay + LATE_MS:
+                return None
+            return delay - EARLY_MS <= gap <= delay + EXACT_MS
+
+        age = time.monotonic() - self._repeat_at if self._repeat_at else SETTINGS_S
+        if age >= SETTINGS_S or age >= FRESH_S and fits() is False:
+            self._repeat, self._repeat_at = key_repeat(), time.monotonic()
+        return fits()
 
     def stop(self, wait: float = 0.0):
         self._quit.set()
@@ -409,6 +478,7 @@ class Shortcuts:
         session = ""
         actions: dict[str, str] = {}     # shortcut id -> action
         down = self._down = {}           # (`let_go` takes from it too)
+        doubt: dict[str, float] = {}     # ids `_repeated` can't tell yet -> until when
         signals = collections.deque()
         self._owners = collections.deque()
         handles = []   # kept: a filter lasts as long as its handle
@@ -418,8 +488,19 @@ class Shortcuts:
             handles.append(conn.filter(rule, queue=queue))
 
         def let_go():   # a key held across a change
+            doubt.clear()
             for sid in list(down):
                 self._up(sid)
+
+        def press(sid):
+            down[sid] = actions[sid]
+            self.on_fired(actions[sid])
+
+        def settle(sid):   # it didn't go on repeating: a press
+            if doubt.pop(sid, None) is not None and sid in down:
+                self._last[sid] = (self._last[sid][0], False)
+                self._up(sid)
+                press(sid)
 
         try:
             for member in ("Activated", "Deactivated"):
@@ -460,8 +541,9 @@ class Shortcuts:
                 except PortalError as e:
                     if not e.newer:
                         return self._trouble(e)
+            wait = min([POLL_S, *(end - time.monotonic() for end in doubt.values())])
             try:
-                signals.appendleft(conn.recv_until_filtered(signals, timeout=POLL_S))
+                signals.appendleft(conn.recv_until_filtered(signals, timeout=max(wait, 0.0)))
             except TimeoutError:
                 pass
             while signals:
@@ -477,13 +559,26 @@ class Shortcuts:
                 if sess != session or sid not in actions:
                     continue
                 if member == "Activated":
-                    # (GNOME repeats it while the key is held: one may still be on its way)
-                    if sid not in down and \
-                            time.monotonic() - self._let_go.get(sid, 0.0) > LATE_S:
-                        down[sid] = actions[sid]
-                        self.on_fired(actions[sid])
+                    stamp = msg.body[2]
+                    again = sid in down and self._repeated(sid, stamp)
+                    if again is None and self._repeat:   # (one more in this time: it is held)
+                        doubt[sid] = time.monotonic() + (self._repeat[1] + LATE_MS) / 1000
+                    elif again:
+                        doubt.pop(sid, None)
+                    else:
+                        settle(sid)
+                    self._last[sid] = (stamp, again is not False)
+                    if again is not False:
+                        continue
+                    self._up(sid)   # (it was held, and GNOME didn't say it came up)
+                    # (one of GNOME's repeats may still be on its way)
+                    if time.monotonic() - self._let_go.get(sid, 0.0) > LATE_S:
+                        press(sid)
                 else:
+                    settle(sid)
                     self._up(sid)
+            for sid in [d for d, end in doubt.items() if time.monotonic() >= end]:
+                settle(sid)
             mapping = self._take()
         if session:
             self._close(conn, session)
@@ -543,6 +638,7 @@ class Shortcuts:
             e.quick = time.monotonic() - began < QUICK_S
             raise e
         return {k: v[1] for k, v in results.items()}
+
     def _bind_set(self, conn, mapping: dict[str, str]) -> tuple[str, dict[str, str]]:
         """`mapping` bound, or as much of it as the desktop lets us have: (session handle,
         shortcut id -> action). PortalError when it's the portal's own problem."""

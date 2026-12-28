@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
 
 ALL = _("All")       # the category tab that shows every sound
+CAT_ROW_H = 44       # the tabs' row, the line under it too
 
 
 class CategoryControl(Controller):
@@ -61,22 +62,32 @@ class CategoryControl(Controller):
         outer = QWidget()
         ov = QVBoxLayout(outer)
         ov.setContentsMargins(0, 0, 0, 0)
+        ov.setSpacing(0)
+        self.cat_outer = ov   # its side margins: _fit_toolbar
         w = self._cat_row = QWidget()
+        w.setObjectName("catrow")   # a line under it, the tab showing standing on it
+        w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        w.setFixedHeight(CAT_ROW_H)
         ov.addWidget(w)
         # the chips under the tabs: the subcategories of the category showing
         self._sub_row = QWidget()
         sv = QVBoxLayout(self._sub_row)   # Flow ignores margins: this one holds them
-        sv.setContentsMargins(0, 6, 0, 0)   # the left one: _fit_toolbar
+        sv.setContentsMargins(0, 8, 0, 0)
         chips = self._sub_chips = QWidget()
         self._sub_flow = Flow(chips, 4)
         sv.addWidget(chips)
         self._sub_row.hide()
         ov.addWidget(self._sub_row)
         ov.addStretch(1)   # tabs stay at the top: never a gap above them while it resizes
-        h = self._cat_lay = QHBoxLayout(w)
-        h.setContentsMargins(0, 0, 0, 0)   # the side ones: _fit_toolbar
+        row = self._cat_lay = QHBoxLayout(w)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(32)
+        h = QHBoxLayout()
+        row.addLayout(h, 1)
+        h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(4)
         self.cat_tabs = SnugTabBar()
+        self.cat_tabs.setObjectName("cattabs")
         self.cat_tabs.setAccessibleName(_("Categories"))   # a Tab stop: arrows pick one
         self.cat_tabs.setDrawBase(False)
         self.cat_tabs.setExpanding(False)
@@ -88,7 +99,7 @@ class CategoryControl(Controller):
         self.cat_tabs.customContextMenuRequested.connect(self._category_menu)
         self.cat_tabs.currentChanged.connect(self._on_category_tab)
         self.cat_tabs.tabMoved.connect(self._on_category_moved)
-        h.addWidget(self.cat_tabs)
+        h.addWidget(self.cat_tabs, 0, Qt.AlignmentFlag.AlignBottom)
         # "+" right after the last tab, like a browser's new-tab button
         add = QPushButton()
         add.setObjectName("small")
@@ -106,18 +117,12 @@ class CategoryControl(Controller):
         self._fill_categories()
         return outer
 
-    def add_end_button(self, btn: QPushButton, after: QPushButton):
-        """An icon (the overlay, quick hotkeys) at the row's far end, the last one over
-        the last pad's edge (_fit_toolbar): room no tab uses, so nothing moves for it. In
-        a box of its own size: lots of tabs squeezed the button itself to its style's
-        minimum."""
-        box = QWidget()
-        box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        lay = QHBoxLayout(box)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(btn)
-        self._cat_lay.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
-        QWidget.setTabOrder(after, btn)
+    def add_end(self, w: QWidget):
+        """The overlay, hotkeys and resource icons at the row's far end, over the last
+        pad's edge (_fit_toolbar): room no tab uses, so nothing moves for them."""
+        w.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        align = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignTrailing
+        self._cat_lay.addWidget(w, 0, align)
 
     def _fill_subcategories(self):
         """The chips under the tabs: All, then each subcategory of the category showing,
@@ -139,6 +144,7 @@ class CategoryControl(Controller):
                 old.deleteLater()
         self._sub_row.setVisible(bool(subs) and not self._cat_row.isHidden())
         if not subs:
+            self._chips_tab_order()
             self._settle_now()
             return
         cat = cfg.category
@@ -179,7 +185,21 @@ class CategoryControl(Controller):
         flow.addWidget(box)
         flow.addWidget(add)
         add.show()
+        self._chips_tab_order()
         self._settle_now()
+
+    def _chips_tab_order(self):
+        """Tab: the categories' row, the chips under it, then the pads. New chips went to
+        the end of the window's Tab order, past the player bar."""
+        grid = getattr(self.mw, "grid", None)
+        if grid is None:   # the first fill, before the pads are made: _build_sounds_page
+            return
+        last: QWidget = self.mw.btn_resources
+        for w in widgets_of(self._sub_flow):
+            if w is not None:
+                QWidget.setTabOrder(last, w)
+                last = w
+        grid.tab_after = last
 
     def _settle_now(self):
         """Lay the window out now, from the top down to the chips. Left to the event

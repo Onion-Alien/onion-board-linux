@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, 
                                QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from engine.capture import appaudio
-from soundboard.core.diagnostics import hangwatch
-from soundboard.ui.kit.appearance import theme
+from soundboard.ui.kit import dragging
+from soundboard.ui.kit.appearance import restyled, theme
 from soundboard.sounds.clips.clipedit import LiveBuffer
 from soundboard.i18n import _
 from engine.capture.recorder import ArmedRecorder
@@ -130,8 +130,7 @@ class AppCategoryHeading(QLabel):
                 drag.setMimeData(mime)
                 pixmap = self.grab()
                 drag.setPixmap(pixmap)
-                with hangwatch.dragging():
-                    drag.exec(Qt.DropAction.MoveAction)
+                dragging.run(drag, self)
                 return
         super().mouseMoveEvent(event)
 
@@ -423,6 +422,7 @@ class AppRow(AppRowParts, HoverCard):
         self.last_sound_at = time.monotonic()
         self.capture: appaudio.AppCapture | None = None
         self.remember_pending = False   # Send clicked: remembered once the capture is up
+        self.gone_pid = 0               # its process that had closed when it was to be captured
         self.src = None                 # engine.AuxSource while sending
         self.rec: ArmedRecorder | None = None   # while Record is on
         self.listen: LiveBuffer | None = None   # while the clip editor is open
@@ -543,8 +543,11 @@ class AppRow(AppRowParts, HoverCard):
         self.btn_view.toggled.connect(self._on_view)
         v.addWidget(self.view)
         self._tight = 0   # how many of _TIGHTEN are applied (a narrow window)
+        self._rec_words = None   # what Record says while it records, and in short
         self._label_send()
+        self._label_rec()
         self.set_app(None)
+        restyled.on_restyle(self, self.refit)   # made before the app's style is on
 
 
     def mousePressEvent(self, event):
@@ -589,8 +592,7 @@ class AppRow(AppRowParts, HoverCard):
         drag.setMimeData(mime)
         drag.setPixmap(self.grab().scaledToWidth(min(self.width(), 240),
                                                  Qt.TransformationMode.SmoothTransformation))
-        with hangwatch.dragging():
-            drag.exec(Qt.DropAction.MoveAction)
+        dragging.run(drag, self)
 
     def dragEnterEvent(self, event):
         source = event.source()

@@ -317,10 +317,14 @@ class Display:
     def fileno(self) -> int:
         return self.x.XConnectionNumber(self.dpy)
 
+    def atom(self, name: str) -> int | None:
+        """The number of an atom some program has used, or None."""
+        return self.x.XInternAtom(self.dpy, name.encode(), 1) or None
+
     def cardinals(self, window: int, prop: str) -> list[int]:
         """A window's 32-bit property (CARDINAL / WINDOW, e.g. _NET_WM_PID) as numbers;
         [] when it has none (or the window is gone: the error handler takes BadWindow)."""
-        atom = self.x.XInternAtom(self.dpy, prop.encode(), 1)
+        atom = self.atom(prop)
         if not atom:
             return []
         kind, fmt, n, after, data = c_ulong(), c_int(), c_ulong(), c_ulong(), c_void_p()

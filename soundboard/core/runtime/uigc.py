@@ -42,9 +42,14 @@ tray or behind a game, most of it can still be on disk, and the
 sweep, long overdue by then, ran on the first tick (2.7.1's freeze reports: `gc-sweep`,
 `paging`, no `mem-80`). So back in front after AWAY_S or more, the clock starts again:
 the next deep sweep is a full DEEP_S later, once the app is used and back in RAM.
+The same for one that started in the tray or behind another window: away from the start.
 Even in front, with memory to spare by then, much of the app could still be on disk
 (12 s freezes in the sweep, `paging`): so `warm` also asks how much of the app's own
 memory is in RAM, and waits while it's under RESIDENT.
+Tabs let go of ten minutes after they were last used are the same: sweeping them out at
+once ran right then, the app long in the background and on disk (freeze reports:
+`collect_all`, up to 16 s, `all-held`). So that asks for a deep sweep (sweep_soon), done
+once nothing plays and `safe` says it reads next to nothing back from disk.
 
 While nothing plays (`quiet`) the timer checks every QUIET_MS instead: a pause then
 can't be heard, and the app making little, the young collections stay small. The
@@ -55,12 +60,13 @@ from __future__ import annotations
 import gc
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 
-from soundboard.core.runtime import overridepin
+from soundboard.core.runtime import latercalls, overridepin
 
 INTERVAL_MS = 100
 QUIET_MS = 500        # ...and while nothing plays (`quiet`)
@@ -70,6 +76,8 @@ DEEP_MAX_S = 3600     # ...or after this long anyway (the radio on all day)
 COLD_MEMORY = 80      # % of the PC's memory in use from which deep sweeps wait
 AWAY_S = 30           # out of the front this long: the deep sweep's clock starts again
 RESIDENT = 0.5        # share of the app's own memory in RAM below which deep sweeps wait
+IN_RAM = 0.8          # ...and below which the app counts as moved out to disk (on_disk)
+ASK_AGAIN_S = 30      # one asked for that has to wait: looked at again this often
 
 last_deep = (0.0, 0.0)   # the last deep sweep: (time.monotonic() it ended, seconds taken)
 
@@ -77,6 +85,7 @@ _handed: list[tuple] = []   # (target, args, kwargs) of finished threads, until 
 _handed_lock = threading.Lock()
 _thread_run = threading.Thread.run
 _startup: QTimer | None = None   # from_start's timer, until a UiCollector takes over
+_asked = False   # sweep_soon: a deep sweep is wanted before its usual time
 
 
 def from_start(app: QObject) -> None:
@@ -90,6 +99,7 @@ def from_start(app: QObject) -> None:
     global _startup
     if _startup is not None:
         return
+    latercalls.install()
     gc.disable()
     _startup = QTimer(app)
     _startup.timeout.connect(lambda: collect_due())
@@ -124,6 +134,17 @@ def hand_threads_to_ui():
     threading.Thread.run = _run
 
 
+@contextmanager
+def let_go_on_ui(kept) -> Iterator[None]:
+    """`kept` (other threads' stack frames) is let go of by let_go, on the UI thread. Drop
+    your own names for it inside the `with`: let_go waits for the lock, so none of them
+    can be the last."""
+    with _handed_lock:
+        _handed.append((kept, (), {}))
+        del kept
+        yield
+
+
 def let_go() -> int:
     """Let go of what finished threads handed over (on this thread, the UI one); how
     many threads' worth."""
@@ -146,6 +167,28 @@ def collect_all() -> None:
     finally:
         if frozen:
             gc.freeze()
+
+
+def sweep_soon() -> None:
+    """Something big was let go of (a tab): the UiCollector does a deep sweep as soon as
+    nothing plays and it's `safe`, instead of here and now, whatever that costs."""
+    global _asked
+    _asked = True
+
+
+def on_disk() -> bool | None:
+    """Windows has moved a good part of the app's memory out to disk (a while in the
+    background, a game in front). Tidying up then frees no RAM and reads it all back, on
+    the UI thread. None where unknown."""
+    from soundboard.core.diagnostics import hangwatch
+    share = hangwatch.resident_share()
+    return None if share is None else share < IN_RAM
+
+
+def safe() -> bool:
+    """A deep sweep now reads next to nothing back from disk: the app is `warm`, or it's
+    in the background but still in RAM (however full that is)."""
+    return warm() or on_disk() is False
 
 
 def collect_due(thresholds=None) -> int:
@@ -186,13 +229,16 @@ class UiCollector(QObject):
 
     def __init__(self, parent=None, interval_ms: int = INTERVAL_MS,
                  quiet: Callable[[], bool] | None = None, freeze: bool = True,
-                 warm: Callable[[], bool] = warm, quiet_ms: int = QUIET_MS):
+                 warm: Callable[[], bool] = warm, quiet_ms: int = QUIET_MS,
+                 safe: Callable[[], bool] = safe):
         super().__init__(parent)
         self._interval = interval_ms
         self._quiet_interval = max(interval_ms, quiet_ms)
         self.thresholds = (YOUNG, *gc.get_threshold()[1:])
         self._quiet = quiet or (lambda: True)
         self._warm = warm
+        self._safe = safe
+        self._look_at = 0.0   # when a sweep asked for (sweep_soon) may be looked at again
         self._freeze = freeze
         _end_startup()   # from_start's timer: this one does it from now on
         gc.disable()
@@ -202,6 +248,8 @@ class UiCollector(QObject):
         self._away_at: float | None = None   # when the app left the front, while away
         app = QGuiApplication.instance()
         if isinstance(app, QGuiApplication):
+            if QGuiApplication.applicationState() != Qt.ApplicationState.ApplicationActive:
+                self._away_at = self._deep_at   # (no change of state will say so)
             app.applicationStateChanged.connect(self.state_changed)
         hand_threads_to_ui()
         overridepin.pin()
@@ -228,10 +276,15 @@ class UiCollector(QObject):
             self._timer.setInterval(pace)
         let_go()
         overridepin.pin_new(warm=self._warm)   # classes imported since (a tab, an add-on)
-        since = time.monotonic() - self._deep_at
+        now = time.monotonic()
+        since = now - self._deep_at
         if (self._freeze and since > DEEP_S and (since > DEEP_MAX_S or quiet)
                 and self._warm()):
             return self.deep()
+        if _asked and quiet and now >= self._look_at:
+            if self._safe():
+                return self.deep()
+            self._look_at = now + ASK_AGAIN_S
         gen = collect_due(self.thresholds)
         if gen == 2 and self._freeze:
             gc.freeze()   # what lived through it: set aside till the next deep sweep
@@ -239,11 +292,13 @@ class UiCollector(QObject):
 
     def deep(self) -> int:
         """Everything, the set-aside objects too, collected; then set aside again."""
-        global last_deep
+        global last_deep, _asked
+        _asked = False
         self._deep_at = start = time.monotonic()
         gc.unfreeze()
         gc.collect()
-        gc.freeze()
+        if self._freeze:
+            gc.freeze()
         end = time.monotonic()
         last_deep = (end, end - start)
         return 3

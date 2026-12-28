@@ -98,17 +98,32 @@ def test_only_a_copy_started_from_an_appimage_updates_itself(running_appimage, m
     assert not updates.can_install()                          # from source
 
 
+def _sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def test_a_download_that_changed_since_is_not_installed(running_appimage, tmp_path):
+    new = tmp_path / "download.AppImage"
+    new.write_bytes(APPIMAGE)
+    sha = _sha(new)
+    new.write_bytes(APPIMAGE + b"x")
+    with pytest.raises(updates.UpdateError):
+        REAL["start_install"](new, sha, "9.0.0")
+    assert running_appimage.read_bytes() == b"\x7fELF old version"
+
+
 def test_install_replaces_the_appimage_and_starts_it_after_this_copy_ends(
         running_appimage, tmp_path, monkeypatch):
     # the "new version" is a script that says it ran, with the environment it got
     ran = tmp_path / "ran.txt"
     new = tmp_path / "download.AppImage"
-    new.write_text(f'#!/bin/sh\necho "started $LD_LIBRARY_PATH|$APPDIR" > "{ran}"\n')
+    new.write_text(f'#!/bin/sh\necho "started $LD_LIBRARY_PATH|$APPDIR|$*" > "{ran}"\n')
     monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/_MEIxyz")
     monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/opt/mine")
     monkeypatch.setenv("APPDIR", "/tmp/.mount_old")
     old_app = subprocess.Popen(["sleep", "0.5"])   # stands in for this copy
-    REAL["start_install"](new, pid=old_app.pid)   # conftest guards the name
+    # as UpdateControl calls it (conftest guards the name)
+    REAL["start_install"](new, _sha(new), "9.0.0", True, pid=old_app.pid)
     assert running_appimage.read_bytes() == new.read_bytes()
     assert running_appimage.stat().st_mode & 0o111
     assert not list(running_appimage.parent.glob(".*.update"))
@@ -119,7 +134,8 @@ def test_install_replaces_the_appimage_and_starts_it_after_this_copy_ends(
     while not ran.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     # the library path PyInstaller's loader set is put back; the old mount is gone
-    assert ran.read_text().strip() == "started /opt/mine|"
+    # and a copy that was in the tray comes back there
+    assert ran.read_text().strip() == "started /opt/mine||--tray"
 
 
 def test_install_that_cannot_replace_the_file_says_so_and_leaves_it(running_appimage,
@@ -133,7 +149,7 @@ def test_install_that_cannot_replace_the_file_says_so_and_leaves_it(running_appi
         raise PermissionError(13, "Permission denied")
     monkeypatch.setattr(os, "replace", refuse)
     with pytest.raises(OSError):
-        REAL["start_install"](new)
+        REAL["start_install"](new, _sha(new), "9.0.0")
     assert running_appimage.read_bytes() == b"\x7fELF old version" and started == []
     assert not list(running_appimage.parent.glob(".*.update"))
 

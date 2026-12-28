@@ -30,7 +30,8 @@ from soundboard.i18n import _
 from soundboard.online.youtube.ytsites import (BROWSER_HEADERS, Cancelled, DownloadError, FEATURE,
                                                FetchError, IMAGE_EXTS, MAX_BYTES, MYINSTANTS,
                                                PROGRESS_EVERY_S, RETRY_CHECK_AFTER, RETRY_CLIENTS,
-                                               RETRY_PAUSE_S, ROBOT_CHECK, Result, SwitchedOff,
+                                               RETRY_PAUSE_S, ROBOT_CHECK, ROBOT_PLAYER,
+                                               Result, SwitchedOff,
                                                TorBlocked, robot_forget, robot_passed,
                                                robot_players,
                                                UPDATE_FEATURE, VIDEO_EXTS, VIDEO_MAX_BYTES,
@@ -140,33 +141,50 @@ def download_audio(url: str, dest: Path | None = None,
         if direct:
             return _download(url, dest, progress, feature, direct=True, **more)
         return _over_tor(lambda: _download(url, dest, progress, feature, **more), url)
+    ahead = not direct and _wait_ahead(url)
     # YouTube's robot check was got past lately: straight to the player that did it
     # (the usual first try would only fail again, seconds later)
     remembered = _robot_players(feature)
     try:
-        return fetch(remembered)
+        done = fetch(remembered)
+        if ahead:
+            _count_used("dl-ahead")
+        return done
     except FetchError as first:
         e = first
+    _drop_kept(url)
     if remembered and _worth_another_try(e):
         robot_forget()   # that player stopped working: the usual second try below
+    elif remembered and not getattr(e, "proxy", False):
+        # not every video plays in that player (its owner can switch embedding off): the
+        # usual ones may have it. Robot-checked still? The first answer says more
+        try:
+            return fetch()
+        except FetchError as usual:
+            if not _robot_checked(usual):
+                e = usual
     if _worth_another_try(e):
         # most of these pass by themselves: try once more, YouTube with other players,
         # before the user sees an error (and gives up on the app)
         log.info("%s failed (%s); trying once more", _site_name(url), e)
-        robot = bool(ROBOT_CHECK.search(f"{getattr(e, 'raw', '')} {e}"))
+        robot = _robot_checked(e)
+        tries: list[tuple[str, ...]] = [RETRY_CLIENTS]
         if not robot:   # a pause doesn't get past the robot check: other players do
             time.sleep(RETRY_PAUSE_S)
-        try:
-            done = fetch(RETRY_CLIENTS)
-        except FetchError as second:
-            e = second
-        else:
+        elif feature == f"{FEATURE}.youtube" and not remembered:
+            tries.insert(0, ROBOT_PLAYER)   # the one that does, before asking all four
+        for players in tries:
+            try:
+                done = fetch(players)
+            except FetchError as second:
+                e = second
+                continue
             _count_used("dl-retried-ok")
             if robot and feature == f"{FEATURE}.youtube" and _reusable(direct):
                 robot_passed(_won_with())
             return done
-    if (isinstance(e, TorBlocked) or not auto_update or not due(RETRY_CHECK_AFTER)
-            or not net.allowed(UPDATE_FEATURE)):
+    if (isinstance(e, TorBlocked) or getattr(e, "proxy", False) or not auto_update
+            or not due(RETRY_CHECK_AFTER) or not net.allowed(UPDATE_FEATURE)):
         raise e
     before = override_version()
     try:
@@ -178,6 +196,11 @@ def download_audio(url: str, dest: Path | None = None,
         log.info("%s Retrying %s", msg, url)
         return fetch()
     raise e
+
+
+def _robot_checked(e: FetchError) -> bool:
+    """YouTube's "Sign in to confirm you're not a bot"."""
+    return bool(ROBOT_CHECK.search(f"{getattr(e, 'raw', '')} {e}"))
 
 
 def _worth_another_try(e: FetchError) -> bool:
@@ -237,9 +260,21 @@ def lookup(url: str, direct: bool = False) -> Result:
                       source="link", link=url)
 
     def look():
-        return _check(_extract(url, _opts(feature=feature, direct=direct,
-                                          again=_robot_players(feature))))
+        remembered = _robot_players(feature)
+        try:
+            return _check(_extract(url, _opts(feature=feature, direct=direct,
+                                              again=remembered)))
+        except FetchError as first:
+            if not remembered or getattr(first, "proxy", False):
+                raise
+            try:   # a video that player can't show (download_audio)
+                return _check(_extract(url, _opts(feature=feature, direct=direct)))
+            except FetchError as usual:
+                raise (first if _robot_checked(usual) else usual) from None
     return _as_result(url, look() if direct else _over_tor(look, url))
+
+
+_CHANNEL_TAB = re.compile(r"https://www\.youtube\.com/[^?#]+/(?:videos|shorts|streams)")
 
 
 class Playlist(list):
@@ -278,7 +313,11 @@ def lookup_all(url: str, direct: bool = False) -> Result | Playlist:
         return r
     from soundboard.online.youtube.ytsearch import _soundcloud_hit, _youtube_hit
     hits: list[Result] = []
-    for e in info.get("entries") or ():
+    entries = list(info.get("entries") or ())
+    tab = next((str(e.get("url") or "") for e in entries if e), "")
+    if _CHANNEL_TAB.fullmatch(tab):   # a channel's own page only lists its tabs
+        return lookup_all(tab, direct)   # the first: its newest videos
+    for e in entries:
         if (not e or e.get("live_status") == "is_live"
                 or re.fullmatch(r"\[(Private|Deleted) video\]", str(e.get("title")))):
             continue   # YouTube's list names them, but they can't be downloaded
@@ -342,6 +381,82 @@ def _kept_info(url: str, direct: bool) -> dict | None:
     if time.monotonic() - at > KEEP_INFO_S or route != _route(direct):
         return None
     return info
+
+
+def _drop_kept(url: str) -> None:
+    with _kept_lock:
+        _kept.pop(url, None)
+
+
+# A YouTube card's look-up made while the mouse rests on it (ytahead), so Play / Add
+# start from it: YouTube takes ~5 s to say where a video's sound is, and won't send it
+# before the ad it would have shown is over (~6 s more, which yt-dlp waits out).
+# Both run while the card is being looked at instead of after the click. One at a time
+# and AHEAD_MAX in AHEAD_WINDOW_S at most: each is a few requests to YouTube, which
+# robot-checks addresses that ask for a lot. After one that failed, none for as long.
+AHEAD_MAX = 6
+AHEAD_WINDOW_S = 600
+AHEAD_WAIT_S = 45   # a click waits at most this long for the one that's running
+_ahead: dict[str, threading.Event] = {}   # running
+_ahead_at: list[float] = []               # when the last ones started
+_ahead_got: set[str] = set()              # kept, not used yet (counted once: dl-ahead)
+
+
+def look_ahead(url: str) -> bool:
+    """Look a YouTube video up before it's asked for (on a worker thread; never raises):
+    True when a Play / Add of it can now start from what was found."""
+    feature = f"{FEATURE}.youtube"
+    if (quick_result(url) is None or not net.allowed(feature)
+            or net.mode() == net.TOR or _kept_info(url, False) is not None):
+        return False
+    now = time.monotonic()
+    with _kept_lock:
+        _ahead_at[:] = [t for t in _ahead_at if now - t < AHEAD_WINDOW_S]
+        if _ahead or len(_ahead_at) >= AHEAD_MAX:
+            return False
+        _ahead_at.append(now)
+        running = _ahead[url] = threading.Event()
+    try:
+        def look(players):
+            info, full = _extract(url, _opts(feature=feature, again=players), full=True)
+            _check(info)
+            return full
+        remembered = _robot_players(feature)
+        try:
+            full = look(remembered)
+        except FetchError as e:
+            if remembered or not _robot_checked(e):
+                raise
+            full = look(ROBOT_PLAYER)
+            robot_passed(ROBOT_PLAYER)
+        if not full:
+            return False
+        _keep_info(url, False, full)
+        with _kept_lock:
+            _ahead_got.add(url)
+        return True
+    except Exception as e:  # noqa: BLE001 - nobody asked yet: a click looks it up and says why
+        log.info("looking a card's video up ahead failed: %s", e)
+        with _kept_lock:
+            _ahead_at.extend([now] * AHEAD_MAX)
+        return False
+    finally:
+        with _kept_lock:
+            _ahead.pop(url, None)
+        running.set()
+
+
+def _wait_ahead(url: str) -> bool:
+    """Wait for look_ahead(url) if it's running; True when it left something to start
+    from (once: it's the download that uses it)."""
+    with _kept_lock:
+        running = _ahead.get(url)
+    if running is not None:
+        running.wait(AHEAD_WAIT_S)
+    with _kept_lock:
+        got = url in _ahead_got
+        _ahead_got.discard(url)
+    return got and _kept_info(url, False) is not None
 
 
 _YT_ID = re.compile(r"[A-Za-z0-9_-]{11}")
@@ -479,7 +594,10 @@ def _direct_leaf(url: str) -> str:
     """The file name of a direct link, safe to put in our folder: only the last path
     segment (never the query), decoded, with separators / `..` / odd characters gone."""
     leaf = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1])
-    return re.sub(r"[^\w .()-]", "_", leaf).strip(" .")[:80]
+    leaf = re.sub(r"[^\w .()-]", "_", leaf).strip(" .")
+    # a long name is cut before its ending: without its .mp3 it was refused as no sound
+    stem, dot, ext = leaf.rpartition(".")
+    return f"{stem[:75]}.{ext[:4]}" if dot and len(leaf) > 80 else leaf[:80]
 
 
 def _direct_title(url: str) -> str:
@@ -539,6 +657,8 @@ def _download_direct(url, dest, progress, direct: bool = False) -> tuple[Path, s
         raise SwitchedOff(str(e)) from None
     except Exception as e:  # noqa: BLE001 - network: show why
         drop()
+        if _led_home(e):
+            raise blocked_on_the_way(e) from e
         out = DownloadError(_("Download failed ({error})", error=errors.plain(e)))
         out.raw = str(e)   # errors.download_reason: the words above are translated
         raise out from e
@@ -692,12 +812,49 @@ def _live_link(e: Exception) -> FetchError:
     return out
 
 
+# the relay's own refusal as yt-dlp passes it on (its OpenSSL and its curl words)
+_RELAY_SAID_NO = re.compile(r"tunnel connection failed: 403|connect tunnel failed, response 403",
+                            re.I)
+# ... and for an http:// address, where nothing in the words says whose answer it was
+_PLAIN_NO = re.compile(r"http error 403", re.I)
+
+
+def _led_home(e: BaseException) -> bool:
+    """The site's name leads to this PC or the home network (a web filter's or an ad
+    blocker's answer), so the app itself refused the connection: the relay with a 403
+    that read as the site's own, net.urlopen with LeadsHome."""
+    reason = getattr(e, "reason", None)   # urllib's URLError around it
+    if isinstance(e, net.LeadsHome) or isinstance(reason, net.LeadsHome):
+        return True
+    ours = _RELAY_SAID_NO.search(str(e))
+    if not ours and not _PLAIN_NO.search(str(e)):
+        return False
+    said = net.relay_failure(FEATURE, time.monotonic() - 60)
+    # (a 403 that could be the site's is only the relay's if it refused an http:// one)
+    return said is not None and said.kind == "home" and (bool(ours) or said.plain)
+
+
+def blocked_on_the_way(e: BaseException) -> FetchError:
+    """The error for a site that _led_home. Nothing to try again or report, and no newer
+    yt-dlp fixes it (.proxy)."""
+    out = FetchError(_(
+        "Something blocked the secure connection to the site, often antivirus web "
+        "protection, a school or work network, or a Wi-Fi sign-in page."))
+    out.problem = errors.Problem(str(out), errors.describe(e, downloader=True).detail)
+    out.raw = str(e)
+    out.dl_why = "home"   # errors.download_reason: the words are translated
+    out.proxy = True
+    return out
+
+
 def _readable(e: Exception) -> FetchError:
     """yt-dlp's error in plain words (errors.describe): no "[youtube] id:" prefix,
     command-line tips or "report this on yt-dlp's GitHub"; one we can't explain is
     marked for reporting to us. The original text stays in `.raw`."""
     if _not_live(e):
         return _live_link(e)
+    if _led_home(e):
+        return blocked_on_the_way(e)
     p = errors.describe(e, downloader=True)
     text = p.text
     # through a proxy / Tor, "check your internet" was wrong when it's the proxy that
@@ -775,6 +932,10 @@ def _opts(dest: Path | None = None, progress=None, thumbnail: bool = False,
         # sound (AAC) in an eighth of that: one file (18), else HLS (93) in 4 at once
         opts["format"] = _small_video_fallback(opts["format"])
         opts["concurrent_fragment_downloads"] = RETRY_FRAGMENTS_AT_ONCE
+        # Play once needs only the sound: without the video's own page (a second or
+        # more) the date it was put up isn't known, which only a pad's details show
+        if dest and not thumbnail and not video and tuple(again) == ROBOT_PLAYER:
+            opts["extractor_args"]["youtube"]["player_skip"] = ["webpage", "initial_data"]
     if video:
         ff = library._ffmpeg()
         fmt = quality.current.video_format()
@@ -849,7 +1010,7 @@ def _run_once(yt_dlp, url: str, dest: Path, progress, feature: str = FEATURE,
         opts["extract_flat"] = "in_playlist"
         # its card's look-up; not on the second try (it may be what failed)
         kept = None if tuple(again) == RETRY_CLIENTS else _kept_info(url, direct)
-        done = _run_helper(url, opts, progress, kept) if ytworker.enabled else None
+        done = _run_helper(url, opts, progress, kept, video) if ytworker.enabled else None
         if done is not None:
             info, path = done
             _won.url = str(info.get("url") or "")
@@ -860,7 +1021,8 @@ def _run_once(yt_dlp, url: str, dest: Path, progress, feature: str = FEATURE,
             if dur > MAX_SECONDS:
                 log.info("%s is %ds; only the first %ds will be kept", url, dur, MAX_SECONDS)
             ytworker.guard_requests(ydl)
-            info = ytworker.fetch(yt_dlp, ydl, url, info, kept is not None)
+            info = ytworker.fetch(yt_dlp, ydl, url, info, kept is not None,
+                                  0 if video else MAX_SECONDS)
             path = Path(ydl.prepare_filename(info))
             _won.url = str(info.get("url") or "")
     except DownloadError:
@@ -885,12 +1047,13 @@ def _too_big(cap: int) -> DownloadError:
 DOWNLOAD_QUIET_S = 300   # a helper download that says nothing for this long is stuck
 
 
-def _run_helper(url: str, opts: dict, progress, kept: dict | None = None
-                ) -> tuple[dict, Path] | None:
+def _run_helper(url: str, opts: dict, progress, kept: dict | None = None,
+                video: bool = False) -> tuple[dict, Path] | None:
     """_run's yt-dlp part in the helper process (ytworker); None: do it here. `kept`:
     its card's look-up (_kept_info), so it isn't looked up a second time."""
     try:
-        info, name = ytworker.run("download", url, _sendable(opts), MAX_SECONDS,
+        info, name = ytworker.run("download", url, _sendable(opts),
+                                  0 if video else MAX_SECONDS,   # (a video is kept whole)
                                   *([kept] if kept else []),
                                   timeout=DOWNLOAD_QUIET_S, progress=progress)
     except ytworker.RemoteError as e:

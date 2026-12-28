@@ -16,7 +16,7 @@ import logging
 import threading
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, Signal
 
 from soundboard.core.diagnostics import errors
 from soundboard.sounds.storage import cachelimit
@@ -24,6 +24,7 @@ from soundboard.sounds.decode import stream
 from soundboard.sounds.library import load_sound
 from soundboard.ui.kit import worker
 from soundboard.ui.window.controller import Controller
+from soundboard.features.sounds.imports import importreport
 
 if TYPE_CHECKING:
     from soundboard.ui.window.mainwindow import MainWindow
@@ -36,9 +37,12 @@ WAKE_WORKERS = 2  # max concurrent wake decodes so rapid presses don't spike pri
 
 class CacheControl(Controller):
     """Long sounds asleep (not rendered) and the cache kept to its size."""
+    looked = Signal(object)   # cachelimit.usage of the long sounds' renders, for a trim
 
     def __init__(self, mw: MainWindow):
         super().__init__(mw)
+        self.looked.connect(self._looked)
+        self._looking = False   # a trim's worker is reading the files' sizes
         self.sleeping: set[str] = set()   # long sounds that a press reads in first
         self._trim_timer = QTimer(mw)
         self._trim_timer.setSingleShot(True)
@@ -87,18 +91,20 @@ class CacheControl(Controller):
 
     # ------------------------------------------------------------------ waking
     def wake(self, sid: str) -> bool:
-        """Read an asleep sound in (a worker), its pad loading meanwhile. False if it
-        isn't asleep."""
+        """Read an asleep sound in (a worker), its pad loading meanwhile, or try one that
+        couldn't be loaded again (its drive is back, nothing holds it now). False if it's
+        neither."""
         mw = self.mw
         m = mw.meta(sid)
-        if sid not in self.sleeping or m is None:
+        p = mw.pads.get(sid)
+        failed = p is not None and p.state == "error" and sid not in mw.audio
+        if m is None or not (failed or sid in self.sleeping):
             return False
         loading = mw.soundctl._loading
         if sid in loading:
             return True
         self.sleeping.discard(sid)
         loading.add(sid)
-        p = mw.pads.get(sid)
         if p is not None:
             p.state = "loading"
             p.update()
@@ -112,7 +118,8 @@ class CacheControl(Controller):
                     mw.engine.prepare(sid, data, pressed=True)
                 mw.bridge.loaded.emit(sid, data, "")
             except Exception as e:  # noqa: BLE001
-                log.warning("can't load %s: %s", m.file, e)
+                log.warning("can't load %s: %s", m.file, e, extra=importreport.words(m.file, e))
+                mw.soundctl.not_read(sid, e)
                 mw.bridge.loaded.emit(sid, None, errors.plain(e))
             finally:
                 loading.discard(sid)
@@ -129,12 +136,27 @@ class CacheControl(Controller):
 
     def trim(self):
         """Pack long sounds' renders away, least lately played first, until the rest fit
-        in cachelimit.CAP_BYTES. Never one playing, loading or having its effects applied."""
+        in cachelimit.CAP_BYTES. Never one playing, loading or having its effects applied.
+        The files are looked at on a worker: opening them on a drive that had gone to sleep
+        froze the window until it had spun up."""
+        if self._looking:   # (what came in since is for the next one)
+            self.trim_soon()
+            return
+        longs = [m for m in self.mw.cfg.sounds if cachelimit.is_long(m)]
+        if not longs:
+            return
+        self._looking = True
+        worker.run(lambda: (cachelimit.usage(   # (one playing from its file has none)
+            [m.id for m in longs if not stream.can_stream(m)]),),
+            self.looked, "trim", error=({},), owner=self.mw)
+
+    def _looked(self, use: dict[str, tuple[int, float]]):
+        self._looking = False
         mw = self.mw
         cap = cachelimit.CAP_BYTES
-        longs = [m.id for m in mw.cfg.sounds   # (one playing from its file has none)
-                 if cachelimit.is_long(m) and not stream.can_stream(m)]
-        use = cachelimit.usage(longs)
+        # removed, or played from its file by now
+        use = {sid: u for sid, u in use.items() if mw.meta(sid) is not None
+               and not stream.is_stream(mw.audio.get(sid))}
         keep = set(mw.engine.playing()) | set(mw.soundctl._loading)
         keep |= {sid for sid in use if mw.editctl.rendering(sid) is not None}
         keep |= set(mw.editctl._editors)   # open in Edit sound: its preview needs it

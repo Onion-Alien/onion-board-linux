@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
 
 from engine.capture import appaudio
 from soundboard.ui.kit.appearance import theme
+from soundboard.core.runtime import quitclock
 from soundboard.core.userdata import trash
 from soundboard.core.reports import usage
 from soundboard.sounds import library
@@ -71,8 +72,11 @@ BUN_REST_S = 30.0       # the empty page's Bun moves this long, then holds still
 class AppsTab(QWidget):
     """Lists the programs that have sound and captures the ones you switch on."""
     clip_ready = Signal(object, str)   # audio, suggested name (like RadioTab's)
-    clip_error = ""                    # set by whoever saves the clip, when it can't
     active_changed = Signal(bool)      # some program is / no program is sent (the tab's live dot)
+
+    def clip_done(self, error: str, sound=None):
+        """The window made a sound of the clip sent with clip_ready, or couldn't."""
+        self.shelf.clip_done(error, sound)
 
     def __init__(self, engine, cfg, save_cb, meter_cls, steps: bool = False):
         """With `steps`, only begun: the rest is made a piece at a time by driving
@@ -476,6 +480,11 @@ class AppsTab(QWidget):
         elif not self.timer.isActive() or self.timer.interval() != ms:
             self.timer.start(ms)
 
+    def finish_recording(self):
+        """What the programs being recorded played so far is kept."""
+        for row in list(self.rows.values()):
+            self.capctl._finish_rec(row, closing=True)
+
     def shutdown(self):
         self.timer.stop()
         self.meter_timer.stop()
@@ -484,10 +493,10 @@ class AppsTab(QWidget):
         self.shelf.shutdown()
         for row in list(self.rows.values()):
             row.close_view()
-            self.capctl._stop_capture(row, save=False)
+            self.capctl._stop_capture(row, closing=True)
             if row.editor is not None:
                 row.editor.shutdown()
-        end = time.monotonic() + 3.0   # all of them together, not 3 s each
+        end = time.monotonic() + quitclock.left(3.0)   # all of them together, not 3 s each
         for cap in self.capctl._stopping:
             cap.join(max(0.0, end - time.monotonic()))
         self.capctl._stopping = []
@@ -682,6 +691,23 @@ class AppsTab(QWidget):
         live = self.peaks.peak(app.pid)
         return app.peak > 0 or (live is not None and live > 0)
 
+    def _still_running(self, app: appaudio.App, alive: dict[int, str]) -> appaudio.App | None:
+        """`app`, which no sound session names now, as quiet (no level, no "playing on");
+        None once it closed. Being in the process list isn't enough: one that crashed or
+        hangs closing stays there for a while. Closed while another process of it runs
+        (it restarted, or its sound comes from that one): that one."""
+        pid, exe = app.pid, app.exe.lower()
+        if alive.get(pid) != exe or not appaudio.is_running(pid):
+            if exe not in alive.values():
+                return None
+            path = path_key(app.path)
+            other = appaudio.another_copy(app.path, lambda p: path_key(p) == path)
+            if other is None:
+                return None
+            pid = other
+        return dataclasses.replace(app, pid=pid, active=False, peak=0.0, devices=[],
+                                   session_pids=app.session_pids if pid == app.pid else set())
+
     def _on_apps(self, apps: list, alive: dict[int, str] | None = None):
         """`apps` the programs with an audio session; `alive` every running process
         (pid -> exe), when known. Quiet processes keep their cards for ten minutes;
@@ -710,10 +736,8 @@ class AppsTab(QWidget):
                 self.rows[key].last_sound_at = now
         for key, row in list(self.rows.items()):
             app = by_key.get(key)
-            if (app is None and alive is not None and row.app is not None
-                    and alive.get(row.app.pid) == row.app.exe.lower()):
-                # quiet, not closed: no level, no "playing on"
-                app = dataclasses.replace(row.app, active=False, peak=0.0, devices=[])
+            if app is None and alive is not None and row.app is not None:
+                app = self._still_running(row.app, alive)
             if app is not None and app.path:
                 row.path = path_key(app.path)
                 spec = self._spec(key)
@@ -828,13 +852,14 @@ class AppsTab(QWidget):
         return spec if isinstance(spec, dict) else None
 
     def _on_send(self, row: AppRow, on: bool):
-        row._label_send()
+        row.refit()   # "Sending" is wider than "Send"
         if on:
             self._sent.add(row.key)
             self.capctl._start_capture(row)
             if row.capture is not None:
                 row.remember_pending = True
                 self.capctl._poll_capture(row)
+            self.capctl.say_closed(row)
         else:
             self._sent.discard(row.key)
             row.remember_pending = False

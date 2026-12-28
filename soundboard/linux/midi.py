@@ -81,6 +81,7 @@ class AlsaRawMidi:
     def __init__(self, root: str = "/dev/snd"):
         self.on_message = lambda key, msg: None
         self.on_closed = lambda key: None
+        self.on_ready = lambda: None   # (Windows only: a device its helper is opening)
         self.root = Path(root)
         self._paths: list[Path] = []
 

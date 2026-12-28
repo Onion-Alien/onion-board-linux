@@ -48,6 +48,11 @@ BASIC_TABS_OFF = ("radio", "apps", "triggers", "pocket")
 
 AUDIO_EXTS = {".wav", ".mp3", ".ogg", ".flac", ".opus", ".m4a", ".aac", ".wma",
               ".aiff", ".aif", ".webm", ".mp4", ".mkv", ".mov"}
+# what a folder or a zip is looked through for: also kinds the library doesn't keep as they
+# are (they come in converted, as from FFmpeg)
+IMPORT_EXTS = AUDIO_EXTS | {".oga", ".weba", ".mka", ".m4b", ".m4r", ".m4v", ".3gp", ".amr",
+                            ".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".mp2", ".ac3", ".au",
+                            ".caf", ".aifc"}
 
 PAD_COLORS = ["#7c5cff", "#ff5c8a", "#1fb6ff", "#13ce66", "#ffb020", "#ff7849",
               "#00c2b2", "#e056fd", "#5c7cfa", "#94a3b8"]
@@ -245,6 +250,11 @@ def clean_window_bounds(v):
     return out
 
 
+# what can be held to type a sound's number. Not Shift or Ctrl+Alt (AltGr): with a digit
+# those type everyday characters on many keyboards
+NUMBER_HOLDS = ("alt", "ctrl", "ctrl+shift", "alt+shift")
+
+
 def clean_setting(k: str, v):
     """Setting `k` (already of the right type) as the app can use it: brought into the
     range of its control. None if it's unusable, so the default applies instead."""
@@ -258,6 +268,8 @@ def clean_setting(k: str, v):
         return {t: key for t, key in v.items()
                 if isinstance(t, str) and isinstance(key, str)
                 and (not key or clean_hotkey(key, f"tab {t!r}"))}
+    if k == "number_keys":
+        return v if v in NUMBER_HOLDS else ""
     if k in SETTING_RANGES:
         lo, hi = SETTING_RANGES[k]
         return min(max(v, lo), hi)
@@ -465,6 +477,9 @@ class Config:
     settings_advanced: bool = False   # Settings shows its advanced pages (Show advanced)
     edit_advanced: bool = False   # Edit sound opens in its Advanced view
     main_device: str | None = None
+    # outputs of one name, told apart by a pick: listed name -> Windows' id of it
+    # (devicelist.remember_output). Never sent, logged or put in a backup
+    output_ids: dict[str, str] = field(default_factory=dict)
     mon_device: str | None = None
     # the headphones are Windows' default output, and move with it when it changes
     # (off once another device is picked for them)
@@ -544,6 +559,9 @@ class Config:
     # the mic helper: admin steps of the mic effect without Windows asking each time
     # (Settings > Audio > Mic effect; off: removed, Windows asks: directmic.set_helper)
     mic_helper: bool = True
+    # [mic name, its id in Windows] the mic effect last worked on: the same mic back under
+    # a new id (a driver put on again) is repaired by itself (directmic.remember_worked)
+    mic_worked: list[str] = field(default_factory=list)
     discord_talk: dict = field(default_factory=dict)   # Discord folder -> how you talk there
     # what you hear calls on: "headphones" lets Discord's set-up turn its echo
     # cancellation off; "speakers" or "" (never asked) keep it on (discordtalk.sound)
@@ -640,12 +658,12 @@ class Config:
     update_check: bool = True
     update_checked: float = 0.0       # time.time() of the last check
     update_skip: str = ""             # a version the user said to skip
+    blocked_told: str = ""            # the version that said Windows blocks a part of it
     # {version: [failed tries, when it may try by itself again]}, the last 8 versions
     update_failures: dict = field(default_factory=dict)
     update_pending: str = ""          # the version an update is installing (see updates.py)
     # a new version found as the app starts installs itself (UpdateControl, "auto")
     update_auto: bool = True
-    update_auto_tried: str = ""       # ...once per version: a failed one isn't retried
     # the newest version whose What's new (whatsnew.py) was shown; a first start has
     # nothing to catch up on, a config without it is from an older version
     whats_new_seen: str = __version__
@@ -675,6 +693,8 @@ class Config:
     # a sound's hotkey only works while its category is showing, so one key can play a
     # different sound in each category (keybind profiles)
     scoped_hotkeys: bool = False
+    number_keys: str = ""             # hold this and type a sound's number (NUMBER_HOLDS), "" = off
+    number_all: bool = False          # its number is its place in All, whatever category shows
     single_click: bool = True         # one click on a pad plays it (False: a double-click;
                                       # saved configs keep theirs)
     category_hotkeys: dict = field(default_factory=dict)   # category -> its random-sound key
@@ -693,6 +713,7 @@ class Config:
     api_enabled: bool = False
     api_port: int = 7474
     api_token: str = ""
+    api_away: bool = False   # ...and on the user's own Tailscale network too, same port and key
     # the control API's chat commands and alerts (soundboard.control.api.streamapi): {"chat": {...},
     # "alerts": {type: [rule, ...]}, "alerts_on": bool}; set through /api/chat_rules
     # and /api/alerts
@@ -1151,14 +1172,15 @@ class Config:
                 s["image"] = _stored_path(s["image"], paths.THUMBS_DIR, False)
         return d
 
-    def save(self) -> bool:
+    def save(self, wait_s: float | None = None) -> bool:
         """Write atomically, keeping the last CONFIG_BACKUPS good copies. Returns
         False (and logs) instead of raising. Blocks while the disk is slow (an
-        antivirus scan can take seconds): the window saves through Saver instead."""
+        antivirus scan can take seconds): the window saves through Saver instead.
+        `wait_s`: how long to try while the file is locked, when not as long as usual."""
         if self.read_only:
             log.warning("not saving settings: config.json was locked at startup")
             return False
-        return saving._write(self.snapshot())
+        return saving._write(self.snapshot(), wait_s)
 
     def snapshot(self) -> tuple[int, dict, str]:
         """Everything save() writes, copied now (on the thread that changes the config)

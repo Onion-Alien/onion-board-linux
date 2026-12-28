@@ -193,6 +193,10 @@ class Hotkeys(QObject):
             self._deaf = True
             self.register(self._given)
 
+    def by_portal(self) -> bool:
+        """Do the keyboard's hotkeys come from the desktop's portal (Wayland)?"""
+        return self._portal is not None and not self._portal.ended
+
     def holding(self, combo: str) -> bool | None:
         """Is this hotkey down? None: it isn't one of the portal's, so ask the X server
         (`is_down`). For the portal's, X can't say: XWayland hears of no key while a
@@ -412,14 +416,19 @@ def release(combo: str) -> bool:
     return events is not None and _send_all(events)
 
 
+# Shift, Ctrl and Alt as Windows means them, either side; X has a key for each
+_EITHER = {0x10: (0xA0, 0xA1), 0x11: (0xA2, 0xA3), 0x12: (0xA4, 0xA5)}
+
+
 def is_down(vk: int) -> bool:
     d = _shared()
     if d is None:
         return False
-    kc = d.keycode(vk)
-    if not kc:
+    codes = [kc for v in _EITHER.get(vk, (vk,)) if (kc := d.keycode(v))]
+    if not codes:
         return False
-    return bool(d.keymap()[kc >> 3] & (1 << (kc & 7)))
+    keymap = d.keymap()
+    return any(keymap[kc >> 3] & (1 << (kc & 7)) for kc in codes)
 
 
 def exclusive_fullscreen() -> bool:

@@ -4,7 +4,6 @@ checker only, what MainWindow itself provides. At run time it's a plain, empty c
 (MainWindow itself is the QMainWindow)."""
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtWidgets import QMainWindow
@@ -62,7 +61,9 @@ class WindowParts(_Window):
     apps: Any
     _attach_release: Any
     _attaching: bool
+    _body: QWidget
     _body_lay: Any
+    _bars_lay: QVBoxLayout   # the notices over the page
     btn_about: QPushButton
     btn_add: QPushButton
     btn_air: QPushButton
@@ -96,8 +97,6 @@ class WindowParts(_Window):
     btn_micupdate: QPushButton
     btn_more: QPushButton
     btn_resources: QPushButton
-    btn_release_ram: QPushButton
-    place_resources: Callable[[], None]   # those two, in the toolbar's spare room
     btn_more_tabs: QPushButton
     btn_nomic: QPushButton
     btn_pp: PlayButton
@@ -249,7 +248,9 @@ class WindowParts(_Window):
     btn_repeat: QPushButton
     btn_overlap: QPushButton
     live_dock: Any
-    _tab_cut: QWidget   # the window behind the card beside that header (livedock.TabCut)
+    _player_row: QFrame   # the player's own row, under Live controls and Now playing
+    foot: QWidget         # the panel at the window's foot (footpanel.FootPanel)
+    view_tools: QWidget   # the overlay, hotkeys and resource icons, on the categories' row
     _sounds_left: Any
     stop_btn: QPushButton
     tab_info: dict[str, tuple[str, str]]
@@ -332,6 +333,7 @@ class WindowParts(_Window):
         _save_again: QTimer
         _save_fails: int
         _quitting: bool
+        _session_ending: bool
         _shut_down: bool
         _pill_long: str
         _pill_good: bool

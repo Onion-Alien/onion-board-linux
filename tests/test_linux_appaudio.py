@@ -2,6 +2,8 @@
 capture takes, from a stand-in pw-dump, and the mixing of several streams. No
 PipeWire needed (one end-to-end check runs only where pw-record is installed)."""
 import os
+import shutil
+import subprocess
 import sys
 
 import numpy as np
@@ -212,3 +214,22 @@ def test_the_programs_on_a_mic_can_include_the_board():
                 "output-node-id": 1, "input-node-id": 2}}]
     assert la.recording_apps("Mic", dump=dump) == []
     assert [a.pid for a in la.recording_apps("Mic", mine=True, dump=dump)]
+
+
+def test_a_program_that_restarted_is_found_by_its_path(tmp_path):
+    """Its card goes on with the new process (upstream only looks on Windows)."""
+    from engine.capture import appaudio
+    exe = str(tmp_path / "player")
+    shutil.copy(shutil.which("sleep"), exe)
+    first, second = (subprocess.Popen(["sleep", "30"], executable=exe) for _ in range(2))
+    try:
+        path = appaudio.process_path(first.pid)
+        first.kill()
+        first.wait()
+        assert appaudio.another_copy(path, lambda p: p == path) == second.pid
+        assert appaudio.another_copy(path, lambda p: False) is None
+        assert appaudio.another_copy("", lambda p: True) is None
+    finally:
+        second.kill()
+        second.wait()
+    assert appaudio.another_copy(path, lambda p: p == path) is None

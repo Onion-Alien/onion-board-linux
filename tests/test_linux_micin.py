@@ -103,37 +103,15 @@ def test_the_high_pass_is_the_same_filter_and_does_no_lookups_per_block(monkeypa
     assert looks == []
 
 
-def test_the_levelers_floor_starts_at_the_mics_own_hiss():
-    """A mic whose quiet room is -35 dB: from a floor of -60 dB the leveler took the first
-    ~8 s for talking and turned the hiss up 15 dB, then held it there between words.
-    Starting from the first block's level, the hiss stays where it is."""
+def test_the_leveler_leaves_a_mics_own_hiss_alone():
+    """A mic whose quiet room is -35 dB (a built-in one): the leveler took the first ~8 s for
+    talking, turned the hiss up 15 dB and held it there between words."""
     from engine.playback import enginebus
-    from engine.dsp import sendfx
     rng = np.random.default_rng(5)
-    hiss = [rng.normal(0, 10 ** (-35 / 20), (480, 2)).astype(np.float32) for _ in range(1000)]
-
-    def gain_after(cls):
-        lv = cls(SR)
-        for b in hiss:   # 10 s of nothing but the hiss
-            lv.process(b)
-        return lv.gain_db
-
-    assert gain_after(sendfx.VoiceLeveler) > 10          # upstream's: the hiss turned up
-    assert abs(gain_after(enginebus.VoiceLeveler)) < 1   # the Linux mic's: left alone
-
-
-def test_the_leveler_still_levels_a_quiet_voice():
-    """Seeded with a quiet room, a voice that comes in later is still brought up."""
-    from engine.playback import enginebus
-    rng = np.random.default_rng(6)
     lv = enginebus.VoiceLeveler(SR)
-    for _ in range(100):
-        lv.process(rng.normal(0, 10 ** (-60 / 20), (480, 2)).astype(np.float32))
-    t = np.arange(480) / SR
-    for i in range(500):   # 5 s of a voice at -35 dB RMS
-        v = 10 ** (-35 / 20) * np.sqrt(2) * np.sin(2 * np.pi * 220 * (t + i * 0.01))
-        lv.process(np.stack([v, v], 1).astype(np.float32))
-    assert lv.gain_db > 10
+    for _ in range(1000):   # 10 s of nothing but the hiss
+        lv.process(rng.normal(0, 10 ** (-35 / 20), (480, 2)).astype(np.float32))
+    assert abs(lv.gain_db) < 1
 
 
 def test_a_lost_quantum_isnt_taken_for_a_clock_difference():

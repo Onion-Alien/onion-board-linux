@@ -121,6 +121,19 @@ def test_a_stream_opens_on_pulse_aimed_at_its_device(server, monkeypatch):
     assert "PULSE_SINK" not in os.environ and "PULSE_PROP_OVERRIDE" not in os.environ
 
 
+def test_the_engines_mic_opens_through_the_sound_server_too(server, monkeypatch):
+    """2.17.0 opens it with portaudio.open_input: sounddevice itself knows no stand-in
+    index, so no mic opened."""
+    import sounddevice
+    from engine.playback import engine, enginedevices
+    monkeypatch.setattr(sounddevice, "InputStream", Recorded)
+    monkeypatch.setattr(server, "_pcm", lambda: (7, server.PULSE))
+    Recorded.opened = []
+    enginedevices.open_input(device=engine.find_device("input", "Blue Yeti Analog Stereo"),
+                             samplerate=44100, channels=1)
+    assert [(o[0], o[2]) for o in Recorded.opened] == [(7, "alsa_input.usb-mic")]
+
+
 def test_without_a_pulse_device_streams_go_through_pipewires_own(server, monkeypatch):
     """Fedora has no "pulse" ALSA device (alsa-plugins-pulseaudio isn't installed),
     only PipeWire's "pipewire": aimed with PIPEWIRE_NODE, named with PIPEWIRE_ALSA."""
@@ -521,7 +534,7 @@ def test_the_native_engine_asks_pipewire_for_a_block_it_can_keep_fed(monkeypatch
         def __getattr__(self, name):
             return getattr(self._real, name)
 
-        def ob_eng_open(self, lane, name, null, period_ms):
+        def ob_eng_open(self, lane, name, endpoint, only, null, period_ms, alone_ok):
             asked.append(period_ms)
             return -3   # (no device opened: only what it asked for matters)
 

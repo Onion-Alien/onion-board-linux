@@ -12,6 +12,7 @@ from soundboard.ui.kit.visuals.art import ART_DIR
 from soundboard.online.services import store
 from soundboard.i18n import _
 from soundboard.ui.kit.visuals import icons
+from soundboard.ui.kit import ytahead
 from soundboard.features.store import storelook
 from soundboard.features.store.storeinfo import InfoLabel
 from soundboard.core.userdata.trash import ago
@@ -76,16 +77,23 @@ class SoundRow(HoverCard):
         self._build(s, tab, meta_line(s), self.btn_play_tip(s), _("Add it to your Sounds"),
                     _("Report this sound"), line=True)
 
+    def _hover(self, on: bool):
+        super()._hover(on)
+        if getattr(self.sound, "is_link", False):   # (not an upload, nor a voice)
+            ytahead.hover(self, on, self.sound.link)
+
     def _build(self, s, tab, meta: str, play_tip: str, add_tip: str, report_tip: str,
-               line: bool = False):
+               line: bool = False, tile=None):
+        """`tile`: its picture, instead of the usual one."""
         self.sound = s
         self.state = ""   # its link in the player: "", "loading", "playing", "paused"
         self.line = line
         self._compact = False
         self._play_tip = play_tip
         # a card's picture: an emoji for what it is, on its category's colour (a click plays)
-        self.tile = None if line else storelook.SoundTile(s, lambda: self.btn_play.click())
-        if self.tile is not None:
+        self.tile = tile or (None if line else
+                             storelook.SoundTile(s, lambda: self.btn_play.click()))
+        if self.tile is not None and tile is None:
             self.tile.setToolTip(play_tip)
         # the name and the votes; where it's from, then its category and when it came
         # (one line each, ending in "…" when the card is narrow: the whole text on hover)

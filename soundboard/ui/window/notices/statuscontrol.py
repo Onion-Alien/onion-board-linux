@@ -18,6 +18,7 @@ from soundboard.ui.kit.appearance import theme
 from soundboard.core.reports import usage
 from soundboard.online.network import net
 from engine.playback import engine as eng
+from engine.playback import openwhy
 from soundboard.i18n import _, ngettext
 from soundboard.ui.kit import busy, reveal
 from soundboard.ui.kit.visuals import icons
@@ -86,7 +87,9 @@ class StatusControl(Controller):
                      "will hear sounds.</span>", status=theme.status('warn'))
         dev_hint = ""   # Devices' own trouble, said in that card
         down = [n for n in mw.engine.copies_down() if n in mw.routectl._copy_names()]
-        if down:
+        # Windows' own audio service is off: said as that, not as if each were unplugged
+        off = [k for k, why in e.whys.items() if why == openwhy.SERVICE]
+        if down and not off:
             devices = ", ".join(f"<b>{html.escape(n)}</b>" for n in down)
             dev_hint += _("<br><span style='color:{status}'>Can't open {devices} (under Also "
                           "play on). Plugged in? It's tried again by itself.</span>",
@@ -102,13 +105,24 @@ class StatusControl(Controller):
                 if name and key in errs_now and getattr(e, f"{key}_stream", None) is None:
                     return f"<b>{html.escape(name)}</b>"
                 return None
-            if dev := gone("mon"):
+
+            def said(key):
+                return ("<br><span style='color:" + theme.status("warn") + "'>"
+                        + html.escape(errs_now[key]) + "</span>")
+            if (dev := gone("mon")) and (e.whys.get("mon") == openwhy.SAME_NAME or "mon" in off):
+                # (it is plugged in)
+                unplugged["mon"] = said("mon")
+                dev_hint += unplugged["mon"]
+            elif dev:
                 unplugged["mon"] = _(
                     "<br><span style='color:{status}'>Can't open {devices} (My headphones). "
                     "Plugged in? It's tried again by itself.</span>",
                     status=theme.status('warn'), devices=dev)
                 dev_hint += unplugged["mon"]
-            if dev := gone("mic"):
+            if (dev := gone("mic")) and "mic" in off:
+                unplugged["mic"] = said("mic")
+                hint += unplugged["mic"]
+            elif dev:
                 unplugged["mic"] = _(
                     "<br><span style='color:{status}'>Can't open {devices} (My mic). "
                     "Plugged in? It's tried again by itself.</span>",
@@ -125,8 +139,10 @@ class StatusControl(Controller):
         where = {"main": _("sending"), "mon": _("headphones"), "mic": _("mic"),
                  "obs": _("stream output")}
         errs = [re.sub(r"<span[^>]*>(.*?)</span>", r"\1", unplugged[k][4:], flags=re.S)
-                if k in unplugged else html.escape(f"{where.get(k, k)}: {v}")
+                if k in unplugged else html.escape(
+                    v if k in off else f"{where.get(k, k)}: {v}")
                 for k, v in e.errors_snapshot().items()]
+        errs = list(dict.fromkeys(errs))   # (one reason for them all is said once)
         if errs and (mw._attaching or time.monotonic() < mw._settle_until):
             # setting up straight into my mic restarts Windows' audio on purpose: every
             # device drops for a few seconds and comes back by itself, so that's no error
@@ -184,7 +200,7 @@ class StatusControl(Controller):
         vm = self.virtual_mic
         route = mw.cfg.route
         dev = mw.routectl._main_name()
-        any_cable = not mw._cable_gone and bool(eng.virtual_outputs())
+        any_cable = mw.routectl._cable_out() is not None
         direct = directmic.status(mw.cfg.mic_device) if route == "mic" else ""
         ok, warn = theme.status("ok"), theme.status("warn")
         # just set up: until Windows has it running, say so (not "Repair" straight away)
@@ -224,7 +240,8 @@ class StatusControl(Controller):
                      colour=warn)
         elif route == "mic" and e.main_stream is not None and mw.micctl.mic_no_sound():
             state, step = "unrouted", ""   # (_show_mic_status says it: nothing to repair)
-        elif route == "mic" and e.main_stream is not None and mw.micctl._direct_not_running():
+        elif route == "mic" and e.main_stream is not None and (
+                mw.micctl._direct_not_running() or mw.micctl.effect_not_run()):
             state = "unrouted"
             step = _("Windows isn't running Onion Board on this mic. Click <b>Repair</b>. "
                      "If it still doesn't run, use the virtual cable: your voice and sounds "
@@ -373,6 +390,9 @@ class StatusControl(Controller):
                 mw.toast(_("Mic updated: games, calls and browsers hear your sounds.")
                            if said == "updated" else
                            _("Done: your sounds are back in your mic.") if said == "fixed" else
+                           _("Windows' <b>Voice Clarity</b> had stopped your sounds in this "
+                             "mic, so it was turned off. They're back now.")
+                           if said == "clarity" else
                            _("Done: Discord and games hear your sounds through your mic now."),
                            "ok")
         if route == "mic" and state == "ok" and not mic_busy:
@@ -437,7 +457,9 @@ class StatusControl(Controller):
         # no chat to connect yet: Set up your voice apps holds just the step-by-step guide
         mw.chat_hint.setVisible(mic_side)
         cablefix = state == "ok" and bool(vm) and bool(mw.micctl.cable_bad)
-        mw.btn_cablefix.setVisible(cablefix)
+        # (while it's fixing, every stream is closed for a moment: it doesn't blink away)
+        mw.btn_cablefix.setVisible(cablefix or (busy.is_busy(mw.btn_cablefix)
+                                                and mw.engine.main_stream is None))
         mw.btn_cablemic.setVisible(bool(cable_off) and not mic_busy)
         # "off" was picked on purpose: it's set up, as far as the rest of the app goes
         self.setup_state = "ok" if state == "off" else state

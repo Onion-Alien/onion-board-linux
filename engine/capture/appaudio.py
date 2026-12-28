@@ -117,7 +117,8 @@ class App:
 
 def default_output_name() -> str | None:
     """The name of Windows' default playback device, asked now (PortAudio only knows
-    the one from when it started). None if it can't be asked."""
+    the one from when it started), as the device lists show it ("<name> #2" for the
+    second one of that name). None if it can't be asked."""
     if not _win:
         return None
     own = _co_init()
@@ -127,7 +128,12 @@ def default_output_name() -> str | None:
             en.call(4, (c_int, c_int, POINTER(c_void_p)), E_RENDER, E_CONSOLE, byref(d),
                     what="GetDefaultAudioEndpoint")
             with Com(d.value) as dev:
-                return _device_name(dev) or None
+                name = _device_name(dev)
+                p = c_void_p()
+                dev.call(5, (POINTER(c_void_p),), byref(p), what="GetId")
+                guid = appcom._cotaskmem_str(p).rpartition(".")[2].lower()
+        from engine.playback import devicelist
+        return devicelist.name_of_endpoint(name, guid) if name else None
     except ComError:
         log.debug("no default playback device", exc_info=True)
         return None
@@ -173,6 +179,27 @@ def recording_apps(device: str, mine: bool = False) -> list[App]:
     except ComError:
         log.debug("listing recording sessions failed", exc_info=True)
         return []
+    finally:
+        if own:
+            _ole32.CoUninitialize()
+
+
+# mixers and noise removers that hold the mic open all day: not somebody talking
+ALWAYS_RECORDING = ("voicemeeter", "nvidia broadcast", "steelseries", "wavelink", "audiodg")
+
+
+def someone_talking() -> bool:
+    """Another program records from any mic: a call, a game's voice chat, a recording.
+    False when it can't tell. Safe from any thread, but it can take a moment."""
+    if not _win:
+        return False
+    own = _co_init()
+    try:
+        return any(not a.exe.lower().startswith(ALWAYS_RECORDING)
+                   for a in _list_apps(flow=E_CAPTURE, titles=False, table=PidTable()))
+    except ComError:
+        log.debug("listing recording sessions failed", exc_info=True)
+        return False
     finally:
         if own:
             _ole32.CoUninitialize()
@@ -252,6 +279,11 @@ def _read_session(c: Com, dname: str, me: int, table, apps: dict[int, App],
             return
         if (table.get(pid.value, (0, ""))[1] in SYSTEM_EXES):
             return
+        # A session can outlive its process: programs can share one, which keeps naming
+        # the first of them, and one that crashed or hangs closing stays in the process
+        # list. Neither can be captured.
+        if not is_running(pid.value):
+            return
         peak = c_float()
         try:
             with c2.qi(IID_IAudioMeterInformation) as meter:
@@ -259,7 +291,9 @@ def _read_session(c: Com, dname: str, me: int, table, apps: dict[int, App],
         except ComError:
             pass
     root = root_pid(pid.value, table)
-    if root == me:   # a child of ours (a test helper): don't fold it into this process
+    # a child of ours (a test helper) isn't folded into this process, nor one into a
+    # program that's closing
+    if root == me or not is_running(root):
         root = pid.value
     app = apps.get(root)
     if app is None:

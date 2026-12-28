@@ -81,6 +81,59 @@ def test_a_line_says_its_place_and_nothing_of_its_text(counting):
                           "file": "engine/playback/engine.py", "line": 12, "func": "play"}
 
 
+def test_a_system_error_says_its_number(counting):
+    for e in (OSError(28, SECRET_NAME, SECRET_PATH), PermissionError(13, SECRET_NAME)):
+        try:
+            raise e
+        except OSError as x:
+            counting.handle(record(exc_info=(type(x), x, x.__traceback__)))
+    usagelog.flush(cfg(), closing=True)
+    assert [e["attrs"]["errno"] for e in noted(LOG_WARNING)] == [28, 13]
+    assert "secret" not in str(noted(LOG_WARNING)).lower()
+
+
+def test_a_refused_windows_call_says_its_number(counting):
+    """The taskbar refusing the buttons was only `ComError`, for any reason there is."""
+    from engine.capture.appcom import ComError
+    try:
+        raise ComError(-2147023496, "ThumbBarAddButtons")
+    except ComError:
+        logging.getLogger("soundboard.win.thumbbar").warning("not added", exc_info=True)
+    usagelog.flush(cfg(), closing=True)
+    (e,) = noted(LOG_WARNING)
+    assert e["attrs"]["win_error"] == 0x80070578 and "Thumb" not in str(e)
+
+
+@pytest.mark.parametrize("code, why", [(1, "not-installed"), (2, "no-start"),
+                                       (3, "too-slow"), (4, "no-answer")])
+def test_clean_mic_strong_going_back_to_normal_says_why(counting, code, why):
+    """Counted with its line only: too slow a PC and a missing download looked the same."""
+    from engine.playback.enginenative import EngineNative
+    native = types.SimpleNamespace(mic_clean_meter=lambda: 0.0, mic_clean_strong_err=lambda: code)
+    e = types.SimpleNamespace(native=native, _nat_clean=True, _nat_strong_err=0,
+                              _nat_strong_warned=set())
+    EngineNative._native_pump_clean(e, None, True)   # pyright: ignore[reportArgumentType]
+    usagelog.flush(cfg(), closing=True)
+    (one,) = noted(LOG_WARNING)
+    assert one["attrs"]["why"] == why
+
+
+def test_clean_mic_strong_tried_again_is_no_warning(counting, caplog):
+    from engine.playback.enginenative import EngineNative
+    codes = [5, 5, 0, 0]   # deepfilter.TRIED_AGAIN, then it's back
+    native = types.SimpleNamespace(mic_clean_meter=lambda: 0.0,
+                                   mic_clean_strong_err=lambda: codes.pop(0))
+    e = types.SimpleNamespace(native=native, _nat_clean=True, _nat_strong_err=0,
+                              _nat_strong_warned=set())
+    with caplog.at_level(logging.INFO):
+        while codes:
+            EngineNative._native_pump_clean(e, None, True)   # pyright: ignore[reportArgumentType]
+    usagelog.flush(cfg(), closing=True)
+    assert noted(LOG_WARNING) == []
+    assert [r.message for r in caplog.records if "Strong" in r.message] == [
+        "Clean mic Strong stopped answering: Normal cleans until it's back"]
+
+
 def test_a_message_with_a_path_and_a_name_never_reaches_the_wire(counting, monkeypatch):
     """The real way out: a real log call, with the exception's message too, through at_quit
     to the bytes of the request."""
@@ -165,6 +218,54 @@ def test_an_exception_says_its_type_and_our_own_stack(counting):
     assert (e["attrs"]["file"], e["attrs"]["line"]) == ("engine/playback/mixer.py", 7)
     assert e["attrs"]["stack"] == ["engine/playback/engine.py:90:play",
                                    "engine/playback/mixer.py:7:mix"]
+
+
+def test_a_line_says_what_the_app_did_then_not_at_the_send(counting, monkeypatch):
+    """A line waits for a send, hours later at times. "Memory 30% full" of a line was the
+    memory at the quit."""
+    from soundboard.core.diagnostics import hangwatch
+    from soundboard.core.reports import usageevents
+    monkeypatch.setattr(usageevents, "_context", {"screen": "sounds"})
+    monkeypatch.setattr(usageevents, "_memory", [None, None])
+    monkeypatch.setattr(hangwatch, "memory_load", lambda: 97)
+    counting.handle(record())
+    usageevents.set_context(screen="voice")
+    monkeypatch.setattr(usageevents, "_memory", [None, None])
+    monkeypatch.setattr(hangwatch, "memory_load", lambda: 31)
+    counting.handle(record())   # the same again: the first one's stay
+    usagelog.flush(cfg(), closing=True)
+    [e] = noted(LOG_WARNING)
+    assert e["ctx"] == {"screen": "sounds", "mem": 90} and e["count"] == 2
+
+
+def test_no_memory_says_how_much_was_left_then(counting, monkeypatch):
+    """Windows can have none left to give with most of the RAM free."""
+    from soundboard.core.diagnostics import hangwatch
+    left = [3 << 20]
+    monkeypatch.setattr(hangwatch, "memory_left", lambda: left[0])
+    monkeypatch.setattr(hangwatch, "own_memory", lambda: hangwatch.OwnMemory(310 << 20, None, 5))
+    for kind in (MemoryError, ValueError):
+        counting.handle(record(level=logging.ERROR, exc_info=(kind, kind(), None)))
+        left[0] = 9000 << 20
+    counting.handle(record(level=logging.ERROR, exc_info=(MemoryError, MemoryError(), None)))
+    unsaved = record(level=logging.ERROR, line=99, exc_info=(MemoryError, MemoryError(), None))
+    unsaved.use = "App memory: 200 MB\nMemory left on the PC: 5 MB\n"   # (applog's own numbers)
+    counting.handle(unsaved)
+    usagelog.flush(cfg(), closing=True)
+    first, other, had = noted(LOG_ERROR)
+    assert had["attrs"]["line"] == 99
+    assert (first["attrs"]["left_mb"], first["attrs"]["app_mb"], first["count"]) == (3, 310, 2)
+    assert not {"left_mb", "app_mb"} & set(other["attrs"])
+
+
+def test_no_memory_is_counted_even_when_the_rest_fails_too(counting, monkeypatch):
+    def none_left():
+        raise MemoryError
+    monkeypatch.setattr(usagelog, "context", none_left)
+    counting.handle(record(level=logging.ERROR, exc_info=(MemoryError, MemoryError(), None)))
+    usagelog.flush(cfg(), closing=True)
+    [e] = noted(LOG_ERROR)
+    assert e["attrs"]["type"] == "MemoryError"
 
 
 def test_the_same_place_is_one_event_with_a_count(counting):
@@ -364,12 +465,64 @@ def test_a_line_can_add_one_of_our_own_words_and_nothing_else(counting):
 
 
 def test_why_a_linux_desktop_refused_the_hotkeys_is_one_of_five_words(counting):
-    from soundboard.core.reports.usagelog import WHYS
+    from soundboard.core.reports.usagelog import EXTRA
     words = ("declined", "failed", "error", "no-session", "no-answer")
-    assert set(words) <= WHYS
+    assert set(words) <= EXTRA["why"]
     text = (Path(__file__).resolve().parents[2] / "SECURITY.md").read_text(encoding="utf-8")
     assert all(f"`{w}`" in text for w in words)
     r = record(msg="portal hotkeys: %s", args=(SECRET_NAME,))
     r.why = "An app id is required"   # the desktop's own text: never sent
     counting.emit(r)
     assert [e["attrs"].get("why") for e in counting.waiting.values()] == [None]
+
+
+@pytest.mark.parametrize("why", ["rewritten", "refused", "no-queue"])
+def test_hotkeys_without_messages_say_why_and_windows_number(counting, why):
+    r = record(msg="GetMessage failed (error %d)", args=(1400,))
+    r.why, r.code = why, 1400
+    counting.emit(r)
+    [e] = counting.waiting.values()
+    assert e["attrs"]["why"] == why and e["attrs"]["code"] == 1400
+
+
+def test_how_a_device_plays_after_all_is_one_fixed_word(counting):
+    for way, sent in (("exclusive", "exclusive"), (SECRET_NAME, None)):
+        counting.waiting.clear()
+        r = record(msg="%s plays another way", args=(SECRET_NAME,))
+        r.way = way
+        counting.emit(r)
+        [e] = counting.waiting.values()
+        assert e["attrs"].get("way") == sent and SECRET_NAME not in str(e)
+
+
+def test_qts_line_says_its_word_and_where_our_code_was(counting):
+    r = record("qt")
+    r.said, r.at = "wrong-thread", ("soundboard/ui/kit/toast.py", 12, "show")
+    counting.handle(r)
+    usagelog.flush(cfg(), closing=True)
+    [e] = noted(LOG_WARNING)
+    assert e["attrs"] == {"logger": "qt", "thread": "MainThread", "said": "wrong-thread",
+                          "file": "soundboard/ui/kit/toast.py", "line": 12, "func": "show"}
+
+
+def test_only_our_own_words_and_files_go_out_for_qt(counting):
+    r = record("qt")
+    r.said, r.at = SECRET_NAME, (SECRET_PATH, 3, "x y")
+    counting.handle(r)
+    r = record("some.library")   # and only Qt's
+    r.said = "wrong-thread"
+    counting.handle(r)
+    usagelog.flush(cfg(), closing=True)
+    assert [set(e["attrs"]) for e in noted(LOG_WARNING)] == [{"logger", "thread"}] * 2
+
+
+def test_a_stopped_device_s_words_are_only_the_fixed_ones(counting):
+    r = record(msg="%s stopped", args=(SECRET_NAME,))
+    r.lane, r.why, r.after = "mic", "silent", "slept"
+    r.work, r.took, r.others = SECRET_NAME, "15s-plus", "playing"
+    counting.emit(r)
+    [e] = counting.waiting.values()
+    got = {k: e["attrs"].get(k) for k in ("lane", "why", "after", "work", "took", "others")}
+    assert got == {"lane": "mic", "why": "silent", "after": "slept", "work": None,
+                   "took": "15s-plus", "others": "playing"}
+    assert SECRET_NAME not in str(e)

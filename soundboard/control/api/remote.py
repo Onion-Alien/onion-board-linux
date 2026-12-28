@@ -102,6 +102,17 @@ carries `now`, this PC's clock, so a phone whose clock is off can sign again.
 Onion Pocket signs from the version that sees `RemoteHost.signed_requests`; the plain
 key header still works for older ones.
 
+`away=True` as well makes it the phone remote's server for off the Wi-Fi: it listens
+only on this PC's address on the user's own Tailscale network
+(soundboard.online.network.tailscale), answers only that network's addresses, and stops
+when Tailscale does. Everything else (the key, signatures, lock-out) is the same.
+
+`phone=False` with it is the control API itself for the user's other devices (Settings →
+Remote → *Let my other devices connect too*, Config.api_away; off by default): the same
+network rules and lock-out, but every endpoint, the control API's own key in any of the
+three ways above, and POST bodies, as the tools on another PC need them. Only
+`clipboard=` stays this PC's. `apply_away` starts and stops it.
+
 The HTTP side runs on its own thread; each request is handed to the UI thread
 (`RemoteControl.request`) and answered from there, so it never touches the
 window's state from another thread.
@@ -122,6 +133,7 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING
@@ -132,7 +144,8 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer, Signal
 from soundboard.core.community import achievements
 from soundboard.core.diagnostics import errors
 from soundboard.core.reports import usage
-from soundboard.online.network import netcategory
+from soundboard.online.network import netcategory, tailscale
+from soundboard.core.runtime import quitclock
 from soundboard.core.runtime.pollthread import PollThread
 from soundboard.i18n import _
 
@@ -182,6 +195,17 @@ def _network_refusal(host: str) -> str:
     if kind is None:
         return unknown_network()
     return ""
+
+
+def no_tailscale() -> str:
+    """Why an away server won't listen, or stopped."""
+    return _("Tailscale isn't connected on this PC. Open Tailscale, sign in, then try again")
+
+
+def _away_refusal(host: str) -> str:
+    """away: why phones can't be let in on `host`, or "" while it's this PC's Tailscale
+    address (asked of the adapter: the range alone could be an internet provider's)."""
+    return "" if host and host == tailscale.address() else no_tailscale()
 
 
 # every endpoint, in the order they're listed (the 404 answer, /api/help, the
@@ -441,7 +465,7 @@ class _Server(ThreadingHTTPServer):
                 self._wake_w.send(b"x")
             except OSError:
                 pass
-        self._halted.wait(5.0)
+        self._halted.wait(quitclock.left(5.0))
 
     def server_close(self):
         super().server_close()
@@ -535,18 +559,28 @@ class RemoteControl(QObject):
     (body, headers), is answered at / with no key. `lan` makes it the phone remote's
     server: local-network peers only, wrong keys lock an address out, and never on a
     network Windows calls Public (checked when it starts and every NETWORK_CHECK_S
-    after: `closed` says why when that stops it)."""
+    after: `closed` says why when that stops it). `phone=False`: not a phone page's server
+    but the control API's own, for other devices (keys in the URL and POST bodies count).
+    `prepare(action, params, go)`: True when the request has to wait for something to be made
+    (remotetabs.prepare), which then calls `go`; the window runs on meanwhile."""
     request = Signal(object)
     closed = Signal(str)   # lan: stopped by itself, and why
     _net_answer = Signal(object, str)   # (the server asked about, why phones go: "" none)
 
     def __init__(self, dispatch, parent=None, *, actions=ACTIONS, page=None,  # noqa: F811
-                 lan: bool = False, name: str = "control API"):
+                 lan: bool = False, away: bool = False, phone: bool = True,
+                 name: str = "control API",
+                 prepare: Callable[[str, dict, Callable[[], None]],  # noqa: F811
+                                   bool] | None = None):
         super().__init__(parent)
         self.dispatch = dispatch
+        self.prepare = prepare
         self.actions = tuple(actions)
         self.page = page
-        self.lan = lan
+        self.lan = lan or away
+        self.away = away
+        self.phone = self.lan and phone
+        self.refused = False   # lan: the network is why it isn't listening (it may change)
         self.name = name
         self.host = HOST
         self.token = ""
@@ -583,11 +617,13 @@ class RemoteControl(QObject):
         if not token:
             self.error = "no token"
             return False
-        why = _network_refusal(host) if self.lan else ""
+        why = self._refusal(host) if self.lan else ""
+        self.refused = bool(why)
         if why:
             self.error = why
-            log.info("%s not started: the network is %s", self.name,
-                     "Public" if why == public_network() else "unknown")
+            log.info("%s not started: %s", self.name, "Tailscale isn't connected" if self.away
+                     else "the network is Public" if why == public_network()
+                     else "the network is unknown")
             return False
         try:
             srv = _Server((self.host, self.port), _handler_for(self))
@@ -612,6 +648,9 @@ class RemoteControl(QObject):
         _changed()
         return True
 
+    def _refusal(self, host: str) -> str:
+        return _away_refusal(host) if self.away else _network_refusal(host)
+
     def _check_network(self):
         """lan, every NETWORK_CHECK_S: is the network still not Public? Asked on a
         thread (Windows takes ~10 ms to say, which was a stall on the UI thread), the
@@ -623,7 +662,7 @@ class RemoteControl(QObject):
 
         def ask():
             try:
-                why = _network_refusal(host)
+                why = self._refusal(host)
             finally:
                 self._net_asking = False
             try:
@@ -644,9 +683,9 @@ class RemoteControl(QObject):
         self._net_unknown = self._net_unknown + 1 if unknown else 0
         if why and (not unknown or self._net_unknown >= 2):
             self.stop()
-            self.error = why
-            log.info("%s stopped: the network is %s now", self.name,
-                     "unknown" if unknown else "Public")
+            self.error, self.refused = why, True
+            log.info("%s stopped: %s", self.name, "Tailscale isn't connected" if self.away
+                     else f"the network is {'unknown' if unknown else 'Public'} now")
             self.closed.emit(self.error)
 
     def stop(self):
@@ -664,15 +703,20 @@ class RemoteControl(QObject):
             if job.cancelled:
                 return
             job.started = True
+        if self.prepare is None or not self.prepare(job.action, job.params,
+                                                    lambda: self._carry_out(job)):
+            self._carry_out(job)
+
+    def _carry_out(self, job: Job):
         try:
             job.status, job.body = self.dispatch(job.action, job.params)
             if job.status == 200:   # the name only (usage.py)
                 # once a run: a script or a Stream Deck asks many times a minute
-                usage.used_once("remote-used-phone" if self.lan else "remote-used-api")
-                part = phone_part(job.action, job.params) if self.lan else ""
+                usage.used_once("remote-used-phone" if self.phone else "remote-used-api")
+                part = phone_part(job.action, job.params) if self.phone else ""
                 if part:
                     usage.used(f"phone-{part}")
-                if self.lan and job.action == "play":
+                if self.phone and job.action == "play":
                     achievements.played_by("phone")
                 if job.params.get("from") == "dial":   # a Stream Deck+ dial turned
                     achievements.at_least("deck_dial", 1)
@@ -686,14 +730,14 @@ class RemoteControl(QObject):
     # ------------------------------------------------------------------ requests
     def authorised(self, headers, query: dict, request: str = "") -> bool:
         """`request`: "<METHOD> <target>", what a signature covers."""
-        if self.lan and headers.get("X-Sig"):
+        if self.phone and headers.get("X-Sig"):
             return self.signed(headers["X-Sig"], request)
         given = ""
         auth = headers.get("Authorization", "")
         if auth.lower().startswith("bearer "):
             given = auth[7:].strip()
         given = given or headers.get("X-Token", "")
-        if not self.lan:   # the phone page sends a header: on the Wi-Fi a key in the
+        if not self.phone:   # the phone page sends a header: on the Wi-Fi a key in the
             given = given or (query.get("token") or [""])[0]   # URL is never taken
         return bool(self.token) and secrets.compare_digest(given.encode(), self.token.encode())
 
@@ -733,7 +777,7 @@ class RemoteControl(QObject):
 
     def peer_ok(self, peer: str) -> bool:
         """On the lan: only addresses on a local network (a port forwarded from the
-        internet, or a VPN's range, gets nothing)."""
+        internet, or a VPN's range, gets nothing). Away: only the Tailscale network's."""
         if not self.lan:
             return True
         try:
@@ -742,6 +786,8 @@ class RemoteControl(QObject):
             return False
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
+        if self.away:
+            return ip.is_loopback or tailscale.in_range(ip)
         return ip.is_loopback or any(ip in net for net in LOCAL_NETS)
 
     def locked(self, peer: str) -> bool:
@@ -892,7 +938,7 @@ def _handler_for(ctl: RemoteControl):
             if sent is None:
                 return self._answer(413, {"error": f"the body is too big: at most "
                                                    f"{BODY_MAX // 1024} KB"})
-            if ctl.lan:   # (read all the same:) X-Sig signs the URL, not the body
+            if ctl.phone:   # (read all the same:) X-Sig signs the URL, not the body
                 sent = {}
             if any(len(v) > 1 for v in query.values()):
                 # a bot pasting a viewer's text in unencoded: "x&mod=1" would add a
@@ -938,6 +984,22 @@ def apply(mw: MainWindow, ctl: RemoteControl) -> str:
     return ctl.error
 
 
+def apply_away(mw: MainWindow, ctl: RemoteControl) -> str:
+    """The same for the control API on the user's own Tailscale network (Config.api_away),
+    after `apply` (which makes the key)."""
+    cfg = mw.cfg
+    if not (cfg.api_enabled and cfg.api_away):
+        ctl.stop()
+        ctl.error, ctl.refused = "", False
+        return ""
+    host = tailscale.address()
+    if (ctl.running and ctl.host == host and ctl.port == cfg.api_port
+            and ctl.token == cfg.api_token):
+        return ""
+    ctl.start(cfg.api_port, cfg.api_token, host)
+    return ctl.error
+
+
 # The app side lives in its own modules; their names still import from here.
 from soundboard.control.api.remotedispatch import (RING, dispatch, dispatch_queue, key_image,  # noqa: E402,F401
                                                    pad_of, queue_state)
@@ -953,7 +1015,8 @@ from soundboard.control.api.remotetabs import (AI_OFF, APP_ACTIONS, APPS_OFF, LI
                                                dispatch_apps,
                                                dispatch_live, dispatch_mode, dispatch_radio,
                                                dispatch_setups, dispatch_voice, live_state,
-                                               mode_state, radio_state, set_mic_gate, setups_state,
+                                               mode_state, prepare, radio_state, set_mic_gate,
+                                               setups_state,
                                                station_dict, voice_names, voice_state)
 
 

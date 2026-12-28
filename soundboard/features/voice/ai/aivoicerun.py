@@ -32,6 +32,9 @@ log = logging.getLogger("soundboard.features.voice.ai.aivoicepanel")   # the car
 # the helper loads in about a second; one still loading after this is stuck (it once
 # sat for half a minute, the backup voice on, while the cards seemed to switch)
 LOAD_TIMEOUT_MS = 20_000
+# the second go gets longer: on a PC that just is that slow, another 20 s from the start
+# would end the same way every time
+LOAD_AGAIN_MS = 60_000
 
 
 class AiVoiceRun(_Panel):
@@ -113,8 +116,11 @@ class AiVoiceRun(_Panel):
         except RuntimeError as e:
             self._set_ui(False, f"⚠ {errors.plain(e)}")
             return False
-        self._load_timer.start()
+        self._time_loading()
         return True
+
+    def _time_loading(self):
+        self._load_timer.start(LOAD_AGAIN_MS if self._retried else LOAD_TIMEOUT_MS)
 
     def status(self) -> str:
         """"off", "starting", "on" (others hear the AI voice) or "failed" (the backup
@@ -187,8 +193,14 @@ class AiVoiceRun(_Panel):
                   voice=self._voice_name, cpu=cpu, ms=ms) if self._voice_name else
                 _("● you sound like the voice · CPU {cpu}% · about {ms} ms behind you",
                   cpu=cpu, ms=ms))
+        elif t == "prepared":    # its add-on is ready now: the helper's own time starts here
+            if self._status == "starting":
+                self._time_loading()
         elif t == "timeout":
             if not self.ctl.running or self._status != "starting":
+                return
+            if self.ctl.preparing:   # not started yet, so not stuck
+                self._time_loading()
                 return
             if not self._retried:            # one more go by itself, as for no call back
                 self._retried = True
@@ -198,7 +210,7 @@ class AiVoiceRun(_Panel):
                     self._state(self._starting_text(retry=True))
                 return
             log.warning("AI voice helper still loading after %d s; giving up",
-                        LOAD_TIMEOUT_MS // 1000)
+                        LOAD_AGAIN_MS // 1000)
             self._status = "failed"
             self._failure_error = _("can't load")
             self._state(self.failure_text(self._failure_error))

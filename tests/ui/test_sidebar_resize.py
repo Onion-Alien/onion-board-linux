@@ -1,7 +1,7 @@
 """Bounded edge dragging supplements the rail's keyboard-accessible toggle."""
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QCursor, QMouseEvent
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 from test_mainwindow import window  # noqa: F401
 from soundboard.ui.rail.sidebar import (FULL_W, OPEN_W, SHUT_W, SNAP_W, SideRail, SideTabs,
@@ -139,8 +139,8 @@ def _still_parts(rail):
         if not b.isVisible() or b.isChecked() or b.is_new():
             continue
         at = b.mapTo(rail, QPoint())
-        # the icon is in the first 28 px from the button's outer edge, the words past it
-        box = QRect(at.x() + b.width() - 28 if rtl else at.x(), at.y(), 28, b.height())
+        # the icon is in the first 31 px from the button's outer edge, the words past it
+        box = QRect(at.x() + b.width() - 31 if rtl else at.x(), at.y(), 31, b.height())
         back = img.pixelColor(box.left() + 1, box.top() + b.height() // 2)
         ink = [(x, y) for x in range(box.left(), box.right() + 1)
                for y in range(box.top(), box.bottom() + 1)
@@ -161,8 +161,11 @@ def test_nothing_moves_when_it_opens_shuts_or_is_dragged(window, qapp, direction
     came out shorter until then), and all the way along a drag (the column slid with the
     edge, then jumped back when the rail opened)."""
     window.setLayoutDirection(direction)
-    window.resize(1180, 800)   # keep all nine tabs in the same layout throughout the drag
+    window.resize(1180, 840)   # keep all nine tabs in the same layout throughout the drag
     window.show()
+    # the pointer off the rail: offscreen it stays wherever an earlier test in this process
+    # left it, and a tab under it is filled in until the rail shuts away from it
+    QCursor.setPos(window.mapToGlobal(window.rect().center()))
     _settle(qapp)
     rail = window.rail
     assert rail.is_open()

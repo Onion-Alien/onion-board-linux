@@ -92,6 +92,17 @@ def active_window_rect() -> tuple[int, int, int, int] | None:
     return _display().window_rect(win) if win else None
 
 
+def fullscreen_in_front() -> bool:
+    """tips.fullscreen_in_front: another program's full-screen window is in front (X11,
+    so games under XWayland too; a Wayland window can't be asked about)."""
+    win = active_window()
+    if not win:
+        return False
+    d = _display()
+    return (d is not None and d.atom("_NET_WM_STATE_FULLSCREEN")
+            in d.cardinals(win, "_NET_WM_STATE") and active_pid() != os.getpid())
+
+
 def _environ(pid: int, name: str) -> str:
     try:
         with open(f"/proc/{pid}/environ", "rb") as f:

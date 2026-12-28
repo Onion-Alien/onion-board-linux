@@ -2,17 +2,24 @@
 ending the session, starting with Windows, and the usage count."""
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from ctypes import c_uint, wintypes
 
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QSystemTrayIcon
+from shiboken6 import isValid as qt_valid
 
+from soundboard.ui.kit import slowsave
 from soundboard.ui.kit.layout import fit
 from soundboard.ui.kit.appearance import theme
-from soundboard.core.startup import earlystart
+from soundboard.core.runtime import quitclock
+from soundboard.sounds import saving
+from soundboard.core.startup import bootmark, earlystart
 from soundboard.core.diagnostics import exitwatch
 from soundboard.core.community import achievements
 from soundboard.core.startup import autostart
@@ -24,6 +31,7 @@ from soundboard.ui.kit.dialogs import closeask
 from soundboard.ui.kit.visuals import icons
 from soundboard.ui.bun.brand.logowidget import glow_icon
 from soundboard.i18n import _
+from soundboard.win import traycalls
 
 from soundboard.ui.window.windowparts import WindowParts
 log = logging.getLogger("soundboard.ui.window.mainwindow")
@@ -44,6 +52,20 @@ def from_task_manager() -> bool:
     message as the taskbar, so: Task Manager is the window in front (after a click on our
     ✕ we are, after one on the taskbar it's the taskbar)."""
     return adminfront.exe_name(adminfront.front_pid()).lower() == "taskmgr.exe"
+
+
+def say_after_closing(text: str):
+    """A plain Windows message once the window has shut down: what went wrong with the last
+    of it. On a thread of its own, so nothing in the closed window runs meanwhile."""
+    log.warning("said after closing: %s", text)
+    if sys.platform != "win32" or "pytest" in sys.modules:
+        return
+    import threading
+    # MB_ICONERROR | MB_SETFOREGROUND
+    box = threading.Thread(target=lambda: ctypes.windll.user32.MessageBoxW(
+        None, text, "Onion Board", 0x10 | 0x10000), name="lost-clip", daemon=True)
+    box.start()
+    box.join()
 
 
 class _LeftMenu(QMenu):
@@ -84,8 +106,7 @@ class WindowLife(WindowParts):
         there, unless turned off in Settings. No tray (some desktops): close quits."""
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        t = self.tray = QSystemTrayIcon(glow_icon(theme.T["accent"], theme.T["accent2"], 0.0), self)
-        t.setToolTip(self.title)
+        t = self.tray = QSystemTrayIcon(self)   # (its picture and tooltip: _look, below)
         menu = QMenu(self)
         icons.set_icon(menu.addAction(_("Open Onion Board"), self.show_from_tray), "sounds")
         icons.set_icon(menu.addAction(_("Stop everything"), self.playctl.stop_all), "stop")
@@ -107,7 +128,11 @@ class WindowLife(WindowParts):
         t.setContextMenu(menu)
         t.activated.connect(self._on_tray)
         t.messageClicked.connect(self.show_from_tray)
-        t.show()
+
+        def _look():
+            t.setIcon(glow_icon(theme.T["accent"], theme.T["accent2"], 0.0))
+            t.setToolTip(self.title)
+        traycalls.show(t, _look)
         QApplication.setQuitOnLastWindowClosed(False)
 
     def _fill_tray_voices(self):
@@ -243,9 +268,28 @@ class WindowLife(WindowParts):
         if not on and ai is not None:
             ai.stop()
 
+    def tray_bun_item(self) -> QAction | None:
+        """The tray menu's Bun item, or None: no tray, or PySide counts the item as
+        deleted (Tab in the overlay editor, then closing it, did that: focuschain.py). A
+        theme change that ran into that stopped halfway, the rest of the window left in the
+        old colours."""
+        item = getattr(self, "_tray_bun", None)
+        if item is None:
+            return None
+        if qt_valid(item):
+            return item
+        self._tray_bun = None
+        menu = self.tray.contextMenu() if self.tray is not None else None
+        log.warning("the tray menu's Bun item is gone (its menu: %s items)",
+                    len(menu.actions()) if menu is not None else "no")
+        return None
+
     def _name_tray_bun(self):
         """The tray's Bun item says what it does now: Bun up, it brings the window back."""
-        self._tray_bun.setText(_("Back to the board") if self.bunctl.bun_up()
+        item = self.tray_bun_item()
+        if item is None:
+            return
+        item.setText(_("Back to the board") if self.bunctl.bun_up()
                                else _("Turn into Bun"))
 
     def _on_tray(self, reason):
@@ -266,7 +310,7 @@ class WindowLife(WindowParts):
     def can_hide(self) -> bool:
         """Whether the window may start hidden (--tray): only with a tray icon to get
         it back, and once the setup guide is done."""
-        return self.tray is not None and self.tray.isVisible() and self.cfg.setup_done
+        return self.tray is not None and traycalls.shown(self.tray) and self.cfg.setup_done
 
     def _ask_how_to_close(self) -> bool:
         """The first ✕ ever: keep running in the tray, or close fully? True while that
@@ -314,12 +358,24 @@ class WindowLife(WindowParts):
             del args[i:i + 2]
         return [*args, "--restart-after", str(os.getpid())]
 
+    def after_clips(self, then: Callable[[], object]) -> bool:
+        """For what ends this app from outside if it takes long to close (the installer, a
+        new copy): recordings that are running end, and `then()` is called once they and
+        any others being saved are. False if there are none: then the caller goes on."""
+        for tab in (self.apps, self.radio):
+            finish = getattr(tab, "finish_recording", None)   # (not on a tab not made yet)
+            if finish is not None:
+                finish()
+        return slowsave.after(then)
+
     def restart_app(self):
         """Quit and start again (a reset or restore point runs at start-up: see
         soundboard.core.userdata.reset). The new copy waits for this one to be gone first."""
         for w in QApplication.topLevelWidgets():   # Settings, the guide
             if isinstance(w, QDialog) and w.isVisible():
                 w.reject()
+        if self.after_clips(self.restart_app):   # (the new copy only waits 30 s for this one)
+            return
         try:
             subprocess.Popen([sys.executable, *self.restart_args()],
                              creationflags=0x00000008 | 0x00000200,   # detached, own group
@@ -335,8 +391,9 @@ class WindowLife(WindowParts):
         app to close (the Restart Manager sends the same message). Closing then really
         quits: hiding to the tray would veto it, and an upgrade run while the app is
         open would fail with "Setup was unable to close all applications"."""
-        self._quitting = True
+        self._quitting = self._session_ending = True
         exitwatch.closed_by_windows()   # ended before the quit finishes: not a crash
+        bootmark.clear(library.APP_DIR)   # still starting up: not a start that failed
 
     def set_autostart(self, on: bool) -> bool:
         return autostart.set_enabled(on, self.cfg.autostart_hidden)
@@ -363,12 +420,16 @@ class WindowLife(WindowParts):
 
     def _count_at_quit(self):   # what waits for the next count goes now (usage.at_quit)
         usagelog.ended(self.cfg)
+        if quitclock.hurried():   # no time to hear it arrived: it'd be counted twice
+            return
         self._quit_count = usage.at_quit(self.cfg, app_dir=library.APP_DIR)
 
     def _finish_count_at_quit(self):   # waits at most usage.QUIT_WAIT_S, all told
         finish, self._quit_count = getattr(self, "_quit_count", None), None
         if finish is not None and finish():
-            self.cfg.save()
+            # the settings are saved already (cfg.save, before this): only what was just
+            # counted comes out, so a locked file isn't waited for all over again
+            self.cfg.save(quitclock.left(saving.CONFIG_LOCK_WAIT_S))
 
     def tick_usage(self):   # every usage.OPEN_TICK_S: how long the app has been open
         usage.open_tick(self.cfg)
@@ -417,6 +478,9 @@ class WindowLife(WindowParts):
             from soundboard.sounds.storage import space
             threading.Thread(target=lambda: achievements.at_least("library_bytes", space.used()),
                              name="achievements-size", daemon=True).start()
+
+    def _shut_engine(self):   # (half a second even at the quit's limit: devices close)
+        self.engine.shutdown(quitclock.left(5.0, least=0.5))
 
     def _mark_stopped(self):
         usage.mark_stopped(library.APP_DIR)

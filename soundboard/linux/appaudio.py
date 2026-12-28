@@ -21,14 +21,16 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 
 import numpy as np
 
 log = logging.getLogger(__name__)
 
-__all__ = ["supported", "list_apps", "recording_apps", "default_output_name", "process_path",
-           "process_started", "is_running", "root_pid", "running", "PeakWatcher", "AppCapture",
-           "_process_table"]
+__all__ = ["supported", "list_apps", "recording_apps", "someone_talking",
+           "default_output_name", "process_path",
+           "process_started", "is_running", "root_pid", "another_copy", "running",
+           "PeakWatcher", "AppCapture", "_process_table"]
 
 SR = 48000
 RESCAN_S = 1.0
@@ -140,6 +142,21 @@ def root_pid(pid: int, table=None) -> int:
     -> the browser), a shared helper going to the program that started it: the
     Windows version's rules, on a table of this system's processes."""
     return _upstream_root_pid(pid, _process_table([pid]) if table is None else table)
+
+
+def another_copy(path: str, same: Callable[[str], bool]) -> int | None:
+    """The program at `path` still running as another process, now that the one it was
+    known by has gone: that one's root_pid, None if there's none (upstream: always None
+    off Windows, so a program that restarted lost its card and wasn't sent any more)."""
+    exe = os.path.basename(path).lower()
+    if not exe:
+        return None
+    table = _process_table()
+    for pid, (_parent, name) in table.items():
+        if name == exe and is_running(pid) and same(process_path(pid)):
+            root = root_pid(pid, table)
+            return root if is_running(root) else pid
+    return None
 
 
 def _in_tree(pid: int, root: int) -> bool:
@@ -289,9 +306,29 @@ def recording_apps(device: str, mine: bool = False, dump: list | None = None) ->
     return list(apps.values())
 
 
+# noise removers and effects that hold the mic open all day: not somebody talking
+ALWAYS_RECORDING = ("easyeffects", "noisetorch", "cadmus", "pavucontrol", "carla", "jamesdsp")
+
+
+def someone_talking(dump: list | None = None) -> bool:
+    """Another program records from any mic: a call, a game's voice chat, a recording.
+    False when it can't tell (no PipeWire). Safe from any thread."""
+    if dump is None:
+        dump = pw_dump()
+    mics = {str(p.get("node.name") or "") for o in dump
+            if o.get("type") == "PipeWire:Interface:Node"
+            and (p := (o.get("info") or {}).get("props") or {})
+            and str(p.get("media.class", "")).startswith("Audio/Source")}
+    return any(not a.exe.lower().startswith(ALWAYS_RECORDING)
+               for mic in mics for a in recording_apps(mic, dump=dump))
+
+
 def default_output_name() -> str | None:
-    from soundboard.linux import audio
-    return audio.default_now("output")
+    """Onion Board's own mic can be the only output left (the headset unplugged): that's
+    nothing to listen on, so it isn't an answer."""
+    from soundboard.linux import audio, directmic
+    name = audio.default_now("output")
+    return None if name == directmic.SINK_DESC else name
 
 
 class PeakWatcher:

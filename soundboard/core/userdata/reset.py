@@ -59,6 +59,7 @@ def part_name(part: str) -> str:
             SOUNDS: _("Sounds"), BIN: _("Recently deleted"), PROGRAMS: _("Programs"),
             DEVICES: _("Audio devices")}.get(part, NAMES.get(part, part))
 DEVICE_FIELDS = ("main_device", "mon_device", "mic_device", "obs_device", "also_send",
+                 "output_ids",
                  "mon_follows_default", "cable_default_ok", "route")
 PROGRAM_FIELDS = ("apps", "apps_paths", "apps_hidden")
 # what "Settings" leaves alone: the other parts, what the user made (sounds,
@@ -66,7 +67,7 @@ PROGRAM_FIELDS = ("apps", "apps_paths", "apps_hidden")
 KEEP = {"version", "sounds", "categories", "category", "category_hotkeys", "voice_hotkeys",
         "screen",
         "setup_done", "use_mode", "update_checked", "update_pending", "update_skip",
-        "update_failures", "update_auto_tried",
+        "update_failures",
         "stats_id", "stats_sent", "stats_heard", "stats_started", "stats_steps", "mic_first",
         "stats_installed", "stats_first_sent",
         "duck_on", "duck_off", "stats_version", "stats_pending", "stats_events",

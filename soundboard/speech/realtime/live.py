@@ -20,15 +20,17 @@ import logging
 import math
 import os
 import shutil
+import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from soundboard.core.runtime import quitclock
 from soundboard.sounds import library
 from soundboard.online.network import net
-from soundboard.addons.modules import ModuleInfo
+from soundboard.addons.modules import ModuleInfo, runtime_step
 from soundboard.speech.voices.customvoices import VoiceSet
 from soundboard.speech.realtime.service import ServiceHost
 from soundboard.speech.voices.tts import Speaker
@@ -223,13 +225,14 @@ class SpeechController:
         netlog.cause("voices", f"You started live voice ({module.name}): it may fetch "
                                "its speech model")
         holder: list[ServiceHost] = []
-        host = ServiceHost(module.resolved_command(list(args)),
+        host = ServiceHost(module.command_line(list(args)),
                            lambda ev: self._event(ev, holder[0] if holder else None),
                            cwd=module.path, log_path=library.APP_DIR / f"module-{module.id}.log",
                            name=module.id,
                            # its speech model download goes through the relay as
                            # "voices"; switched off, it uses only the model it has
-                           env=helper_env(net.child_env("voices")))
+                           env=helper_env(net.child_env("voices")),
+                           prepare=runtime_step(module.path / ".venv"))
         holder.append(host)
         self._ready = False
         self.host = host        # before start(): its first events must not look stale
@@ -286,9 +289,19 @@ class SpeechController:
         self.chain.tap = None
         self.chain.replace = False
 
-    def shutdown(self):
+    def shutdown(self, wait: bool = True):
+        """Stop speaking for good and end the helper processes. `wait=False` (only the tab
+        goes, the app runs on): each helper gets seconds to end by itself, and that's waited
+        for on a thread. The window stood still for it."""
         self.stop_live()
+        if wait:
+            self._end_helpers()
+            return
+        self.speaker.close(0.0)   # nothing more is said from here on
+        threading.Thread(target=self._end_helpers, daemon=True, name="speech-close").start()
+
+    def _end_helpers(self):
         self.speaker.close()
-        self._lines.close()
+        self._lines.close(quitclock.left(5.0))
         if self._own_tts:
             self.tts.close()

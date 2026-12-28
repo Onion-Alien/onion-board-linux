@@ -5,31 +5,55 @@ The first block through a filter, the pitch shifter, a reverb or a resampler pay
 one-time cost the rest never do: the native library's first call paging its code in,
 NumPy's BLAS starting its thread pool, soxr building its state. It adds up to tens of
 milliseconds, and if it lands on the audio thread mid-song it's heard as a short gap.
-Running it here moves that cost into the loading screen, where there's nothing to stutter.
 
 It's pure NumPy / native / soxr work with no Qt and its own throwaway objects (it never
-touches the running engine), so it's safe on a worker thread while the splash is up."""
+touches the running engine), so it's safe on a worker thread. It starts once the window is
+up (core/app.py): all of it is 0.3 s of processor time on a fast PC, and behind the loading
+screen a slow one spent seconds on it that the window then waited for. It rests between
+the voices (REST), so the window stays quick while it runs."""
 from __future__ import annotations
 
 import logging
 import threading
+import time
+from collections.abc import Callable
 
 import numpy as np
 
 log = logging.getLogger(__name__)
 
+REST = 3.0   # rests this many times as long as the step before it took: a quarter of the time
+
 _started = False
 _lock = threading.Lock()
 
 
-def _warm() -> None:
+def _rester() -> Callable[[], None]:
+    """Called after each step: sleeps REST times as long as that step took."""
+    since = time.monotonic()
+
+    def rest() -> None:
+        nonlocal since
+        time.sleep(min(0.5, REST * (time.monotonic() - since)))
+        since = time.monotonic()
+    return rest
+
+
+def _noise(frames: int, channels: int) -> np.ndarray:
+    """Something hiss-like for the effects to chew on. Not numpy.random: its nine DLLs were
+    loaded for this alone, right after every start, and Windows lets no new thread run
+    while a DLL loads: on a busy disk that was 11 s of nothing new getting going."""
+    ramp = np.arange(frames * channels, dtype=np.float64)
+    return (np.sin(ramp * ramp) * 0.1).astype(np.float32).reshape(frames, channels)
+
+
+def _warm(rest: Callable[[], None] = lambda: None) -> None:
     import soxr
 
     from engine.dsp import nativefx
     from engine.playback.engineparts import CH, SR
 
-    block = np.ascontiguousarray(
-        (np.random.default_rng(0).standard_normal((1024, CH)) * 0.1).astype(np.float32))
+    block = _noise(1024, CH)
 
     # the same NumPy warnings a real toggle would raise (a filter design's divide), but
     # on this thread only, so warming up doesn't print them at every start
@@ -47,15 +71,17 @@ def _warm() -> None:
         if lf is not None:
             for _ in range(2):
                 lf.process(block, fx)
+        rest()
 
         # a sample-rate change, as the engine resamples (tape speed, a device off 48 kHz)
         rs = soxr.ResampleStream(SR, 44100, CH, dtype="float32", quality="HQ")
         rs.resample_chunk(block)
+        rest()
 
-        _warm_voices()
+        _warm_voices(rest)
 
 
-def _warm_voices() -> None:
+def _warm_voices(rest: Callable[[], None] = lambda: None) -> None:
     """Every built-in voice once through a throwaway voice chain (never the engine's),
     so the first voice someone picks doesn't stall the mic thread: the pitch shifter's
     natural / size paths, robot, chorus, growl, ring mod, tone, helmet, radio, wobble,
@@ -73,8 +99,7 @@ def _warm_voices() -> None:
         cls = voicefx.REGISTRY.get(etype)
         return cls is not None and cls.prepare.__func__ is base
 
-    mic = np.ascontiguousarray(
-        (np.random.default_rng(1).standard_normal((480, 2)) * 0.1).astype(np.float32))
+    mic = _noise(480, 2)
     chain = voicefx.VoiceChain()
     done: set[str] = set()
     for spec in presets.PRESETS.values():
@@ -89,6 +114,7 @@ def _warm_voices() -> None:
         chain.configure(cfg)
         for _ in range(2):
             chain.process(mic.copy(), 48000)
+        rest()
 
 
 def warm_up() -> None:
@@ -102,7 +128,7 @@ def warm_up() -> None:
 
     def run() -> None:
         try:
-            _warm()
+            _warm(_rester())
         except Exception:   # noqa: BLE001 - a warm-up that fails just means the old cost
             log.debug("audio warm-up skipped", exc_info=True)
 
