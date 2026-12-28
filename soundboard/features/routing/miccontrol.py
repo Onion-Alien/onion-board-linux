@@ -19,7 +19,6 @@ from PySide6.QtWidgets import QApplication, QPushButton
 
 from engine.mic import directmic, michelper, micprobe, micring, sonarkeep, voicemeeter
 from soundboard.core.community import achievements
-from soundboard.features.routing.devicecontrol import cables
 from soundboard.ui.kit.appearance import theme
 from soundboard.core.diagnostics import errors
 from soundboard.core.reports import usage
@@ -301,7 +300,7 @@ class MicControl(Controller):
                 "it's wireless. No mic at all? Pick <b>Virtual cable</b> above: it works "
                 "without one.", mic=html.escape(name)), None)
         elif directmic.needs_repair(direct):
-            known = michelper.known()
+            known = michelper.known(False)   # (an older one will do: directmic._via_helper)
             if known and self._autofix_tried and not self._autofix_err:
                 # fixed, and Windows took it off again: no loop of audio restarts
                 self._autofix_err = _("Windows took it off again")
@@ -618,7 +617,7 @@ class MicControl(Controller):
         Once per time it's found off: if it fails, the card asks for the click."""
         mw = self.mw
         if (mw._shut_down or mw._attaching or self._autofix_err
-                or mw.cfg.route != "mic" or not michelper.known()):
+                or mw.cfg.route != "mic" or not michelper.known(False)):
             return
         if not directmic.needs_repair(directmic.status(mw.cfg.mic_device)):
             return
@@ -987,11 +986,10 @@ class MicControl(Controller):
             # button; the switch stays where it was clicked
             mw.routectl.set_route("cable")
             return
-        if mw.routectl._cable_out():
+        if mw.routectl._spare_cable_out():
             mw.routectl.set_route("cable")
-            if mw.cfg.main_device in cables():   # (Voicemeeter picked by hand: the card says it)
-                mw.toast(_("Sending through the virtual cable. Pick it as the mic in Discord and "
-                             "games (Setup tab)."), "ok")
+            mw.toast(_("Sending through the virtual cable. Pick it as the mic in Discord and "
+                         "games (Setup tab)."), "ok")
         else:
             mw.cfg.route = "cable"
             mw.routectl._show_route()

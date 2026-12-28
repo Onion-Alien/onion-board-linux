@@ -919,3 +919,34 @@ def test_whats_new_leaves_out_what_is_only_for_windows():
     said = " ".join([note.headline, *(w for i in note.items for w in i[1:])])
     assert len(note.items) == 3
     assert not any(w in said for w in ("Windows", "Voicemeeter", "mic set-up", "my mic"))
+
+
+def test_a_number_typed_on_wayland_ends_when_no_more_digits_come(monkeypatch):
+    """The X server takes Alt for up while a Wayland window has the keyboard: #56 played
+    #5, then #6. With X11's own keys the held key still ends it."""
+    from types import SimpleNamespace
+
+    from soundboard.control.hotkeys import winkeys
+    from soundboard.linux import ui
+    from soundboard.ui.window import numberkeys
+    portal, played, now = [True], [], [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    monkeypatch.setattr(winkeys, "held_mods", lambda: 0)
+    mw = SimpleNamespace(hotkeys=SimpleNamespace(by_portal=lambda: portal[0]),
+                         cfg=SimpleNamespace(number_keys="alt"),
+                         hkctl=SimpleNamespace(hotkeys_on=True))
+    keys = SimpleNamespace(mw=mw, _typed="", play=played.append,
+                           _watch=SimpleNamespace(isActive=lambda: True, stop=lambda: None))
+    digit, look = numberkeys.NumberKeys.digit, numberkeys.NumberKeys._look
+    for d in "56":
+        digit(keys, numberkeys.DIGIT + d)
+        now[0] += ui.NUMBER_WAIT_S / 2
+        look(keys)
+        assert played == []
+    now[0] += ui.NUMBER_WAIT_S
+    look(keys)
+    assert played == ["56"] and keys._typed == ""
+    portal[0] = False
+    digit(keys, numberkeys.DIGIT + "7")
+    look(keys)
+    assert played == ["56", "7"]

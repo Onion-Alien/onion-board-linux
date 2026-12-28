@@ -10,3 +10,5 @@
   before the key, the next presses did nothing.
 - Linux: pressing the mouse wheel in a text box still pastes. Anywhere else on a page it scrolls,
   new in 2.17.0.
+- Linux: Play by number works on Wayland too: there the sound plays just after the last digit,
+  as the desktop doesn't say when you let go of the key.

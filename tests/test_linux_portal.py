@@ -307,6 +307,7 @@ def test_hotkey_actions_are_described_in_words():
     assert said("__overlay__") == "Open the in-game overlay"
     assert said("ab12") == "Airhorn"
     assert said(RANDOM + "Memes") == "Random from Memes"
+    assert said("__digit__:5") == "Play by number: 5"
     assert said(PICK_VOICE + "My robot") == "Voice: My robot"
     one = aivoicelist.BUILT_IN[0]
     assert said(PICK_AI + one["id"]) == f"AI voice: {one['name']}"

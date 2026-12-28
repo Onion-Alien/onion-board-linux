@@ -160,6 +160,7 @@ WINDOWS_ONLY = {
         "test_a_bluetooth_mic_on_for_sound_only_names_its_headset",
         "test_a_cut_short_name_two_mics_share_picks_neither",
         "test_a_data_folder_that_cant_be_made_safe_stops_the_admin_step",
+        "test_a_moved_mic_is_repaired_by_the_helper_of_the_version_before",
         "test_a_set_up_that_raised_counts_where_and_offers_the_cable",
         "test_a_silent_mic_is_never_called_done",
         "test_a_status_check_from_before_forget_status_is_dropped",
@@ -196,6 +197,9 @@ WINDOWS_ONLY = {
         "test_medium_footer_uses_the_width_without_empty_control_gaps",
         "test_others_hear_it_keeps_its_words_in_the_tightest_levels_strip",
         "test_setup_two_columns_never_shut_the_rail")},
+    "tests/voice/test_rvc_voices.py::"
+    "test_a_voice_that_fails_its_test_line_says_why[crash-wont-run-words3]":
+        "a Windows crash's exit code (Linux's end at 255)",
     "tests/engine/test_mapped.py::test_warm_and_prefetch_ask_for_minutes_not_the_whole_file":
         "Windows' PrefetchVirtualMemory (not used on Linux)",
     "tests/control/test_midi.py::test_the_hotkey_dialog_takes_bare_f12":
@@ -616,6 +620,7 @@ WINDOWS_ONLY = {
         "test_a_lane_that_says_it_plays_but_does_not_is_reopened_without_a_loop",
         "test_a_mic_slow_to_start_is_not_closed_before_its_first_sound",
         "test_a_night_asleep_is_not_time_without_sound",
+        "test_a_reopen_that_waits_for_windows_does_not_hide_that_all_were_silent",
         "test_how_long_a_device_was_gone_is_counted")},
     **{f"tests/engine/test_device_thread.py::{name}":
        "PortAudio's list and its restart (Linux's lists are the sound server's: "

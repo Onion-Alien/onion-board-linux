@@ -40,6 +40,7 @@ SETTLE_MS = 60
 # it shows and after the first start's setup guide (app.py, 400 ms), so the desktop's
 # "allow these shortcuts?" dialog opens on top of them (portal.may_bind)
 BIND_AFTER_MS = 1500
+NUMBER_WAIT_S = 0.8   # Play by number on Wayland: no more digits for this long ends the number
 DEVICES_SETTLE_S = 1.0   # devices that came or went are looked at once it's been quiet this long
 # the engine's output setters held back at start-up, and the name each one sets
 _OUTPUT_SETTERS = ("set_main_device", "set_copy_devices", "set_mon_device", "set_obs_device")
@@ -103,9 +104,12 @@ def describe_action(win, action: str) -> str:
     from soundboard.features.settings.settings import HOTKEY_ACTIONS
     from soundboard.features.sounds.overlays.overlay import Overlay
     from soundboard.ui.window.hotkeycontrol import PICK_AI, PICK_VOICE, RANDOM
+    from soundboard.ui.window.numberkeys import DIGIT
     labels = {act: label for _attr, act, label, _desc in reversed(HOTKEY_ACTIONS)}
     if action in labels:
         return labels[action]
+    if action.startswith(DIGIT):
+        return f"{_('Play by number')}: {action[len(DIGIT):]}"
     if action.startswith(RANDOM):
         return _("Random from {category}", category=action[len(RANDOM):])
     if action.startswith(PICK_VOICE):
@@ -570,6 +574,33 @@ def patch_autoscroll(module):
         return orig(window, at)
 
     module._area_at = _area_at
+
+
+def patch_number_keys(cls):
+    """Play by number on Wayland. The number ends when the held key comes up, which only an
+    X server tells: with a Wayland window in front it takes Alt for up all along, and #56
+    played #5, then #6. The desktop says only that a digit was pressed, so there the
+    number ends once no more digits come (NUMBER_WAIT_S)."""
+    import time
+    orig_digit, orig_look = cls.digit, cls._look
+
+    def digit(self, action: str):
+        self._digit_at = time.monotonic()
+        orig_digit(self, action)
+
+    def _look(self):
+        ask = getattr(self.mw.hotkeys, "by_portal", None)   # (upstream's tests have none)
+        if ask is None or not ask():
+            orig_look(self)
+        elif time.monotonic() - self._digit_at >= NUMBER_WAIT_S:
+            self._watch.stop()
+            typed, self._typed = self._typed, ""
+            if self.mw.cfg.number_keys and self.mw.hkctl.hotkeys_on:
+                self.play(typed)
+
+    cls._digit_at = 0.0
+    _swap(cls, "digit", digit)
+    _swap(cls, "_look", _look)
 
 
 def patch_whats_new(module):

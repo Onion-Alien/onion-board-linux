@@ -579,7 +579,10 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
     they say), the Stream Deck plugin's button (`used/remote-get-stream-deck`), the size
     picked under *App size* (`used/window-size-mini`…), a key set from the Sounds tab's
     hotkeys button and Clean mic's hotkey pressed (`used/hotkey-quick-set`,
-    `clean-mic-hotkey`: never which key), the setup guide's *Join the Discord*
+    `clean-mic-hotkey`: never which key), playing sounds by their number switched on, with
+    another key than Alt, used, or a number no sound has (`used/number-keys`,
+    `number-keys-other-hold`, `number-keys-played`, `number-keys-none`: never which
+    number), the goose hidden in its card (`number-goose`), the setup guide's *Join the Discord*
     (`used/setup-discord-join`), and feedback or a report that couldn't be sent
     (`used/message-send-failed`; one that was sent is never counted here).
 - **Your Twitch channel's name, only if you ask:** once you're connected, the Twitch card
@@ -647,11 +650,12 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
   one that plays another way after all, which (`way`: `bigger-buffer`, `directsound`, `winmm`,
   `alsa`, `exclusive` or `default`); never which device. The lines about a sound device that stopped add which of the app's
   streams it was (`lane`: `main`, `mon`, `mic`, `obs` or `copy`), how it stopped (`why`:
-  `stopped`, `silent` or `never`, it never started) and whether the PC `slept` or stood still
-  (`held`) just before (`after`); the one about a slow device job, which job (`work`) and
+  `stopped`, `silent` or `never`, it never started), whether the PC `slept` or stood still
+  (`held`) just before (`after`) and what the app's other sound devices did (`others`:
+  `playing`, `silent` too, or `none` open); the one about a slow device job, which job (`work`) and
   roughly how long (`took`). Never the device's name. The line about a file that wasn't
-  imported adds why, as one word from a fixed list (`locked`, `no-access`, `cloud`, `damaged`,
-  `no-ffmpeg`…), and its kind (`mp3`, `m4a`…: a known file ending, else `other`), never its
+  imported, or a sound that didn't load, adds why, as one word from a fixed list (`locked`,
+  `no-access`, `cloud`, `gone`, `no-drive`, `damaged`, `no-ffmpeg`…), and its kind (`mp3`, `m4a`…: a known file ending, else `other`), never its
   name or folder. The line about a voice's recordings that couldn't be downloaded (Cat, Farm,
   Drum kit…) adds why, as one of the words a failed download has (`offline`, `timeout`, `tls`…).
   The line about an error in
@@ -713,7 +717,9 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
   way that service's keys do (`key`) or not (`not-a-key`), or `key-not-sent` when what was
   typed can't be a key and never left the PC; never the key, its length or your words. For
   a file in the custom voices folder that can't be used (`custom-voice`),
-  the error's type, or `no-piper`. For a free sound pack that didn't come (`pack`),
+  the error's type, or `no-piper`. For a voice model that wasn't imported (`voice-import`),
+  its kind (`rvc`, `beatrice`), a word for why (`memory`, `timeout`, `wont-run`…) and the
+  error's type or the converter's exit code, never its name. For a free sound pack that didn't come (`pack`),
   whether it's a pack of links or one file, a word for why (as for a failed download) and
   the web status or error number, never which sounds. For a radio station that
   wouldn't play (`radio-station`) or the station list not loading (`radio-list`): a web

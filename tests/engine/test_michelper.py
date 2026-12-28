@@ -98,9 +98,11 @@ ADMIN_DIGEST = {3: "89146326524eb7d36f3526e5f7b561046e846aa1ef2afccecba4c37132f4
                 64: "082fadd9df3d0756fde1d79c8a0507f414ae321f85f7600519e7a072686a4ff9",
                 65: "e15f31d3736fee90ecb41c43ee9b868f67845b94fca668c999d99d87f11710b3",
                 66: "cf1120b707d14e9da6f6d33aef3f7ce64974ff7315121e904608c35a1b3d840b",
+                67: "df7474d03ed71ecf50151eb4d9efe3b091b11cc3750aff5254af5a45e4f1a77f",
+                68: "215bf1f8d0c6c50a26110fb53a4df6093660f57a3d858524bf69a13716f3469d",
                 # (the Linux port's: micadmin and micdiag import winreg only where there is
                 # one, and michelper's end hands Linux its stand-in)
-                67: "df7474d03ed71ecf50151eb4d9efe3b091b11cc3750aff5254af5a45e4f1a77f"}
+                69: "321141383092ee689a1d63aae0585d2b618d97883e5ab88d64f878b7b8dda3bf"}
 
 
 def _queue():
@@ -290,6 +292,21 @@ def test_without_a_helper_windows_asks(monkeypatch):
     assert REAL_ELEVATED(["install", GUID]) == 0
     # (and who asked: a standard user typing an admin's password gets the helper too)
     assert prompted and prompted[0].endswith(f"--direct-mic install {GUID} --for {SID}")
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_the_apps_own_repair_uses_an_older_effects_helper(monkeypatch, starts):
+    """After an update with a changed effect (2.15.1), the helper there still has the one
+    that was on the mic: the repair by itself puts that back. Not where that helper's
+    effect wouldn't start: no audio restart for nothing."""
+    asked = []
+    monkeypatch.setattr(mh, "_check", lambda: {False: True, True: False})
+    monkeypatch.setattr(mh, "state", mh.HelperState())
+    monkeypatch.setattr(mh, "can_start_on", lambda guid: starts)
+    monkeypatch.setattr(mh, "ask", lambda a, wait_s=300.0: asked.append(a) or 0)
+    monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: pytest.fail("Windows asked"))
+    assert REAL_ELEVATED(["install", GUID], ask_windows=False) == (0 if starts else None)
+    assert asked == ([["install", GUID]] if starts else [])
 
 
 def test_only_set_up_steps_say_who_asked(monkeypatch):
@@ -988,7 +1005,7 @@ def test_an_older_helper_never_sets_up_a_mic_with_voice_clarity(
     monkeypatch.setattr(micstate, "voice_clarity_on", lambda guid: clarity)
     monkeypatch.setattr(dm, "mark_logs", lambda: None)
     monkeypatch.setattr(dm, "_helper_check", lambda via="": True)
-    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 8)
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s, **k: 8)
     monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: 9)
     monkeypatch.setattr(mh, "for_user", lambda args: [])
     assert REAL_ELEVATED(["reinstall", GUID], ask_windows=ask) == want
@@ -1003,7 +1020,7 @@ def test_an_older_helper_never_leaves_voice_calls_out_again(monkeypatch, have, s
     monkeypatch.setattr(micstate, "skips_calls", lambda guid: skips, raising=False)
     monkeypatch.setattr(dm, "mark_logs", lambda: None)
     monkeypatch.setattr(dm, "_helper_check", lambda via="": True)
-    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 8)
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s, **k: 8)
     monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: 9)
     monkeypatch.setattr(mh, "for_user", lambda args: [])
     assert REAL_ELEVATED(["reinstall", GUID], ask_windows=True) == want
@@ -1019,7 +1036,7 @@ def test_an_older_helper_never_sets_up_a_list_that_cant_start(monkeypatch, have,
     monkeypatch.setattr(micstate, "list_stops_it", lambda guid: stops, raising=False)
     monkeypatch.setattr(dm, "mark_logs", lambda: None)
     monkeypatch.setattr(dm, "_helper_check", lambda via="": True)
-    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 8)
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s, **k: 8)
     monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: 9)
     monkeypatch.setattr(mh, "for_user", lambda args: [])
     assert REAL_ELEVATED(["reinstall", GUID], ask_windows=True) == want
@@ -1041,7 +1058,7 @@ def test_an_older_helper_isnt_used_with_the_effect_on_another_mic(monkeypatch, h
         {"guid": "{off}", "active": False}])
     monkeypatch.setattr(dm, "mark_logs", lambda: None)
     monkeypatch.setattr(dm, "_helper_check", lambda via="": True)
-    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 8)
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s, **k: 8)
     monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: 9)
     monkeypatch.setattr(mh, "for_user", lambda args: [])
     assert REAL_ELEVATED(["install", GUID], ask_windows=True) == want
@@ -1225,7 +1242,7 @@ def test_every_admin_step_checks_the_helper_again(monkeypatch, helper):
     answers the UI reads are checked again after the step, both of them."""
     checks = []
     monkeypatch.setattr(dm, "_elevated", REAL_ELEVATED)
-    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s: 0 if helper else None)
+    monkeypatch.setattr(dm, "_via_helper", lambda args, wait_s, **k: 0 if helper else None)
     monkeypatch.setattr(dm, "run_elevated", lambda *a, **k: 0)
     monkeypatch.setattr(mh, "ready", lambda same_dll=True, via="": checks.append(via) or True)
     assert dm._elevated(["install", GUID, "efx"]) == 0   # (a slot choice sets it up too)

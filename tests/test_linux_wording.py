@@ -146,6 +146,8 @@ NOT_ON_LINUX = {
      "Windows isn't running Onion Board on this mic"):
         "the mic effect never ran (linux/directmic.py: installed_on() is empty, so never)",
     ("engine/mic/micdiag.py", ""): "the mic effect's start log (Windows' mic effect only)",
+    ("engine/playback/enginedevices.py", "Windows' audio service isn't running"):
+        "Windows' audio service (asked of its service manager: none on Linux)",
     ("engine/capture/appmics.py", "not Windows"): "a reason in the mic effect's start log",
     ("soundboard/core/diagnostics/applog.py", "Windows-"):
         "the log's Windows version line (only on Windows)",

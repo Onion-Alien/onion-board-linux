@@ -40,15 +40,16 @@ EXTRA = {
     # a hotkey that doesn't work (winkeys); a sound device that doesn't open (openwhy, with
     # its `dev` and the error's number, `code`); how one stopped (enginedevices): it ended
     # the stream, it's open but asks for nothing, or it never once did; a file that wasn't
-    # imported (importreport.why_word, with its `kind`); a voice's recordings that didn't
-    # download (critters._why: a download's reasons); Clean mic's Strong going back to
-    # Normal (deepfilter.ERROR_WHY); the hotkey thread's messages failing (winkeys._get_failed)
+    # imported or didn't load (importreport.why_word, with its `kind`); a voice's
+    # recordings that didn't download (critters._why: a download's reasons); Clean mic's
+    # Strong going back to Normal (deepfilter.ERROR_WHY); the hotkey thread's messages
+    # failing (winkeys._get_failed)
     "why": frozenset(("unreadable", "windows", "stopped", "silent", "never",
                       "locked", "no-access", "cloud", "gone", "disk-full", "system", "empty",
                       "no-ffmpeg", "ffmpeg-broken", "no-audio", "not-sound", "damaged",
                       "timeout", "no-dsp", "memory", "switched-off", "other",
                       "not-installed", "no-start", "too-slow", "no-answer",
-                      "rewritten", "refused", "no-queue",
+                      "rewritten", "refused", "no-queue", "no-drive",
                       # why a Linux desktop didn't turn the hotkeys on (linux/portal.py)
                       "declined", "failed", "error", "no-session"))
            | openwhy.WHYS | frozenset(DL_FAILS),
@@ -61,6 +62,8 @@ EXTRA = {
     "way": frozenset(openwhy.WAYS.values()),   # ...and what it plays with instead
     "lane": frozenset(("main", "mon", "mic", "obs", "copy")),   # which of our streams
     "after": frozenset(("slept", "held")),   # the PC slept, or the app stood still, just before
+    # what our other sound devices did when that one stopped (enginedevices._others)
+    "others": frozenset(("silent", "playing", "none")),
     "work": frozenset(("reopen", "rescan", "open", "pick", "close", "other")),   # a device job
     "took": frozenset(("under-5s", "5-15s", "15s-plus")),   # ...and how long
 }

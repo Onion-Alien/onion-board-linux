@@ -107,6 +107,7 @@ class SoundsPageBuild:
         tb.setSpacing(6)
         # every way in under one button: a stray click opens a menu, not a file picker
         add = mw.btn_add = QPushButton(_("Add"))
+        add.setAccessibleName(_("Add"))   # (a narrow window leaves only its icon)
         # flat like the rest of the toolbar; the accent colour marks it as the main one
         add.setObjectName("soundadd")
         add.setToolTip(_("Add sounds: files, a folder, a recording or a link "
@@ -161,6 +162,7 @@ class SoundsPageBuild:
         mw.btn_yt.setMenu(mw._site_menu)
         mw.btn_yt.setProperty("toolbarMenu", True)
         more = mw.btn_more = QPushButton(_("Library"))
+        more.setAccessibleName(_("Library"))   # (as Add's)
         more.setToolTip(_("Export your sounds and settings to a file, or import a backup or "
                           "sound pack"))
         icons.set_icon(more, "archive", size=18)
@@ -345,13 +347,13 @@ class SoundsPageBuild:
         left.addWidget(hold)
         mw.cat_bar = mw.catctl._build_categories()
         mw.catctl.add_end(tools)
+        left.addWidget(mw.cat_bar)   # before the Tab order: Qt links only one window's widgets
         # Tab goes along the toolbar, then the categories' row
         chain = (add, more, mw.search, mw.btn_yt, mw.btn_view,
                  *mw.pad_view_toggle.buttons.values(), picker, mw.catctl.cat_tabs,
                  mw.catctl.btn_cat_add, mw.btn_overlay, mw.btn_keys, resources)
         for one, two in zip(chain, chain[1:]):
             QWidget.setTabOrder(one, two)
-        left.addWidget(mw.cat_bar)
         mw.linkbar = LinkBar(
             mw.engine, c, lambda: PAD_COLORS[len(mw.cfg.sounds) % len(PAD_COLORS)],
             lambda: {m.fingerprint: m.name for m in mw.cfg.sounds if m.fingerprint})
@@ -383,7 +385,7 @@ class SoundsPageBuild:
         mw.grid.listed = c.pad_view == "list"
         mw.grid.row_size = c.list_rows
         mw.grid._spacing()
-        mw.grid.tab_after = resources   # Tab: categories, the icons after them, pads, player bar
+        mw.catctl._chips_tab_order()   # Tab: categories, icons, subcategories, pads, player bar
         mw.grid.reorder.connect(mw.soundctl.on_reorder)
         # queued: the import (and any question it asks) runs after the drop returns,
         # so Explorer isn't frozen until a dialog is answered

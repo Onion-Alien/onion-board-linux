@@ -234,3 +234,21 @@ def test_a_grab_never_shares_its_key():
     hk = Hotkeys.__new__(Hotkeys)   # (no thread, no display)
     hk.share = True
     assert hk.share is False
+
+
+def test_the_right_ctrl_shift_and_alt_count_as_held_too(qapp, xserver):
+    """Only the left ones were looked at: a number typed with the right Ctrl held (Play by
+    number) ended at its first digit."""
+    from soundboard.control.hotkeys import winkeys
+    from soundboard.linux import keys
+    d = keys._shared()
+    for right, mod in ((0xA3, winkeys.MOD_CONTROL), (0xA1, winkeys.MOD_SHIFT),
+                       (0xA5, winkeys.MOD_ALT)):
+        kc = d.keycode(right)
+        assert kc and winkeys.held_mods() == 0
+        d.fake_key(kc, True)
+        try:
+            assert process_events(qapp, lambda m=mod: winkeys.held_mods() == m, 3)
+        finally:
+            d.fake_key(kc, False)
+        assert process_events(qapp, lambda: winkeys.held_mods() == 0, 3)
