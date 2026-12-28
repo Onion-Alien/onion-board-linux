@@ -60,6 +60,23 @@ def test_the_pcs_ffmpeg_isnt_called_broken(built):
     assert got == ["ok", "7.1", ""]
 
 
+def test_a_dead_ffmpeg_first_on_path_is_passed_over(built, tmp_path):
+    (tmp_path / "home-bin").mkdir()
+    dead = tmp_path / "home-bin" / "ffmpeg"
+    dead.write_bytes(b"\x7fELFbroken")
+    dead.chmod(0o755)
+    good = built.program("ffmpeg", "echo ffmpeg version 7.1 Copyright")
+    code = ("from soundboard.online.tools import ffmpegget\n"
+            "from soundboard.sounds import library\n"
+            "h = ffmpegget.check()\n"
+            "print(json.dumps([h.state, h.version, h.path, library._ffmpeg()]))")
+    path = f"{dead.parent}:{good.parent}"
+    assert built(code, PATH=path) == ["ok", "7.1", str(good), str(good)]
+    # nothing but dead ones: broken, about the first
+    got = built(code, PATH=str(dead.parent))
+    assert got[0] == "broken" and got[2:] == [str(dead), str(dead)]
+
+
 def test_ffmpeg_reads_a_sound(built):
     built.program("ffmpeg", "head -c 80000 /dev/zero")
     got = built("from soundboard.sounds.decode import decoding\n"

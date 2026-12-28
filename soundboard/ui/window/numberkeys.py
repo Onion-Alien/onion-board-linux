@@ -1,6 +1,9 @@
 """Play by number (Settings → Hotkeys, off by default): hold a key, type a sound's number,
-let go, and it plays, with no hotkey set on the sound. The number is the sound's place on
-the board under All, in the order the pads are in; the cards and the overlay's tiles show it.
+let go, and it plays, with no hotkey set on the sound. The number is the sound's place in
+the category showing (its tab, picked by click, hotkey or the overlay's R), in the order
+the pads are in: always 1, 2, 3... with no gaps. Or its place in All, whatever is showing
+(cfg.number_all); sounds hidden from All come after the rest then. The cards and the
+overlay's tiles show it.
 
 Each digit is an ordinary hotkey (Alt+5) registered after every other one, so a key that
 already does something keeps doing it. Letting go of the held key ends the number: #5
@@ -16,6 +19,7 @@ from soundboard.control.hotkeys import winkeys
 from soundboard.core.community import achievements
 from soundboard.core.reports import usage
 from soundboard.i18n import _
+from soundboard.sounds import library
 from soundboard.ui.window.controller import Controller
 
 if TYPE_CHECKING:
@@ -43,7 +47,8 @@ class NumberKeys(Controller):
 
     def __init__(self, mw: MainWindow):
         super().__init__(mw)
-        self._ids: list[str] = []          # the sounds in number order: #1 first
+        self._order: list[str] = []        # every sound, in the board's order
+        self._ids: list[str] = []          # the ones with a number: #1 first
         self._numbers: dict[str, int] = {}
         self._typed = ""
         self._watch = QTimer(self)
@@ -52,16 +57,25 @@ class NumberKeys(Controller):
 
     # ------------------------------------------------------------------ which is which
     def renumber(self, ids: list[str] | None = None):
-        """The board's order changed (`ids`), or numbers went on or off: tell the pads."""
+        """The board's order changed (`ids`), or the category showing or what's in it, or
+        numbers went on or off: tell the pads."""
+        pads, cfg = self.mw.pads, self.mw.cfg
         if ids is not None:
-            self._ids = ids
-            self._numbers = {sid: n for n, sid in enumerate(ids, 1)}
-        for sid, pad in self.mw.pads.items():
+            self._order = ids
+        cat, sub = ("", "") if cfg.number_all else (cfg.category, cfg.subcategory)
+        shown, rest = [], []
+        for sid in self._order if cfg.number_keys else ():
+            tags = pads[sid].meta.tags if sid in pads else []
+            (shown if library.in_view(tags, cat, sub, cfg.hidden_from_all) else rest).append(sid)
+        self._ids = shown + rest if cfg.number_all else shown
+        self._numbers = {sid: n for n, sid in enumerate(self._ids, 1)}
+        for sid, pad in pads.items():
             pad.set_number(self.number(sid))
 
     def number(self, sid: str) -> int:
-        """The number that plays this sound, 0 while numbers are off."""
-        return self._numbers.get(sid, 0) if self.mw.cfg.number_keys else 0
+        """The number that plays this sound: 0 while numbers are off, or when it isn't in
+        the category they count."""
+        return self._numbers.get(sid, 0)
 
     # ------------------------------------------------------------------ typing one
     def digit(self, action: str):
@@ -104,6 +118,13 @@ class NumberKeys(Controller):
         self.renumber()
         mw.hkctl.register_hotkeys()
         mw.tabctl.bind_tab_keys()   # (Ctrl+1... is a number now, or a tab again)
+
+    def set_all(self, on: bool):
+        """Settings → Hotkeys: number the sounds in All always, or in the open category."""
+        self.mw.cfg.number_all = on
+        log.info("play by number: counts %s", "All" if on else "the open category")
+        self.mw._save_now()
+        self.renumber()
 
     def takes(self, combo: str) -> bool:
         """Is `combo` one of the digits' keys?"""

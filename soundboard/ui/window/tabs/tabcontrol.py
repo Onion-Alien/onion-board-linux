@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 import shiboken6
-from PySide6.QtWidgets import QApplication, QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QWidget
 
 from soundboard.control.hotkeys import winkeys
 from soundboard.online.network import net
@@ -61,9 +61,13 @@ READY_MAX_S = 10.0
 DROPPABLE = {"store": "StoreTab", "radio": "RadioTab", "pocket": "PocketTab",
              "voice": "VoicePanel"}
 # ...an automatic release only drops one left at least this long ago (a manual one,
-# any): one used now and then isn't made again every few minutes. The idle release
-# (ResourceControl.idle_release) runs this long after a tab is left or the window hidden
+# any): one used now and then isn't made again every few minutes
 DROP_AFTER_S = 600.0
+# ...but Voice, the biggest (20 MB and more, for a glance at it), only this long: it's made
+# from what's saved, back as it was in under a second. The idle release
+# (ResourceControl.idle_release: Voice, closed Settings and Edit sound, pictures) runs this
+# long after a tab is left, one of those is closed or the window is hidden
+IDLE_AFTER_S = 60.0
 
 # a saved key (winkeys' names, by Windows key code) -> Qt's, for a tab's own key;
 # letters, digits, F-keys and the numpad go by their ranges (qt_keys)
@@ -152,6 +156,8 @@ class TabControl(Controller):
         self._wanted: dict[str, list[Callable[[], None]]] = {}   # when_made's, called once in
         self._shown_key = ""                     # the tab on screen (note_tab)...
         self._left_at: dict[str, float] = {}     # ...and when each other one was left
+        # where you were on the Voice tab when it was let go (VoicePanel.place)
+        self._voice_place: tuple[list[tuple[str, str]], int] | None = None
 
     def _radio_live(self, on: bool):
         mw = self.mw
@@ -464,7 +470,7 @@ class TabControl(Controller):
             self._left_at[self._shown_key] = time.monotonic()
         self._shown_key = TAB_KEYS[i] if 0 <= i < len(TAB_KEYS) else ""
         if (res := getattr(self.mw, "resourcectl", None)) is not None:
-            res.idle_soon()   # dropped once it's been left DROP_AFTER_S
+            res.idle_soon()   # dropped once it's been left a while
 
     def loaded(self, key: str) -> bool:
         """Exclude disabled pages and the spinner used before first open."""
@@ -489,6 +495,8 @@ class TabControl(Controller):
             return not (tab.is_active() or (recorder is not None and recorder.recording))
         if key == "voice":
             return tab.can_unload()
+        if any(d.isVisible() for d in tab.findChildren(QDialog)):   # Share, half filled in
+            return False
         return not getattr(tab, "_busy", None)   # Community adds and votes
 
     def drop_idle_tabs(self, left_for: float = 0.0, *, only: str | None = None) -> list[str]:
@@ -503,12 +511,15 @@ class TabControl(Controller):
         for key in DROPPABLE:
             if (only is not None and key != only) or not self.can_unload(key):
                 continue
-            if now - self._left_at.get(key, float("-inf")) < left_for:
+            wait = min(left_for, IDLE_AFTER_S) if key == "voice" else left_for
+            if now - self._left_at.get(key, float("-inf")) < wait:
                 continue
             release_on_delete(getattr(self.mw, key))
             if key == "radio":
                 self._drop_radio()
             else:
+                if key == "voice":
+                    self._voice_place = self.mw.voice.place()
                 self._swap_tab(key)
             dropped.append(key)
         if dropped:
@@ -694,6 +705,9 @@ class TabControl(Controller):
                 mw.fitctl._stack_cols = (*mw.fitctl._stack_cols[:1], *voice.stack_steps())
             if not now or mw.isVisible():   # (hidden, a fit measures nothing real)
                 mw.fitctl._refit()
+        if key == "voice" and now and self._voice_place is not None and self.tab_on(key):
+            place, self._voice_place = self._voice_place, None
+            cast("VoicePanel", new).put_place(place)
         if key == "voice":   # the On Air card's lines for the old one's voices go with it
             mw.netctl._net_follow()
 

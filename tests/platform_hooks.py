@@ -200,6 +200,10 @@ WINDOWS_ONLY = {
     "tests/voice/test_rvc_voices.py::"
     "test_a_voice_that_fails_its_test_line_says_why[crash-wont-run-words3]":
         "a Windows crash's exit code (Linux's end at 255)",
+    "tests/online/test_ffmpegget.py::test_getting_ffmpeg_past_a_dead_shim_keeps_wingets":
+        "winget; here a second FFmpeg on PATH is used",
+    "tests/ui/test_release_tabs.py::test_theme_art_does_not_load_every_picture_plugin":
+        "asks Windows (kernel32) which picture plugins Qt loaded",
     "tests/engine/test_mapped.py::test_warm_and_prefetch_ask_for_minutes_not_the_whole_file":
         "Windows' PrefetchVirtualMemory (not used on Linux)",
     "tests/control/test_midi.py::test_the_hotkey_dialog_takes_bare_f12":

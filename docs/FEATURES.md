@@ -137,7 +137,9 @@ The full list. The [README](../README.md) has the short version and how to get s
     and **all hotkeys off / on** for when you need to type.
   - **Play by number** (Settings → Hotkeys, off by default): hold Alt (or Ctrl, Ctrl+Shift,
     Alt+Shift), type a sound's number and let go. Every card and overlay tile shows its
-    number: its place under All. A key that's already a hotkey keeps its own job.
+    number: its place in the category showing, so each tab counts from 1. Switch category
+    (a click, the next / previous category hotkeys, or R in the overlay) and the numbers go
+    with it, or pick *Always All* to keep one set of numbers everywhere. A key that's already a hotkey keeps its own job.
   - **In-game overlay** (by default the key left of <kbd>1</kbd>: <kbd>`</kbd> on a
     US keyboard; where that key types a letter, like ö or ñ, it's Alt + that key):
     a small panel of your sounds, with their pictures, over the game. Number keys play
@@ -148,7 +150,10 @@ The full list. The [README](../README.md) has the short version and how to get s
     is on) and where (or next to the mouse, or drag it), its size (up to 300%) and
     background, and *Preview*. **Edit overlay** there (or in the **Overlay** button's menu on
     the Sounds tab) opens the overlay editor. Under *Layout*, drag the overlay's pieces to
-    move or resize them; they snap level with each other. Add more buttons from the list
+    move or resize them; they snap level with each other. Drag the overlay's own sides to make
+    its window bigger, or a corner to make everything bigger or smaller. The boxes beside it
+    have the exact numbers of what's picked: X, Y, width and height, or the whole overlay's
+    size. Add more buttons from the list
     beside it (random sound, skip, louder, page keys and more), or take pieces off (*Only
     tiles* leaves just the sounds); a button's key still works without it. Under *Position*,
     drag it to the spot where it should always open. **Views**, at the top (or *New view*

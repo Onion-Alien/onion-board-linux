@@ -12,3 +12,5 @@
   new in 2.17.0.
 - Linux: Play by number works on Wayland too: there the sound plays just after the last digit,
   as the desktop doesn't say when you let go of the key.
+- Linux: when the first FFmpeg on your PC doesn't start (an old one in your home folder, say),
+  the next one is used. M4A, AAC and video sounds stayed silent.

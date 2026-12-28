@@ -1,14 +1,38 @@
 """Linux side of soundboard.sounds.library: removed files go to the desktop's Trash (the
 freedesktop.org one GNOME, KDE and the rest share), as they go to the Recycle Bin
-on Windows."""
+on Windows. And every FFmpeg on PATH is found, not only the first."""
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+from collections.abc import Iterator
 from pathlib import Path
+
+from soundboard.sounds.decode import decoding
 
 log = logging.getLogger(__name__)
 
-__all__ = ["recycle"]
+_first_ffmpegs = decoding._ffmpegs
+
+__all__ = ["recycle", "_ffmpegs"]
+
+
+def _ffmpegs() -> Iterator[str]:
+    """Upstream's (the first on PATH), then every other FFmpeg on PATH: a dead one of
+    pip's or conda's in the home folder is passed over for the distribution's
+    (ffmpegget._check)."""
+    seen = set()   # (/bin is /usr/bin on most distributions)
+    for exe in _first_ffmpegs():
+        seen.add(os.path.realpath(exe))
+        yield exe
+    if not shutil.which("ffmpeg"):
+        return
+    for folder in os.get_exec_path():
+        exe = os.path.join(folder, "ffmpeg")
+        if os.path.isfile(exe) and os.access(exe, os.X_OK) and os.path.realpath(exe) not in seen:
+            seen.add(os.path.realpath(exe))
+            yield exe
 
 
 def recycle(path: Path, warn_if_permanent: bool = False) -> bool:
