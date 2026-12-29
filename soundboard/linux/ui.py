@@ -411,6 +411,10 @@ def patch_main_window(cls):
     from soundboard.ui.window.tabs.tabcontrol import TabControl
     orig_more_tabs = TabControl._more_tab_keys
     TabControl._more_tab_keys = lambda self: [k for k in orig_more_tabs(self) if k != "triggers"]
+    # the app starting itself again (a new language, a reset): Windows' flags aren't for here
+    from soundboard.linux import appstart
+    from soundboard.ui.window import windowlife
+    _swap(windowlife, "start_copy", appstart.start_copy)
     _swap(MicControl, "install_cable", install_cable)
     _swap(MicControl, "open_windows_mic", open_windows_mic)
     # upstream's "Windows isn't running the mic effect" (no sign of the effect after a

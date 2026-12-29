@@ -1,4 +1,5 @@
-"""Linux side of soundboard.core.app: a restart waits for the old copy to be gone.
+"""Linux side of a restart: starting the new copy (soundboard.ui.window.windowlife), and in
+soundboard.core.app the new one waiting for the old one to be gone.
 
 Upstream waits on a Windows process handle. Without this the new copy finds the old one
 still holding the single-instance lock, asks it to come to the front, and quits: a
@@ -7,11 +8,26 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
+import sys
 import time
 
 log = logging.getLogger(__name__)
 
 __all__ = ["wait_for_exit"]
+
+
+def start_copy(args: list[str]) -> None:
+    """Start the app once more with `args`, in a session of its own: it lives on when this
+    copy, or the terminal it was started from, ends. From an AppImage it's the AppImage's
+    file that's started: the program inside it is on a mount that goes with this copy.
+    Raises OSError when it can't be started (the AppImage was moved or deleted)."""
+    from soundboard.core.startup import earlystart
+    from soundboard.core.upkeep import updates
+    program = (getattr(sys, "frozen", False) and os.environ.get("APPIMAGE")) or sys.executable
+    subprocess.Popen([program, *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
+                     env=earlystart.restart_env(updates.installer_env()))
 
 
 def wait_for_exit(pid: list[str], seconds: float = 30.0):
