@@ -6520,5 +6520,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Ative em Configurações → Atalhos, depois segure Alt e digite o número que está no cartão do som. Funciona nos jogos também.",
   "Uses less memory": "Usa menos memória",
   "Your mic fixes itself after updates": "Seu microfone se conserta sozinho depois das atualizações",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Instale o espeak-ng pelo app de software ou gerenciador de pacotes da sua distribuição e tente de novo."
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Instale o espeak-ng pelo app de software ou gerenciador de pacotes da sua distribuição e tente de novo.",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ Ainda não tem voz em {language} aqui, então o {language} não pode ser falado direito. Instale o espeak-ng pelo app de software ou gerenciador de pacotes da sua distribuição (ou solte uma voz do Piper na pasta de vozes) e depois aperte Recarregar vozes."
 }

@@ -6402,5 +6402,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "เปิดใช้ใน การตั้งค่า → ปุ่มลัด แล้วกด Alt ค้างไว้และพิมพ์หมายเลขบนการ์ดของเสียง ใช้ในเกมได้ด้วย",
   "Uses less memory": "ใช้หน่วยความจำน้อยลง",
   "Your mic fixes itself after updates": "ไมค์ซ่อมตัวเองหลังอัปเดต",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "ติดตั้ง espeak-ng จากแอปซอฟต์แวร์หรือตัวจัดการแพ็กเกจของดิสโทรของคุณ แล้วลองอีกครั้ง"
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "ติดตั้ง espeak-ng จากแอปซอฟต์แวร์หรือตัวจัดการแพ็กเกจของดิสโทรของคุณ แล้วลองอีกครั้ง",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ ที่นี่ยังไม่มีเสียงพูดภาษา {language} จึงพูดภาษา {language} ได้ไม่ถูกต้อง ติดตั้ง espeak-ng จากแอปซอฟต์แวร์หรือตัวจัดการแพ็กเกจของดิสโทรของคุณ (หรือใส่เสียงพูด Piper ลงในโฟลเดอร์เสียงพูด) แล้วกด โหลดเสียงพูดใหม่"
 }

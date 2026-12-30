@@ -377,6 +377,29 @@ def test_a_missing_voice_points_at_espeak_not_windows_update(qapp, monkeypatch):
         p.deleteLater()
 
 
+def test_a_missing_voice_is_said_in_the_apps_language(qapp):
+    from test_voicepanel import FakeEngine, _japanese_without_a_voice
+
+    import soundboard.ui.window.mainwindow  # noqa: F401 - its Linux hook patches the Voice tab
+    from soundboard import i18n
+    from soundboard.features.voice.voicepanel import VoicePanel
+    p = None
+    try:
+        i18n.set_language("de")
+        p = VoicePanel(FakeEngine(), {"enabled": False, "effects": {}}, {"voice": "", "rate": 0})
+        s = p.speech
+        _japanese_without_a_voice(s, qapp)
+        said = s.lbl_tr.text()
+        assert "keine Stimme für Japanisch" in said and "espeak-ng" in said
+        assert s.installs.b_voices_check.text() in said   # the button it says to press
+        assert "voice" not in said and "Japanese" not in said
+    finally:
+        i18n.set_language("en")
+        if p is not None:
+            p.shutdown()
+            p.deleteLater()
+
+
 # ---------------------------------------------------------------- custom voices
 
 def test_piper_from_its_linux_download_is_found(tmp_path, monkeypatch):

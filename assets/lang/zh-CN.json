@@ -6402,5 +6402,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "在 设置 → 快捷键 里打开，然后按住 Alt，输入音效卡片上的编号。在游戏里也能用。",
   "Uses less memory": "占用内存更少",
   "Your mic fixes itself after updates": "更新后麦克风会自动修复",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "请从你的发行版的软件应用或软件包管理器安装 espeak-ng，然后再试一次。"
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "请从你的发行版的软件应用或软件包管理器安装 espeak-ng，然后再试一次。",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ 这里还没有{language}语音，所以没法正常说{language}。请从你的发行版的软件应用或软件包管理器安装 espeak-ng（或把 Piper 语音放进语音文件夹），然后按“重新加载语音”。"
 }

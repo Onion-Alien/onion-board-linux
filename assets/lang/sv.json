@@ -6520,5 +6520,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Slå på det under Inställningar → Snabbtangenter, håll sedan ner Alt och skriv numret på ljudets kort. Det funkar i spel också.",
   "Uses less memory": "Använder mindre minne",
   "Your mic fixes itself after updates": "Din mikrofon lagar sig själv efter uppdateringar",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Installera espeak-ng från programvaruappen eller pakethanteraren i din distribution och försök igen."
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Installera espeak-ng från programvaruappen eller pakethanteraren i din distribution och försök igen.",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ Det finns ingen röst för {language} här än, så {language} kan inte läsas upp ordentligt. Installera espeak-ng från programvaruappen eller pakethanteraren i din distribution (eller släpp en Piper-röst i röstmappen) och tryck sedan på Ladda om röster."
 }

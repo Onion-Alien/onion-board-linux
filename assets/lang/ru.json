@@ -6638,5 +6638,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Включи это в Настройки → Горячие клавиши, затем удерживай Alt и набери номер с карточки звука. Работает и в играх.",
   "Uses less memory": "Меньше расход памяти",
   "Your mic fixes itself after updates": "Микрофон сам чинится после обновлений",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Установите espeak-ng из приложения для установки программ или менеджера пакетов своего дистрибутива и попробуйте снова."
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Установите espeak-ng из приложения для установки программ или менеджера пакетов своего дистрибутива и попробуйте снова.",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ Здесь пока нет голоса для языка {language}, поэтому {language} нельзя нормально озвучить. Установи espeak-ng из приложения для установки программ или менеджера пакетов своего дистрибутива (или положи голос Piper в папку голосов), затем нажми «Перезагрузить голоса»."
 }

@@ -22,6 +22,7 @@ import time
 
 from shiboken6 import isValid as qt_valid
 
+from soundboard.core import langnames
 from soundboard.i18n import _
 from soundboard.linux import portal, vcable, wording, x11
 
@@ -870,12 +871,11 @@ def patch_speech_panel(cls):
             return
         i.b_voice_install.hide()
         i.b_voices.hide()
-        m = self._lang()
-        name = (m.language_name or m.language) if m is not None else "this language"
-        self.lbl_tr.setText(f"\u26a0 There's no {name} voice here yet, so {name} can't be "
-                            "spoken properly. Install your distribution's espeak-ng "
-                            "package (or put a Piper voice in your voices folder), then "
-                            "press Reload voices.")
+        self.lbl_tr.setText(_(
+            "\u26a0 There's no {language} voice here yet, so {language} can't be spoken "
+            "properly. Install espeak-ng from your distribution's software app or package "
+            "manager (or put a Piper voice in your voices folder), then press Reload voices.",
+            language=langnames.of(self._lang())))
 
     cls._refresh_translation = _refresh_translation
 

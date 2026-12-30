@@ -6402,5 +6402,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Bật trong Cài đặt → Phím tắt, rồi giữ Alt và gõ số trên thẻ của âm thanh. Dùng được cả trong game.",
   "Uses less memory": "Dùng ít bộ nhớ hơn",
   "Your mic fixes itself after updates": "Micro của bạn tự sửa sau khi cập nhật",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Hãy cài espeak-ng từ ứng dụng phần mềm hoặc trình quản lý gói của bản phân phối, rồi thử lại."
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Hãy cài espeak-ng từ ứng dụng phần mềm hoặc trình quản lý gói của bản phân phối, rồi thử lại.",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ Ở đây chưa có giọng {language}, nên không đọc {language} chuẩn được. Hãy cài espeak-ng từ ứng dụng phần mềm hoặc trình quản lý gói của bản phân phối (hoặc thả một giọng Piper vào thư mục giọng nói), rồi bấm Tải lại giọng."
 }

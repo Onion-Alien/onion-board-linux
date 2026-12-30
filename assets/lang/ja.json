@@ -6402,5 +6402,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "設定 → ホットキー でオンにしてから、Alt を押したままサウンドのカードにある番号を入力します。ゲーム中も使えます。",
   "Uses less memory": "メモリの使用量を削減",
   "Your mic fixes itself after updates": "アップデート後もマイクが自動で直ります",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "お使いのディストリビューションのソフトウェアアプリかパッケージマネージャーから espeak-ng をインストールして、もう一度試してください。"
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "お使いのディストリビューションのソフトウェアアプリかパッケージマネージャーから espeak-ng をインストールして、もう一度試してください。",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ ここにはまだ{language}のボイスがないため、{language}を正しく読み上げられません。お使いのディストリビューションのソフトウェアアプリかパッケージマネージャーから espeak-ng をインストールして(または Piper のボイスをボイスフォルダーに入れて)、「ボイスを再読み込み」を押してください。"
 }
