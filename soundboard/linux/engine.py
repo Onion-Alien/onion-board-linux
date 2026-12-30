@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 
+from soundboard.i18n import _
 from soundboard.linux import audio
 
 log = logging.getLogger(__name__)
@@ -179,7 +180,6 @@ def patch_engine(cls):
             watch.start()
         found, st["present"] = st["present"], None
         if found is not None:
-            from soundboard.core.diagnostics import errors
             for key, attr, kind in _STREAMS:
                 name = self.names.get(key)
                 dev = _device(name, kind) if name and getattr(self, attr) is not None \
@@ -189,7 +189,7 @@ def patch_engine(cls):
                         and self._last_try[key] <= st["at"]:
                     log.warning("%s device was unplugged: %s", key, name)
                     self._close(attr)
-                    self.errors[key] = errors.plain(RuntimeError(f"device not found: {name}"))
+                    self.errors[key] = _("device not found: {device}", device=name)
                     self._last_try[key] = now
                     touched.append(key)
         due = st["gen"] != watch.generation if watch.alive else now >= st["next"]
@@ -251,7 +251,8 @@ def patch_engine(cls):
         # the default too. There already, another mic as the default is the user's
         # choice ("other": one click takes it back)
         if not directmic.exists() and not directmic.ensure(take_default=True):
-            raise RuntimeError("couldn't make Onion Board's mic")
+            from soundboard.linux.directmic import cant_make
+            raise RuntimeError(cant_make())
         audio.refresh()   # (made just now: the lists don't have it yet)
         with audio.showing_hidden():
             s = orig_open_out(self, key, directmic.SINK_DESC)

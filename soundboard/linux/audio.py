@@ -40,6 +40,7 @@ import threading
 from dataclasses import dataclass
 
 from soundboard import linux
+from soundboard.i18n import _
 
 log = logging.getLogger(__name__)
 
@@ -369,9 +370,9 @@ def _choose(names: list[str]) -> tuple[int, str]:
     for pcm in PCMS:
         if pcm in names:
             return names.index(pcm), pcm
-    raise RuntimeError("PortAudio has no 'pulse' or 'pipewire' device: is PipeWire or "
-                       "PulseAudio running, with its ALSA plugin installed (pipewire-alsa "
-                       "or alsa-plugins-pulseaudio)?")
+    raise RuntimeError(_("PortAudio has no 'pulse' or 'pipewire' device: is PipeWire or "
+                         "PulseAudio running, with its ALSA plugin installed (pipewire-alsa "
+                         "or alsa-plugins-pulseaudio)?"))
 
 
 def _aim(pcm: str, kind: str, dev: Device) -> dict[str, str]:
@@ -424,7 +425,7 @@ def _open(kind: str, cls, kwargs: dict):
     # meant for the cable on the speakers
     now = present()
     if now is not None and dev.pulse not in now:
-        raise RuntimeError(f"device not found: {dev.name}")
+        raise RuntimeError(_("device not found: {device}", device=dev.name))
     # PulseAudio's null sink (the cable there) stops asking for sound for about 2 s
     # after every underrun (and when a stream starts: linux/engine.py's START_S), and
     # at "low" buffering a busy moment underruns it every few seconds: a cable that

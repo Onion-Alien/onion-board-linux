@@ -400,6 +400,109 @@ def test_a_missing_voice_is_said_in_the_apps_language(qapp):
             p.deleteLater()
 
 
+# ---------------------------------------------------------------- the port's own messages
+
+ENGLISH = re.compile(r"\b(the|your|you|and|is|to|with|needs?|pick|made|has|have|again)\b", re.I)
+
+
+@pytest.fixture
+def german(qapp):
+    """The app switched to German after its modules were imported in English: a text
+    made at import would stay English."""
+    import soundboard.ui.window.mainwindow  # noqa: F401 - applies the Linux patches
+    from soundboard import i18n
+    was = i18n.current()
+    i18n.set_language("de")
+    yield
+    i18n.set_language(was)
+
+
+@pytest.mark.parametrize("why", ["no-portal", "x11-only", "declined", "failed", "no-answer",
+                                 "error", "no-session", ""])
+def test_why_hotkeys_dont_work_is_said_in_the_apps_language(german, why):
+    from types import SimpleNamespace
+
+    from soundboard.ui.window.hotkeycontrol import HotkeyControl
+    said = []
+    win = SimpleNamespace(hotkeys=SimpleNamespace(why=why),
+                          say=lambda text, *a, **k: said.append(text))
+    HotkeyControl.on_hotkeys_failed(SimpleNamespace(mw=win, _failed_said={}), {"f9": "taken"})
+    assert len(said) == 1 and not ENGLISH.search(html.unescape(said[0])), said
+
+
+@pytest.mark.parametrize("works", [True, False])
+@pytest.mark.parametrize("route", ["mic", "cable"])
+def test_the_cable_and_mic_toasts_are_in_the_apps_language(german, monkeypatch, works, route):
+    from types import SimpleNamespace
+
+    from soundboard.features.routing.miccontrol import MicControl
+    from soundboard.linux import directmic, vcable
+    monkeypatch.setattr(vcable, "install", lambda: works)
+    monkeypatch.setattr(vcable, "make_default_mic", lambda: works)
+    monkeypatch.setattr(directmic, "ensure", lambda *a, **k: works)
+    monkeypatch.setattr(directmic, "by_hand", lambda: False)
+    said = []
+    ctl = SimpleNamespace(mw=SimpleNamespace(
+        cfg=SimpleNamespace(route=route), toast=lambda text, *a, **k: said.append(text),
+        devctl=SimpleNamespace(refresh_devices=lambda: None)))
+    MicControl.install_cable(ctl)
+    MicControl.open_windows_mic(ctl)
+    assert len(said) == 2
+    assert not [t for t in said if ENGLISH.search(html.unescape(t))]
+
+
+# sentences in soundboard/linux that stay English: (file, start) → why
+STAYS_ENGLISH = {
+    ("wording.py", ""): "the rewording table (assets/lang/linux has its translations)",
+    ("micreport.py", ""): "the mic report, read by the developer",
+    ("customvoices.py", ""): "the voices folder's README file, English on Windows too",
+    ("vcable.py", ""): "the sound server's config file",
+    ("directmic.py", "Onion Board Mic Input"): "a device's name, as Discord lists it",
+    ("midi.py", "in use by another program"): "for the log, as on Windows",
+    ("__init__.py", "PortAudio came from"): "--selftest's output",
+    ("__init__.py", "file descriptor cannot be"): "Python's own words for a closed socket",
+    ("updates.py", "this copy wasn't started from an AppImage"):
+        "never shown: Install is only offered to an AppImage (can_install)",
+}
+
+
+def _bare_sentences(tree):
+    """(line, text) of every string of four or more plain words that isn't wrapped for
+    translation, a docstring, a log line or a fault the tests stop on."""
+    skip = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):   # a docstring
+            skip.add(id(n.value))
+        elif isinstance(n, ast.Call):
+            name = getattr(n.func, "attr", getattr(n.func, "id", ""))
+            if name in ("_", "ngettext", "debug", "info", "warning", "error", "exception",
+                        "log", "AttributeError", "PortalError"):
+                skip.update(id(a) for a in ast.walk(n))
+    for n in ast.walk(tree):
+        if id(n) in skip:
+            continue
+        if isinstance(n, ast.JoinedStr):
+            skip.update(id(v) for v in n.values)
+            text = "".join(v.value if isinstance(v, ast.Constant) else "X" for v in n.values)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+            text = n.value
+        else:
+            continue
+        if re.search(r"\b[A-Za-z][a-z']*(?:,? [A-Za-z][a-z']*){3}", text):
+            yield n.lineno, text
+
+
+def test_every_sentence_of_the_linux_code_is_wrapped_for_translation():
+    left = []
+    for f in sorted((ROOT / "soundboard" / "linux").glob("*.py")):
+        for line, text in _bare_sentences(ast.parse(f.read_text(encoding="utf-8"))):
+            if not any(f.name == name and text.startswith(start)
+                       for name, start in STAYS_ENGLISH):
+                left.append(f"{f.name}:{line}: {text[:90]!r}")
+    assert left == [], ("wrap these in _() and translate them (docs/TRANSLATING.md), or list "
+                        "them in STAYS_ENGLISH with the reason:\n" + "\n".join(left))
+
+
 # ---------------------------------------------------------------- custom voices
 
 def test_piper_from_its_linux_download_is_found(tmp_path, monkeypatch):

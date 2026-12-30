@@ -110,7 +110,7 @@ class EspeakTTS:
         p = subprocess.run([exe, "--voices"], capture_output=True, text=True,
                            timeout=TIMEOUT_S, errors="replace")
         if p.returncode != 0:
-            raise _NoSpeech(f"espeak-ng --voices failed: {p.stderr.strip()[:200]}", "refused")
+            raise _NoSpeech(_("eSpeak failed: {error}", error=p.stderr.strip()[:200]), "refused")
         mine = _desktop_lang()
         voices, langs, codes = [], {}, {}
         for code, name in parse_voice_list(p.stdout):
@@ -215,7 +215,8 @@ class EspeakTTS:
                             "--stdin"], input=text.encode("utf-8"), capture_output=True,
                            timeout=TIMEOUT_S)
         if p.returncode != 0 or not p.stdout:
-            raise RuntimeError(f"eSpeak failed: {p.stderr.decode(errors='replace')[:200]}")
+            raise RuntimeError(_("eSpeak failed: {error}",
+                                 error=p.stderr.decode(errors="replace")[:200]))
         data, sr = sf.read(io.BytesIO(p.stdout), dtype="float32", always_2d=False)
         if data.ndim > 1:
             data = data.mean(axis=1)
