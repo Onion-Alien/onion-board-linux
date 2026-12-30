@@ -571,6 +571,31 @@ def test_offline_the_guide_still_makes_the_cable(window, server, monkeypatch):
         wiz.deleteLater()
 
 
+def test_the_guides_cable_step_is_in_the_apps_language(window, server, monkeypatch):
+    from soundboard import i18n
+    from soundboard.features.setup.wizard import setupwizard
+    from soundboard.online.network import net
+    w, _ = window
+    w.cfg.route = "cable"
+    server["works"] = False
+    monkeypatch.setattr(net, "offline", lambda: True)
+    was = i18n.current()
+    i18n.set_language("de")
+    wiz = None
+    try:
+        wiz = setupwizard.SetupWizard(w)
+        wiz.recheck_cable(rescan=False)
+        assert "Jetzt" in wiz.btn_cable.text() and "Make" not in wiz.btn_cable.text()
+        wiz.install_cable()
+        words = wiz.cable_status.text()
+        assert "PipeWire oder PulseAudio" in words and "needs" not in words
+    finally:
+        i18n.set_language(was)
+        if wiz is not None:
+            wiz.done(0)
+            wiz.deleteLater()
+
+
 def test_the_mic_route_is_never_called_a_driver(window):
     w, _ = window
     assert w.seg_mic.text() == "Onion Board Mic"
