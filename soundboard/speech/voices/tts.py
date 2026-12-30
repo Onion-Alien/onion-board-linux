@@ -590,7 +590,8 @@ class Speaker:
                     mono, sr = self.tts.synth(text, self.voice if voice is None else voice,
                                               self.rate)
                 except Exception as e:  # noqa: BLE001
-                    log.warning("text-to-speech failed: %s", e)
+                    log.log(getattr(e, "log_level", logging.WARNING),
+                            "text-to-speech failed: %s", e)
                     self.on_error(errors.plain(e))
                     continue
                 if gen != self._gen:

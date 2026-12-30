@@ -6991,5 +6991,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "تأثير الميكروفون يصلح نفسه، دون نقرة ودون نافذة إذن من Windows.",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "فعّله في الإعدادات → الاختصارات، ثم اضغط على Alt باستمرار واكتب الرقم الظاهر على بطاقة الصوت. يعمل داخل الألعاب أيضًا.",
   "Uses less memory": "يستهلك ذاكرة أقل",
-  "Your mic fixes itself after updates": "ميكروفونك يصلح نفسه بعد التحديثات"
+  "Your mic fixes itself after updates": "ميكروفونك يصلح نفسه بعد التحديثات",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "ثبّت espeak-ng من تطبيق البرامج أو مدير الحزم في توزيعتك، ثم حاول مرة أخرى."
 }

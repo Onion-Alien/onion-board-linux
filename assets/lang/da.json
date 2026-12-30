@@ -6519,5 +6519,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "Mikrofoneffekten reparerer sig selv, uden et klik og uden en besked fra Windows.",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Slå det til under Indstillinger → Genvejstaster, hold Alt nede, og skriv nummeret på lydens kort. Det virker også i spil.",
   "Uses less memory": "Bruger mindre hukommelse",
-  "Your mic fixes itself after updates": "Din mikrofon retter sig selv efter opdateringer"
+  "Your mic fixes itself after updates": "Din mikrofon retter sig selv efter opdateringer",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Installer espeak-ng fra din distributions software-app eller pakkehåndtering, og prøv igen."
 }

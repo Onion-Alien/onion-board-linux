@@ -6637,5 +6637,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "Эффект микрофона восстанавливается сам, без кликов и без запроса Windows.",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Включи это в Настройки → Горячие клавиши, затем удерживай Alt и набери номер с карточки звука. Работает и в играх.",
   "Uses less memory": "Меньше расход памяти",
-  "Your mic fixes itself after updates": "Микрофон сам чинится после обновлений"
+  "Your mic fixes itself after updates": "Микрофон сам чинится после обновлений",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Установите espeak-ng из приложения для установки программ или менеджера пакетов своего дистрибутива и попробуйте снова."
 }

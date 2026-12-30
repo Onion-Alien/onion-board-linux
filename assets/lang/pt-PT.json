@@ -6519,5 +6519,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "O efeito do microfone repara-se sozinho, sem cliques e sem avisos do Windows.",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Ativa em Definições → Atalhos, depois mantém Alt premido e escreve o número que está no cartão do som. Também funciona nos jogos.",
   "Uses less memory": "Usa menos memória",
-  "Your mic fixes itself after updates": "O teu microfone repara-se sozinho depois das atualizações"
+  "Your mic fixes itself after updates": "O teu microfone repara-se sozinho depois das atualizações",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Instala o espeak-ng através da aplicação de software ou do gestor de pacotes da tua distribuição e tenta outra vez."
 }

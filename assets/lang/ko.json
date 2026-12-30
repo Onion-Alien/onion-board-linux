@@ -6401,5 +6401,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "마이크 효과가 스스로 복구돼요. 클릭도 Windows 확인 창도 필요 없어요.",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "설정 → 단축키에서 켠 다음, Alt를 누른 채 사운드 카드에 있는 번호를 입력하세요. 게임 중에도 됩니다.",
   "Uses less memory": "메모리를 덜 써요",
-  "Your mic fixes itself after updates": "업데이트 후에도 마이크가 저절로 고쳐져요"
+  "Your mic fixes itself after updates": "업데이트 후에도 마이크가 저절로 고쳐져요",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "사용 중인 배포판의 소프트웨어 앱이나 패키지 관리자에서 espeak-ng를 설치한 뒤 다시 시도해 주세요."
 }
