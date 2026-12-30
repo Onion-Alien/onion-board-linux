@@ -6637,5 +6637,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "Efectul microfonului se repară singur, fără clic și fără întrebare de la Windows.",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Pornește-o în Setări → Taste rapide, apoi ține apăsat Alt și scrie numărul de pe cardul sunetului. Merge și în jocuri.",
   "Uses less memory": "Folosește mai puțină memorie",
-  "Your mic fixes itself after updates": "Microfonul se repară singur după actualizări"
+  "Your mic fixes itself after updates": "Microfonul se repară singur după actualizări",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Instalează espeak-ng din aplicația de software sau managerul de pachete al distribuției tale, apoi încearcă din nou."
 }

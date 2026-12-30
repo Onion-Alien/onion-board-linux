@@ -394,6 +394,62 @@ def test_an_espeak_that_doesnt_work_says_why(monkeypatch, real_warm_up, caplog, 
     assert _speech_log(caplog) == [("WARNING", why)]
 
 
+def _say(tts, caplog):
+    """Press Say: (what the user is told, the levels the failed line is logged at)."""
+    import threading
+
+    from soundboard.i18n import _
+    from soundboard.speech.voices.tts import Speaker
+    told, done = [], threading.Event()
+
+    def on_error(text):
+        told.append(_("Couldn't speak that line: {error}", error=text))
+        done.set()
+    speaker = Speaker(tts, lambda *_a: done.set(), on_error)
+    try:
+        speaker.say("hello")
+        assert done.wait(10)
+    finally:
+        speaker.close()
+    return told, [r.levelname for r in caplog.records
+                  if r.name == "soundboard.speech.voices.tts"]
+
+
+@pytest.mark.parametrize("language, words", [
+    ("en", "Couldn't speak that line: Install espeak-ng from your distribution's software "
+           "app or package manager, then try again."),
+    ("de", "Dieser Satz ließ sich nicht sprechen: Installiere espeak-ng über die Software-App "
+           "oder den Paketmanager deiner Distribution und versuch es dann nochmal.")])
+def test_say_without_espeak_says_what_to_do_in_the_users_language(
+        monkeypatch, real_warm_up, caplog, language, words):
+    """The part that says what to install was English in every language, and each press of
+    Say was logged as a fault."""
+    from soundboard import i18n
+    from soundboard.linux import tts as ltts
+    monkeypatch.setattr(ltts, "_exe", lambda: None)
+    caplog.set_level("INFO")
+    was = i18n.current()
+    i18n.set_language(language)
+    try:
+        told, logged = _say(ltts.EspeakTTS(), caplog)
+    finally:
+        i18n.set_language(was)
+    assert told == [words]
+    assert logged == ["INFO"]
+
+
+def test_say_with_an_espeak_that_fails_is_still_a_warning(monkeypatch, real_warm_up, caplog):
+    from soundboard.linux import tts as ltts
+    monkeypatch.setattr(ltts, "_exe", lambda: "/usr/bin/espeak-ng")
+    monkeypatch.setattr(ltts.subprocess, "run", lambda *a, **k: types.SimpleNamespace(
+        returncode=1, stdout=b"", stderr=b"no such voice"))
+    t = ltts.EspeakTTS()
+    t._loaded = True   # (the voices were listed; it's the line that fails)
+    told, logged = _say(t, caplog)
+    assert told and "no such voice" in told[0]
+    assert logged == ["WARNING"]
+
+
 @pytest.mark.skipif(not __import__("shutil").which("espeak-ng"), reason="needs espeak-ng")
 def test_espeak_speaks():
     from soundboard.speech.voices import tts

@@ -6401,5 +6401,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "マイクのエフェクトが自動で修復されます。クリックも Windows の確認も不要です。",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "設定 → ホットキー でオンにしてから、Alt を押したままサウンドのカードにある番号を入力します。ゲーム中も使えます。",
   "Uses less memory": "メモリの使用量を削減",
-  "Your mic fixes itself after updates": "アップデート後もマイクが自動で直ります"
+  "Your mic fixes itself after updates": "アップデート後もマイクが自動で直ります",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "お使いのディストリビューションのソフトウェアアプリかパッケージマネージャーから espeak-ng をインストールして、もう一度試してください。"
 }

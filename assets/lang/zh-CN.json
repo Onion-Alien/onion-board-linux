@@ -6401,5 +6401,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "麦克风效果会自己修复，不用点击，也没有 Windows 提示。",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "在 设置 → 快捷键 里打开，然后按住 Alt，输入音效卡片上的编号。在游戏里也能用。",
   "Uses less memory": "占用内存更少",
-  "Your mic fixes itself after updates": "更新后麦克风会自动修复"
+  "Your mic fixes itself after updates": "更新后麦克风会自动修复",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "请从你的发行版的软件应用或软件包管理器安装 espeak-ng，然后再试一次。"
 }

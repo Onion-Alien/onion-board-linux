@@ -6519,5 +6519,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "माइक इफ़ेक्ट खुद ठीक हो जाता है, बिना क्लिक और बिना Windows के सवाल के।",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "इसे सेटिंग्स → हॉटकी में चालू करें, फिर Alt दबाकर रखें और साउंड के कार्ड पर लिखा नंबर टाइप करें। यह गेम में भी चलता है।",
   "Uses less memory": "कम मेमोरी लेता है",
-  "Your mic fixes itself after updates": "अपडेट के बाद आपका माइक खुद ठीक हो जाता है"
+  "Your mic fixes itself after updates": "अपडेट के बाद आपका माइक खुद ठीक हो जाता है",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "अपने डिस्ट्रिब्यूशन के सॉफ़्टवेयर ऐप या पैकेज मैनेजर से espeak-ng इंस्टॉल करें, फिर दोबारा कोशिश करें।"
 }

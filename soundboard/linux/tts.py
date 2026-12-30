@@ -19,6 +19,8 @@ import threading
 
 import numpy as np
 
+from soundboard.i18n import _
+
 log = logging.getLogger(__name__)
 
 __all__ = ["SapiTTS", "EspeakTTS"]
@@ -31,11 +33,18 @@ BASE_WPM = 170
 
 class _NoSpeech(RuntimeError):
     """eSpeak can't be used. str() says it to the user; `why`: one word for the count, from
-    usagelog.EXTRA's list."""
+    usagelog.EXTRA's list; `log_level`: what a line it stopped is logged at (tts.Speaker)."""
 
     def __init__(self, text: str, why: str):
         super().__init__(text)
         self.why = why
+        self.log_level = logging.INFO if why == "not-installed" else logging.WARNING
+
+
+def _not_installed() -> _NoSpeech:
+    """No eSpeak: the user's to add, like FFmpeg, so it says how and is no fault."""
+    return _NoSpeech(_("Install espeak-ng from your distribution's software app or package "
+                       "manager, then try again."), "not-installed")
 
 
 def _why(e: Exception) -> str:
@@ -97,8 +106,7 @@ class EspeakTTS:
     def _load(self):
         exe = _exe()
         if exe is None:
-            raise _NoSpeech("no speech engine: install espeak-ng from your distribution",
-                            "not-installed")
+            raise _not_installed()
         p = subprocess.run([exe, "--voices"], capture_output=True, text=True,
                            timeout=TIMEOUT_S, errors="replace")
         if p.returncode != 0:
@@ -200,7 +208,7 @@ class EspeakTTS:
         self.warm_up()
         exe = _exe()
         if exe is None:
-            raise RuntimeError(self.error or "no speech engine: install espeak-ng")
+            raise _not_installed()
         wpm = int(BASE_WPM * 1.08 ** max(-10, min(10, int(rate))))
         # the text goes on stdin: never parsed as an option, whatever it starts with
         p = subprocess.run([exe, "-v", self._code(voice), "-s", str(wpm), "--stdout",

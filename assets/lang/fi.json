@@ -6519,5 +6519,6 @@
   "The mic effect repairs itself, with no click and no Windows prompt.": "Mikrofonitehoste korjaa itsensä ilman napsautusta ja ilman Windowsin kyselyä.",
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Ota se käyttöön kohdassa Asetukset → Pikanäppäimet, pidä sitten Alt pohjassa ja kirjoita äänen kortissa oleva numero. Se toimii myös peleissä.",
   "Uses less memory": "Käyttää vähemmän muistia",
-  "Your mic fixes itself after updates": "Mikrofonisi korjaa itsensä päivitysten jälkeen"
+  "Your mic fixes itself after updates": "Mikrofonisi korjaa itsensä päivitysten jälkeen",
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Asenna espeak-ng jakelusi ohjelmistosovelluksesta tai paketinhallinnasta ja yritä uudelleen."
 }
