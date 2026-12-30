@@ -335,6 +335,7 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
     (`used/get-ffmpeg`, `get-ffmpeg-failed`, `get-ffmpeg-auto`, `get-ffmpeg-auto-failed`,
     `needs-ffmpeg`, `ffmpeg-broken`, `ffmpeg-recovered`; a yes/no marker stays locally
     until it works);
+  - on Linux, that eSpeak, which reads text aloud, isn't installed (`used/needs-espeak`);
   - the mic effect: put on by a click, put back by itself or updated, No at Windows'
     admin prompt, a set-up or fix-by-itself that failed, not working when its wait ran
     out, Windows having taken it off (`used/mic-effect-on`, `mic-effect-fixed`,
@@ -644,7 +645,8 @@ buckets such as `sounds/11-50` are fields of the one `daily` event, and
   (`code`).
   On Linux, the line about a desktop that didn't turn the
   hotkeys on adds why as one word too: `declined`, `failed`, `error`, `no-session` or
-  `no-answer`, never the desktop's own message.
+  `no-answer`, never the desktop's own message. The one about eSpeak being installed but
+  not working adds why (`refused`, `timeout` or `other`), never what it printed.
   The lines about a sound device that
   won't open add what it's for (`dev`: `send`, `headphones`, `stream`, `copy` or `mic`), why, as
   one word (`why`: `unplugged`, `changed`, `in-use`, `not-allowed`, `format`, `exclusive`,

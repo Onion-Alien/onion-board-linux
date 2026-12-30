@@ -29,6 +29,26 @@ TIMEOUT_S = 30.0
 BASE_WPM = 170
 
 
+class _NoSpeech(RuntimeError):
+    """eSpeak can't be used. str() says it to the user; `why`: one word for the count, from
+    usagelog.EXTRA's list."""
+
+    def __init__(self, text: str, why: str):
+        super().__init__(text)
+        self.why = why
+
+
+def _why(e: Exception) -> str:
+    """The one word a failed voice listing is counted with, never eSpeak's own words."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        return "timeout"
+    if isinstance(e, PermissionError):
+        return "refused"
+    if isinstance(e, FileNotFoundError):   # there a moment ago: being updated or removed
+        return "not-installed"
+    return getattr(e, "why", "other")
+
+
 def _exe() -> str | None:
     return shutil.which("espeak-ng") or shutil.which("espeak")
 
@@ -77,11 +97,12 @@ class EspeakTTS:
     def _load(self):
         exe = _exe()
         if exe is None:
-            raise RuntimeError("no speech engine: install espeak-ng from your distribution")
+            raise _NoSpeech("no speech engine: install espeak-ng from your distribution",
+                            "not-installed")
         p = subprocess.run([exe, "--voices"], capture_output=True, text=True,
                            timeout=TIMEOUT_S, errors="replace")
         if p.returncode != 0:
-            raise RuntimeError(f"espeak-ng --voices failed: {p.stderr.strip()[:200]}")
+            raise _NoSpeech(f"espeak-ng --voices failed: {p.stderr.strip()[:200]}", "refused")
         mine = _desktop_lang()
         voices, langs, codes = [], {}, {}
         for code, name in parse_voice_list(p.stdout):
@@ -141,8 +162,14 @@ class EspeakTTS:
                     self.error = ""
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
                     from soundboard.core.diagnostics import errors
+                    from soundboard.core.reports import usage
                     self.error = errors.plain(e)
-                    log.warning("text-to-speech unavailable: %s", e)
+                    why = _why(e)
+                    if why == "not-installed":   # like FFmpeg: the user's to add, no fault
+                        log.info("text-to-speech unavailable: %s", e)
+                        usage.used_once("needs-espeak")
+                    else:
+                        log.warning("text-to-speech unavailable: %s", e, extra={"why": why})
             return self.voices
 
     def refresh(self) -> list[str]:

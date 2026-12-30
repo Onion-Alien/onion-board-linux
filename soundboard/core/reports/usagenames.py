@@ -207,6 +207,7 @@ FEATURES = ("add-files", "youtube", "record", "clip", "clip-editor", "import-boa
             "watch-prompt-shown", "watch-prompt-get", "watch-prompt-closed",
             # Get FFmpeg clicked / failed; a file that couldn't play without it
             "get-ffmpeg", "get-ffmpeg-failed", "needs-ffmpeg",
+            "needs-espeak",   # Linux: no speech program installed (linux/tts.py)
             # the link download bar: Cancel, Retry, shrunk to one line
             "dl-cancel", "dl-retry", "dl-bar-small",
             # a downloaded sound's source: Open on <site>, Copy link, Details, its info
