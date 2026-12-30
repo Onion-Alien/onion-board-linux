@@ -2,7 +2,9 @@
 login (XDG autostart), the single-instance lock, the data folder, and the
 distribution's certificates."""
 import os
+import subprocess
 import sys
+import types
 
 import pytest
 
@@ -353,6 +355,43 @@ def test_no_espeak_is_a_readable_error(monkeypatch, real_warm_up):
     assert t.warm_up() == [] and "espeak-ng" in t.error
     with pytest.raises(RuntimeError, match="espeak-ng"):
         t.synth("hello")
+
+
+def _speech_log(caplog):
+    """The level of each line speech logged and the reason a usage count would carry."""
+    from soundboard.core.reports.usagelog import _read
+    return [(r.levelname, _read(r)[0].get("why")) for r in caplog.records
+            if r.name == "soundboard.linux.tts"]
+
+
+def test_no_espeak_is_counted_once_and_is_no_warning(monkeypatch, real_warm_up, caplog):
+    """A PC without eSpeak is one the user hasn't set up for speech, not a fault: it came
+    in as a warning at every start, looking the same as an eSpeak that doesn't work."""
+    from soundboard.core.reports import usage
+    from soundboard.linux import tts as ltts
+    counted = []
+    monkeypatch.setattr(usage, "used_once", counted.append)
+    monkeypatch.setattr(ltts, "_exe", lambda: None)
+    caplog.set_level("INFO")
+    ltts.EspeakTTS().warm_up()
+    assert _speech_log(caplog) == [("INFO", None)] and counted == ["needs-espeak"]
+
+
+@pytest.mark.parametrize("fault, why", [
+    ("exit", "refused"), (PermissionError(13, "no"), "refused"),
+    (subprocess.TimeoutExpired("espeak-ng", 30), "timeout"), (OSError(8, "no"), "other")])
+def test_an_espeak_that_doesnt_work_says_why(monkeypatch, real_warm_up, caplog, fault, why):
+    from soundboard.linux import tts as ltts
+
+    def run(*_a, **_k):
+        if fault == "exit":
+            return types.SimpleNamespace(returncode=127, stdout="", stderr="no such library")
+        raise fault
+    monkeypatch.setattr(ltts, "_exe", lambda: "/usr/bin/espeak-ng")
+    monkeypatch.setattr(ltts.subprocess, "run", run)
+    t = ltts.EspeakTTS()
+    assert t.warm_up() == [] and t.error
+    assert _speech_log(caplog) == [("WARNING", why)]
 
 
 @pytest.mark.skipif(not __import__("shutil").which("espeak-ng"), reason="needs espeak-ng")
