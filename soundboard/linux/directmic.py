@@ -45,6 +45,7 @@ import time
 from pathlib import Path
 
 from soundboard import linux
+from soundboard.i18n import _
 
 log = logging.getLogger(__name__)
 
@@ -380,6 +381,10 @@ def _status(mic_name: str | None) -> str:
     return "ready" if st.get("by_hand") else "other"
 
 
+def cant_make() -> str:
+    return _("Couldn't make Onion Board's mic. The log has the details.")
+
+
 def install(mic_name: str | None, *, clean: bool = False,
             ask_windows: bool = True, force: bool = False) -> str | None:
     """The one click: make the mic and make it the default. None when done, also when
@@ -390,10 +395,10 @@ def install(mic_name: str | None, *, clean: bool = False,
     whether Windows may ask for admin, and a virtual mic it never worked in; nothing of
     that here.)"""
     if not _have_pactl():
-        return ("Onion Board needs PipeWire or PulseAudio and their pactl tool (the "
-                "pulseaudio-utils package) to make its mic.")
+        return _("Onion Board needs PipeWire or PulseAudio and their pactl tool (the "
+                 "pulseaudio-utils package) to make its mic.")
     if not ensure(wait_s=DEFAULT_WAIT_S):
-        return "Couldn't make Onion Board's mic. The log has the details."
+        return cant_make()
     kept = _seen["default"] != SOURCE
     _save(on=True, by_hand=kept)
     last_try["news"] = kept

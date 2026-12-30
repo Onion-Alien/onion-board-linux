@@ -9,6 +9,8 @@ import os
 import shutil
 from pathlib import Path
 
+from soundboard.i18n import _
+
 __all__ = ["bundle_dir", "tor_exe", "bridge_config"]
 
 EXE = "tor"
@@ -43,7 +45,7 @@ def bridge_config(kind: str, pt: dict) -> list[str]:
     plugin = (pt.get("pluggableTransports") or {}).get(plugin_key or "")
     lines = (pt.get("bridges") or {}).get(kind) or []
     if not plugin or not lines:
-        raise ValueError(f"this copy of Tor has no {kind} bridges")
+        raise ValueError(_("this copy of Tor has no {kind} bridges", kind=kind))
     plugin = plugin.replace("${pt_path}", "pluggable_transports/")
     return ["UseBridges 1", plugin, *(f"Bridge {b}" for b in lines)]
 

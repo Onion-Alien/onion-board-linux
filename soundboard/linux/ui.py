@@ -28,9 +28,6 @@ from soundboard.linux import portal, vcable, wording, x11
 
 log = logging.getLogger(__name__)
 
-MAKE = "✚  Make it now (free, no download)"
-FAILED = ("Couldn't make the virtual cable: Onion Board needs PipeWire or PulseAudio, "
-          "and their pactl tool (the pulseaudio-utils package). The log has the details.")
 OUTPUTS_AFTER_MS = 800   # at start-up, the outputs open this long after the window is built
 # an overlay that hasn't got the keyboard this long after it opened doesn't get it
 # (Wayland: a desktop set to leave the focus alone)
@@ -47,28 +44,42 @@ DEVICES_SETTLE_S = 1.0   # devices that came or went are looked at once it's bee
 _OUTPUT_SETTERS = ("set_main_device", "set_copy_devices", "set_mon_device", "set_obs_device")
 _KEYS = {"set_main_device": "main", "set_mon_device": "mon", "set_obs_device": "obs"}
 _held: list | None = None   # (setter, device name) while the app's window is being built
-# why keyboard hotkeys don't work everywhere (linux/keys.Hotkeys.why), in words, for
-# the status line instead of upstream's "another program is already using"
-_REMOTE = ("your desktop's own keyboard shortcuts can run Onion Board's remote control "
-           "(Settings → Remote)")
-TURNED_DOWN = _("Your desktop turned down one or more of Onion Board's hotkeys. Set that "
-                "hotkey again and say yes when your desktop asks, or give it a key in your "
-                "desktop's keyboard shortcut settings.")
-PORTAL_TROUBLE = _("Hotkeys are off for now: your desktop's shortcut service has a problem. "
-                   "Onion Board keeps trying by itself.")
-HOTKEY_WORDS = {
-    "no-portal": "Keyboard hotkeys can't work on this desktop: it doesn't let apps have "
-                 "shortcuts. Pads and MIDI still work, and " + _REMOTE + ".",
-    "x11-only": "Hotkeys only work while a game or another X11 app is in front: this "
-                "desktop doesn't let apps have shortcuts everywhere. To use them anywhere, "
-                + _REMOTE + ".",
-    "declined": TURNED_DOWN,
-    "failed": TURNED_DOWN,   # (GNOME says this for its dialog's Cancel button)
-    "no-answer": _("Your desktop hasn't answered yet, so hotkeys are off for now. If its "
-                   "window asking about Onion Board's shortcuts is open, answer it there."),
-    "error": PORTAL_TROUBLE,
-    "no-session": PORTAL_TROUBLE,
-}
+
+
+# The words are functions, not constants: made when they're shown, in the language on then.
+def make_words() -> str:
+    return _("✚  Make it now (free, no download)")
+
+
+def failed_words() -> str:
+    return _("Couldn't make the virtual cable: Onion Board needs PipeWire or PulseAudio, "
+             "and their pactl tool (the pulseaudio-utils package). The log has the details.")
+
+
+def hotkey_words(why: str) -> str:
+    """Why keyboard hotkeys don't work everywhere (linux/keys.Hotkeys.why), in words, for
+    the status line instead of upstream's "another program is already using"; "" when
+    there's nothing to say."""
+    if why == "no-portal":
+        return _("Keyboard hotkeys can't work on this desktop: it doesn't let apps have "
+                 "shortcuts. Pads and MIDI still work, and your desktop's own keyboard "
+                 "shortcuts can run Onion Board's remote control (Settings → Remote).")
+    if why == "x11-only":
+        return _("Hotkeys only work while a game or another X11 app is in front: this "
+                 "desktop doesn't let apps have shortcuts everywhere. To use them anywhere, "
+                 "your desktop's own keyboard shortcuts can run Onion Board's remote control "
+                 "(Settings → Remote).")
+    if why in ("declined", "failed"):   # (GNOME says "failed" for its dialog's Cancel button)
+        return _("Your desktop turned down one or more of Onion Board's hotkeys. Set that "
+                 "hotkey again and say yes when your desktop asks, or give it a key in your "
+                 "desktop's keyboard shortcut settings.")
+    if why == "no-answer":
+        return _("Your desktop hasn't answered yet, so hotkeys are off for now. If its "
+                 "window asking about Onion Board's shortcuts is open, answer it there.")
+    if why in ("error", "no-session"):
+        return _("Hotkeys are off for now: your desktop's shortcut service has a problem. "
+                 "Onion Board keeps trying by itself.")
+    return ""
 
 
 def _open_held(win, held):
@@ -295,31 +306,30 @@ def patch_main_window(cls):
         mw = self.mw
         if vcable.install():
             mw.devctl.refresh_devices()
-            mw.toast(f"✓ Made the virtual cable. In Discord or your game, pick "
-                       f"“{vcable.SOURCE_DESC}” as the microphone.", "ok")
+            mw.toast(_("✓ Made the virtual cable. In Discord or your game, pick “{device}” "
+                       "as the microphone.", device=vcable.SOURCE_DESC), "ok")
         else:
-            mw.toast(html.escape(FAILED), "warn")
+            mw.toast(html.escape(failed_words()), "warn")
 
     def open_windows_mic(self):
         mw = self.mw
         if mw.cfg.route == "mic":   # Onion Board's own mic is the default already
             from soundboard.linux import directmic
             if directmic.ensure() and not directmic.by_hand():
-                mw.toast(f"✓ “{directmic.SOURCE_DESC}” is your default microphone: "
-                           "restart the game.", "ok")
+                mw.toast(_("✓ “{device}” is your default microphone: restart the game.",
+                           device=directmic.SOURCE_DESC), "ok")
             else:
-                mw.toast("Couldn't make Onion Board's mic the default. Pick "
-                           f"“{directmic.SOURCE_DESC}” as the input in the system's "
-                           "Sound settings.", "warn")
+                mw.toast(_("Couldn't make Onion Board's mic the default. Pick “{device}” as "
+                           "the input in the system's Sound settings.",
+                           device=directmic.SOURCE_DESC), "warn")
             return
         if vcable.make_default_mic():
-            mw.toast(f"✓ “{vcable.SOURCE_DESC}” is now your default microphone: restart "
-                       "the game. To undo, pick your own mic in the system's Sound "
-                       "settings.", "ok")
+            mw.toast(_("✓ “{device}” is now your default microphone: restart the game. To "
+                       "undo, pick your own mic in the system's Sound settings.",
+                       device=vcable.SOURCE_DESC), "ok")
         else:
-            mw.toast("Couldn't change the default microphone. Pick "
-                       f"“{vcable.SOURCE_DESC}” as the input in the system's Sound "
-                       "settings.", "warn")
+            mw.toast(_("Couldn't change the default microphone. Pick “{device}” as the input "
+                       "in the system's Sound settings.", device=vcable.SOURCE_DESC), "warn")
 
     # straight into my mic (linux/directmic.py): Onion Board's mic only exists while
     # the board runs and sends into it; the user's own mic is the default again once
@@ -373,15 +383,15 @@ def patch_main_window(cls):
         new = [c for c, w in results.items()
                if w in ("taken", "failed") and said.get(c) != w]
         why = getattr(mw.hotkeys, "why", "")
-        words = HOTKEY_WORDS.get(why)
-        if why == "x11-only" and words is not None:   # (nothing fails: said once a session)
+        words = hotkey_words(why)
+        if why == "x11-only":   # (nothing fails: said once a session)
             told, mw._x11_only_told = getattr(mw, "_x11_only_told", False), True
             if not told:
                 log.warning("keyboard hotkeys (%s): %s", why, new)
                 mw.say(html.escape(words), "warn", key="hotkey")
                 return   # (a key another program holds: said at the next register)
         said.update({c: results[c] for c in new})
-        if words is not None and why != "x11-only":
+        if words and why != "x11-only":
             if new:
                 log.warning("keyboard hotkeys (%s): %s", why, new)
                 mw.say(html.escape(words), "warn", key="hotkey")
@@ -392,8 +402,10 @@ def patch_main_window(cls):
             from soundboard.ui.kit.appearance import theme
             log.warning("hotkeys that couldn't be claimed: %s", taken)
             keys = html.escape(", ".join(pretty_key(c) for c in taken))
-            mw.say(f"<span style='color:{theme.status('warn')}'>Another program is already "
-                   f"using {keys}, pick a different hotkey.</span>", "warn", key="hotkey")
+            words = _("Another program is already using {keys}, pick a different hotkey.",
+                      keys=keys)
+            mw.say(f"<span style='color:{theme.status('warn')}'>{words}</span>", "warn",
+                   key="hotkey")
 
     HotkeyControl.on_hotkeys_failed = on_hotkeys_failed
     patch_devices(DeviceControl)
@@ -896,14 +908,14 @@ def patch_setup_wizard(cls):
         self.btn_cable.setToolTip("")
         from soundboard.i18n import _
         if self.btn_cable.text().startswith("⬇") or self.btn_cable.text() == _("Install the cable"):
-            self.btn_cable.setText(MAKE)
+            self.btn_cable.setText(make_words())
         self.btn_restart.hide()   # never needed on Linux
         # Offline mode: upstream hides the button (the installer is a download) and says
         # to use the mic instead; here it makes the cable with no network at all
         from soundboard.online.network import net
         if (net.offline() and self.win.cfg.route == "cable" and self._proc is None
                 and not self.cable_ok()):
-            self.btn_cable.setText(MAKE)
+            self.btn_cable.setText(make_words())
             self.btn_cable.show()
             self.btn_recheck.hide()
             self.cable_status.setText(_("<b style='color:{colour}'>Only you can hear your sounds "
@@ -921,8 +933,8 @@ def patch_setup_wizard(cls):
             self.recheck_cable(rescan=True)
         else:
             from soundboard.features.setup.wizard.setupwizard import _bad
-            self.cable_status.setText(f"<span style='color:{_bad()}'>{html.escape(FAILED)}"
-                                      "</span>")
+            self.cable_status.setText(f"<span style='color:{_bad()}'>"
+                                      f"{html.escape(failed_words())}</span>")
 
     orig_fill_direct = cls._fill_direct
 
@@ -1175,7 +1187,7 @@ def patch_settings(cls):
                 while card is not None and card.objectName() != "setcard":
                     card = card.parentWidget()
                 _hide_card(card or box)
-        words = HOTKEY_WORDS.get(getattr(getattr(self.mw, "hotkeys", None), "why", ""))
+        words = hotkey_words(getattr(getattr(self.mw, "hotkeys", None), "why", ""))
         if words:
             from PySide6.QtWidgets import QLabel
 

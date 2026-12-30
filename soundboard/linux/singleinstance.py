@@ -90,10 +90,12 @@ def claim_single_instance() -> bool:
         log.warning("the running Onion Board didn't answer: %s", sock.errorString())
         try:
             from PySide6.QtWidgets import QMessageBox
+
+            from soundboard.i18n import _
             QMessageBox.information(
-                None, "Onion Board is already running",
-                "Onion Board is already open — look for its icon in the system tray."
-                "\n\nIf you can't find it, run “pkill -f OnionBoard” and start it again.")
+                None, _("Onion Board is already running"),
+                _("Onion Board is already open — look for its icon in the system tray."
+                  "\n\nIf you can't find it, run “pkill -f OnionBoard” and start it again."))
         except Exception:  # noqa: BLE001
             log.debug("couldn't show the already-running message", exc_info=True)
     return False

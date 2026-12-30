@@ -435,7 +435,7 @@ def test_the_window_says_why_hotkeys_dont_work(qapp):
     for why in ("no-portal", "declined", "failed", "error", "no-session", "no-answer"):
         ctl, said = control(why)
         HotkeyControl.on_hotkeys_failed(ctl, {"f9": "failed"})
-        assert html.escape(ui.HOTKEY_WORDS[why]) in said[-1]
+        assert html.escape(ui.hotkey_words(why)) in said[-1]
         assert "Another program" not in said[-1]
     # only once a session, and before any key fails: X11 grabs on Wayland with no portal
     ctl, said = control("x11-only")

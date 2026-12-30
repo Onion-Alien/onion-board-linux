@@ -25,6 +25,8 @@ from collections.abc import Callable
 
 import numpy as np
 
+from soundboard.i18n import _
+
 log = logging.getLogger(__name__)
 
 __all__ = ["supported", "list_apps", "recording_apps", "someone_talking",
@@ -47,8 +49,8 @@ def _a():
 
 def supported() -> tuple[bool, str]:
     if not (shutil.which("pw-dump") and shutil.which("pw-record")):
-        return False, ("Capturing a program's audio needs PipeWire (with its pw-dump and "
-                       "pw-record tools, in the pipewire or pipewire-bin package).")
+        return False, _("Capturing a program's audio needs PipeWire (with its pw-dump and "
+                        "pw-record tools, in the pipewire or pipewire-bin package).")
     return True, ""
 
 
@@ -449,7 +451,7 @@ class AppCapture:
         """With wait=False it returns once the thread is going: `ready` turns True
         when the first pw-record readers are up, or `error` says why not."""
         if self.include_tree and not is_running(self.pid):   # whatever the sound server
-            self.error = "That program isn't running any more."
+            self.error = _("That program isn't running any more.")
             self.ended = True
             return False
         ok, why = supported()
@@ -460,7 +462,7 @@ class AppCapture:
         if not wait:
             return True
         if not self._ready.wait(timeout):
-            self.error = "PipeWire didn't answer in time. Switch Send on to try again."
+            self.error = _("PipeWire didn't answer in time. Switch Send on to try again.")
             self.stop()
             return False
         return self.error is None

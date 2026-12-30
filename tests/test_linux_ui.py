@@ -414,7 +414,7 @@ def test_settings_hotkeys_says_when_the_desktop_limits_them(window, why, monkeyp
     d = SettingsDialog(w, "hotkeys")
     try:
         notes = [lb.text() for lb in d.findChildren(QLabel, "hotkeyslimit")]
-        assert notes == ([ui.HOTKEY_WORDS[why]] if why else [])
+        assert notes == ([ui.hotkey_words(why)] if why else [])
     finally:
         d.close()
         d.deleteLater()
