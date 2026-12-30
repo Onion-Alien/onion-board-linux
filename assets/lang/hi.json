@@ -6520,5 +6520,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "इसे सेटिंग्स → हॉटकी में चालू करें, फिर Alt दबाकर रखें और साउंड के कार्ड पर लिखा नंबर टाइप करें। यह गेम में भी चलता है।",
   "Uses less memory": "कम मेमोरी लेता है",
   "Your mic fixes itself after updates": "अपडेट के बाद आपका माइक खुद ठीक हो जाता है",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "अपने डिस्ट्रिब्यूशन के सॉफ़्टवेयर ऐप या पैकेज मैनेजर से espeak-ng इंस्टॉल करें, फिर दोबारा कोशिश करें।"
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "अपने डिस्ट्रिब्यूशन के सॉफ़्टवेयर ऐप या पैकेज मैनेजर से espeak-ng इंस्टॉल करें, फिर दोबारा कोशिश करें।",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ यहाँ अभी {language} आवाज़ नहीं है, इसलिए {language} ठीक से नहीं बोली जा सकती। अपने डिस्ट्रिब्यूशन के सॉफ़्टवेयर ऐप या पैकेज मैनेजर से espeak-ng इंस्टॉल करें (या वॉइस फ़ोल्डर में कोई Piper वॉइस डालें), फिर आवाज़ें दोबारा लोड करें दबाएँ।"
 }

@@ -6520,5 +6520,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Kapcsold be itt: Beállítások → Gyorsbillentyűk, majd tartsd nyomva az Altot, és írd be a hang kártyáján lévő számot. Játékban is működik.",
   "Uses less memory": "Kevesebb memóriát használ",
   "Your mic fixes itself after updates": "A mikrofonod frissítés után magától megjavul",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Telepítsd az espeak-ng-t a disztribúciód szoftveralkalmazásából vagy csomagkezelőjéből, majd próbáld újra."
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Telepítsd az espeak-ng-t a disztribúciód szoftveralkalmazásából vagy csomagkezelőjéből, majd próbáld újra.",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ Itt még nincs {language} hang, így a(z) {language} nyelvet nem lehet rendesen kimondani. Telepítsd az espeak-ng-t a disztribúciód szoftveralkalmazásából vagy csomagkezelőjéből (vagy dobj egy Piper hangot a hangok mappájába), majd nyomd meg a Hangok újratöltése gombot."
 }

@@ -6520,5 +6520,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Άνοιξέ το στις Ρυθμίσεις → Συντομεύσεις, μετά κράτα το Alt και γράψε τον αριθμό στην κάρτα του ήχου. Δουλεύει και μέσα στα παιχνίδια.",
   "Uses less memory": "Χρησιμοποιεί λιγότερη μνήμη",
   "Your mic fixes itself after updates": "Το μικρόφωνό σου διορθώνεται μόνο του μετά τις ενημερώσεις",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Εγκατάστησε το espeak-ng από την εφαρμογή λογισμικού ή τον διαχειριστή πακέτων της διανομής σου και δοκίμασε ξανά."
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Εγκατάστησε το espeak-ng από την εφαρμογή λογισμικού ή τον διαχειριστή πακέτων της διανομής σου και δοκίμασε ξανά.",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ Δεν υπάρχει ακόμα φωνή για τα {language} εδώ, οπότε τα {language} δεν λέγονται σωστά. Εγκατάστησε το espeak-ng από την εφαρμογή λογισμικού ή τον διαχειριστή πακέτων της διανομής σου (ή ρίξε μια φωνή Piper στον φάκελο φωνών) και μετά πάτα Επαναφόρτωση φωνών."
 }

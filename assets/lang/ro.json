@@ -6638,5 +6638,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Pornește-o în Setări → Taste rapide, apoi ține apăsat Alt și scrie numărul de pe cardul sunetului. Merge și în jocuri.",
   "Uses less memory": "Folosește mai puțină memorie",
   "Your mic fixes itself after updates": "Microfonul se repară singur după actualizări",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Instalează espeak-ng din aplicația de software sau managerul de pachete al distribuției tale, apoi încearcă din nou."
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Instalează espeak-ng din aplicația de software sau managerul de pachete al distribuției tale, apoi încearcă din nou.",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ Încă nu există o voce {language} aici, deci {language} nu poate fi rostită corect. Instalează espeak-ng din aplicația de software sau managerul de pachete al distribuției tale (sau pune o voce Piper în folderul de voci), apoi apasă Reîncarcă vocile."
 }

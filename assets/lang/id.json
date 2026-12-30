@@ -6402,5 +6402,6 @@
   "Turn it on in Settings → Hotkeys, then hold Alt and type the number on a sound's card. It works in games too.": "Aktifkan di Pengaturan → Hotkey, lalu tahan Alt dan ketik nomor di kartu suara. Bisa juga di dalam game.",
   "Uses less memory": "Memakai lebih sedikit memori",
   "Your mic fixes itself after updates": "Mikrofonmu pulih sendiri setelah pembaruan",
-  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Pasang espeak-ng dari aplikasi perangkat lunak atau pengelola paket distribusimu, lalu coba lagi."
+  "Install espeak-ng from your distribution's software app or package manager, then try again.": "Pasang espeak-ng dari aplikasi perangkat lunak atau pengelola paket distribusimu, lalu coba lagi.",
+  "⚠ There's no {language} voice here yet, so {language} can't be spoken properly. Install espeak-ng from your distribution's software app or package manager (or put a Piper voice in your voices folder), then press Reload voices.": "⚠ Belum ada suara {language} di sini, jadi {language} tidak dapat diucapkan dengan benar. Pasang espeak-ng dari aplikasi perangkat lunak atau pengelola paket distribusimu (atau taruh suara Piper di folder vokal), lalu tekan Muat ulang suara."
 }
