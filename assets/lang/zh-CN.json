@@ -6412,7 +6412,7 @@
   "Couldn't make the virtual cable: Onion Board needs PipeWire or PulseAudio, and their pactl tool (the pulseaudio-utils package). The log has the details.": "无法创建虚拟音频线：Onion Board 需要 PipeWire 或 PulseAudio，以及它们的 pactl 工具（pulseaudio-utils 软件包）。详情见日志。",
   "Hotkeys only work while a game or another X11 app is in front: this desktop doesn't let apps have shortcuts everywhere. To use them anywhere, your desktop's own keyboard shortcuts can run Onion Board's remote control (Settings → Remote).": "只有游戏或其他 X11 应用在最前面时，快捷键才有效：这个桌面不允许应用在任何地方都有快捷键。想在任何地方使用，可以用桌面自己的键盘快捷键来运行 Onion Board 的远程控制（设置 → 远程）。",
   "Keyboard hotkeys can't work on this desktop: it doesn't let apps have shortcuts. Pads and MIDI still work, and your desktop's own keyboard shortcuts can run Onion Board's remote control (Settings → Remote).": "键盘快捷键在这个桌面上无法使用：它不允许应用有快捷键。打击垫和 MIDI 仍然可用，也可以用桌面自己的键盘快捷键来运行 Onion Board 的远程控制（设置 → 远程）。",
-  "Onion Board is already open — look for its icon in the system tray.\n\nIf you can't find it, run “pkill -f OnionBoard” and start it again.": "Onion Board 已经打开了，请在系统托盘里找它的图标。\n\n如果找不到，请运行“pkill -f OnionBoard”，然后重新启动它。",
+  "Onion Board is already open. Look for its icon in the system tray.\n\nIf you can't find it, run “pkill -f OnionBoard” and start it again.": "Onion Board 已经打开了，请在系统托盘里找它的图标。\n\n如果找不到，请运行“pkill -f OnionBoard”，然后重新启动它。",
   "Onion Board is already running": "Onion Board 已经在运行",
   "Onion Board needs PipeWire or PulseAudio and their pactl tool (the pulseaudio-utils package) to make its mic.": "Onion Board 需要 PipeWire 或 PulseAudio，以及它们的 pactl 工具（pulseaudio-utils 软件包），才能创建自己的麦克风。",
   "PipeWire didn't answer in time. Switch Send on to try again.": "PipeWire 没有及时响应。打开“发送”再试一次。",

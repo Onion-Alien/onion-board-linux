@@ -6648,7 +6648,7 @@
   "Couldn't make the virtual cable: Onion Board needs PipeWire or PulseAudio, and their pactl tool (the pulseaudio-utils package). The log has the details.": "Не удалось создать виртуальный кабель: Onion Board нужен PipeWire или PulseAudio и их утилита pactl (пакет pulseaudio-utils). Подробности в журнале.",
   "Hotkeys only work while a game or another X11 app is in front: this desktop doesn't let apps have shortcuts everywhere. To use them anywhere, your desktop's own keyboard shortcuts can run Onion Board's remote control (Settings → Remote).": "Горячие клавиши работают, только пока впереди игра или другое приложение X11: этот рабочий стол не даёт приложениям комбинации клавиш везде. Чтобы пользоваться ими где угодно, комбинации клавиш самого рабочего стола могут запускать пульт Onion Board (Настройки → Пульт).",
   "Keyboard hotkeys can't work on this desktop: it doesn't let apps have shortcuts. Pads and MIDI still work, and your desktop's own keyboard shortcuts can run Onion Board's remote control (Settings → Remote).": "Горячие клавиши на клавиатуре не могут работать на этом рабочем столе: он не даёт приложениям комбинации клавиш. Пэды и MIDI по-прежнему работают, а комбинации клавиш самого рабочего стола могут запускать пульт Onion Board (Настройки → Пульт).",
-  "Onion Board is already open — look for its icon in the system tray.\n\nIf you can't find it, run “pkill -f OnionBoard” and start it again.": "Onion Board уже открыт, поищи его значок в трее.\n\nЕсли не находишь, выполни «pkill -f OnionBoard» и запусти его снова.",
+  "Onion Board is already open. Look for its icon in the system tray.\n\nIf you can't find it, run “pkill -f OnionBoard” and start it again.": "Onion Board уже открыт, поищи его значок в трее.\n\nЕсли не находишь, выполни «pkill -f OnionBoard» и запусти его снова.",
   "Onion Board is already running": "Onion Board уже запущен",
   "Onion Board needs PipeWire or PulseAudio and their pactl tool (the pulseaudio-utils package) to make its mic.": "Чтобы создать свой микрофон, Onion Board нужен PipeWire или PulseAudio и их утилита pactl (пакет pulseaudio-utils).",
   "PipeWire didn't answer in time. Switch Send on to try again.": "PipeWire не ответил вовремя. Включи «Отправлять», чтобы попробовать снова.",
@@ -6658,6 +6658,6 @@
   "this copy of Tor has no {kind} bridges": "в этой копии Tor нет мостов {kind}",
   "✓ Made the virtual cable. In Discord or your game, pick “{device}” as the microphone.": "✓ Виртуальный кабель создан. В Discord или игре выбери «{device}» как микрофон.",
   "✓ “{device}” is now your default microphone: restart the game. To undo, pick your own mic in the system's Sound settings.": "✓ «{device}» теперь твой микрофон по умолчанию: перезапусти игру. Чтобы вернуть как было, выбери свой микрофон в настройках звука системы.",
-  "✓ “{device}” is your default microphone: restart the game.": "✓ «{device}» — твой микрофон по умолчанию: перезапусти игру.",
+  "✓ “{device}” is your default microphone: restart the game.": "✓ Твой микрофон по умолчанию: «{device}». Перезапусти игру.",
   "✚  Make it now (free, no download)": "✚  Создать сейчас (бесплатно, без загрузки)"
 }
